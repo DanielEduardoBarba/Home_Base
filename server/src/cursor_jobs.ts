@@ -37,10 +37,40 @@ import {
   defaultModel,
   getLastCursorRunError,
   getWorkspace,
+  listModels,
   startCursorRun,
   trimAgentError,
 } from "./cursor";
 import { appendTrace } from "./trace";
+import {
+  ensureRuntimeDirs,
+  RUNTIME_DIR,
+} from "./config";
+import {
+  existsSync as fsExists,
+  mkdirSync as fsMkdir,
+  readdirSync as fsReaddir,
+  readFileSync as fsRead,
+  renameSync as fsRename,
+  writeFileSync as fsWrite,
+} from "node:fs";
+import { join as pathJoin } from "node:path";
+import { editChecklist } from "./recursive/checklist";
+import { runRecursive, plainReason } from "./recursive/engine";
+import type { EngineRoles } from "./recursive/engine";
+import { toPublic, type RecursivePublic } from "./recursive/public";
+import { makeRealChecklistWriter, realReviewerAgent } from "./recursive/roles_real";
+import {
+  loadRecursiveSettings,
+  resolveRecursiveOptions,
+  type RecursiveMcpParams,
+} from "./recursive/settings";
+import { createStubRoles, LAUNCH_STUB, loadStubScript } from "./recursive/stub";
+import type {
+  Checklist,
+  RecursiveOptions,
+  RecursiveReport,
+} from "./recursive/types";
 
 export type CursorJobStatus =
   | "queued"
@@ -49,7 +79,9 @@ export type CursorJobStatus =
   | "error"
   | "timeout"
   | "interrupted"
-  | "cancelled";
+  | "cancelled"
+  /** Recursive jobs only: the loop ended without a PASS (see `recursive.reason`). */
+  | "needs_you";
 
 export type CursorJobCommit = {
   hash: string;
@@ -87,6 +119,8 @@ export type CursorJob = {
     samples?: string[];
     error?: string;
   };
+  /** Recursive mode only (additive): compact report; see recursive/public.ts. */
+  recursive?: RecursivePublic;
 };
 
 export type CursorJobRunOpts = {
@@ -110,6 +144,8 @@ type JobDeps = {
   workspace: typeof getWorkspace;
   validateModel: (model: string) => Promise<void>;
   lastRunError: (projectId: string, chatId: string) => string | undefined;
+  /** Model ids Home Base can offer (for the different-model reviewer pick). */
+  modelIds: () => Promise<string[]>;
 };
 
 function defaultDeps(): JobDeps {
@@ -121,7 +157,15 @@ function defaultDeps(): JobDeps {
     workspace: getWorkspace,
     validateModel: assertKnownCursorModel,
     lastRunError: getLastCursorRunError,
+    modelIds: defaultModelIds,
   };
+}
+
+async function defaultModelIds(): Promise<string[]> {
+  const listed = (await listModels()) as { models?: Array<{ id?: unknown }> };
+  return (Array.isArray(listed.models) ? listed.models : [])
+    .map((m) => String(m?.id ?? "").trim())
+    .filter(Boolean);
 }
 
 let deps: JobDeps = defaultDeps();
@@ -134,6 +178,7 @@ export function _setCursorJobDepsForTests(partial: Partial<JobDeps> | null): voi
 /** Test-only: drop in-memory jobs between cases. */
 export function _resetCursorJobsForTests(): void {
   jobs.clear();
+  recursiveByJob.clear();
   callbackAuthByJobId.clear();
   clearAllPendingCallbacks();
 }
@@ -141,10 +186,58 @@ export function _resetCursorJobsForTests(): void {
 /** Drop in-memory state only (leave pending file) — simulates a process restart. */
 export function _forgetInMemoryJobsForTests(): void {
   jobs.clear();
+  recursiveByJob.clear();
   callbackAuthByJobId.clear();
 }
 
 const jobs = new Map<string, CursorJob>();
+
+/** Live Recursive-mode state per job (engine report, abort, checklist approval). */
+type RecursiveRunState = {
+  report: RecursiveReport;
+  ac: AbortController;
+  cancelled: boolean;
+  done: Promise<void>;
+  pendingApproval?: {
+    checklist: Checklist;
+    resolve: (c: Checklist) => void;
+    reject: (e: Error) => void;
+  };
+};
+const recursiveByJob = new Map<string, RecursiveRunState>();
+
+export type RecursiveRolesCtx = {
+  jobId: string;
+  projectId: string;
+  chatId: string;
+  cwd: string;
+  prompt: string;
+  branch: string;
+  model: string;
+  options: RecursiveOptions;
+};
+/** Test-only: replace the roles (worker/checklist/reviewer agent). Never reachable from MCP/UI. */
+let recursiveRolesOverride: ((c: RecursiveRolesCtx) => EngineRoles) | null = null;
+export function _setRecursiveRolesForTests(
+  f: ((c: RecursiveRolesCtx) => EngineRoles) | null,
+): void {
+  recursiveRolesOverride = f;
+}
+/** Test-only: where recursive work copies / reports go. */
+let recursiveWorkRoot: string | undefined;
+export function _setRecursiveWorkRootForTests(p: string | undefined): void {
+  recursiveWorkRoot = p;
+}
+let recursiveMinBudgetMs: number | undefined;
+export function _setRecursiveMinBudgetForTests(n: number | undefined): void {
+  recursiveMinBudgetMs = n;
+}
+let recursiveSettingsOverride: (() => ReturnType<typeof loadRecursiveSettings>) | null = null;
+export function _setRecursiveSettingsForTests(
+  f: (() => ReturnType<typeof loadRecursiveSettings>) | null,
+): void {
+  recursiveSettingsOverride = f;
+}
 /** Webhook Authorization header values — memory only; never on CursorJob / disk. */
 const callbackAuthByJobId = new Map<string, string>();
 const MAX_JOBS = 40;
@@ -191,9 +284,11 @@ export function redactCallbackSecrets(
 
 function publicJob(job: CursorJob): CursorJob {
   // callbackAuth lives only in callbackAuthByJobId / pending authEnc — never copy it onto the job.
+  const rs = recursiveByJob.get(job.id);
   return {
     ...job,
     callbackAuthExpected: Boolean(job.callbackAuthExpected),
+    ...(rs ? { recursive: toPublic(rs.report) } : {}),
   };
 }
 
@@ -212,9 +307,11 @@ function trimJobs(): void {
         old.status === "error" ||
         old.status === "timeout" ||
         old.status === "interrupted" ||
-        old.status === "cancelled")
+        old.status === "cancelled" ||
+        old.status === "needs_you")
     ) {
       forgetCallbackAuth(old.id);
+      recursiveByJob.delete(old.id);
       jobs.delete(old.id);
     } else {
       break;
@@ -361,6 +458,11 @@ async function deliverWebhook(job: CursorJob): Promise<void> {
           branch: job.branch,
           startedAt: job.startedAt,
           finishedAt: job.finishedAt,
+          ...(recursiveByJob.has(job.id)
+            ? { recursive: toPublic(recursiveByJob.get(job.id)!.report) }
+            : job.recursive
+              ? { recursive: job.recursive }
+              : {}),
         },
       }),
       signal: AbortSignal.timeout(15_000),
@@ -423,12 +525,14 @@ const TERMINAL_STATUSES: ReadonlySet<CursorJobStatus> = new Set([
   "timeout",
   "interrupted",
   "cancelled",
+  "needs_you",
 ]);
 
 async function finishJob(
   job: CursorJob,
   status: CursorJobStatus,
   error?: string,
+  summaryOverride?: string,
 ): Promise<CursorJob> {
   if (job.finishedAt && TERMINAL_STATUSES.has(job.status)) {
     return publicJob(job);
@@ -443,7 +547,10 @@ async function finishJob(
       process.env.HOMEBASE_CALLBACK_AUTH,
     );
   }
-  job.summary = lastAssistantSummary(job.projectId, job.chatId) || job.summary;
+  job.summary =
+    summaryOverride ||
+    lastAssistantSummary(job.projectId, job.chatId) ||
+    job.summary;
   try {
     repairProjectOwnership(job.cwd);
     const qa = ownershipQaAfterGitOp(job.cwd);
@@ -540,6 +647,8 @@ async function watchUntilSettled(job: CursorJob, maxMs: number): Promise<CursorJ
  */
 function maybeFinishIfIdle(job: CursorJob): void {
   if (job.status !== "running") return;
+  // Recursive jobs are driven by the engine; the chat idles between rounds.
+  if (recursiveByJob.has(job.id)) return;
   if (chatRunning(job.projectId, job.chatId)) return;
   void finishIdleJob(job);
 }
@@ -611,6 +720,11 @@ export async function startCursorJob(opts: {
   source?: string;
   /** MCP token label / bot name for chat bubble meta. */
   sourceLabel?: string;
+  /**
+   * Recursive mode params (mode:"recursive" only). Plain data copied
+   * field-by-field in resolveRecursiveOptions; there is no stub/test field.
+   */
+  recursive?: RecursiveMcpParams;
 }): Promise<CursorJob> {
   const projectId = String(opts.projectId || "").trim();
   const prompt = String(opts.prompt || "").trim();
@@ -645,6 +759,21 @@ export async function startCursorJob(opts: {
     `MCP · ${prompt.slice(0, 28)}${prompt.length > 28 ? "…" : ""}`;
 
   await deps.validateModel(model);
+
+  let recursiveOptions: RecursiveOptions | null = null;
+  if (mode === "recursive") {
+    const settings = (recursiveSettingsOverride || loadRecursiveSettings)();
+    recursiveOptions = resolveRecursiveOptions({
+      settings,
+      mcp: opts.recursive || {},
+      projectId,
+    });
+    for (const m of [recursiveOptions.checklistModel, recursiveOptions.reviewerModel]) {
+      if (m && m !== "auto") await deps.validateModel(m);
+    }
+  } else if (opts.recursive && Object.keys(opts.recursive).length) {
+    // Recursive-only params with another mode: ignore (non-recursive jobs behave as before).
+  }
 
   const tab = deps.createChat(projectId, { title, cwd });
   const job: CursorJob = {
@@ -697,6 +826,16 @@ export async function startCursorJob(opts: {
   const sourceLabel = String(opts.sourceLabel || "")
     .trim()
     .slice(0, 64);
+
+  if (recursiveOptions) {
+    return launchRecursiveJob({
+      job,
+      options: recursiveOptions,
+      source,
+      sourceLabel,
+      waitMs: Math.min(45 * 60_000, Math.max(0, Number(opts.waitMs) || 0)),
+    });
+  }
 
   detach(() => {
     void deps
@@ -771,6 +910,25 @@ export async function cancelCursorJob(opts: {
   if (TERMINAL_STATUSES.has(job.status)) {
     return publicJob(job);
   }
+  if (recursiveByJob.has(job.id)) {
+    // Stop the worker chat first so the engine sees the cancel promptly.
+    if (job.chatId) {
+      try {
+        await cancelRun(projectId, job.chatId, true);
+      } catch {
+        /* best-effort */
+      }
+    }
+    await cancelRecursiveEngine(job);
+    if (TERMINAL_STATUSES.has(job.status)) return publicJob(job);
+    const rs = recursiveByJob.get(job.id);
+    return finishJob(
+      job,
+      "cancelled",
+      "Cancelled by operator",
+      rs ? recursiveSummary(rs.report) : undefined,
+    );
+  }
   if (job.chatId) {
     try {
       await cancelRun(projectId, job.chatId, true);
@@ -803,11 +961,17 @@ export async function cancelCursorJobByChat(
   return null;
 }
 
-export function getCursorJob(id: string): CursorJob | null {
+export function getCursorJob(
+  id: string,
+  opts: { detail?: boolean } = {},
+): CursorJob | null {
   const job = jobs.get(String(id || "").trim());
   if (!job) return null;
   maybeFinishIfIdle(job);
-  return publicJob(job);
+  const pub = publicJob(job);
+  const rs = recursiveByJob.get(job.id);
+  if (opts.detail && rs) pub.recursive = toPublic(rs.report, { detail: true });
+  return pub;
 }
 
 export function listCursorJobs(limit = 20): CursorJob[] {
@@ -857,6 +1021,7 @@ export async function recoverInterruptedCallbacks(): Promise<{
   expired: number;
   lost: number;
 }> {
+  recoverInterruptedRecursiveReports();
   const pending = loadPendingCallbacks();
   let recovered = 0;
   let expired = 0;
@@ -892,6 +1057,8 @@ export async function recoverInterruptedCallbacks(): Promise<{
       continue;
     }
     const job = synthesizeRecoveredJob(rec, "interrupted");
+    const recoveredRecursive = loadRecoveredRecursive(job.id);
+    if (recoveredRecursive) job.recursive = recoveredRecursive;
     if (auth) callbackAuthByJobId.set(job.id, auth);
     jobs.set(job.id, job);
     await deliverWebhook(job);
@@ -901,3 +1068,264 @@ export async function recoverInterruptedCallbacks(): Promise<{
 }
 
 export { INTERRUPTED_SUMMARY };
+
+// ---------------------------------------------------------------------------
+// Recursive mode (Phase 1): job wiring around recursive/engine.ts
+// ---------------------------------------------------------------------------
+
+let RECURSIVE_REPORT_DIR = pathJoin(RUNTIME_DIR, "recursive", "reports");
+/** Test-only: redirect persisted recursive reports. */
+export function _setRecursiveReportDirForTests(dir: string | null): void {
+  RECURSIVE_REPORT_DIR = dir || pathJoin(RUNTIME_DIR, "recursive", "reports");
+}
+
+function persistRecursiveReport(jobId: string, report: RecursiveReport): void {
+  try {
+    ensureRuntimeDirs();
+    fsMkdir(RECURSIVE_REPORT_DIR, { recursive: true });
+    const path = pathJoin(RECURSIVE_REPORT_DIR, `${jobId}.json`);
+    const tmp = `${path}.tmp`;
+    fsWrite(
+      tmp,
+      JSON.stringify({ jobId, savedAt: Date.now(), public: toPublic(report, { detail: true }) }),
+      { mode: 0o600 },
+    );
+    fsRename(tmp, path);
+  } catch {
+    /* best-effort */
+  }
+}
+
+/**
+ * Startup sweep: any persisted report still "running" belongs to a process
+ * that died. Mark it NEEDS_YOU: interrupted (AC12 restart case).
+ */
+export function recoverInterruptedRecursiveReports(): number {
+  let n = 0;
+  try {
+    if (!fsExists(RECURSIVE_REPORT_DIR)) return 0;
+    for (const f of fsReaddir(RECURSIVE_REPORT_DIR)) {
+      if (!f.endsWith(".json")) continue;
+      const path = pathJoin(RECURSIVE_REPORT_DIR, f);
+      try {
+        const o = JSON.parse(fsRead(path, "utf8")) as { public?: RecursivePublic };
+        if (o.public?.status === "running") {
+          o.public.status = "needs_you";
+          o.public.reason = "interrupted";
+          o.public.plainReason = plainReason("interrupted");
+          fsWrite(path, JSON.stringify(o), { mode: 0o600 });
+          n++;
+        }
+      } catch {
+        /* skip unreadable */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return n;
+}
+
+function loadRecoveredRecursive(jobId: string): RecursivePublic | undefined {
+  try {
+    const path = pathJoin(RECURSIVE_REPORT_DIR, `${jobId}.json`);
+    if (!fsExists(path)) return undefined;
+    return (JSON.parse(fsRead(path, "utf8")) as { public?: RecursivePublic }).public;
+  } catch {
+    return undefined;
+  }
+}
+
+function recursiveSummary(report: RecursiveReport): string {
+  const head =
+    report.outcome?.status === "pass"
+      ? "RECURSIVE PASSED"
+      : `RECURSIVE NEEDS_YOU (${report.outcome?.status === "needs_you" ? report.outcome.reason : "unknown"})`;
+  const lines = [
+    `${head}: ${report.plainReason || ""}`.trim(),
+    `Rounds ${report.rounds.length}/${report.maxRounds}, budget ${report.budget.percent}%.`,
+  ];
+  if (report.openItems.length) lines.push(`Open: ${report.openItems.slice(0, 4).join("; ")}`);
+  if (report.reviewerModelNote) lines.push(report.reviewerModelNote);
+  if (report.guardDisabled) lines.push("Reviewer read-only guard was OFF.");
+  return capSummary(lines.join("\n"));
+}
+
+function launchRecursiveJob(a: {
+  job: CursorJob;
+  options: RecursiveOptions;
+  source: "web" | "mcp" | "system";
+  sourceLabel: string;
+  waitMs: number;
+}): Promise<CursorJob> | CursorJob {
+  const { job, options } = a;
+  const ac = new AbortController();
+  const emptyReport: RecursiveReport = {
+    state: "running",
+    rounds: [],
+    checklist: null,
+    results: [],
+    openItems: [],
+    budget: { roundsAllowed: options.maxRounds, msAllowed: null, msUsed: 0, roundsUsed: 0, percent: 0 },
+    maxRounds: options.maxRounds,
+    workerModel: job.model,
+    reviewerModel: options.reviewerModel,
+    checklistModel: options.checklistModel,
+    guardDisabled: !options.reviewerReadOnlyCommands,
+    notes: [],
+    startedAt: Date.now(),
+  };
+  const rs: RecursiveRunState = { report: emptyReport, ac, cancelled: false, done: Promise.resolve() };
+  recursiveByJob.set(job.id, rs);
+
+  const ctx: RecursiveRolesCtx = {
+    jobId: job.id,
+    projectId: job.projectId,
+    chatId: job.chatId,
+    cwd: job.cwd,
+    prompt: job.prompt,
+    branch: job.branch,
+    model: job.model,
+    options,
+  };
+
+  let roles: EngineRoles;
+  let isStub = false;
+  try {
+    if (recursiveRolesOverride) {
+      roles = recursiveRolesOverride(ctx);
+    } else if (LAUNCH_STUB.enabled) {
+      // Launch-time env flag only. Script is re-read per job so QA can swap scenarios.
+      roles = createStubRoles(loadStubScript(LAUNCH_STUB.scriptPath), { repoCwd: job.cwd }).roles;
+      isStub = true;
+    } else {
+      roles = {
+        writeChecklist: makeRealChecklistWriter(job.cwd),
+        runWorker: async ({ prompt }) => {
+          try {
+            await deps.runner(job.projectId, {
+              chatId: job.chatId,
+              prompt: handoffPrompt(prompt, job.branch),
+              model: job.model,
+              // Worker runs exactly like Agent mode (SDK mode "agent").
+              mode: "agent",
+              cwd: job.cwd,
+              queueIfBusy: true,
+              source: a.source,
+              sourceLabel: a.sourceLabel || undefined,
+              jobId: job.id,
+            });
+          } catch (e) {
+            return { ok: false, error: e instanceof Error ? e.message : String(e) };
+          }
+          const err = deps.lastRunError(job.projectId, job.chatId);
+          return err ? { ok: false, error: trimAgentError(err) || err } : { ok: true };
+        },
+        reviewerAgent: realReviewerAgent,
+      };
+    }
+  } catch (e) {
+    recursiveByJob.delete(job.id);
+    return finishJob(job, "error", e instanceof Error ? e.message : String(e));
+  }
+  if (isStub) {
+    rs.report.stub = true;
+    appendTrace("warn", `cursor job ${job.id} runs in recursive STUB mode (launch-time env)`, "cursor-job");
+  }
+
+  job.status = "running";
+  jobs.set(job.id, job);
+  appendTrace(
+    "info",
+    `cursor job ${job.id} recursive start maxRounds=${options.maxRounds} checklistModel=${options.checklistModel} reviewerModel=${options.reviewerModel}`,
+    "cursor-job",
+  );
+
+  rs.done = (async () => {
+    try {
+      const report = await runRecursive({
+        prompt: job.prompt,
+        options,
+        deps: {
+          roles,
+          repoCwd: job.cwd,
+          workerModel: job.model,
+          availableModels: () => deps.modelIds(),
+          workRoot: recursiveWorkRoot,
+          minBudgetMs: recursiveMinBudgetMs,
+          isCancelled: () => rs.cancelled,
+          signal: ac.signal,
+          stub: isStub,
+          onUpdate: (r) => {
+            rs.report = r;
+            persistRecursiveReport(job.id, r);
+          },
+          approveChecklist: (c) =>
+            new Promise<Checklist>((resolve, reject) => {
+              rs.pendingApproval = { checklist: c, resolve, reject };
+            }),
+        },
+      });
+      rs.report = report;
+      persistRecursiveReport(job.id, report);
+      const o = report.outcome;
+      const status: CursorJobStatus =
+        o?.status === "pass" ? "done" : o?.status === "needs_you" && o.reason === "cancelled" ? "cancelled" : "needs_you";
+      await finishJob(
+        job,
+        status,
+        status === "needs_you" || status === "cancelled"
+          ? report.notes.filter((n) => /error|failed/i.test(n)).slice(-1)[0] || undefined
+          : undefined,
+        recursiveSummary(report),
+      );
+    } catch (e) {
+      await finishJob(job, "error", e instanceof Error ? e.message : String(e), undefined);
+    }
+  })();
+
+  if (a.waitMs <= 0) return publicJob(job);
+  return (async () => {
+    await Promise.race([rs.done, Bun.sleep(a.waitMs)]);
+    return publicJob(job);
+  })();
+}
+
+/** Checklist waiting for approval (requireChecklistApproval). Phase 2 UI / tests only; no MCP tool yet. */
+export function getRecursivePendingChecklist(jobId: string): Checklist | null {
+  return recursiveByJob.get(String(jobId))?.pendingApproval?.checklist ?? null;
+}
+
+/** Approve (optionally edited) the pending checklist; it is then locked and the worker starts. */
+export function approveRecursiveChecklist(
+  jobId: string,
+  edits?: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+): boolean {
+  const rs = recursiveByJob.get(String(jobId));
+  const p = rs?.pendingApproval;
+  if (!rs || !p) return false;
+  rs.pendingApproval = undefined;
+  try {
+    p.resolve(edits ? editChecklist(p.checklist, edits) : p.checklist);
+  } catch (e) {
+    p.reject(e instanceof Error ? e : new Error(String(e)));
+    return false;
+  }
+  return true;
+}
+
+/** Cancel hook used by cancelCursorJob for recursive jobs. */
+async function cancelRecursiveEngine(job: CursorJob): Promise<void> {
+  const rs = recursiveByJob.get(job.id);
+  if (!rs) return;
+  rs.cancelled = true;
+  try {
+    rs.ac.abort();
+  } catch {
+    /* ignore */
+  }
+  rs.pendingApproval?.reject(new Error("cancelled"));
+  rs.pendingApproval = undefined;
+  // Let the engine record its own cancelled outcome (bounded wait).
+  await Promise.race([rs.done, Bun.sleep(8_000)]);
+}

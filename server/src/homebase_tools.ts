@@ -1394,7 +1394,37 @@ export function buildHomebaseTools(
           model: { type: "string", description: "Optional Cursor model id" },
           mode: {
             type: "string",
-            description: "agent (default) | ask | plan | debug",
+            description:
+              "agent (default) | ask | plan | debug | recursive (Agent + verify-and-fix loop: checklist, worker, read-only reviewer, up to maxRounds)",
+          },
+          maxRounds: {
+            type: "number",
+            description: "recursive only: max worker rounds, integer 1-5 (default 3)",
+          },
+          jobBudget: {
+            description:
+              "recursive only: Home Base job budget. Number = minutes, or {rounds, minutes}. Default: time = 3x the first worker run (min 2 min), rounds = maxRounds. Counts worker + checklist + reviewer.",
+          },
+          checklistModel: { type: "string", description: "recursive only: model for the checklist writer (default auto)" },
+          reviewerModel: { type: "string", description: "recursive only: model for the reviewer (default auto)" },
+          preferDifferentModel: {
+            type: "boolean",
+            description: "recursive only: prefer a reviewer model different from the worker (default true; falls back to the same model with a note)",
+          },
+          strictness: { type: "string", description: "recursive only: lenient | normal | strict (default normal)" },
+          requireChecklistApproval: {
+            type: "boolean",
+            description: "recursive only: wait for the checklist to be approved before the worker runs (needs the Phase 2 UI)",
+          },
+          evidence: {
+            type: "array",
+            items: { type: "string" },
+            description: "recursive only: evidence types the reviewer may use: tests, build, lint, typecheck, diff, screenshot",
+          },
+          allowedPaths: {
+            type: "array",
+            items: { type: "string" },
+            description: "recursive only: files/dirs/globs the worker may change; overrides the checklist writer's guess. Empty = unscoped (protected paths only).",
           },
           cwd: {
             type: "string",
@@ -1444,6 +1474,21 @@ export function buildHomebaseTools(
             waitMs: args.waitMs != null ? Number(args.waitMs) : 0,
             source: "mcp",
             sourceLabel: mcpCtx?.actorLabel || undefined,
+            // Recursive params are an explicit allow-list: no other args reach the engine.
+            recursive:
+              String(args.mode ?? "").trim() === "recursive"
+                ? {
+                    maxRounds: args.maxRounds,
+                    jobBudget: args.jobBudget,
+                    checklistModel: args.checklistModel,
+                    reviewerModel: args.reviewerModel,
+                    preferDifferentModel: args.preferDifferentModel,
+                    strictness: args.strictness,
+                    requireChecklistApproval: args.requireChecklistApproval,
+                    evidence: args.evidence,
+                    allowedPaths: args.allowedPaths,
+                  }
+                : undefined,
           });
           return json({ ok: true, job });
         } catch (e) {
@@ -1457,15 +1502,22 @@ export function buildHomebaseTools(
     tools.homebase_cursor_job_status = {
       description:
         "Check a homebase_cursor_job by id (use sparingly: ≥5 min between polls). " +
-        "Prefer callbackUrl or waitMs=600000 instead. When done: summary (≤10 lines) + commit.",
+        "Prefer callbackUrl or waitMs=600000 instead. When done: summary (≤10 lines) + commit. " +
+        "Recursive jobs add a `recursive` object (status pass|needs_you|running, reason, per-item verdicts, rounds, budget, reviewer command log); status can be needs_you. " +
+        "Pass detail:true for full per-round data (reviewer prompts, command output).",
       parameters: {
         type: "object",
-        properties: { jobId: { type: "string" } },
+        properties: {
+          jobId: { type: "string" },
+          detail: { type: "boolean", description: "recursive jobs: include full per-round detail" },
+        },
         required: ["jobId"],
       },
       execute: async (args) => {
         const { getCursorJob } = await import("./cursor_jobs");
-        const job = getCursorJob(String(args.jobId || ""));
+        const job = getCursorJob(String(args.jobId || ""), {
+          detail: args.detail === true,
+        });
         if (!job) return json({ ok: false, error: "job not found" });
         return json({ ok: true, job });
       },
