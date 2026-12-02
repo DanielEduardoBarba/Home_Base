@@ -7,14 +7,19 @@
  * there is no second copy of the guard to drift.
  *
  * Two layers (Manny, Dec 2):
- *  A. Throwaway git worktree. The reviewer works on a disposable copy of the
- *     worker's result. Snapshots (status + content hashes + refs + git config
+ *  A. Throwaway COPY of the repo (own `.git`, no remote, hooks off; NOT a
+ *     shared `git worktree`) with the worker's uncommitted state overlaid and
+ *     any symlink that points outside the copy removed. Snapshots (status + content hashes + refs + git config
  *     + hooks) are compared before/after; any difference is flagged by the
  *     engine as `scope_violation`.
  *  B. Command allow-list (deny by default). Commands are parsed into argv and
  *     run WITHOUT a shell. Anything not on the list is refused, logged, and
- *     shown in the report. Allowed commands run with a scrubbed environment,
- *     PATH shims for git/network tools and (when available) no network.
+ *     shown in the report. Allowed commands run with a scrubbed environment and
+ *     PATH shims. RUNNERS (test/build/lint/...) execute project code, so they
+ *     additionally run inside a bubblewrap sandbox: no network namespace,
+ *     everything read-only except the review copy, source repo/HOME hidden,
+ *     real node_modules read-only. If the sandbox is unavailable the runner is
+ *     NOT run (fail closed -> evidence_unavailable).
  *
  * Honest limit: the Cursor SDK's own built-in shell/edit tools cannot be
  * intercepted from Home Base. The real reviewer therefore runs in SDK `plan`
@@ -40,7 +45,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runOperatorCmd } from "../operator_git_env";
 import { resolveProjectOwner } from "../project_owner";
@@ -61,6 +66,7 @@ export type GuardCategory =
   | "git_write"
   | "shell_syntax"
   | "outside_worktree"
+  | "sandbox_unavailable"
   | "not_allowed";
 
 export type GuardDecision =
@@ -239,6 +245,24 @@ export function pathInsideWorktree(
   return { ok: true, abs };
 }
 
+/** Flags that make a read command follow symlinks. */
+function followsSymlinks(cmd: string, a: string): boolean {
+  if (cmd === "grep") return /^-[A-Za-z]*R[A-Za-z]*$/.test(a) || a === "--dereference-recursive";
+  if (cmd === "ls") return /^-[A-Za-z]*[LH][A-Za-z]*$/.test(a) || a === "--dereference" || a === "--dereference-command-line";
+  if (cmd === "rg") return /^-[A-Za-z]*L[A-Za-z]*$/.test(a) || a === "--follow";
+  if (cmd === "stat" || cmd === "file") return /^-[A-Za-z]*L[A-Za-z]*$/.test(a) || a === "--dereference";
+  return false;
+}
+
+function existsSyncLstat(p: string): boolean {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function checkPathArgs(args: string[], ctx: GuardContext): GuardDecision | null {
   for (const a of args) {
     let v = a;
@@ -247,7 +271,8 @@ function checkPathArgs(args: string[], ctx: GuardContext): GuardDecision | null 
       if (eq < 0) continue;
       v = v.slice(eq + 1);
     }
-    if (v === ".." || v.includes("/") || v.startsWith("~")) {
+    const bareExisting = !v.includes("/") && v !== "" && v !== "." && existsSyncLstat(join(ctx.worktree, v));
+    if (v === ".." || v.includes("/") || v.startsWith("~") || bareExisting) {
       const r = pathInsideWorktree(v, ctx);
       if (!r.ok) return deny("outside_worktree", r.reason);
     }
@@ -413,6 +438,9 @@ export function classifyReviewerCommand(line: string, ctx: GuardContext): GuardD
       if (/^--(pre|pre-glob|hostname-bin)(=.*)?$/.test(a)) {
         return deny("write", `${cmd} ${a} runs external programs and is blocked`);
       }
+      if (followsSymlinks(cmd, a)) {
+        return deny("outside_worktree", `${cmd} ${a} follows symlinks and is blocked (symlinks are never followed out of the review copy)`);
+      }
     }
     const bad = checkPathArgs(rest, ctx);
     if (bad) return bad;
@@ -433,16 +461,123 @@ const SHIM_BLOCKED_NAMES = [
   "gcloud", "gsutil", "aws", "kubectl", "terraform", "docker", "ftp", "telnet",
 ];
 
-let netIsolationProbe: boolean | null = null;
-function canIsolateNetwork(): boolean {
-  if (netIsolationProbe !== null) return netIsolationProbe;
-  try {
-    const r = spawnSync("unshare", ["-rn", "true"], { timeout: 5000 });
-    netIsolationProbe = r.status === 0;
-  } catch {
-    netIsolationProbe = false;
+// ---------------------------------------------------------------------------
+// Runner sandbox (bubblewrap). Runners execute project code, so Layer B alone
+// cannot contain them (absolute-path binaries skip PATH shims).
+// ---------------------------------------------------------------------------
+
+const sandboxProbeCache = new Map<string, { ok: boolean; reason?: string }>();
+
+export function findBwrap(explicit?: string): string | null {
+  if (explicit !== undefined) return explicit && existsSync(explicit) ? explicit : null;
+  for (const p of ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"]) {
+    if (existsSync(p)) return p;
   }
-  return netIsolationProbe;
+  return null;
+}
+
+/** Can we really start a no-network, read-only sandbox here? (cached per binary path) */
+export function probeSandbox(bwrapPath?: string): { ok: boolean; bwrap?: string; reason?: string } {
+  const bwrap = findBwrap(bwrapPath);
+  if (!bwrap) {
+    return { ok: false, reason: "bubblewrap (bwrap) is not installed on this host, so runners cannot be sandboxed" };
+  }
+  const hit = sandboxProbeCache.get(bwrap);
+  if (hit) return { ...hit, bwrap };
+  let res: { ok: boolean; reason?: string };
+  try {
+    const r = spawnSync(
+      bwrap,
+      ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--unshare-pid", "--die-with-parent", "--", "true"],
+      { timeout: 10_000, encoding: "utf8" },
+    );
+    res = r.status === 0 ? { ok: true } : { ok: false, reason: `bubblewrap cannot start a sandbox here: ${String(r.stderr || r.error || "").trim().slice(0, 200)}` };
+  } catch (e) {
+    res = { ok: false, reason: `bubblewrap probe failed: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  sandboxProbeCache.set(bwrap, res);
+  return { ...res, bwrap };
+}
+
+function underAny(p: string, roots: string[]): boolean {
+  return roots.some((r) => r && (p === r || p.startsWith(r.endsWith("/") ? r : `${r}/`)));
+}
+
+/** Loopback helper: raises `lo` in a nested netns when allowed; otherwise just execs (still no network). */
+const SANDBOX_WRAPPER = `#!/bin/sh
+# Home Base runner sandbox wrapper. The bwrap namespace already has NO network.
+if unshare -rn true 2>/dev/null; then
+  exec unshare -rn sh -c 'ip link set lo up >/dev/null 2>&1; exec "$@"' hb-run "$@"
+fi
+exec "$@"
+`;
+
+export type SandboxPlan = { argv: string[] };
+
+/**
+ * Build the bwrap command line for one runner.
+ *  - `/` read-only: nothing outside the review root can be written (source repo,
+ *    its .env, other projects, git remotes on local disk, /usr/bin/git targets).
+ *  - /tmp and HOME replaced by empty tmpfs: the source checkout, other users of
+ *    /tmp and ~/.ssh etc. are invisible. Toolchain dirs on PATH under them and
+ *    the real node_modules are bound back READ-ONLY.
+ *  - review root (copy, tmp, sandbox home) writable; shims read-only.
+ *  - no network namespace, own PID/IPC/UTS, no capabilities, dies with parent.
+ */
+export function buildSandboxArgv(opts: {
+  bwrap: string;
+  root: string;
+  tree: string;
+  shimDir: string;
+  linkedRoots: string[];
+  env: Record<string, string>;
+  argv: string[];
+}): string[] {
+  const home = homedir();
+  const hideRoots = ["/tmp", home].filter((x) => x && x !== "/");
+  const args: string[] = [
+    opts.bwrap,
+    "--ro-bind", "/", "/",
+    "--dev", "/dev",
+    "--proc", "/proc",
+    "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+    "--die-with-parent", "--new-session",
+    "--cap-drop", "ALL",
+  ];
+  for (const h of hideRoots) if (existsSync(h)) args.push("--tmpfs", h);
+  const seen = new Set<string>();
+  const roBind = (p: string) => {
+    if (!p || seen.has(p) || !existsSync(p)) return;
+    if (!underAny(p, hideRoots)) return; // already visible read-only through "/"
+    seen.add(p);
+    args.push("--ro-bind", p, p);
+  };
+  for (const e of (opts.env.PATH || "").split(":")) {
+    if (e && e !== opts.shimDir) {
+      try {
+        roBind(realpathSync(e));
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  // The runner binary itself (may be a symlink into a hidden dir).
+  for (const e of (opts.env.PATH || "").split(":")) {
+    const cand = join(e, opts.argv[0] || "");
+    if (e && existsSync(cand)) {
+      try {
+        roBind(dirname(realpathSync(cand)));
+      } catch {
+        /* ignore */
+      }
+      break;
+    }
+  }
+  for (const l of opts.linkedRoots) roBind(l); // real node_modules: READ-ONLY
+  args.push("--bind", opts.root, opts.root);
+  args.push("--ro-bind", opts.shimDir, opts.shimDir);
+  args.push("--chdir", opts.tree, "--", join(opts.shimDir, "hb-run"), ...opts.argv);
+  return args;
 }
 
 function realGitPath(): string {
@@ -472,6 +607,8 @@ case "$sub" in
   *) echo "blocked by Home Base reviewer guard: git $sub" >&2; exit 126 ;;
 esac
 `;
+  writeFileSync(join(dir, "hb-run"), SANDBOX_WRAPPER, { mode: 0o755 });
+  chmodSync(join(dir, "hb-run"), 0o755);
   writeFileSync(join(dir, "git"), git, { mode: 0o755 });
   chmodSync(join(dir, "git"), 0o755);
   for (const n of SHIM_BLOCKED_NAMES) {
@@ -544,8 +681,11 @@ async function drain(stream: ReadableStream<Uint8Array> | null | undefined, cap:
 export type GuardOptions = {
   /** Per-command timeout. */
   commandTimeoutMs?: number;
-  /** Try `unshare -rn` for allowed commands (default true when available). */
-  isolateNetwork?: boolean;
+  /**
+   * TEST SEAM (never reachable from MCP/UI/job payloads): path of the bwrap
+   * binary. An empty or missing path simulates "no sandbox tool".
+   */
+  bwrapPath?: string;
 };
 
 export type GuardedTools = {
@@ -555,6 +695,9 @@ export type GuardedTools = {
   readFile(path: string, maxBytes?: number): Promise<{ ok: boolean; text?: string; reason?: string }>;
   log: CommandLogEntry[];
   worktree: string;
+  /** True once a runner was refused because no sandbox could be started (fail closed). */
+  readonly sandboxUnavailable: boolean;
+  readonly sandboxReason?: string;
 };
 
 function makeTools(
@@ -566,17 +709,11 @@ function makeTools(
   const env = scrubbedEnv(ctx.sandboxRoot, ctx.shimDir);
   mkdirSync(env.TMPDIR!, { recursive: true });
   const timeout = opts.commandTimeoutMs ?? DEFAULT_CMD_TIMEOUT_MS;
-  const isolate = opts.isolateNetwork !== false && canIsolateNetwork();
+  let sandboxUnavailable = false;
+  let sandboxReason: string | undefined;
 
-  async function exec(argv: string[]): Promise<{ code: number | null; output: string; truncated: boolean; ms: number }> {
+  async function exec(argv: string[], full: string[] = argv): Promise<{ code: number | null; output: string; truncated: boolean; ms: number }> {
     const started = Date.now();
-    let full = argv;
-    if (isolate) {
-      full = [
-        "unshare", "-rn", "--", "sh", "-c",
-        'ip link set lo up >/dev/null 2>&1; exec "$@"', "hb-guard", ...full,
-      ];
-    }
     try {
       const proc = Bun.spawn(full, {
         cwd: ctx.worktree,
@@ -607,6 +744,12 @@ function makeTools(
   return {
     log,
     worktree: ctx.worktree,
+    get sandboxUnavailable() {
+      return sandboxUnavailable;
+    },
+    get sandboxReason() {
+      return sandboxReason;
+    },
     async runCommand(line: string) {
       const command = redactSecrets(String(line ?? "").slice(0, 2000));
       const base = { seq: ++seq, at: Date.now(), command };
@@ -621,10 +764,40 @@ function makeTools(
         log.push(entry);
         return { ...entry, output: `BLOCKED by Home Base reviewer guard (${d.category}): ${d.reason}` };
       }
-      const r = await exec(d.argv);
+      let sandboxed: string[] | undefined;
+      if (d.kind === "runner") {
+        // Fail CLOSED: project code never runs outside the sandbox.
+        const probe = probeSandbox(opts.bwrapPath);
+        if (!probe.ok || !probe.bwrap) {
+          sandboxUnavailable = true;
+          sandboxReason = probe.reason;
+          const entry: CommandLogEntry = {
+            ...base,
+            allowed: false,
+            category: "sandbox_unavailable",
+            reason: probe.reason || "no sandbox",
+          };
+          log.push(entry);
+          return {
+            ...entry,
+            output: `NOT RUN (fail closed): ${probe.reason}. Project code is never run outside the sandbox; report this item as unverifiable.`,
+          };
+        }
+        sandboxed = buildSandboxArgv({
+          bwrap: probe.bwrap,
+          root: ctx.sandboxRoot,
+          tree: ctx.worktree,
+          shimDir: ctx.shimDir,
+          linkedRoots: ctx.linkedRoots || [],
+          env,
+          argv: d.argv,
+        });
+      }
+      const r = await exec(d.argv, sandboxed ?? d.argv);
       const entry: CommandLogEntry = {
         ...base,
         allowed: true,
+        ...(sandboxed ? { sandboxed: true } : {}),
         exitCode: r.code,
         outputExcerpt: redactSecrets(r.output).slice(0, LOG_EXCERPT_CHARS),
         durationMs: r.ms,
@@ -857,6 +1030,8 @@ export type ReviewWorktree = {
   linkedRoots: string[];
   /** relative path -> real directory behind each symlinked dependency dir. */
   linkedMap: Record<string, string>;
+  /** Symlinks that pointed outside the copy and were removed from it (read-leak guard). */
+  removedLinks: string[];
   cleanup: () => void;
 };
 
@@ -891,7 +1066,55 @@ function findDepDirs(src: string, maxDepth = 2): string[] {
 }
 
 /**
- * Create the throwaway worktree for one review: detached at the source HEAD,
+ * Remove every symlink in the copy that resolves outside it (committed or
+ * worker-planted), so no read command (grep -r, ls, cat of a bare name, test
+ * runners) can follow it to host files. Tracked ones are hidden from git with
+ * skip-worktree so status/diff stay quiet. Returns the removed relative paths.
+ */
+export function removeEscapingSymlinks(tree: string): string[] {
+  const removed: string[] = [];
+  const realRoot = realpathSync(tree);
+  const walk = (dir: string) => {
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      if (n === ".git") continue;
+      const abs = join(dir, n);
+      let st;
+      try {
+        st = lstatSync(abs);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) {
+        let target: string;
+        try {
+          target = realpathSync(abs);
+        } catch {
+          target = resolve(dirname(abs), readlinkSync(abs)); // dangling: judge the lexical target
+        }
+        const rel = relative(realRoot, target);
+        const inside = rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+        if (!inside) {
+          try { rmSync(abs, { force: true }); } catch { /* ignore */ }
+          removed.push(relative(tree, abs));
+        }
+      } else if (st.isDirectory()) {
+        walk(abs);
+      }
+    }
+  };
+  walk(tree);
+  for (const rel of removed) git(tree, ["update-index", "--skip-worktree", "--", rel], 30_000);
+  return removed;
+}
+
+/**
+ * Create the throwaway review copy: detached at the source HEAD,
  * the worker's uncommitted changes copied in, dependency dirs symlinked.
  */
 export function createReviewWorktree(
@@ -913,18 +1136,28 @@ export function createReviewWorktree(
       /* best-effort */
     }
   }
-  const add = git(srcCwd, ["worktree", "add", "--detach", tree, "HEAD"], 120_000);
-  if (add.code !== 0) {
+  // A real COPY with its own .git (not `git worktree add`, which shares refs/config/hooks
+  // with the source): an absolute-path `git push`/`git config` in here cannot touch the source repo.
+  const headSha = git(srcCwd, ["rev-parse", "HEAD"]).stdout.trim();
+  const add = git(root, ["clone", "--local", "--no-hardlinks", "--no-checkout", "--quiet", srcCwd, tree], 300_000);
+  if (add.code !== 0 || !headSha) {
     try { rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
-    throw new Error(`could not create review worktree: ${add.stderr.trim().slice(0, 300)}`);
+    throw new Error(`could not create review copy: ${add.stderr.trim().slice(0, 300)}`);
   }
   const cleanup = () => {
-    try {
-      git(srcCwd, ["worktree", "remove", "--force", tree], 60_000);
-    } catch { /* ignore */ }
     try { rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
-    try { git(srcCwd, ["worktree", "prune"], 30_000); } catch { /* ignore */ }
   };
+  const prep = (args: string[]) => git(tree, args, 300_000);
+  const co = prep(["checkout", "--detach", "--quiet", headSha]);
+  if (co.code !== 0) {
+    cleanup();
+    throw new Error(`could not check out the review copy: ${co.stderr.trim().slice(0, 300)}`);
+  }
+  // No remote at all (push by name has nothing to push to), hooks off, no auto gc.
+  prep(["remote", "remove", "origin"]);
+  prep(["config", "core.hooksPath", "/dev/null"]);
+  prep(["config", "gc.auto", "0"]);
+  prep(["config", "core.fsmonitor", "false"]);
   try {
     // Copy the worker's uncommitted state (modified, added, untracked, deleted).
     const st = git(srcCwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
@@ -958,6 +1191,7 @@ export function createReviewWorktree(
     cleanup();
     throw e;
   }
+  const removedLinks = removeEscapingSymlinks(tree);
   const linkedPaths: string[] = [];
   const linkedRoots: string[] = [];
   const linkedMap: Record<string, string> = {};
@@ -974,7 +1208,7 @@ export function createReviewWorktree(
       } catch { /* best effort */ }
     }
   }
-  return { root, tree, linkedPaths, linkedRoots, linkedMap, cleanup };
+  return { root, tree, linkedPaths, linkedRoots, linkedMap, removedLinks, cleanup };
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,6 +1238,11 @@ export type GuardedReviewResult = {
   sourceChanged: boolean;
   differences: string[];
   linkedPaths: string[];
+  /** Symlinks pointing outside the copy that were removed before the review. */
+  removedLinks: string[];
+  /** A runner was refused because no sandbox could be started (fail closed). */
+  sandboxUnavailable: boolean;
+  sandboxReason?: string;
   durationMs: number;
 };
 
@@ -1067,6 +1306,9 @@ export async function runGuardedReview(opts: {
       sourceChanged: cs.changed,
       differences: [...cw.differences, ...cs.differences],
       linkedPaths: wt.linkedPaths,
+      removedLinks: wt.removedLinks,
+      sandboxUnavailable: tools.sandboxUnavailable,
+      sandboxReason: tools.sandboxReason,
       durationMs: Date.now() - started,
     };
   } finally {

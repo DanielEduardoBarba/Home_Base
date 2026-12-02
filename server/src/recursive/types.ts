@@ -107,6 +107,8 @@ export type CommandLogEntry = {
   outputExcerpt?: string;
   durationMs?: number;
   truncated?: boolean;
+  /** True when the command ran inside the runner sandbox (bubblewrap). */
+  sandboxed?: boolean;
 };
 
 export type SnapshotCompare = {

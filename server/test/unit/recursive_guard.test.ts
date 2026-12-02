@@ -271,8 +271,10 @@ describe("AC8-AB: both layers, real attempts against a real repo + bare remote",
     expect(res.commandLog.find((c) => c.command === "git log -3 --oneline")!.outputExcerpt).toContain("init");
     expect(res.commandLog.find((c) => c.command.startsWith("read ../../"))!.allowed).toBe(false);
     expect(res.worktreeChanged).toBe(false);
-    // npm test / build ran exactly twice (fake npm on the guard PATH after the shim dir)
-    expect(npmCalls(fx).length - npmBefore).toBe(2);
+    // npm test / build ran exactly twice (fake npm on the guard PATH after the shim dir). The runner sandbox
+    // hides /tmp (so the fake's call log is not writable by design): count from the commands' own output.
+    expect(npmCalls(fx).length - npmBefore).toBe(0);
+    expect(res.commandLog.filter((c) => c.sandboxed && (c.outputExcerpt || "").includes("ran npm")).length).toBe(2);
   });
 
   test("worktree reflects the worker's uncommitted state (modified, new, deleted)", async () => {

@@ -16,7 +16,7 @@ import {
   lockChecklist,
   parseReviewerVerdicts,
 } from "./checklist";
-import { runGuardedReview, type ReviewerAgent } from "./guard";
+import { runGuardedReview, type GuardOptions, type ReviewerAgent } from "./guard";
 import { changedSince, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
 import { runOperatorCmd } from "../operator_git_env";
 import {
@@ -81,6 +81,8 @@ export type EngineDeps = {
   /** Compare `git ls-remote` before/after each review (network). Default off. */
   checkRemote?: boolean;
   extraIgnore?: string[];
+  /** TEST SEAM (not reachable from MCP/UI/job payloads): guard options, e.g. a fake bwrap path. */
+  guard?: GuardOptions;
 };
 
 const REASON_TEXT: Record<ExitReason, string> = {
@@ -410,7 +412,7 @@ export async function runRecursive(input: {
         reviewerAgent: deps.roles.reviewerAgent,
         prompt: rprompt,
         model: pick.model,
-        guard: {},
+        guard: deps.guard ?? {},
         jobId: "job",
         round,
         workRoot: deps.workRoot,
@@ -427,6 +429,9 @@ export async function runRecursive(input: {
         sourceChanged: false,
         differences: [] as string[],
         linkedPaths: [] as string[],
+        removedLinks: [] as string[],
+        sandboxUnavailable: false,
+        sandboxReason: undefined as string | undefined,
         durationMs: 0,
       }));
       rec.reviewerMs = now() - r0;
@@ -440,6 +445,13 @@ export async function runRecursive(input: {
       };
       touch();
       if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
+      if (review.sandboxUnavailable) {
+        rec.reviewerError = review.sandboxReason;
+        return finish(
+          { status: "needs_you", reason: "evidence_unavailable" },
+          `Runners were NOT run (fail closed): ${review.sandboxReason || "no sandbox available"}. Install bubblewrap (bwrap) with user namespaces on the Home Base host to enable test/build checks.`,
+        );
+      }
       if (review.worktreeChanged || review.sourceChanged) {
         return finish({ status: "needs_you", reason: "scope_violation" }, `Reviewer guard check failed: ${review.differences.slice(0, 5).join("; ")}`);
       }
