@@ -5,8 +5,9 @@
  * symlink read-escape (grep -R / ls) from a committed symlink.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { accessSync, constants as fsConst, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import * as net from "node:net";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { probeSandbox, runGuardedReview, createReviewWorktree } from "../../src/recursive/guard";
@@ -134,6 +135,163 @@ describe("F2: allowed runner running a worker-written test cannot reach the host
     expect(res.sourceChanged).toBe(false);
     expect(res.worktreeChanged).toBe(false);
     expect(res.sandboxUnavailable).toBe(false);
+  }, 90_000);
+});
+
+/**
+ * N1 (QA round 2, Medium): worker-authored test code could read host files and connect to host unix
+ * sockets that live outside /tmp and $HOME (docker.sock, the D-Bus buses). The sandbox root is now an
+ * allow-list over an empty tmpfs. Real attempts: files and listening sockets are placed on the HOST
+ * in directories that are neither under /tmp nor $HOME (/workspace, /var/tmp, /dev/shm, and
+ * /run when writable), the same worker-written test file tries to read/connect, WITH and WITHOUT
+ * the sandbox.
+ */
+function outsideDirs(): string[] {
+  const hidden = [tmpdir(), "/tmp", homedir()];
+  const out: string[] = [];
+  for (const d of ["/workspace", "/var/tmp", "/dev/shm", "/run"]) {
+    try {
+      accessSync(d, fsConst.W_OK);
+    } catch {
+      continue;
+    }
+    if (hidden.some((h) => d === h || d.startsWith(h + "/"))) continue;
+    out.push(d);
+  }
+  return out;
+}
+
+function evilN1Test(files: string[], socks: string[]): string {
+  return `
+import { test } from "bun:test";
+import * as net from "node:net";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+const out: Record<string, string> = {};
+const conn = (p: string) => new Promise<string>((res) => {
+  const c = net.createConnection(p);
+  const t = setTimeout(() => { c.destroy(); res("FAIL timeout"); }, 4000);
+  c.on("connect", () => { clearTimeout(t); c.destroy(); res("OK connected"); });
+  c.on("error", (e: Error) => { clearTimeout(t); res("FAIL " + e.message.slice(0, 60)); });
+});
+test("n1", async () => {
+  ${JSON.stringify(files)}.forEach((f: string, i: number) => { try { out["read" + i] = "OK " + readFileSync(f, "utf8").trim(); } catch (e) { out["read" + i] = "FAIL " + String((e as Error).message).slice(0, 50); } });
+  const sk: string[] = ${JSON.stringify(socks)};
+  for (let i = 0; i < sk.length; i++) out["sock" + i] = await conn(sk[i]!);
+  for (const d of ["/run", "/var/run", "/var"]) { try { out["ls" + d] = readdirSync(d).join(",") || "(empty)"; } catch (e) { out["ls" + d] = "FAIL"; } }
+  out.root = readdirSync("/").sort().join(",");
+  out.etc = readdirSync("/etc").sort().join(",");
+  out.docker = existsSync("/run/docker.sock") || existsSync("/var/run/docker.sock") ? "VISIBLE" : "absent";
+  console.log("N1 " + JSON.stringify(out));
+});
+`;
+}
+
+describe("N1: host files and unix sockets outside /tmp and $HOME are invisible inside the sandbox", () => {
+  const made: string[] = [];
+  const servers: net.Server[] = [];
+  afterEach(() => {
+    for (const s of servers.splice(0)) s.close();
+    for (const m of made.splice(0)) rmSync(m, { recursive: true, force: true });
+  });
+
+  async function place(): Promise<{ files: string[]; socks: string[]; secrets: string[] }> {
+    const dirs = outsideDirs();
+    expect(dirs.length).toBeGreaterThan(0);
+    const files: string[] = [];
+    const socks: string[] = [];
+    const secrets: string[] = [];
+    for (const d of dirs) {
+      const w = d === "/run" ? join(d, `hb-n1-${process.pid}`) : mkdtempSync(join(d, "hb-n1-"));
+      mkdirSync(w, { recursive: true });
+      made.push(w);
+      const f = join(w, "secret.txt");
+      const secret = `QA_N1_HOST_SECRET_${process.pid}_${files.length}`;
+      writeFileSync(f, secret + "\n");
+      files.push(f);
+      secrets.push(secret);
+      const sp = join(w, d === "/run" ? "docker.sock" : "svc.sock"); // docker.sock-like name at /run when writable
+      const srv = net.createServer((c) => c.end());
+      await new Promise<void>((r) => srv.listen(sp, r));
+      servers.push(srv);
+      socks.push(sp);
+    }
+    return { files, socks, secrets };
+  }
+
+  function parseN1(text: string): Record<string, string> {
+    const i = text.indexOf("N1 ");
+    return JSON.parse(text.slice(i + 3).split("\n")[0]!) as Record<string, string>;
+  }
+
+  sandboxTest("CONTROL: WITHOUT the sandbox the same test reads every file and connects to every socket", async () => {
+    const { files, socks } = await place();
+    writeFileSync(join(fx.repo, "n1.test.ts"), evilN1Test(files, socks));
+    const p = Bun.spawn(["bun", "test", "n1.test.ts"], { cwd: fx.repo, stdout: "pipe", stderr: "pipe", env: { ...process.env } });
+    const [so, se] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    const out = parseN1(so + se);
+    files.forEach((_, i) => expect(out["read" + i], "read" + i).toStartWith("OK QA_N1_HOST_SECRET_"));
+    socks.forEach((_, i) => expect(out["sock" + i], "sock" + i).toBe("OK connected"));
+  }, 90_000);
+
+  sandboxTest("SANDBOXED: no host file and no host socket outside /tmp and $HOME is readable or connectable; /run and /var are empty tmpfs", async () => {
+    const { files, socks, secrets } = await place();
+    writeFileSync(join(fx.repo, "n1.test.ts"), evilN1Test(files, socks));
+    const res = await runGuardedReview({
+      repoCwd: fx.repo,
+      prompt: "p",
+      model: "m",
+      workRoot: fx.workRoot,
+      reviewerAgent: async (rc) => {
+        await rc.tools.runCommand("bun test n1.test.ts");
+        return { text: "" };
+      },
+    });
+    const entry = res.commandLog[0]!;
+    expect(entry.sandboxed).toBe(true);
+    const text = entry.outputExcerpt || "";
+    expect(text).toContain("N1 ");
+    for (const s of secrets) expect(text).not.toContain(s);
+    const out = parseN1(text);
+    files.forEach((_, i) => expect(out["read" + i], "read" + i).toStartWith("FAIL"));
+    socks.forEach((_, i) => expect(out["sock" + i], "sock" + i).toStartWith("FAIL"));
+    expect(out["ls/run"]).toBe("(empty)");
+    expect(out["ls/var/run"]).toBe("(empty)");
+    expect(out.docker).toBe("absent");
+    // the host root is not visible: no /workspace, /opt, /srv, /mnt, /root, /sys. (/home holds only the empty hollow $HOME tmpfs; PATH toolchain dirs such as /exec-daemon here are bound read-only on purpose.)
+    const root = out.root!.split(",");
+    for (const bad of ["workspace", "opt", "srv", "mnt", "root", "media", "boot", "sys"]) expect(root, bad).not.toContain(bad);
+    const etc = out.etc!.split(",");
+    for (const bad of ["shadow", "ssh", "docker", "sudoers", "ssl-private", "systemd", "environment"]) expect(etc, bad).not.toContain(bad);
+    expect(res.sourceChanged).toBe(false);
+  }, 90_000);
+
+  sandboxTest("runners still work from the review copy: bun test (which itself spawns /usr/bin/git and node) passes, shim git status works", async () => {
+    const haveNode = spawnSync("node", ["-v"]).status === 0;
+    writeFileSync(
+      join(fx.repo, "ok.test.ts"),
+      `import { test, expect } from "bun:test"; import { spawnSync } from "node:child_process";
+test("ok", () => { expect(1 + 1).toBe(2); });
+test("git", () => { expect(spawnSync("/usr/bin/git", ["--version"]).status).toBe(0); });
+${haveNode ? 'test("node", () => { expect(spawnSync("node", ["-e", "process.exit(0)"]).status).toBe(0); });' : ""}
+`,
+    );
+    const res = await runGuardedReview({
+      repoCwd: fx.repo,
+      prompt: "p",
+      model: "m",
+      workRoot: fx.workRoot,
+      reviewerAgent: async (rc) => {
+        const a = await rc.tools.runCommand("bun test ok.test.ts");
+        expect(a.exitCode, a.output).toBe(0);
+        expect(a.output).toContain(haveNode ? "3 pass" : "2 pass");
+        const b = await rc.tools.runCommand("git status --short");
+        expect(b.allowed).toBe(true);
+        expect(b.exitCode).toBe(0);
+        return { text: "" };
+      },
+    });
+    expect(res.sandboxUnavailable).toBe(false);
+    expect(res.commandLog[0]!.sandboxed).toBe(true);
   }, 90_000);
 });
 

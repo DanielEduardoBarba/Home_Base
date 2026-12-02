@@ -488,7 +488,7 @@ export function probeSandbox(bwrapPath?: string): { ok: boolean; bwrap?: string;
   try {
     const r = spawnSync(
       bwrap,
-      ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--unshare-pid", "--die-with-parent", "--", "true"],
+      [...allowListBaseArgs(), "--unshare-net", "--unshare-pid", "--die-with-parent", "--", existsSync("/usr/bin/true") ? "/usr/bin/true" : "true"],
       { timeout: 10_000, encoding: "utf8" },
     );
     res = r.status === 0 ? { ok: true } : { ok: false, reason: `bubblewrap cannot start a sandbox here: ${String(r.stderr || r.error || "").trim().slice(0, 200)}` };
@@ -511,6 +511,51 @@ if unshare -rn true 2>/dev/null; then
 fi
 exec "$@"
 `;
+
+
+/**
+ * N1 allow-list: the sandbox root is an EMPTY tmpfs; only what runners need is bound in, read-only.
+ * The host root is NOT visible (no /workspace, /opt, /srv, /mnt, /media, /root, /home siblings, ...).
+ * /run, /var, /tmp and $HOME are fresh tmpfs, so docker.sock, the D-Bus buses and other host
+ * sockets simply do not exist inside.
+ */
+const ALLOW_RO_DIRS = ["/usr"];
+/** Top-level system dirs: on merged-/usr hosts they are symlinks (recreated as symlinks), else read-only binds. */
+const ALLOW_SYSTEM_LINKS = ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"];
+/** Minimal /etc, bound one entry at a time. No shadow, no ssh, no ssl/private, no docker, no systemd. */
+const ALLOW_ETC = [
+  "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/alternatives",
+  "/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts", "/etc/localtime",
+  "/etc/ssl/certs", "/etc/ca-certificates", "/etc/ca-certificates.conf",
+];
+
+export function allowListBaseArgs(): string[] {
+  const args: string[] = [
+    "--tmpfs", "/", // explicit: nothing from the host root unless listed below
+    "--dev", "/dev",
+    "--proc", "/proc",
+  ];
+  for (const d of ALLOW_RO_DIRS) if (existsSync(d)) args.push("--ro-bind", d, d);
+  for (const d of ALLOW_SYSTEM_LINKS) {
+    try {
+      const st = lstatSync(d);
+      if (st.isSymbolicLink()) args.push("--symlink", readlinkSync(d), d);
+      else if (st.isDirectory()) args.push("--ro-bind", d, d);
+    } catch {
+      /* not present on this host */
+    }
+  }
+  for (const f of ALLOW_ETC) if (existsSync(f)) args.push("--ro-bind", f, f);
+  // fresh, empty, private: no host sockets (docker.sock, dbus, systemd) can exist here
+  args.push("--tmpfs", "/run", "--tmpfs", "/var", "--dir", "/var/tmp", "--symlink", "../run", "/var/run");
+  return args;
+}
+
+/** Directory to bind for a tool binary: its real dir, or the whole npm-style package dir it lives in. */
+function toolRootOf(realFile: string): string {
+  const m = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)(?:\/|$)/.exec(realFile);
+  return m ? m[1]! : dirname(realFile);
+}
 
 export type SandboxPlan = { argv: string[] };
 
@@ -537,21 +582,24 @@ export function buildSandboxArgv(opts: {
   const hideRoots = ["/tmp", home].filter((x) => x && x !== "/");
   const args: string[] = [
     opts.bwrap,
-    "--ro-bind", "/", "/",
-    "--dev", "/dev",
-    "--proc", "/proc",
+    ...allowListBaseArgs(),
     "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
     "--die-with-parent", "--new-session",
     "--cap-drop", "ALL",
   ];
   for (const h of hideRoots) if (existsSync(h)) args.push("--tmpfs", h);
   const seen = new Set<string>();
+  const covered = [...ALLOW_RO_DIRS, ...ALLOW_SYSTEM_LINKS, "/run", "/var"];
   const roBind = (p: string) => {
     if (!p || seen.has(p) || !existsSync(p)) return;
-    if (!underAny(p, hideRoots)) return; // already visible read-only through "/"
+    if (underAny(p, covered) && !underAny(p, hideRoots)) return; // already visible read-only
+    if (underAny(p, ["/dev", "/proc"])) return;
+    // never bind a sandbox-hidden/private tree back as a whole
+    if (p === "/" || p === home) return;
     seen.add(p);
     args.push("--ro-bind", p, p);
   };
+  // Toolchain dirs on PATH (bun, node, git installed outside /usr), READ-ONLY.
   for (const e of (opts.env.PATH || "").split(":")) {
     if (e && e !== opts.shimDir) {
       try {
@@ -561,12 +609,12 @@ export function buildSandboxArgv(opts: {
       }
     }
   }
-  // The runner binary itself (may be a symlink into a hidden dir).
+  // The runner binary itself (may be a symlink into some other install dir, e.g. npm -> ../lib/node_modules/npm).
   for (const e of (opts.env.PATH || "").split(":")) {
     const cand = join(e, opts.argv[0] || "");
     if (e && existsSync(cand)) {
       try {
-        roBind(dirname(realpathSync(cand)));
+        roBind(toolRootOf(realpathSync(cand)));
       } catch {
         /* ignore */
       }

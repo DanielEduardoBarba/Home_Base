@@ -9,8 +9,9 @@
  * before the first worker run.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readlinkSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { runOperatorCmd } from "../operator_git_env";
 import { parseStatusZ } from "./guard";
 
@@ -18,6 +19,12 @@ export type ScopeBaseline = {
   head: string;
   /** path -> content hash for paths that were already dirty before the worker. */
   dirty: Record<string, string>;
+  /**
+   * Upstream commits the real checkout does NOT have yet (found by a fetch into a THROWAWAY repo; the
+   * checkout itself is never updated by Home Base). When the worker later pulls them, the diff is
+   * measured from `upstream.head`, so teammates' files are not counted as the worker's edits.
+   */
+  upstream?: { head: string; files: string[] };
 };
 
 const PROTECTED: RegExp[] = [
@@ -53,34 +60,86 @@ function dirtyMap(cwd: string): Record<string, string> {
   return m;
 }
 
+function remoteUrl(cwd: string, remote: string): string | null {
+  const r = g(cwd, ["remote", "get-url", remote]);
+  const url = r.code === 0 ? r.stdout.trim() : "";
+  if (!url) return null;
+  // relative local paths are relative to the checkout, not to the throwaway repo
+  return isAbsolute(url) || url.includes("://") || /^[\w.-]+@[^/]+:/.test(url) ? url : resolve(cwd, url);
+}
+
 /**
- * Fast-forward the checkout to its upstream so the scope baseline is taken
- * AFTER the pull. The worker prompt tells the agent to fetch/pull first; if the
- * baseline predated that pull, every upstream-authored file would look like an
- * out-of-scope edit by the worker (false scope_violation). Never merges, never
- * rewrites, never touches a diverged or dirty-conflicting tree: on any problem
- * it leaves the checkout alone and returns a note.
+ * Upstream awareness for the scope baseline, WITHOUT changing the user's checkout.
+ *
+ * The worker prompt tells the agent to fetch/pull first. If the baseline predated that pull, every
+ * upstream-authored file would look like an out-of-scope edit by the worker (false scope_violation).
+ * Home Base used to fast-forward the user's real checkout here; that can sit on top of Dan's
+ * uncommitted work, so it no longer does. Instead the fetch goes into a throwaway bare repo (sharing
+ * the real object store read-only through `objects/info/alternates`), and we record which upstream
+ * commit/files the worker may legitimately pull (`ScopeBaseline.upstream`). Nothing in the checkout
+ * is touched: no working-tree file, no index, no HEAD, no refs, no FETCH_HEAD, no new objects.
+ * Never merges, never rewrites; on any problem it returns a note.
  */
-export function syncUpstream(cwd: string): { pulled: boolean; note?: string } {
+export function syncUpstream(cwd: string): { pulled: boolean; note?: string; upstream?: { head: string; files: string[] } } {
   const up = g(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
   if (up.code !== 0 || !up.stdout.trim()) return { pulled: false };
   const upstream = up.stdout.trim();
-  const remote = upstream.split("/")[0] || "origin";
-  const fetched = runOperatorCmd("git", ["fetch", "--quiet", remote], { cwd, timeoutMs: 60_000 });
-  if (fetched.code !== 0) {
-    return { pulled: false, note: `Scope baseline: could not fetch ${remote} (${(fetched.stderr || "").trim().slice(0, 160)}); upstream commits the worker pulls may look out of scope.` };
+  const branch = g(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim();
+  const remote = g(cwd, ["config", "--get", `branch.${branch}.remote`]).stdout.trim() || upstream.split("/")[0] || "origin";
+  const mergeRef = g(cwd, ["config", "--get", `branch.${branch}.merge`]).stdout.trim();
+  const headSha = g(cwd, ["rev-parse", "HEAD"]).stdout.trim();
+  const objDir = g(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]).stdout.trim();
+  const url = remote === "." ? null : remoteUrl(cwd, remote);
+  if (!mergeRef || !headSha || !objDir || (!url && remote !== ".")) return { pulled: false };
+  const tmp = mkdtempSync(join(tmpdir(), "hb-upstream-"));
+  try {
+    const t = (args: string[], timeoutMs = 30_000) => runOperatorCmd("git", args, { cwd: tmp, timeoutMs });
+    if (t(["init", "--bare", "--quiet"]).code !== 0) return { pulled: false };
+    writeFileSync(join(tmp, "objects", "info", "alternates"), objDir + "\n");
+    t(["update-ref", "refs/heads/local", headSha]);
+    const fetched = t(["fetch", "--quiet", "--no-tags", remote === "." ? cwd : url!, `+${mergeRef}:refs/heads/up`], 60_000);
+    if (fetched.code !== 0) {
+      return { pulled: false, note: `Scope baseline: could not fetch ${remote} (${(fetched.stderr || "").trim().slice(0, 160)}); upstream commits the worker pulls may look out of scope.` };
+    }
+    const upSha = t(["rev-parse", "refs/heads/up"]).stdout.trim();
+    const behind = t(["rev-list", "--count", "local..up"]).stdout.trim();
+    const ahead = t(["rev-list", "--count", "up..local"]).stdout.trim();
+    if (!upSha || !behind || behind === "0") return { pulled: false };
+    if (ahead && ahead !== "0") {
+      return { pulled: false, note: `Scope baseline: the branch has diverged from ${upstream} (${ahead} ahead, ${behind} behind); not pulling. Upstream commits the worker pulls may look out of scope.` };
+    }
+    const files = t(["diff", "--name-only", "-z", "local..up"]).stdout.split("\0").filter(Boolean);
+    return {
+      pulled: false,
+      upstream: { head: upSha, files },
+      note: `${upstream} has ${behind} newer commit(s) (${files.length} file(s)) that this checkout does not have. Home Base did NOT update your checkout (it never changes it at job start); if the worker pulls them, they are not counted as the worker's changes.`,
+    };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/**
+ * EXPLICIT, user-requested update of the real checkout (not called by any job path). Fast-forward only,
+ * and it refuses unless the tree is completely clean: any modified, staged or UNTRACKED file means it
+ * does nothing and says why.
+ */
+export function fastForwardCheckout(cwd: string): { pulled: boolean; note: string } {
+  const st = g(cwd, ["status", "--porcelain=v1", "--untracked-files=all"]);
+  if (st.code !== 0) return { pulled: false, note: "Not updated: could not read the working tree state." };
+  if (st.stdout.trim()) return { pulled: false, note: "Not updated: the working tree has uncommitted or untracked files; nothing was changed." };
+  const up = g(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+  if (up.code !== 0 || !up.stdout.trim()) return { pulled: false, note: "Not updated: no upstream configured." };
+  const remote = up.stdout.trim().split("/")[0] || "origin";
+  const fetched = runOperatorCmd("git", ["fetch", "--quiet", remote], { cwd, timeoutMs: 60_000 });
+  if (fetched.code !== 0) return { pulled: false, note: `Not updated: could not fetch ${remote}.` };
   const behind = g(cwd, ["rev-list", "--count", "HEAD..@{u}"]).stdout.trim();
   const ahead = g(cwd, ["rev-list", "--count", "@{u}..HEAD"]).stdout.trim();
-  if (!behind || behind === "0") return { pulled: false };
-  if (ahead && ahead !== "0") {
-    return { pulled: false, note: `Scope baseline: the branch has diverged from ${upstream} (${ahead} ahead, ${behind} behind); not pulling. Upstream commits the worker pulls may look out of scope.` };
-  }
+  if (!behind || behind === "0") return { pulled: false, note: "Already up to date." };
+  if (ahead && ahead !== "0") return { pulled: false, note: `Not updated: the branch has diverged (${ahead} ahead, ${behind} behind).` };
   const merged = g(cwd, ["merge", "--ff-only", "--quiet", "@{u}"]);
-  if (merged.code !== 0) {
-    return { pulled: false, note: `Scope baseline: fast-forward to ${upstream} was refused (${(merged.stderr || "").trim().slice(0, 160)}); upstream commits the worker pulls may look out of scope.` };
-  }
-  return { pulled: true, note: `Pulled ${behind} upstream commit(s) from ${upstream} before taking the scope baseline, so they are not counted as the worker's changes.` };
+  if (merged.code !== 0) return { pulled: false, note: `Not updated: fast-forward refused (${(merged.stderr || "").trim().slice(0, 160)}).` };
+  return { pulled: true, note: `Fast-forwarded ${behind} commit(s) from ${up.stdout.trim()}.` };
 }
 
 export function takeScopeBaseline(cwd: string): ScopeBaseline {
@@ -88,11 +147,22 @@ export function takeScopeBaseline(cwd: string): ScopeBaseline {
   return { head, dirty: dirtyMap(cwd) };
 }
 
+/**
+ * Commit to measure committed changes from: the start HEAD, or, when the worker has since pulled the
+ * upstream commits recorded at baseline time (HEAD contains them), that upstream head.
+ */
+export function effectiveBaseHead(cwd: string, base: ScopeBaseline): string {
+  const u = base.upstream?.head;
+  if (u && u !== base.head && g(cwd, ["merge-base", "--is-ancestor", u, "HEAD"]).code === 0) return u;
+  return base.head;
+}
+
 export function changedSince(cwd: string, base: ScopeBaseline): string[] {
   const changed = new Set<string>();
   const head = g(cwd, ["rev-parse", "HEAD"]).stdout.trim();
-  if (head && base.head && head !== base.head) {
-    const d = g(cwd, ["diff", "--name-only", "-z", `${base.head}..${head}`]);
+  const from = effectiveBaseHead(cwd, base);
+  if (head && from && head !== from) {
+    const d = g(cwd, ["diff", "--name-only", "-z", `${from}..${head}`]);
     for (const p of d.stdout.split("\0")) if (p) changed.add(p);
   }
   const now = dirtyMap(cwd);

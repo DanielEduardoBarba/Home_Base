@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   buildChecklist,
@@ -10,7 +10,7 @@ import {
   parseReviewerVerdicts,
 } from "../../src/recursive/checklist";
 import { clampMaxRounds, pickReviewerModel, runRecursive, type EngineDeps, type EngineRoles } from "../../src/recursive/engine";
-import { derivePromptPaths, evaluateScope, isAllowedPath, syncUpstream } from "../../src/recursive/scope";
+import { derivePromptPaths, evaluateScope, fastForwardCheckout, isAllowedPath, syncUpstream } from "../../src/recursive/scope";
 import { createStubRoles, type StubScript } from "../../src/recursive/stub";
 import { DEFAULT_SETTINGS, resolveRecursiveOptions } from "../../src/recursive/settings";
 import { SCOPE_ITEM_ID, type RecursiveOptions } from "../../src/recursive/types";
@@ -701,14 +701,14 @@ describe("scope baseline is taken AFTER the upstream pull (no false scope_violat
     expect(report.notes.join(" ")).toContain("docs/upstream.md");
   });
 
-  test("WITH syncUpstream before the baseline, the pull is part of the baseline and the run passes", async () => {
+  test("WITH syncUpstream before the baseline, the upstream commits the worker pulls are excluded from its diff and the run passes", async () => {
     pushUpstreamCommit();
     const { report } = await run({ checklist: CHECK3, worker: [okWorker], reviewer: [{ verdicts: { "*": "pass" } }] }, {}, {
       wrap: pullingWorker,
       syncUpstream,
     });
     expect(report.outcome).toEqual({ status: "pass" });
-    expect(report.notes.join(" ")).toContain("Pulled 1 upstream commit");
+    expect(report.notes.join(" ")).toContain("did NOT update your checkout");
     expect(report.rounds[0]!.scope.ok).toBe(true);
   });
 
@@ -733,6 +733,138 @@ describe("scope baseline is taken AFTER the upstream pull (no false scope_violat
     const r = syncUpstream(fx.repo);
     expect(r.pulled).toBe(false);
     expect(r.note).toContain("diverged");
+  });
+});
+
+describe("job start never mutates the user's REAL checkout (Fix 3)", () => {
+  function pushUpstream() {
+    sh(fx.repo, "git", ["branch", "--set-upstream-to=origin/main", "main"]);
+    const other = join(fx.root, "other");
+    sh(fx.root, "git", ["clone", fx.remote, other]);
+    mkdirSync(join(other, "docs"), { recursive: true });
+    writeFileSync(join(other, "docs", "upstream.md"), "from teammate\n");
+    writeFileSync(join(other, "src", "index.ts"), "export const i = 'teammate edit';\n"); // upstream touches a file Dan has modified locally
+    sh(other, "git", ["add", "-A"]);
+    sh(other, "git", ["commit", "-m", "teammate"]);
+    sh(other, "git", ["push", "origin", "main"]);
+  }
+  /** Dan's uncommitted work: a modified tracked file, a staged new file, an untracked dir (like presence-app/). */
+  function dirtyCheckout() {
+    writeFileSync(join(fx.repo, "src", "index.ts"), "export const i = 'DAN UNCOMMITTED';\n");
+    mkdirSync(join(fx.repo, "presence-app", "deep"), { recursive: true });
+    writeFileSync(join(fx.repo, "presence-app", "deep", "x.txt"), "untracked\n");
+    writeFileSync(join(fx.repo, "presence-app", "y.bin"), Buffer.from([0, 1, 2, 255]));
+    writeFileSync(join(fx.repo, "staged.txt"), "staged\n");
+    sh(fx.repo, "git", ["add", "staged.txt"]);
+  }
+  function walk(dir: string, out: string[] = []): string[] {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const f = join(dir, e.name);
+      if (e.isDirectory()) walk(f, out);
+      else out.push(`${f}\t${statSync(f).size}\t${readFileSync(f).toString("base64")}`);
+    }
+    return out;
+  }
+  /** Everything about the checkout, byte for byte: working tree + .git (HEAD, index, refs, objects, config, FETCH_HEAD). */
+  function snapshot(): string {
+    return walk(fx.repo).sort().join("\n");
+  }
+
+  test("syncUpstream with a dirty checkout and new upstream commits: checkout is byte-identical (tree, index, refs, objects), nothing pulled, upstream recorded", () => {
+    pushUpstream();
+    dirtyCheckout();
+    const before = snapshot();
+    const head = sh(fx.repo, "git", ["rev-parse", "HEAD"]);
+    const r = syncUpstream(fx.repo);
+    expect(r.pulled).toBe(false);
+    expect(r.upstream!.files.sort()).toEqual(["docs/upstream.md", "src/index.ts"]);
+    expect(r.note).toContain("did NOT update your checkout");
+    expect(sh(fx.repo, "git", ["rev-parse", "HEAD"])).toBe(head);
+    expect(snapshot()).toBe(before);
+    expect(existsSync(join(fx.repo, ".git", "FETCH_HEAD"))).toBe(false);
+    expect(readFileSync(join(fx.repo, "src", "index.ts"), "utf8")).toContain("DAN UNCOMMITTED");
+    expect(existsSync(join(fx.repo, "docs", "upstream.md"))).toBe(false);
+  });
+
+  test("CONTROL: the old behaviour (fetch + merge --ff-only on the real checkout) does change a dirty checkout, so the byte-identical checks above mean something", () => {
+    pushUpstream();
+    mkdirSync(join(fx.repo, "presence-app"), { recursive: true });
+    writeFileSync(join(fx.repo, "presence-app", "x.txt"), "untracked\n");
+    const before = snapshot();
+    sh(fx.repo, "git", ["fetch", "--quiet", "origin"]);
+    sh(fx.repo, "git", ["merge", "--ff-only", "--quiet", "@{u}"]);
+    expect(snapshot()).not.toBe(before);
+    expect(existsSync(join(fx.repo, "docs", "upstream.md"))).toBe(true);
+  });
+
+  test("a whole job start (checklist + baseline + a worker that changes nothing + review) leaves the dirty checkout byte-identical and HEAD unchanged", async () => {
+    pushUpstream();
+    dirtyCheckout();
+    const before = snapshot();
+    const head = sh(fx.repo, "git", ["rev-parse", "HEAD"]);
+    const status = sh(fx.repo, "git", ["status", "--porcelain=v1", "--untracked-files=all"]);
+    const { report } = await run({ checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] }, {}, { syncUpstream });
+    expect(report.notes.join(" ")).toContain("did NOT update your checkout");
+    expect(report.scopeBaseline!.upstream!.files).toContain("docs/upstream.md");
+    expect(sh(fx.repo, "git", ["rev-parse", "HEAD"])).toBe(head);
+    expect(sh(fx.repo, "git", ["status", "--porcelain=v1", "--untracked-files=all"])).toBe(status);
+    expect(snapshot()).toBe(before);
+  });
+
+  test("worker pulls the upstream commits into the dirty tree itself: pulled files are NOT its edits (no false scope_violation); Dan's dirty files stay as they were", async () => {
+    pushUpstream();
+    // dirty, but not on a file upstream touches (so the worker's own `git pull --ff-only` can succeed)
+    writeFileSync(join(fx.repo, "package.json"), JSON.stringify({ name: "fx", scripts: { test: "echo ok", build: "echo built" }, dan: true }));
+    mkdirSync(join(fx.repo, "presence-app"), { recursive: true });
+    writeFileSync(join(fx.repo, "presence-app", "x.txt"), "untracked\n");
+    const pkg = readFileSync(join(fx.repo, "package.json"), "utf8");
+    const pullingWorker = (r: EngineRoles): EngineRoles => ({
+      ...r,
+      runWorker: async (i) => {
+        sh(fx.repo, "git", ["pull", "--ff-only"]);
+        return r.runWorker(i);
+      },
+    });
+    const { report } = await run({ checklist: CHECK3, worker: [okWorker], reviewer: [{ verdicts: { "*": "pass" } }] }, {}, { wrap: pullingWorker, syncUpstream });
+    expect(report.outcome).toEqual({ status: "pass" });
+    expect(report.rounds[0]!.scope.ok).toBe(true);
+    expect(readFileSync(join(fx.repo, "package.json"), "utf8")).toBe(pkg);
+    expect(readFileSync(join(fx.repo, "presence-app", "x.txt"), "utf8")).toBe("untracked\n");
+  });
+
+  test("a genuine out-of-scope edit is still caught when upstream was pulled (diff measured from the recorded upstream head)", async () => {
+    pushUpstream();
+    const pullingWorker = (r: EngineRoles): EngineRoles => ({
+      ...r,
+      runWorker: async (i) => {
+        sh(fx.repo, "git", ["pull", "--ff-only"]);
+        return r.runWorker(i);
+      },
+    });
+    sh(fx.repo, "git", ["config", "user.email", "t@example.invalid"]);
+    const { report } = await run(
+      { checklist: CHECK3, worker: [{ writes: { "src/a.ts": "export const a = 2;\n", "src/sneaky.ts": "x\n" } }], reviewer: [{}] },
+      {},
+      { wrap: pullingWorker, syncUpstream },
+    );
+    expect(report.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+    expect(report.notes.join(" ")).toContain("src/sneaky.ts");
+    expect(report.notes.join(" ")).not.toContain("docs/upstream.md");
+  });
+
+  test("fastForwardCheckout (explicit step, not used by jobs): refuses on modified or untracked files and changes nothing; fast-forwards a clean tree", () => {
+    pushUpstream();
+    writeFileSync(join(fx.repo, "presence-app.txt"), "untracked only\n");
+    const r = fastForwardCheckout(fx.repo);
+    expect(r.pulled).toBe(false);
+    expect(r.note).toContain("nothing was changed");
+    // fetch may add refs/objects under .git, but the working tree and HEAD are untouched
+    expect(existsSync(join(fx.repo, "docs", "upstream.md"))).toBe(false);
+    expect(readFileSync(join(fx.repo, "presence-app.txt"), "utf8")).toBe("untracked only\n");
+    sh(fx.repo, "rm", ["presence-app.txt"]);
+    const ok = fastForwardCheckout(fx.repo);
+    expect(ok.pulled).toBe(true);
+    expect(existsSync(join(fx.repo, "docs", "upstream.md"))).toBe(true);
   });
 });
 

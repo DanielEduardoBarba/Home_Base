@@ -175,7 +175,7 @@ export type RecursiveReport = {
    * Internal (never in the public view): the scope baseline taken before the first worker run, kept so
    * "Re-run check" can compare against the SAME starting point.
    */
-  scopeBaseline?: { head: string; dirty: Record<string, string> };
+  scopeBaseline?: { head: string; dirty: Record<string, string>; upstream?: { head: string; files: string[] } };
   /** Re-run check / edit history shown in the report (plain text, newest last). */
   actions?: Array<{ at: number; kind: "recheck" | "edit_checklist" | "force_done"; note: string }>;
 };

@@ -17,7 +17,7 @@ import {
   parseReviewerVerdicts,
 } from "./checklist";
 import { runGuardedReview, type GuardOptions, type ReviewerAgent } from "./guard";
-import { changedSince, derivePromptPaths, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
+import { changedSince, derivePromptPaths, effectiveBaseHead, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
 import { runOperatorCmd } from "../operator_git_env";
 import {
   SCOPE_ITEM_ID,
@@ -68,11 +68,12 @@ export type EngineDeps = {
   /** Phase 2 UI hook: show/edit the checklist before it locks. */
   approveChecklist?: (c: Checklist) => Promise<Checklist>;
   /**
-   * Fast-forward the checkout to its upstream BEFORE the scope baseline is
-   * taken, so commits the worker would pull anyway are part of the baseline
-   * (they must not look like out-of-scope edits by the worker).
+   * Look up (never apply) the checkout's upstream BEFORE the scope baseline is
+   * taken, so commits the worker would pull anyway are excluded from its diff
+   * (they must not look like out-of-scope edits by the worker). MUST NOT
+   * change the user's real checkout (it may hold uncommitted work).
    */
-  syncUpstream?: (cwd: string) => { pulled: boolean; note?: string };
+  syncUpstream?: (cwd: string) => { pulled: boolean; note?: string; upstream?: { head: string; files: string[] } };
   /** Test seam for the approval timeout timer. */
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
@@ -134,7 +135,7 @@ export function pickReviewerModel(opts: {
 }
 
 function gitEvidence(cwd: string, baseline: ScopeBaseline, changed: string[]): string {
-  const stat = runOperatorCmd("git", ["diff", "--stat", "--no-ext-diff", baseline.head], { cwd, timeoutMs: 30_000 });
+  const stat = runOperatorCmd("git", ["diff", "--stat", "--no-ext-diff", effectiveBaseHead(cwd, baseline)], { cwd, timeoutMs: 30_000 });
   const parts = [
     `Files changed since the job started (${changed.length}): ${changed.slice(0, 60).join(", ") || "none"}`,
     `git diff --stat vs start commit ${baseline.head.slice(0, 8)}:\n${(stat.stdout || "").trim().slice(0, 2500) || "(no tracked-file diff)"}`,
@@ -240,6 +241,7 @@ export async function runRecursive(input: {
 
   // --- scope baseline (before any agent runs, AFTER the upstream pull) ---
   let baseline: ScopeBaseline = resume?.scopeBaseline ?? { head: "", dirty: {} };
+  let upstreamInfo: { head: string; files: string[] } | undefined;
   if (resume) {
     if (!resume.scopeBaseline || !resume.checklist?.locked) {
       return finish({ status: "needs_you", reason: "evidence_unavailable" }, "Re-run check is not possible: the original scope baseline or locked checklist is missing.");
@@ -248,6 +250,7 @@ export async function runRecursive(input: {
   } else if (deps.syncUpstream) {
     try {
       const sync = deps.syncUpstream(deps.repoCwd);
+      upstreamInfo = sync.upstream;
       if (sync.note) report.notes.push(sync.note);
     } catch (e) {
       report.notes.push(`Upstream sync before the scope baseline failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -256,6 +259,7 @@ export async function runRecursive(input: {
   if (!resume) {
     try {
       baseline = takeScopeBaseline(deps.repoCwd);
+      if (upstreamInfo) baseline.upstream = upstreamInfo;
       if (!baseline.head) throw new Error("not a git repository");
       report.scopeBaseline = baseline;
     } catch (e) {

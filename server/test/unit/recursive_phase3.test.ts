@@ -327,7 +327,7 @@ describe("AC12 human-only: no AI session or MCP tool can reach any of it", () =>
       ["POST", "/api/projects/demo/recursive-offers/o/accept", '{"target":"profile"}'],
       ["POST", "/api/projects/demo/recursive-offers/o/decline", "{}"],
     ] as const) {
-      for (const headers of [{}, { authorization: "Bearer not-a-real-token" }]) {
+      for (const headers of [{}, { authorization: "Bearer not-a-real-token" }] as Record<string, string>[]) {
         const res = await app.request(path, { method, body, headers: { "content-type": "application/json", ...headers } });
         // same rejection as a known auth-gated route gets with these exact credentials (401 normally; 503 when this
         // host has no password set yet): never a 2xx, never reaches the handler body
