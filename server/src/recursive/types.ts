@@ -61,6 +61,8 @@ export type ExitReason =
   | "guard_blocked_needed_write"
   | "worker_error"
   | "cancelled"
+  /** requireChecklistApproval: nobody approved the checklist before the timeout. */
+  | "approval_timeout"
   /** Additive to the plan: Home Base restarted mid-run. */
   | "interrupted";
 
@@ -83,11 +85,11 @@ export type RecursiveOptions = {
   preferDifferentModel: boolean;
   strictness: Strictness;
   requireChecklistApproval: boolean;
+  /** How long to wait for checklist approval before exiting NEEDS_YOU:approval_timeout. Default 24h. */
+  checklistApprovalTimeoutMs: number;
   evidence: EvidenceType[];
   stuckRule: boolean;
   stuckThreshold: number;
-  /** Layer B on/off. Settings only; never an MCP param. */
-  reviewerReadOnlyCommands: boolean;
   /** Extra allowed paths (MCP/UI override of the writer's guess). */
   allowedPaths?: string[];
   profileChecks: string[];
@@ -159,11 +161,14 @@ export type RecursiveReport = {
   workerModel: string;
   reviewerModel: string;
   checklistModel: string;
-  guardDisabled: boolean;
   notes: string[];
   startedAt: number;
   finishedAt?: number;
   stub?: boolean;
+  /** Set while the proposed checklist waits for the user (requireChecklistApproval). */
+  awaitingApproval?: { since: number; deadline: number };
+  /** The user pressed "Force done" after a NEEDS_YOU exit. Never PASSED. */
+  userForced?: { at: number };
 };
 
 /** Everything the engine needs from the outside world (real or stub). */

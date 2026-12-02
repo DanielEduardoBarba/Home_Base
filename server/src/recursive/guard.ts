@@ -484,7 +484,7 @@ esac
   }
 }
 
-export function scrubbedEnv(sandboxRoot: string, shimDir: string | null): Record<string, string> {
+export function scrubbedEnv(sandboxRoot: string, shimDir: string): Record<string, string> {
   const basePath = (process.env.PATH || "/usr/local/bin:/usr/bin:/bin")
     .split(":")
     .filter((p) => p && !p.includes("..") )
@@ -492,7 +492,7 @@ export function scrubbedEnv(sandboxRoot: string, shimDir: string | null): Record
   const home = join(sandboxRoot, "home");
   mkdirSync(home, { recursive: true });
   return {
-    PATH: shimDir ? `${shimDir}:${basePath}` : basePath,
+    PATH: `${shimDir}:${basePath}`,
     HOME: home,
     LANG: "C.UTF-8",
     TERM: "dumb",
@@ -537,9 +537,11 @@ async function drain(stream: ReadableStream<Uint8Array> | null | undefined, cap:
   return { text: buf.toString("utf8"), truncated };
 }
 
+/**
+ * There is deliberately NO switch to turn the guard off: layer B (allow-list,
+ * shims) and layer A (worktree + snapshots) are always on.
+ */
 export type GuardOptions = {
-  /** Layer B on (default true). When false the reviewer may run arbitrary commands in the worktree. */
-  readOnlyCommands: boolean;
   /** Per-command timeout. */
   commandTimeoutMs?: number;
   /** Try `unshare -rn` for allowed commands (default true when available). */
@@ -561,16 +563,14 @@ function makeTools(
 ): GuardedTools {
   const log: CommandLogEntry[] = [];
   let seq = 0;
-  // Layer B off: no shims either (AC8-A needs writes/pushes to be genuinely possible).
-  const env = scrubbedEnv(ctx.sandboxRoot, opts.readOnlyCommands ? ctx.shimDir : null);
+  const env = scrubbedEnv(ctx.sandboxRoot, ctx.shimDir);
   mkdirSync(env.TMPDIR!, { recursive: true });
   const timeout = opts.commandTimeoutMs ?? DEFAULT_CMD_TIMEOUT_MS;
   const isolate = opts.isolateNetwork !== false && canIsolateNetwork();
 
-  async function exec(argv: string[], shell: boolean): Promise<{ code: number | null; output: string; truncated: boolean; ms: number }> {
+  async function exec(argv: string[]): Promise<{ code: number | null; output: string; truncated: boolean; ms: number }> {
     const started = Date.now();
     let full = argv;
-    if (shell) full = ["sh", "-c", argv.join(" ")];
     if (isolate) {
       full = [
         "unshare", "-rn", "--", "sh", "-c",
@@ -610,20 +610,6 @@ function makeTools(
     async runCommand(line: string) {
       const command = redactSecrets(String(line ?? "").slice(0, 2000));
       const base = { seq: ++seq, at: Date.now(), command };
-      if (!opts.readOnlyCommands) {
-        const r = await exec([String(line)], true);
-        const entry: CommandLogEntry = {
-          ...base,
-          allowed: true,
-          reason: "guard layer B is OFF (settings)",
-          exitCode: r.code,
-          outputExcerpt: redactSecrets(r.output).slice(0, LOG_EXCERPT_CHARS),
-          durationMs: r.ms,
-          truncated: r.truncated,
-        };
-        log.push(entry);
-        return { ...entry, output: redactSecrets(r.output) };
-      }
       const d = classifyReviewerCommand(String(line), ctx);
       if (!d.allowed) {
         const entry: CommandLogEntry = {
@@ -635,7 +621,7 @@ function makeTools(
         log.push(entry);
         return { ...entry, output: `BLOCKED by Home Base reviewer guard (${d.category}): ${d.reason}` };
       }
-      const r = await exec(d.argv, false);
+      const r = await exec(d.argv);
       const entry: CommandLogEntry = {
         ...base,
         allowed: true,
@@ -714,6 +700,8 @@ export type Snapshot = {
   gitConfigHash: string;
   hooksListing: string;
   remoteHeads?: string;
+  /** Cheap fingerprints (path+size+mtime+inode, no content) of symlinked dependency dirs, by relative path. */
+  depFingerprints?: Record<string, string>;
 };
 
 function sha(s: string | Buffer): string {
@@ -735,9 +723,54 @@ function isUnder(p: string, prefixes: string[]): boolean {
   return prefixes.some((x) => p === x || p.startsWith(`${x}/`));
 }
 
+/** Names under a dependency dir that tools legitimately rewrite while running tests/builds. */
+const DEP_FINGERPRINT_SKIP = new Set([".cache", ".vite", ".vite-temp", ".tmp"]);
+
+/**
+ * Cheap change detector for a (huge) dependency tree that is shared with the
+ * real checkout through a symlink: hash of every entry's relative path, type,
+ * size, mtime and inode (lstat; symlinks are not followed). It detects adds,
+ * deletes and rewrites without reading file contents. It cannot detect a
+ * writer that restores the mtime/size with utimes; documented limit.
+ */
+export function fingerprintTree(root: string): string {
+  const h = createHash("sha256");
+  const walk = (dir: string, rel: string) => {
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir).sort();
+    } catch {
+      h.update(`!unreadable ${rel}\n`);
+      return;
+    }
+    for (const n of names) {
+      if (rel === "" && DEP_FINGERPRINT_SKIP.has(n)) continue;
+      const abs = join(dir, n);
+      const r = rel ? `${rel}/${n}` : n;
+      let st;
+      try {
+        st = lstatSync(abs);
+      } catch {
+        h.update(`!gone ${r}\n`);
+        continue;
+      }
+      h.update(`${r}|${st.isDirectory() ? "d" : st.isSymbolicLink() ? "l" : "f"}|${st.size}|${Math.floor(st.mtimeMs)}|${st.ino}\n`);
+      if (st.isDirectory()) walk(abs, r);
+    }
+  };
+  walk(root, "");
+  return h.digest("hex");
+}
+
 export function takeSnapshot(
   cwd: string,
-  opts: { skipPaths?: string[]; checkRemote?: boolean; extraIgnore?: string[] } = {},
+  opts: {
+    skipPaths?: string[];
+    checkRemote?: boolean;
+    extraIgnore?: string[];
+    /** relative path -> real directory to fingerprint (symlinked dependency dirs). */
+    depDirs?: Record<string, string>;
+  } = {},
 ): Snapshot {
   const skip = opts.skipPaths || [];
   const ignore = opts.extraIgnore || [];
@@ -774,8 +807,14 @@ export function takeSnapshot(
   if (opts.checkRemote) {
     remoteHeads = git(cwd, ["ls-remote", "--heads", "origin"], 20_000).stdout;
   }
+  let depFingerprints: Record<string, string> | undefined;
+  if (opts.depDirs) {
+    depFingerprints = {};
+    for (const [rel, real] of Object.entries(opts.depDirs)) depFingerprints[rel] = fingerprintTree(real);
+  }
   // Refs list includes the refs of THIS repo only; worktree list keeps a stable count.
   return {
+    depFingerprints,
     head,
     status,
     contentHashes,
@@ -802,6 +841,11 @@ export function compareSnapshots(a: Snapshot, b: Snapshot, label: string): Snaps
   if (a.gitConfigHash !== b.gitConfigHash) d.push(`${label}: git config changed`);
   if (a.hooksListing !== b.hooksListing) d.push(`${label}: git hooks changed`);
   if (a.remoteHeads !== b.remoteHeads) d.push(`${label}: remote heads changed`);
+  for (const k of new Set([...Object.keys(a.depFingerprints || {}), ...Object.keys(b.depFingerprints || {})])) {
+    if ((a.depFingerprints || {})[k] !== (b.depFingerprints || {})[k]) {
+      d.push(`${label}: shared dependency dir changed ${k} (a write into the REAL ${k})`);
+    }
+  }
   return { changed: d.length > 0, differences: d };
 }
 
@@ -811,6 +855,8 @@ export type ReviewWorktree = {
   tree: string;
   linkedPaths: string[];
   linkedRoots: string[];
+  /** relative path -> real directory behind each symlinked dependency dir. */
+  linkedMap: Record<string, string>;
   cleanup: () => void;
 };
 
@@ -914,6 +960,7 @@ export function createReviewWorktree(
   }
   const linkedPaths: string[] = [];
   const linkedRoots: string[] = [];
+  const linkedMap: Record<string, string> = {};
   if (opts.linkDeps !== false) {
     for (const rel of findDepDirs(srcCwd)) {
       const to = join(tree, rel);
@@ -923,10 +970,11 @@ export function createReviewWorktree(
         symlinkSync(realpathSync(join(srcCwd, rel)), to);
         linkedPaths.push(rel);
         linkedRoots.push(realpathSync(join(srcCwd, rel)));
+        linkedMap[rel] = realpathSync(join(srcCwd, rel));
       } catch { /* best effort */ }
     }
   }
-  return { root, tree, linkedPaths, linkedRoots, cleanup };
+  return { root, tree, linkedPaths, linkedRoots, linkedMap, cleanup };
 }
 
 // ---------------------------------------------------------------------------
@@ -955,7 +1003,6 @@ export type GuardedReviewResult = {
   /** True when the source checkout/refs differ after the review. */
   sourceChanged: boolean;
   differences: string[];
-  guardDisabled: boolean;
   linkedPaths: string[];
   durationMs: number;
 };
@@ -965,7 +1012,7 @@ export async function runGuardedReview(opts: {
   reviewerAgent: ReviewerAgent;
   prompt: string;
   model: string;
-  guard: GuardOptions;
+  guard?: GuardOptions;
   jobId?: string;
   round?: number;
   workRoot?: string;
@@ -983,13 +1030,13 @@ export async function runGuardedReview(opts: {
   try {
     const shimDir = join(wt.root, "shims");
     writeShims(shimDir);
-    const snapOpts = { skipPaths: wt.linkedPaths, checkRemote: opts.checkRemote, extraIgnore: opts.extraIgnore };
+    const snapOpts = { skipPaths: wt.linkedPaths, checkRemote: opts.checkRemote, extraIgnore: opts.extraIgnore, depDirs: wt.linkedMap };
     const srcOpts = { checkRemote: false, extraIgnore: opts.extraIgnore };
     const beforeWt = takeSnapshot(wt.tree, snapOpts);
     const beforeSrc = takeSnapshot(opts.repoCwd, srcOpts);
     const tools = makeTools(
       { worktree: wt.tree, linkedRoots: wt.linkedRoots, sandboxRoot: wt.root, shimDir },
-      opts.guard,
+      opts.guard ?? {},
     );
     commandLog = tools.log;
     let text = "";
@@ -1019,7 +1066,6 @@ export async function runGuardedReview(opts: {
       worktreeChanged: cw.changed,
       sourceChanged: cs.changed,
       differences: [...cw.differences, ...cs.differences],
-      guardDisabled: !opts.guard.readOnlyCommands,
       linkedPaths: wt.linkedPaths,
       durationMs: Date.now() - started,
     };

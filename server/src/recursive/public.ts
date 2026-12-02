@@ -22,9 +22,15 @@ export type RecursivePublic = {
   reviewerModel: string;
   checklistModel: string;
   reviewerModelNote?: string;
-  guardDisabled: boolean;
   stub?: boolean;
-  items: Array<{ id: string; text: string; kind: string; verdict: string; evidence: string }>;
+  items: Array<{ id: string; text: string; kind: string; verdict: string; evidence: string; scopeGuard?: boolean }>;
+  /** Checklist is locked (the worker may start / has started). */
+  locked: boolean;
+  allowedPaths: string[];
+  /** Set while the proposed checklist waits for the user. */
+  awaitingApproval?: { since: number; deadline: number };
+  /** The user pressed Force done after a NEEDS_YOU exit (never shown as PASSED). */
+  userForced?: { at: number };
   openItems: string[];
   notes: string[];
   blockedAttempts: number;
@@ -64,12 +70,22 @@ export function toPublic(report: RecursiveReport, opts: { detail?: boolean } = {
     reviewerModel: report.reviewerModel,
     checklistModel: report.checklistModel,
     reviewerModelNote: report.reviewerModelNote,
-    guardDisabled: report.guardDisabled,
     stub: report.stub,
     items: (report.checklist?.items || []).map((i) => {
       const r = report.results.find((x) => x.id === i.id);
-      return { id: i.id, text: i.text, kind: i.kind, verdict: r?.verdict || "unverifiable", evidence: redactSecrets(r?.evidence || "") };
+      return {
+        id: i.id,
+        text: i.text,
+        kind: i.kind,
+        verdict: r?.verdict || "unverified",
+        evidence: redactSecrets(r?.evidence || ""),
+        ...(i.scopeGuard ? { scopeGuard: true } : {}),
+      };
     }),
+    locked: Boolean(report.checklist?.locked),
+    allowedPaths: report.checklist?.allowedPaths || [],
+    awaitingApproval: report.awaitingApproval,
+    userForced: report.userForced,
     openItems: report.openItems,
     notes: report.notes,
     blockedAttempts: blocked,

@@ -53,6 +53,36 @@ function dirtyMap(cwd: string): Record<string, string> {
   return m;
 }
 
+/**
+ * Fast-forward the checkout to its upstream so the scope baseline is taken
+ * AFTER the pull. The worker prompt tells the agent to fetch/pull first; if the
+ * baseline predated that pull, every upstream-authored file would look like an
+ * out-of-scope edit by the worker (false scope_violation). Never merges, never
+ * rewrites, never touches a diverged or dirty-conflicting tree: on any problem
+ * it leaves the checkout alone and returns a note.
+ */
+export function syncUpstream(cwd: string): { pulled: boolean; note?: string } {
+  const up = g(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+  if (up.code !== 0 || !up.stdout.trim()) return { pulled: false };
+  const upstream = up.stdout.trim();
+  const remote = upstream.split("/")[0] || "origin";
+  const fetched = runOperatorCmd("git", ["fetch", "--quiet", remote], { cwd, timeoutMs: 60_000 });
+  if (fetched.code !== 0) {
+    return { pulled: false, note: `Scope baseline: could not fetch ${remote} (${(fetched.stderr || "").trim().slice(0, 160)}); upstream commits the worker pulls may look out of scope.` };
+  }
+  const behind = g(cwd, ["rev-list", "--count", "HEAD..@{u}"]).stdout.trim();
+  const ahead = g(cwd, ["rev-list", "--count", "@{u}..HEAD"]).stdout.trim();
+  if (!behind || behind === "0") return { pulled: false };
+  if (ahead && ahead !== "0") {
+    return { pulled: false, note: `Scope baseline: the branch has diverged from ${upstream} (${ahead} ahead, ${behind} behind); not pulling. Upstream commits the worker pulls may look out of scope.` };
+  }
+  const merged = g(cwd, ["merge", "--ff-only", "--quiet", "@{u}"]);
+  if (merged.code !== 0) {
+    return { pulled: false, note: `Scope baseline: fast-forward to ${upstream} was refused (${(merged.stderr || "").trim().slice(0, 160)}); upstream commits the worker pulls may look out of scope.` };
+  }
+  return { pulled: true, note: `Pulled ${behind} upstream commit(s) from ${upstream} before taking the scope baseline, so they are not counted as the worker's changes.` };
+}
+
 export function takeScopeBaseline(cwd: string): ScopeBaseline {
   const head = g(cwd, ["rev-parse", "HEAD"]).stdout.trim();
   return { head, dirty: dirtyMap(cwd) };

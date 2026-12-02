@@ -71,7 +71,7 @@ describe("stub hook gating (Ops/QA constraints)", () => {
       projectId: "p",
     });
     expect(JSON.stringify(o)).not.toMatch(/stub/i);
-    expect(o.reviewerReadOnlyCommands).toBe(true); // layer B toggle is not an MCP param either
+    expect((o as Record<string, unknown>).reviewerReadOnlyCommands).toBeUndefined(); // no guard off switch exists anywhere
     expect(o.maxRounds).toBe(2);
   });
 

@@ -10,7 +10,7 @@ import {
   parseReviewerVerdicts,
 } from "../../src/recursive/checklist";
 import { clampMaxRounds, pickReviewerModel, runRecursive, type EngineDeps, type EngineRoles } from "../../src/recursive/engine";
-import { evaluateScope, isAllowedPath } from "../../src/recursive/scope";
+import { evaluateScope, isAllowedPath, syncUpstream } from "../../src/recursive/scope";
 import { createStubRoles, type StubScript } from "../../src/recursive/stub";
 import { DEFAULT_SETTINGS, resolveRecursiveOptions } from "../../src/recursive/settings";
 import { SCOPE_ITEM_ID, type RecursiveOptions } from "../../src/recursive/types";
@@ -31,10 +31,10 @@ function opts(over: Partial<RecursiveOptions> = {}): RecursiveOptions {
     preferDifferentModel: true,
     strictness: "normal",
     requireChecklistApproval: false,
+    checklistApprovalTimeoutMs: 24 * 3_600_000,
     evidence: ["tests", "build"],
     stuckRule: true,
     stuckThreshold: 2,
-    reviewerReadOnlyCommands: true,
     profileChecks: [],
     ...over,
   };
@@ -404,12 +404,6 @@ describe("reviewer guard integration (AC8 through the engine; AC9)", () => {
     expect(report.rounds[0]!.commandLog[0]!.allowed).toBe(false);
     expect(report.outcome).toEqual({ status: "needs_you", reason: "max_rounds" });
   });
-
-  test("layer B off is reported (guardDisabled + warning note)", async () => {
-    const { report } = await run({ checklist: CHECK3, worker: [okWorker], reviewer: [{}] }, { reviewerReadOnlyCommands: false });
-    expect(report.guardDisabled).toBe(true);
-    expect(report.notes.join(" ")).toContain("guard (layer B) is OFF");
-  });
 });
 
 describe("limits and budget (AC6, AC7)", () => {
@@ -615,6 +609,26 @@ describe("checklist (AC2, AC16 server side)", () => {
     expect(r.report.outcome).toEqual({ status: "pass" });
   });
 
+  test("requireChecklistApproval times out: NEEDS_YOU approval_timeout, no worker started", async () => {
+    const r = await run({ checklist: CHECK3, worker: [okWorker], reviewer: [{}] }, { requireChecklistApproval: true, checklistApprovalTimeoutMs: 40 }, {
+      approveChecklist: () => new Promise(() => {}), // nobody ever answers
+    });
+    expect(r.report.outcome).toEqual({ status: "needs_you", reason: "approval_timeout" });
+    expect(r.report.plainReason).toContain("approval timeout");
+    expect(r.report.awaitingApproval).toBeUndefined();
+    expect(r.probe.workerCalls.length).toBe(0);
+    expect(r.report.checklist!.locked).toBe(false);
+  });
+
+  test("approval timeout option: default 24h, settings hours, MCP minutes override, validation", () => {
+    const base = { settings: DEFAULT_SETTINGS, projectId: "p" };
+    expect(resolveRecursiveOptions({ ...base, mcp: {} }).checklistApprovalTimeoutMs).toBe(24 * 3_600_000);
+    expect(resolveRecursiveOptions({ settings: { ...DEFAULT_SETTINGS, checklistApprovalTimeoutHours: 2 }, projectId: "p", mcp: {} }).checklistApprovalTimeoutMs).toBe(2 * 3_600_000);
+    expect(resolveRecursiveOptions({ ...base, mcp: { checklistApprovalTimeoutMinutes: 15 } }).checklistApprovalTimeoutMs).toBe(15 * 60_000);
+    expect(() => resolveRecursiveOptions({ ...base, mcp: { checklistApprovalTimeoutMinutes: 0 } })).toThrow();
+    expect(() => resolveRecursiveOptions({ ...base, mcp: { checklistApprovalTimeoutMinutes: 999999 } })).toThrow();
+  });
+
   test("verdict parsing normalizes unknown verdicts to unverifiable and ignores scope item verdicts", () => {
     const items = [
       { id: "c1", text: "a", kind: "RUNNABLE" as const },
@@ -623,6 +637,68 @@ describe("checklist (AC2, AC16 server side)", () => {
     const v = parseReviewerVerdicts(JSON.stringify({ items: [{ id: "c1", verdict: "maybe" }, { id: SCOPE_ITEM_ID, verdict: "pass" }] }), items);
     expect(v.results.get("c1")!.verdict).toBe("unverifiable");
     expect(v.results.has(SCOPE_ITEM_ID)).toBe(false);
+  });
+});
+
+describe("scope baseline is taken AFTER the upstream pull (no false scope_violation)", () => {
+  function pushUpstreamCommit() {
+    sh(fx.repo, "git", ["branch", "--set-upstream-to=origin/main", "main"]);
+    const other = join(fx.root, "other");
+    sh(fx.root, "git", ["clone", fx.remote, other]);
+    mkdirSync(join(other, "docs"), { recursive: true });
+    writeFileSync(join(other, "docs", "upstream.md"), "from teammate\n");
+    sh(other, "git", ["add", "-A"]);
+    sh(other, "git", ["commit", "-m", "teammate"]);
+    sh(other, "git", ["push", "origin", "main"]);
+  }
+  const pullingWorker = (r: EngineRoles): EngineRoles => ({
+    ...r,
+    runWorker: async (i) => {
+      // what the handoff prompt makes the agent do first: fetch + pull the latest branch
+      sh(fx.repo, "git", ["pull", "--ff-only"]);
+      return r.runWorker(i);
+    },
+  });
+
+  test("control: WITHOUT the pre-pull, pulled upstream files look out of scope (the false positive)", async () => {
+    pushUpstreamCommit();
+    const { report } = await run({ checklist: CHECK3, worker: [okWorker], reviewer: [{}] }, {}, { wrap: pullingWorker });
+    expect(report.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+    expect(report.notes.join(" ")).toContain("docs/upstream.md");
+  });
+
+  test("WITH syncUpstream before the baseline, the pull is part of the baseline and the run passes", async () => {
+    pushUpstreamCommit();
+    const { report } = await run({ checklist: CHECK3, worker: [okWorker], reviewer: [{ verdicts: { "*": "pass" } }] }, {}, {
+      wrap: pullingWorker,
+      syncUpstream,
+    });
+    expect(report.outcome).toEqual({ status: "pass" });
+    expect(report.notes.join(" ")).toContain("Pulled 1 upstream commit");
+    expect(report.rounds[0]!.scope.ok).toBe(true);
+  });
+
+  test("a genuine out-of-scope edit by the worker is STILL caught after the pre-pull", async () => {
+    pushUpstreamCommit();
+    const { report } = await run({ checklist: CHECK3, worker: [{ writes: { "src/a.ts": "export const a = 2;\n", "src/index.ts": "// sneaky\n" } }], reviewer: [{}] }, {}, {
+      wrap: pullingWorker,
+      syncUpstream,
+    });
+    expect(report.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+    const notes = report.notes.join(" ");
+    expect(notes).toContain("src/index.ts");
+    expect(notes).not.toContain("docs/upstream.md");
+  });
+
+  test("syncUpstream never merges a diverged branch and says so; no upstream = silent no-op", () => {
+    expect(syncUpstream(fx.repo)).toEqual({ pulled: false }); // no upstream configured
+    pushUpstreamCommit();
+    writeFileSync(join(fx.repo, "src", "local.ts"), "x\n");
+    sh(fx.repo, "git", ["add", "src/local.ts"]);
+    sh(fx.repo, "git", ["commit", "-m", "local"]);
+    const r = syncUpstream(fx.repo);
+    expect(r.pulled).toBe(false);
+    expect(r.note).toContain("diverged");
   });
 });
 

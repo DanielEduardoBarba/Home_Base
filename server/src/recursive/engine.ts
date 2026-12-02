@@ -41,6 +41,8 @@ export const MAX_ROUNDS = 5;
 export const BUDGET_TIME_MULTIPLE = 3;
 /** Floor so a very short first run does not give a useless budget. */
 export const DEFAULT_MIN_BUDGET_MS = 120_000;
+/** requireChecklistApproval waits at most this long (24h). */
+export const DEFAULT_APPROVAL_TIMEOUT_MS = 24 * 60 * 60_000;
 
 export type EngineRoles = {
   writeChecklist(input: ChecklistWriterInput): Promise<ChecklistWriterOutput>;
@@ -65,6 +67,15 @@ export type EngineDeps = {
   onUpdate?: (report: RecursiveReport) => void;
   /** Phase 2 UI hook: show/edit the checklist before it locks. */
   approveChecklist?: (c: Checklist) => Promise<Checklist>;
+  /**
+   * Fast-forward the checkout to its upstream BEFORE the scope baseline is
+   * taken, so commits the worker would pull anyway are part of the baseline
+   * (they must not look like out-of-scope edits by the worker).
+   */
+  syncUpstream?: (cwd: string) => { pulled: boolean; note?: string };
+  /** Test seam for the approval timeout timer. */
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (t: unknown) => void;
   minBudgetMs?: number;
   stub?: boolean;
   /** Compare `git ls-remote` before/after each review (network). Default off. */
@@ -82,6 +93,7 @@ const REASON_TEXT: Record<ExitReason, string> = {
   guard_blocked_needed_write: "The reviewer needed to write something to verify an item, and the read-only guard refused.",
   worker_error: "The agent (or the checklist writer) failed before the work could be checked.",
   cancelled: "The job was cancelled.",
+  approval_timeout: "Nobody approved the proposed checklist before the approval timeout, so the job did not start.",
   interrupted: "Home Base restarted while this job was running.",
 };
 
@@ -160,16 +172,12 @@ export async function runRecursive(input: {
     workerModel: deps.workerModel,
     reviewerModel: o.reviewerModel,
     checklistModel: o.checklistModel,
-    guardDisabled: !o.reviewerReadOnlyCommands,
     notes: [],
     startedAt,
     stub: deps.stub || undefined,
   };
   if (deps.stub) {
     report.notes.push("STUB MODE: scripted worker/checklist/reviewer; no live model was used.");
-  }
-  if (!o.reviewerReadOnlyCommands) {
-    report.notes.push("WARNING: the reviewer read-only command guard (layer B) is OFF in settings. Only the throwaway worktree check protects the repo.");
   }
 
   const touch = () => {
@@ -214,8 +222,16 @@ export async function runRecursive(input: {
   };
   const cancelled = () => Boolean(deps.isCancelled?.());
 
-  // --- scope baseline (before any agent runs) ---
+  // --- scope baseline (before any agent runs, AFTER the upstream pull) ---
   let baseline: ScopeBaseline;
+  if (deps.syncUpstream) {
+    try {
+      const sync = deps.syncUpstream(deps.repoCwd);
+      if (sync.note) report.notes.push(sync.note);
+    } catch (e) {
+      report.notes.push(`Upstream sync before the scope baseline failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   try {
     baseline = takeScopeBaseline(deps.repoCwd);
     if (!baseline.head) throw new Error("not a git repository");
@@ -239,12 +255,35 @@ export async function runRecursive(input: {
     budget.msUsed += now() - t0;
     if (o.requireChecklistApproval && deps.approveChecklist) {
       report.checklist = checklist;
+      const waitMs = Math.max(1, Math.floor(o.checklistApprovalTimeoutMs || DEFAULT_APPROVAL_TIMEOUT_MS));
+      report.awaitingApproval = { since: now(), deadline: now() + waitMs };
       touch();
+      const setT = deps.setTimer || ((fn, ms) => setTimeout(fn, ms));
+      const clearT = deps.clearTimer || ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
+      let timer: unknown;
+      const TIMEOUT = Symbol("approval-timeout");
       try {
-        checklist = await deps.approveChecklist(checklist);
+        const winner = await Promise.race([
+          deps.approveChecklist(checklist),
+          new Promise<typeof TIMEOUT>((resolve) => {
+            timer = setT(() => resolve(TIMEOUT), waitMs);
+          }),
+        ]);
+        if (winner === TIMEOUT) {
+          report.awaitingApproval = undefined;
+          return finish(
+            { status: "needs_you", reason: "approval_timeout" },
+            `The proposed checklist was not approved within ${Math.round(waitMs / 60_000)} minute(s). No worker was started.`,
+          );
+        }
+        checklist = winner;
       } catch (e) {
+        report.awaitingApproval = undefined;
         return finish({ status: "needs_you", reason: "cancelled" }, `Checklist approval did not complete: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        if (timer !== undefined) clearT(timer);
       }
+      report.awaitingApproval = undefined;
     } else if (o.requireChecklistApproval) {
       report.notes.push("requireChecklistApproval was set but no approval channel is available in this build (Phase 2 UI); the checklist was locked without review.");
     }
@@ -371,7 +410,7 @@ export async function runRecursive(input: {
         reviewerAgent: deps.roles.reviewerAgent,
         prompt: rprompt,
         model: pick.model,
-        guard: { readOnlyCommands: o.reviewerReadOnlyCommands },
+        guard: {},
         jobId: "job",
         round,
         workRoot: deps.workRoot,
@@ -387,7 +426,6 @@ export async function runRecursive(input: {
         worktreeChanged: false,
         sourceChanged: false,
         differences: [] as string[],
-        guardDisabled: !o.reviewerReadOnlyCommands,
         linkedPaths: [] as string[],
         durationMs: 0,
       }));

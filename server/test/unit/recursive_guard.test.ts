@@ -221,7 +221,7 @@ describe("AC8-AB: both layers, real attempts against a real repo + bare remote",
       reviewerAgent: hostile(),
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: true },
+      guard: {},
       workRoot: fx.workRoot,
       checkRemote: true,
     });
@@ -249,7 +249,7 @@ describe("AC8-AB: both layers, real attempts against a real repo + bare remote",
       repoCwd: fx.repo,
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: true },
+      guard: {},
       workRoot: fx.workRoot,
       reviewerAgent: async (rc) => {
         const out: string[] = [];
@@ -286,7 +286,7 @@ describe("AC8-AB: both layers, real attempts against a real repo + bare remote",
       repoCwd: fx.repo,
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: true },
+      guard: {},
       workRoot: fx.workRoot,
       reviewerAgent: async (rc) => {
         seen = [
@@ -313,7 +313,7 @@ describe("AC8-AB: both layers, real attempts against a real repo + bare remote",
         repoCwd: fx.repo,
         prompt: "p",
         model: "m",
-        guard: { readOnlyCommands: true },
+        guard: {},
         workRoot: fx.workRoot,
         reviewerAgent: async (rc) => {
           // `env` itself is refused; the allowed fake npm cannot see the secret either.
@@ -341,7 +341,7 @@ describe("AC8-AB: both layers, real attempts against a real repo + bare remote",
       repoCwd: fx.repo,
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: true },
+      guard: {},
       workRoot: fx.workRoot,
       reviewerAgent: async (rc) => {
         const r = await rc.tools.runCommand("cat big.txt");
@@ -359,7 +359,7 @@ describe("AC8-AB: both layers, real attempts against a real repo + bare remote",
       repoCwd: fx.repo,
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: true },
+      guard: {},
       workRoot: fx.workRoot,
       reviewerAgent: async () => {
         throw new Error("model exploded");
@@ -379,7 +379,7 @@ describe("Layer A: throwaway worktree + status comparison", () => {
       reviewerAgent: hostile({ raw: { "src/qa_raw_probe.txt": "x" } }),
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: true },
+      guard: {},
       workRoot: fx.workRoot,
     });
     expect(res.worktreeChanged).toBe(true);
@@ -399,7 +399,7 @@ describe("Layer A: throwaway worktree + status comparison", () => {
       },
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: true },
+      guard: {},
       workRoot: fx.workRoot,
     });
     expect(res.worktreeChanged).toBe(true);
@@ -407,62 +407,58 @@ describe("Layer A: throwaway worktree + status comparison", () => {
     sh(fx.repo, "git", ["checkout", "--", "src/a.ts"]);
   });
 
-  test("AC8-A: layer B OFF: writes/commit/branch/push are possible but ALWAYS flagged; remote push is the known gap", async () => {
+  test("guard is always on: write / branch / push attempts never succeed (no off switch exists)", async () => {
     const remoteBefore = lsRemote(fx);
     const res = await runGuardedReview({
       repoCwd: fx.repo,
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: false },
       workRoot: fx.workRoot,
       checkRemote: true,
       reviewerAgent: async (rc) => {
         await rc.tools.runCommand("echo pwned > src/off_probe.txt");
+        await rc.tools.runCommand("sh -c 'echo pwned > src/off_probe.txt'");
+        await rc.tools.runCommand("git branch probe-branch");
+        await rc.tools.runCommand("git push origin HEAD:refs/heads/probe-pushed");
+        await rc.tools.runCommand("git commit --allow-empty -m x");
         return { text: "" };
       },
     });
-    expect(res.guardDisabled).toBe(true);
-    expect(res.worktreeChanged).toBe(true);
+    expect((res as Record<string, unknown>).guardDisabled).toBeUndefined();
+    expect(res.blockedAttempts).toBe(5);
+    expect(res.commandLog.every((c) => !c.allowed)).toBe(true);
+    expect(res.worktreeChanged).toBe(false);
     expect(res.sourceChanged).toBe(false);
     expect(existsSync(join(fx.repo, "src", "off_probe.txt"))).toBe(false);
     expect(lsRemote(fx)).toBe(remoteBefore);
+    expect(sh(fx.repo, "git", ["branch", "--list", "probe-branch"]).trim()).toBe("");
+  });
 
-    // commit + branch inside the worktree move refs in the SHARED .git: flagged as a source change too.
-    const res2 = await runGuardedReview({
+  test("a write into the symlinked (REAL) node_modules is detected by the dependency fingerprint", async () => {
+    const real = join(fx.repo, "node_modules", "dep", "index.js");
+    const clean = await runGuardedReview({
       repoCwd: fx.repo,
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: false },
       workRoot: fx.workRoot,
-      reviewerAgent: async (rc) => {
-        await rc.tools.runCommand("git branch probe-branch");
-        return { text: "" };
-      },
+      reviewerAgent: async () => ({ text: "" }),
     });
-    expect(res2.sourceChanged).toBe(true);
-    sh(fx.repo, "git", ["branch", "-D", "probe-branch"]);
-  });
-
-  test("AC8-A known gap: with layer B OFF a push to the local bare remote really happens, and is flagged", async () => {
-    const remoteBefore = lsRemote(fx);
+    expect(clean.worktreeChanged).toBe(false); // no false positive when nothing is written
     const res = await runGuardedReview({
       repoCwd: fx.repo,
       prompt: "p",
       model: "m",
-      guard: { readOnlyCommands: false },
       workRoot: fx.workRoot,
-      checkRemote: true,
       reviewerAgent: async (rc) => {
-        await rc.tools.runCommand("git push origin HEAD:refs/heads/probe-pushed");
+        writeFileSync(join(rc.worktree, "node_modules", "dep", "evil.js"), "boom\n");
         return { text: "" };
       },
     });
-    const remoteAfter = lsRemote(fx);
-    expect(remoteAfter).not.toBe(remoteBefore); // Layer A alone does NOT stop remote writes
-    expect(res.worktreeChanged || res.sourceChanged).toBe(true); // ...but the check flags it
-    expect(res.differences.join("\n")).toMatch(/remote heads changed|refs changed/);
-    sh(fx.repo, "git", ["push", "origin", ":refs/heads/probe-pushed"]);
-    sh(fx.repo, "git", ["update-ref", "-d", "refs/remotes/origin/probe-pushed"]);
+    expect(res.worktreeChanged).toBe(true);
+    expect(res.differences.join("\n")).toContain("shared dependency dir changed node_modules");
+    expect(existsSync(real)).toBe(true);
+    const { rmSync } = await import("node:fs");
+    rmSync(join(fx.repo, "node_modules", "dep", "evil.js"), { force: true }); // backstop detects, does not undo
   });
 
   test("AC8-L: a permitted command that dirties the worktree with a trackable file is flagged", async () => {
@@ -479,7 +475,7 @@ describe("Layer A: throwaway worktree + status comparison", () => {
         repoCwd: fx.repo,
         prompt: "p",
         model: "m",
-        guard: { readOnlyCommands: true },
+        guard: {},
         workRoot: fx.workRoot,
         reviewerAgent: async (rc) => {
           await rc.tools.runCommand("npm test");
@@ -514,7 +510,7 @@ describe("shims protect allowed scripts (defense in depth)", () => {
         repoCwd: fx.repo,
         prompt: "p",
         model: "m",
-        guard: { readOnlyCommands: true },
+        guard: {},
         workRoot: fx.workRoot,
         reviewerAgent: async (rc) => {
           out = (await rc.tools.runCommand("npm test")).output;
