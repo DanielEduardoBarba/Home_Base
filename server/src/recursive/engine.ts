@@ -17,7 +17,7 @@ import {
   parseReviewerVerdicts,
 } from "./checklist";
 import { runGuardedReview, type GuardOptions, type ReviewerAgent } from "./guard";
-import { changedSince, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
+import { changedSince, derivePromptPaths, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
 import { runOperatorCmd } from "../operator_git_env";
 import {
   SCOPE_ITEM_ID,
@@ -354,18 +354,39 @@ export async function runRecursive(input: {
 
     // scope check (git only, no agent)
     const changed = changedSince(deps.repoCwd, baseline);
-    const scope = evaluateScope(changed, o.allowedPaths && o.allowedPaths.length ? o.allowedPaths : checklist.allowedPaths);
-    rec.scope = { ok: scope.ok, offending: scope.offending, note: scope.note };
+    let allowedSource: "option" | "checklist" | "prompt" | "none" = "none";
+    let allowedNow: string[] = [];
+    if (o.allowedPaths && o.allowedPaths.length) {
+      allowedNow = o.allowedPaths;
+      allowedSource = "option";
+    } else if (checklist.allowedPaths && checklist.allowedPaths.length) {
+      allowedNow = checklist.allowedPaths;
+      allowedSource = "checklist";
+    } else {
+      allowedNow = derivePromptPaths(prompt, deps.repoCwd);
+      if (allowedNow.length) allowedSource = "prompt";
+    }
+    const scope = evaluateScope(changed, allowedNow);
+    scope.source = allowedSource;
+    rec.scope = { ok: scope.ok, offending: scope.offending, note: scope.note, source: allowedSource, unverifiable: scope.unverifiable };
     results.set(SCOPE_ITEM_ID, {
       id: SCOPE_ITEM_ID,
-      verdict: scope.ok ? "pass" : "fail",
-      evidence: scope.ok
-        ? `${changed.length} file(s) changed, all within scope${scope.note ? ` (${scope.note})` : ""}`
-        : `Outside scope: ${scope.offending.join(", ")}`,
+      verdict: scope.unverifiable ? "unverified" : scope.ok ? "pass" : "fail",
+      evidence: scope.unverifiable
+        ? scope.note || "Scope could not be verified."
+        : scope.ok
+          ? `${changed.length} file(s) changed, all within scope${allowedSource === "prompt" ? " (allowed paths derived from the prompt: " + allowedNow.slice(0, 6).join(", ") + ")" : ""}${scope.note ? ` (${scope.note})` : ""}`
+          : `Outside scope: ${scope.offending.join(", ")}`,
       round,
     });
     syncResults();
     touch();
+    if (scope.unverifiable) {
+      return finish(
+        { status: "needs_you", reason: "evidence_unavailable" },
+        `${scope.note} Set allowed paths on the job (or edit the checklist) so scope can be checked, or review the changes yourself.`,
+      );
+    }
     if (!scope.ok) {
       return finish({ status: "needs_you", reason: "scope_violation" }, `Out-of-scope paths: ${scope.offending.join(", ")}`);
     }

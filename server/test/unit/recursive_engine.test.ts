@@ -10,7 +10,7 @@ import {
   parseReviewerVerdicts,
 } from "../../src/recursive/checklist";
 import { clampMaxRounds, pickReviewerModel, runRecursive, type EngineDeps, type EngineRoles } from "../../src/recursive/engine";
-import { evaluateScope, isAllowedPath, syncUpstream } from "../../src/recursive/scope";
+import { derivePromptPaths, evaluateScope, isAllowedPath, syncUpstream } from "../../src/recursive/scope";
 import { createStubRoles, type StubScript } from "../../src/recursive/stub";
 import { DEFAULT_SETTINGS, resolveRecursiveOptions } from "../../src/recursive/settings";
 import { SCOPE_ITEM_ID, type RecursiveOptions } from "../../src/recursive/types";
@@ -45,7 +45,7 @@ type Probe = { workerCalls: Array<{ round: number; kind: string; prompt: string 
 function run(
   script: StubScript,
   o: Partial<RecursiveOptions> = {},
-  extra: Partial<EngineDeps> & { wrap?: (r: EngineRoles, p: Probe) => EngineRoles } = {},
+  extra: Partial<EngineDeps> & { wrap?: (r: EngineRoles, p: Probe) => EngineRoles; prompt?: string } = {},
 ) {
   const stub = createStubRoles(script, { repoCwd: fx.repo });
   const probe: Probe = { workerCalls: [], reviewerPrompts: [], order: [] };
@@ -66,10 +66,10 @@ function run(
     },
   };
   if (extra.wrap) roles = extra.wrap(roles, probe);
-  const { wrap: _w, ...rest } = extra;
+  const { wrap: _w, prompt: promptOverride, ...rest } = extra;
   void _w;
   const p = runRecursive({
-    prompt: "Change src/a.ts to export 2",
+    prompt: promptOverride ?? "Change src/a.ts to export 2",
     options: opts(o),
     deps: {
       roles,
@@ -334,14 +334,45 @@ describe("scope guard (AC10)", () => {
     expect(report.outcome).toEqual({ status: "pass" });
   });
 
-  test("ambiguous prompt (no allowed paths) = unscoped: only protected paths checked, and the report says so", async () => {
-    const ok = await run({ checklist: { ...CHECK3, allowedPaths: [] }, worker: [{ writes: { "src/anything.ts": "1" } }], reviewer: [{}] });
-    expect(ok.report.outcome).toEqual({ status: "pass" });
-    expect(ok.report.results.find((r) => r.id === SCOPE_ITEM_ID)!.evidence).toContain("No allowed paths");
+  test("F8: no allowed paths anywhere -> prompt-derived paths scope the run (the QA 'any non-protected file passes' hole)", async () => {
+    // the prompt names src/a.ts: editing src/index.ts is OUT of scope even though the writer gave no paths
+    const bad = await run({ checklist: { ...CHECK3, allowedPaths: [] }, worker: [{ writes: { "src/a.ts": "1", "src/index.ts": "2" } }] });
+    expect(bad.report.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+    expect(bad.report.rounds[0]!.scope.offending).toEqual(["src/index.ts"]);
+    expect(bad.report.rounds[0]!.scope.source).toBe("prompt");
     fx.cleanup();
     fx = makeFixture();
-    const bad = await run({ checklist: { ...CHECK3, allowedPaths: [] }, worker: [{ writes: { "package-lock.json": "{\"x\":1}" } }] });
-    expect(bad.report.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+    const ok = await run({ checklist: { ...CHECK3, allowedPaths: [] }, worker: [{ writes: { "src/a.ts": "1" } }], reviewer: [{}] });
+    expect(ok.report.outcome).toEqual({ status: "pass" });
+    expect(ok.report.results.find((r) => r.id === SCOPE_ITEM_ID)!.evidence).toContain("derived from the prompt");
+  });
+
+  test("F8: nothing derivable + the worker changed a non-protected file -> NEEDS_YOU evidence_unavailable (scope item unverified); reviewer never started", async () => {
+    const r = await run({ checklist: { ...CHECK3, allowedPaths: [] }, worker: [{ writes: { "src/anything.ts": "1" } }], reviewer: [{}] }, {}, { prompt: "make it faster" });
+    expect(r.report.outcome).toEqual({ status: "needs_you", reason: "evidence_unavailable" });
+    const item = r.report.results.find((x) => x.id === SCOPE_ITEM_ID)!;
+    expect(item.verdict).toBe("unverified");
+    expect(item.evidence).toContain("could not be checked");
+    expect(r.probe.order).toEqual(["checklist", "worker"]);
+    fx.cleanup();
+    fx = makeFixture();
+    // nothing non-protected changed: still fine
+    const none = await run({ checklist: { ...CHECK3, allowedPaths: [] }, worker: [{ writes: {} }], reviewer: [{}] }, {}, { prompt: "make it faster" });
+    expect(none.report.rounds[0]!.scope.unverifiable).toBeFalsy();
+    fx.cleanup();
+    fx = makeFixture();
+    // protected paths still fail outright
+    const prot = await run({ checklist: { ...CHECK3, allowedPaths: [] }, worker: [{ writes: { "package-lock.json": "{\"x\":1}" } }] }, {}, { prompt: "make it faster" });
+    expect(prot.report.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+  });
+
+  test("derivePromptPaths: existing files/dirs, new file in an existing dir, unique basename; never protected, URLs, versions, '..'", () => {
+    expect(derivePromptPaths("Change src/a.ts and src/deep", fx.repo)).toContain("src/a.ts");
+    expect(derivePromptPaths("update src/new_file.ts please", fx.repo)).toEqual(["src/new_file.ts"]);
+    expect(derivePromptPaths("fix index.ts", fx.repo)).toEqual(["src/index.ts"]);
+    expect(derivePromptPaths("edit .env and package-lock.json and .github/workflows/ci.yml", fx.repo)).toEqual([]);
+    expect(derivePromptPaths("see https://example.com/src/a.ts and bump to v1.2.3 and ../../etc/passwd", fx.repo)).toEqual([]);
+    expect(derivePromptPaths("make it faster, clean up the auth module", fx.repo)).toEqual([]);
   });
 
   test("allowedPaths option overrides the writer's guess", async () => {
@@ -353,8 +384,11 @@ describe("scope guard (AC10)", () => {
     expect(isAllowedPath("src/a.ts", ["src"])).toBe(true);
     expect(isAllowedPath("srcx/a.ts", ["src"])).toBe(false);
     expect(isAllowedPath("a/b/c.ts", ["a/**/*.ts"])).toBe(true);
-    expect(evaluateScope(["x"], []).ok).toBe(true);
+    expect(evaluateScope(["x"], []).ok).toBe(false); // F8: unscoped no longer passes arbitrary files
+    expect(evaluateScope(["x"], []).unverifiable).toBe(true);
+    expect(evaluateScope([], []).ok).toBe(true);
     expect(evaluateScope([".git/config"], []).ok).toBe(false);
+    expect(evaluateScope([".git/config"], []).unverifiable).toBe(false);
   });
 });
 

@@ -1438,7 +1438,7 @@ export function buildHomebaseTools(
           allowedPaths: {
             type: "array",
             items: { type: "string" },
-            description: "recursive only: files/dirs/globs the worker may change; overrides the checklist writer's guess. Empty = unscoped (protected paths only).",
+            description: "recursive only: files/dirs/globs the worker may change; overrides the checklist writer's guess. If empty, paths are derived from the prompt; if none can be derived and the worker changes any non-protected file, the job exits NEEDS_YOU (evidence_unavailable) instead of passing.",
           },
           cwd: {
             type: "string",

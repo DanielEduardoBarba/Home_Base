@@ -131,7 +131,7 @@ export type RoundRecord = {
   items: ItemResult[];
   commandLog: CommandLogEntry[];
   blockedAttempts: number;
-  scope: { ok: boolean; offending: string[]; note?: string };
+  scope: { ok: boolean; offending: string[]; note?: string; source?: "option" | "checklist" | "prompt" | "none"; unverifiable?: boolean };
   guardChecks?: {
     worktreeChanged: boolean;
     sourceChanged: boolean;
