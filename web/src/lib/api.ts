@@ -1,9 +1,12 @@
 import { clearSession, getCsrfToken, type AuthLostReason } from './auth'
 import type {
   AccessWidget,
+  CursorJobRow,
   FsEntry,
   NotificationItem,
   Project,
+  RecursiveInfo,
+  RecursiveSettingsDto,
   Session,
   TraceLine,
 } from './types'
@@ -1555,8 +1558,30 @@ export const api = {
         finishedAt?: number
         summary?: string
         error?: string
+        mode?: string
+        recursive?: RecursiveInfo
       }>
     }>(`/api/projects/${id}/cursor-jobs`),
+  cursorJob: (id: string, jobId: string, detail = false) =>
+    request<{ job: CursorJobRow }>(
+      `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}${detail ? '?detail=1' : ''}`,
+    ),
+  approveRecursiveChecklist: (
+    id: string,
+    jobId: string,
+    edits?: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+  ) =>
+    request<{ ok: boolean }>(
+      `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/checklist/approve`,
+      { method: 'POST', body: JSON.stringify(edits ?? {}) },
+    ),
+  recursiveSettings: () =>
+    request<{ settings: RecursiveSettingsDto; defaults: RecursiveSettingsDto }>('/api/recursive/settings'),
+  saveRecursiveSettings: (patch: Partial<RecursiveSettingsDto>) =>
+    request<{ ok: boolean; settings: RecursiveSettingsDto }>('/api/recursive/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
   cancelCursorJob: (id: string, jobId: string) =>
     request<{ ok: boolean; job?: Record<string, unknown>; error?: string }>(
       `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/cancel`,

@@ -56,12 +56,15 @@ import { FilesTab } from './FilesTab'
 import { IconBtn } from './IconBtn'
 import { ProjectSelect } from './ProjectSelect'
 import { ShellTab } from './ShellTab'
+import { RecursiveChatRun } from './RecursiveRunView'
 
 const MAX_DRAFT_CONTEXT = 12
 
 const MODEL_STORAGE_KEY = 'hb-cursor-model'
 const MODE_STORAGE_KEY = 'hb-cursor-mode'
 const APPROVAL_STORAGE_KEY = 'hb-cursor-approval-policy'
+/** Recursive mode: ask to review the checklist before the worker runs (per prompt; default from Settings > Recursive). */
+const RECURSIVE_REVIEW_KEY = 'hb-recursive-review-first'
 /** Previous system default — treat as unset so Auto becomes the new default. */
 const LEGACY_DEFAULT_MODELS = new Set(['composer-2.5', 'composer-2', 'composer-1.5'])
 const CHAT_MODES: { id: ChatMode; label: string; title: string }[] = [
@@ -69,6 +72,11 @@ const CHAT_MODES: { id: ChatMode; label: string; title: string }[] = [
   { id: 'ask', label: 'Ask', title: 'Read-only Q&A — no edits or shell' },
   { id: 'plan', label: 'Plan', title: 'Design first, implement after you approve' },
   { id: 'debug', label: 'Debug', title: 'Hypothesis-driven debugging' },
+  {
+    id: 'recursive',
+    label: 'Recursive',
+    title: 'Dynamic Recursive — Agent plus a checklist and a read-only checker, with fix rounds until it passes',
+  },
 ]
 /** Work chat dock: '1' = open, anything else / missing = minimized (default). */
 const DOCK_OPEN_KEY = 'hb-chat-dock-open'
@@ -905,6 +913,16 @@ export function ChatPanel({
       return 'agent'
     }
   })
+  const [reviewFirst, setReviewFirst] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(RECURSIVE_REVIEW_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  // Recursive mode: last launch time (shows "Starting…" until the job appears) and whether a job owns the composer.
+  const [recursiveLaunchedAt, setRecursiveLaunchedAt] = useState(0)
+  const [recursiveActive, setRecursiveActive] = useState(false)
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>(() => {
     try {
       const saved = localStorage.getItem(APPROVAL_STORAGE_KEY) || 'ask'
@@ -2715,6 +2733,35 @@ export function ChatPanel({
       setPhase('busy', 'queued — reconnecting…')
       pushRunLog('send queued — socket reconnecting')
     }
+    if (mode === 'recursive' && !isAgent) {
+      // Recursive: the server runs checklist -> worker -> reviewer rounds on THIS chat.
+      if (images.length || contextPaths.length) {
+        setError('Recursive mode does not support attachments yet — switch to Agent for this prompt.')
+        return
+      }
+      if (recursiveActive) {
+        setError('A Recursive job is already running in this chat — Stop it first.')
+        return
+      }
+      setError('')
+      setRecursiveLaunchedAt(Date.now())
+      if (!opts?.prompt) {
+        setComposerText('')
+        if (project?.id && active.id) clearChatDraft(project.id, active.id)
+      }
+      setSettingsOpen(false)
+      sendWs({
+        type: 'send',
+        prompt,
+        model: model || defaultModel,
+        mode: 'recursive',
+        approvalPolicy,
+        chatId: active.id,
+        cwd: active.cwd || undefined,
+        requireChecklistApproval: reviewFirst ? true : undefined,
+      })
+      return
+    }
     const replaceLastUser = opts?.replaceLastUser ?? editingLast
     setError('')
     const queueing = streaming && !replaceLastUser
@@ -2959,6 +3006,31 @@ export function ChatPanel({
     document.addEventListener('pointerdown', onPointer, true)
     return () => document.removeEventListener('pointerdown', onPointer, true)
   }, [settingsOpen])
+
+  // Settings > Recursive: "review checklist first" default and "Recursive for new chats".
+  useEffect(() => {
+    if (isAgent) return
+    let cancelled = false
+    void api
+      .recursiveSettings()
+      .then((res) => {
+        if (cancelled) return
+        try {
+          if (localStorage.getItem(RECURSIVE_REVIEW_KEY) == null) {
+            setReviewFirst(!!res.settings.requireChecklistApproval)
+          }
+          if (res.settings.defaultForNewChats && localStorage.getItem(MODE_STORAGE_KEY) == null) {
+            setMode('recursive')
+          }
+        } catch {
+          /* ignore */
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [isAgent])
 
   // Restore mode/model when switching chats (per-tab when server has them).
   useEffect(() => {
@@ -4025,7 +4097,7 @@ export function ChatPanel({
               Mode
             </p>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Mode">
-              {CHAT_MODES.map((m) => (
+              {CHAT_MODES.filter((m) => m.id !== 'recursive' || !isAgent).map((m) => (
                 <button
                   key={m.id}
                   type="button"
@@ -4042,6 +4114,30 @@ export function ChatPanel({
                 </button>
               ))}
             </div>
+            {mode === 'recursive' && !isAgent && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={reviewFirst}
+                title="Show the checklist and wait for your approval before the agent starts (stops after the timeout in Settings > Recursive)"
+                disabled={streaming}
+                onClick={() => {
+                  const next = !reviewFirst
+                  setReviewFirst(next)
+                  try {
+                    localStorage.setItem(RECURSIVE_REVIEW_KEY, next ? '1' : '0')
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+                className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-[11px] font-semibold border border-line bg-panel-2 text-left disabled:opacity-40"
+              >
+                <span>Review checklist before the run</span>
+                <span className={`hb-switch shrink-0 ${reviewFirst ? 'hb-switch--on' : ''}`} aria-hidden>
+                  <span className="hb-switch-knob" />
+                </span>
+              </button>
+            )}
             <div className="flex items-center gap-2 pt-1">
               <label className="text-[10px] uppercase tracking-wider text-mute font-semibold shrink-0">
                 Model
@@ -4403,8 +4499,16 @@ export function ChatPanel({
           {silentSwitchHint}
         </p>
       )}
+      {project && active?.id && !isAgent && (
+        <RecursiveChatRun
+          projectId={project.id}
+          chatId={active.id}
+          launchedAt={recursiveLaunchedAt}
+          onActiveChange={setRecursiveActive}
+        />
+      )}
       <div
-        className="hb-chat-compose-row"
+        className={`hb-chat-compose-row${recursiveActive && !isAgent ? ' hidden' : ''}`}
         onDragOver={(e) => {
           if ([...e.dataTransfer.types].includes('Files')) e.preventDefault()
         }}

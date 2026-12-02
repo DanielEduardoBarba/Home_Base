@@ -1,0 +1,542 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { api } from '../lib/api'
+import type { CursorJobRow, RecursiveInfo, RecursiveItemInfo } from '../lib/types'
+import { HoldButton } from './HoldButton'
+
+/** Plain-language exit reasons (mirrors server REASON_TEXT; the server's plainReason wins when present). */
+const REASON_FALLBACK: Record<string, string> = {
+  max_rounds: 'The agent used all allowed rounds and some checks still fail.',
+  stuck: 'The same check failed twice in a row, so we stopped instead of looping.',
+  budget_exceeded: 'The job budget ran out before every check passed.',
+  evidence_unavailable: 'A check could not be verified, so we cannot call it done.',
+  manual_items_open: 'Everything we could run passed, but some items need a person to verify them.',
+  scope_violation: 'Files were changed outside what was asked.',
+  guard_blocked_needed_write: 'The reviewer needed to write something to verify an item, and the read-only guard refused.',
+  worker_error: 'The agent failed before the work could be checked.',
+  cancelled: 'The job was cancelled.',
+  approval_timeout: 'Nobody approved the proposed checklist in time, so the job did not start.',
+  interrupted: 'Home Base restarted while this job was running.',
+}
+
+export type ItemUiState = 'proposed' | 'pending' | 'running' | 'pass' | 'fail' | 'unverified' | 'manual'
+
+export function itemUiState(item: RecursiveItemInfo, info: RecursiveInfo): ItemUiState {
+  if (!info.locked) return 'proposed'
+  if (item.verdict === 'pass') return 'pass'
+  if (item.verdict === 'fail') return 'fail'
+  if (item.verdict === 'unverifiable') return 'unverified'
+  if (item.kind === 'MANUAL') return 'manual'
+  return info.status === 'running' ? (info.roundsUsed > 0 ? 'running' : 'pending') : 'pending'
+}
+
+const STATE_LABEL: Record<ItemUiState, string> = {
+  proposed: 'proposed',
+  pending: 'pending',
+  running: 'checking',
+  pass: 'pass',
+  fail: 'fail',
+  unverified: 'unverified',
+  manual: 'needs you',
+}
+
+const STATE_TONE: Record<ItemUiState, string> = {
+  proposed: 'border-line text-mute',
+  pending: 'border-line text-mute',
+  running: 'border-accent/50 text-accent',
+  pass: 'border-ok/40 text-ok',
+  fail: 'border-danger/50 text-danger',
+  unverified: 'border-amber/40 text-amber',
+  manual: 'border-amber/40 text-amber',
+}
+
+export function StateBadge({ state }: { state: ItemUiState }) {
+  return (
+    <span
+      className={`shrink-0 text-[10px] uppercase tracking-wide font-semibold border rounded px-1.5 py-0.5 ${STATE_TONE[state]}`}
+    >
+      {STATE_LABEL[state]}
+    </span>
+  )
+}
+
+export function isRecursiveActive(job: CursorJobRow | undefined | null): boolean {
+  if (!job?.recursive) return false
+  return job.status === 'queued' || job.status === 'running'
+}
+
+function formatLeft(ms: number): string {
+  if (ms <= 0) return 'now'
+  const m = Math.round(ms / 60_000)
+  if (m < 90) return `${Math.max(1, m)} min`
+  const h = ms / 3_600_000
+  return `${h >= 10 ? Math.round(h) : Math.round(h * 10) / 10} h`
+}
+
+/** One-line status: "Round 2/3 · Checking 4/6 · Budget 38%" + Stop. Replaces the text box while a job runs. */
+export function RecursiveStatusStrip({
+  projectId,
+  job,
+  onChanged,
+}: {
+  projectId: string
+  job: CursorJobRow
+  onChanged?: () => void
+}) {
+  const info = job.recursive!
+  const [busy, setBusy] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!info.awaitingApproval) return
+    const t = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(t)
+  }, [info.awaitingApproval])
+
+  const total = info.items.length
+  const passed = info.items.filter((i) => i.verdict === 'pass').length
+  let text: string
+  if (info.awaitingApproval) {
+    text = `Waiting for you to approve the checklist · expires in ${formatLeft(info.awaitingApproval.deadline - now)}`
+  } else if (!info.locked) {
+    text = 'Writing the checklist…'
+  } else if (info.roundsUsed === 0) {
+    text = `Starting · ${total} checks`
+  } else {
+    text = `Round ${info.roundsUsed}/${info.maxRounds} · Checking ${passed}/${total} · Budget ${info.budget.percent}%`
+  }
+
+  async function stop() {
+    setBusy(true)
+    try {
+      await api.cancelCursorJob(projectId, job.id)
+      onChanged?.()
+    } catch {
+      /* the next poll shows the real state */
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div
+      className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/40 bg-accent/10 px-3 py-2"
+      role="status"
+      aria-live="polite"
+      data-testid="recursive-status-strip"
+    >
+      <span className="text-xs font-semibold text-accent min-w-0 truncate">
+        Recursive · {text}
+      </span>
+      <HoldButton
+        label={busy ? '…' : 'Stop'}
+        holdLabel="Hold…"
+        holdMs={800}
+        tone="danger"
+        disabled={busy}
+        className="!min-h-8 !px-3 text-xs shrink-0"
+        onConfirm={() => void stop()}
+      />
+    </div>
+  )
+}
+
+type Draft = { id?: string; text: string; kind: 'RUNNABLE' | 'MANUAL' }
+
+/** Approval control: edit (text, kind, add, remove, allowed paths), then Approve & lock. Scope item is fixed. */
+function ApprovalControl({
+  projectId,
+  job,
+  onChanged,
+}: {
+  projectId: string
+  job: CursorJobRow
+  onChanged?: () => void
+}) {
+  const info = job.recursive!
+  const proposed = useMemo(
+    () => info.items.filter((i) => !i.scopeGuard).map((i): Draft => ({ id: i.id, text: i.text, kind: i.kind === 'MANUAL' ? 'MANUAL' : 'RUNNABLE' })),
+    // Only re-seed when the proposed list itself changes (not on every poll).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(info.items.map((i) => [i.id, i.text, i.kind]))],
+  )
+  const [items, setItems] = useState<Draft[]>(proposed)
+  const [paths, setPaths] = useState(info.allowedPaths.join('\n'))
+  const [dirty, setDirty] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    if (!dirty) setItems(proposed)
+  }, [proposed, dirty])
+  useEffect(() => {
+    if (!dirty) setPaths(info.allowedPaths.join('\n'))
+  }, [info.allowedPaths, dirty])
+
+  const set = (next: Draft[]) => {
+    setItems(next)
+    setDirty(true)
+  }
+  const nonEmpty = items.filter((i) => i.text.trim())
+
+  async function approve(edited: boolean) {
+    setBusy(true)
+    setErr('')
+    try {
+      await api.approveRecursiveChecklist(
+        projectId,
+        job.id,
+        edited
+          ? {
+              items: nonEmpty.map((i) => ({ id: i.id, text: i.text.trim(), kind: i.kind })),
+              allowedPaths: paths
+                .split(/[\n,]/)
+                .map((p) => p.trim())
+                .filter(Boolean),
+            }
+          : undefined,
+      )
+      setDirty(false)
+      onChanged?.()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2" data-testid="recursive-approval">
+      <p className="text-xs text-amber leading-snug rounded-[var(--radius-control)] border border-amber/40 bg-amber/10 px-2.5 py-2">
+        This job is waiting for you. Review or edit the checklist, then approve — nothing runs until you do.
+        {info.awaitingApproval
+          ? ` If nobody approves it, the job stops as “needs you” in ${formatLeft(info.awaitingApproval.deadline - Date.now())}.`
+          : ''}
+      </p>
+      <ul className="space-y-1.5">
+        {items.map((it, idx) => (
+          <li key={it.id ?? `new-${idx}`} className="flex items-start gap-1.5">
+            <textarea
+              className="flex-1 min-w-0 rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs resize-y"
+              rows={2}
+              value={it.text}
+              maxLength={300}
+              aria-label={`Checklist item ${idx + 1}`}
+              onChange={(e) => set(items.map((x, i) => (i === idx ? { ...x, text: e.target.value } : x)))}
+            />
+            <select
+              className="hb-select py-1 text-[11px]"
+              value={it.kind}
+              aria-label={`Item ${idx + 1} kind`}
+              title="RUNNABLE = the reviewer checks it; MANUAL = needs a person"
+              onChange={(e) =>
+                set(items.map((x, i) => (i === idx ? { ...x, kind: e.target.value === 'MANUAL' ? 'MANUAL' : 'RUNNABLE' } : x)))
+              }
+            >
+              <option value="RUNNABLE">Runnable</option>
+              <option value="MANUAL">Manual</option>
+            </select>
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost !min-h-8 !px-2 text-xs"
+              aria-label={`Remove item ${idx + 1}`}
+              onClick={() => set(items.filter((_, i) => i !== idx))}
+            >
+              ✕
+            </button>
+          </li>
+        ))}
+        <li className="flex items-center gap-2 rounded-[var(--radius-control)] border border-line/60 px-2 py-1.5 text-xs text-mute">
+          <span className="shrink-0 text-[10px] uppercase tracking-wide font-semibold border border-line rounded px-1.5 py-0.5">fixed</span>
+          <span>No files changed outside what was asked (always checked; cannot be removed)</span>
+        </li>
+      </ul>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="hb-btn hb-btn-ghost !min-h-8 text-xs"
+          disabled={items.length >= 8}
+          onClick={() => set([...items, { text: '', kind: 'RUNNABLE' }])}
+        >
+          + Add item
+        </button>
+        <span className="text-[11px] text-mute">{nonEmpty.length}/8 items (3 minimum — short lists are padded)</span>
+      </div>
+      <label className="block text-[11px] text-mute">
+        Allowed paths (one per line; empty = only protected files like .git, .env and lockfiles are guarded)
+        <textarea
+          className="mt-1 w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs font-mono"
+          rows={2}
+          value={paths}
+          onChange={(e) => {
+            setPaths(e.target.value)
+            setDirty(true)
+          }}
+        />
+      </label>
+      {err && <p className="text-xs text-danger">{err}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="hb-btn hb-btn-primary !min-h-9 text-xs"
+          disabled={busy || nonEmpty.length === 0}
+          onClick={() => void approve(dirty)}
+        >
+          {busy ? '…' : dirty ? 'Approve edited checklist & lock' : 'Approve & lock'}
+        </button>
+        {dirty && (
+          <button
+            type="button"
+            className="hb-btn hb-btn-ghost !min-h-9 text-xs"
+            disabled={busy}
+            onClick={() => {
+              setDirty(false)
+              setItems(proposed)
+              setPaths(info.allowedPaths.join('\n'))
+            }}
+          >
+            Reset edits
+          </button>
+        )}
+      </div>
+      <p className="text-[11px] text-mute">Once approved the checklist is locked for the whole job.</p>
+    </div>
+  )
+}
+
+/** Per-round collapsible block (loads the detailed report lazily). */
+function RoundBlocks({ projectId, job }: { projectId: string; job: CursorJobRow }) {
+  const [detail, setDetail] = useState<CursorJobRow | null>(null)
+  const [open, setOpen] = useState(false)
+  const rounds = (detail?.recursive ?? job.recursive)?.rounds
+  const running = isRecursiveActive(job)
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api.cursorJob(projectId, job.id, true)
+      setDetail(res.job)
+    } catch {
+      /* ignore */
+    }
+  }, [projectId, job.id])
+
+  useEffect(() => {
+    if (!open) return
+    void load()
+    if (!running) return
+    const t = setInterval(() => void load(), 4000)
+    return () => clearInterval(t)
+  }, [open, running, load])
+
+  if ((job.recursive?.roundsUsed ?? 0) === 0) return null
+  const info = detail?.recursive ?? job.recursive!
+  const textOf = (id: string) => info.items.find((i) => i.id === id)?.text || id
+  return (
+    <details className="text-xs" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary className="cursor-pointer text-mute select-none">Rounds ({job.recursive!.roundsUsed})</summary>
+      <div className="mt-1.5 space-y-1.5">
+        {!rounds && <p className="text-mute">Loading…</p>}
+        {rounds?.map((r) => {
+          const failed = r.items.filter((i) => i.verdict === 'fail').length
+          const passedN = r.items.filter((i) => i.verdict === 'pass').length
+          const verdict = !r.scope.ok ? 'scope' : failed ? 'fail' : passedN ? 'pass' : 'open'
+          return (
+            <details key={r.round} className="border border-line/60 rounded-[var(--radius-control)] px-2 py-1.5">
+              <summary className="cursor-pointer flex items-center gap-2 select-none">
+                <span className="font-semibold">Round {r.round}</span>
+                <span
+                  className={`text-[10px] uppercase tracking-wide font-semibold border rounded px-1.5 py-0.5 ${
+                    verdict === 'pass' ? STATE_TONE.pass : verdict === 'open' ? STATE_TONE.unverified : STATE_TONE.fail
+                  }`}
+                >
+                  {verdict === 'scope' ? 'out of scope' : verdict}
+                </span>
+                <span className="text-mute">
+                  {passedN} pass · {failed} fail · worker {Math.round(r.workerMs / 1000)}s
+                </span>
+              </summary>
+              <ul className="mt-1.5 space-y-1">
+                {r.items.map((i) => (
+                  <li key={i.id} className="leading-snug">
+                    <span className="font-semibold">{i.verdict}</span> — {textOf(i.id)}
+                    {i.evidence ? <div className="text-mute whitespace-pre-wrap break-words">{i.evidence}</div> : null}
+                  </li>
+                ))}
+                {r.scope.offending.length > 0 && (
+                  <li className="text-danger">Outside scope: {r.scope.offending.join(', ')}</li>
+                )}
+                {r.workerError && <li className="text-danger">Worker error: {r.workerError}</li>}
+                {r.reviewerError && <li className="text-danger">Reviewer error: {r.reviewerError}</li>}
+                {r.blockedAttempts > 0 && (
+                  <li className="text-amber">
+                    The reviewer tried {r.blockedAttempts} command(s) the read-only guard blocked.
+                  </li>
+                )}
+              </ul>
+            </details>
+          )
+        })}
+      </div>
+    </details>
+  )
+}
+
+/** Live checklist (+ approval control, exit banner, round blocks) for one recursive job. */
+export function RecursiveChecklistPanel({
+  projectId,
+  job,
+  onChanged,
+}: {
+  projectId: string
+  job: CursorJobRow
+  onChanged?: () => void
+}) {
+  const info = job.recursive
+  if (!info) return null
+  const finished = info.status !== 'running'
+  const reason = info.reason ? info.plainReason || REASON_FALLBACK[info.reason] || info.reason : ''
+  const awaiting = !!info.awaitingApproval && !info.locked && !finished
+
+  return (
+    <div className="space-y-2.5" data-testid="recursive-panel">
+      {finished && (
+        <div
+          role="status"
+          data-testid="recursive-exit-banner"
+          className={`rounded-[var(--radius-control)] border px-2.5 py-2 text-xs leading-snug ${
+            info.status === 'pass' ? 'border-ok/40 bg-ok/10 text-ok' : 'border-amber/40 bg-amber/10 text-amber'
+          }`}
+        >
+          <p className="font-semibold">
+            {info.status === 'pass' ? 'Done — every check passed' : `Needs you${info.reason ? ` · ${info.reason.replace(/_/g, ' ')}` : ''}`}
+          </p>
+          {info.status !== 'pass' && reason && <p className="mt-0.5">{reason}</p>}
+          {info.status !== 'pass' && info.openItems.length > 0 && (
+            <ul className="mt-1 list-disc pl-4">
+              {info.openItems.slice(0, 6).map((o, i) => (
+                <li key={i} className="break-words">
+                  {o}
+                </li>
+              ))}
+            </ul>
+          )}
+          {info.reason === 'approval_timeout' && (
+            <p className="mt-1 font-semibold">The checklist was never approved, so nothing was changed. Send the prompt again to restart.</p>
+          )}
+        </div>
+      )}
+
+      {awaiting ? (
+        <ApprovalControl projectId={projectId} job={job} onChanged={onChanged} />
+      ) : (
+        <ul className="space-y-1" aria-label="Checklist">
+          {info.items.map((it) => {
+            const st = itemUiState(it, info)
+            return (
+              <li key={it.id} className="rounded-[var(--radius-control)] border border-line/60 px-2 py-1.5">
+                <div className="flex items-start gap-2">
+                  <StateBadge state={st} />
+                  <span className="text-xs text-fg break-words min-w-0">
+                    {it.text}
+                    {it.kind === 'MANUAL' ? <span className="text-mute"> · manual</span> : null}
+                  </span>
+                </div>
+                {it.evidence && st !== 'pending' && st !== 'proposed' && (
+                  <details className="mt-1 text-[11px] text-mute">
+                    <summary className="cursor-pointer select-none">Evidence</summary>
+                    <p className="whitespace-pre-wrap break-words mt-0.5">{it.evidence}</p>
+                  </details>
+                )}
+              </li>
+            )
+          })}
+          {info.locked && <li className="text-[11px] text-mute px-1">Checklist locked for this job.</li>}
+        </ul>
+      )}
+
+      <RoundBlocks projectId={projectId} job={job} />
+      {info.notes.length > 0 && (
+        <details className="text-[11px] text-mute">
+          <summary className="cursor-pointer select-none">Notes ({info.notes.length})</summary>
+          <ul className="mt-1 list-disc pl-4 space-y-0.5">
+            {info.notes.map((n, i) => (
+              <li key={i} className="break-words">
+                {n}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Chat-side wrapper: finds the newest recursive job for this chat and shows the
+ * strip (and checklist while it needs attention). Reports `active` so the chat
+ * can hide the text box while the job runs.
+ */
+export function RecursiveChatRun({
+  projectId,
+  chatId,
+  launchedAt,
+  onActiveChange,
+}: {
+  projectId: string
+  chatId: string
+  launchedAt: number
+  onActiveChange?: (active: boolean) => void
+}) {
+  const [job, setJob] = useState<CursorJobRow | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+
+  const load = useCallback(async () => {
+    if (!projectId || !chatId) return
+    try {
+      const res = await api.cursorJobs(projectId)
+      const mine = (res.jobs || [])
+        .filter((j) => j.chatId === chatId && j.recursive)
+        .sort((a, b) => b.startedAt - a.startedAt)[0]
+      setJob((mine as CursorJobRow | undefined) ?? null)
+    } catch {
+      /* keep the last view */
+    }
+  }, [projectId, chatId])
+
+  const launching = launchedAt > 0 && now - launchedAt < 15_000 && !(job && job.startedAt >= launchedAt - 2000)
+  const active = isRecursiveActive(job) || launching
+  useEffect(() => {
+    onActiveChange?.(active)
+  }, [active, onActiveChange])
+
+  useEffect(() => {
+    void load()
+  }, [load, launchedAt])
+  useEffect(() => {
+    if (!active) return
+    const t = setInterval(() => {
+      setNow(Date.now())
+      void load()
+    }, 2500)
+    return () => clearInterval(t)
+  }, [active, load])
+
+  // Only show a finished job that was started by this page session (or is awaiting nothing): keep it to the latest one.
+  if (!job && !launching) return null
+  if (!job) {
+    return (
+      <div className="rounded-[var(--radius-control)] border border-accent/40 bg-accent/10 px-3 py-2 text-xs font-semibold text-accent" role="status">
+        Recursive · Starting…
+      </div>
+    )
+  }
+  const finished = !isRecursiveActive(job)
+  // Old finished jobs are only shown briefly after they end, via the jobs panel; here: only if it just finished.
+  if (finished && (!launchedAt || (job.finishedAt ?? 0) < launchedAt)) return null
+  return (
+    <section className="hb-surface p-2.5 space-y-2 mb-2" data-testid="recursive-chat-run">
+      {isRecursiveActive(job) && <RecursiveStatusStrip projectId={projectId} job={job} onChanged={() => void load()} />}
+      <RecursiveChecklistPanel projectId={projectId} job={job} onChanged={() => void load()} />
+    </section>
+  )
+}

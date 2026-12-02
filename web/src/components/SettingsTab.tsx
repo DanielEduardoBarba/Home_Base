@@ -36,6 +36,7 @@ import { EmailAlertsPanel } from './EmailAlertsPanel'
 import { GitGithubPanel } from './GitGithubPanel'
 import { UnityPanel } from './UnityPanel'
 import { VoiceCheck } from './VoiceCheck'
+import { RecursiveSettings } from './RecursiveSettings'
 import type { PresentRequest } from '../lib/chatTypes'
 
 type SettingsScene =
@@ -62,6 +63,7 @@ type SettingsScene =
   | 'session'
   | 'share'
   | 'voice'
+  | 'recursive'
   | 'about'
 
 type HubRow = {
@@ -470,6 +472,11 @@ export function SettingsTab({
                 ? `Set · ${cursorHint}`
                 : 'Set · encrypted'
               : 'Required for Chat',
+          },
+          {
+            id: 'recursive',
+            title: 'Recursive',
+            hint: 'Checklist · reviewer · rounds · what Dan checks',
           },
           {
             id: 'callbackAuth',
@@ -1786,6 +1793,21 @@ export function SettingsTab({
       <>
         <SceneShell title="About & legal" onBack={goHub}>
           <LegalAbout />
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
+  if (scene === 'recursive') {
+    return (
+      <>
+        <SceneShell
+          title="Recursive"
+          hint="Agent + verify-and-fix loop. Applies to the next job."
+          onBack={goHub}
+        >
+          <RecursiveSettings />
         </SceneShell>
         {modals}
       </>

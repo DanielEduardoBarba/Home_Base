@@ -108,7 +108,7 @@ export function chatImageSrc(img: ChatImage): string {
 }
 
 /** Cursor IDE–style conversation modes (Ask/Debug approximated via tool policy). */
-export type ChatMode = 'agent' | 'ask' | 'plan' | 'debug'
+export type ChatMode = 'agent' | 'ask' | 'plan' | 'debug' | 'recursive'
 
 export type ApprovalPolicy = 'ask' | 'auto'
 

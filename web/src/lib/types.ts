@@ -186,3 +186,81 @@ export interface FsEntry {
   size?: number
   ignored?: boolean
 }
+
+/** Recursive mode (Agent + verify-and-fix loop): public view of a job's report. */
+export type RecursiveVerdict = 'pass' | 'fail' | 'unverifiable' | 'unverified'
+
+export interface RecursiveItemInfo {
+  id: string
+  text: string
+  kind: 'RUNNABLE' | 'MANUAL' | string
+  verdict: RecursiveVerdict | string
+  evidence: string
+  scopeGuard?: boolean
+}
+
+export interface RecursiveRoundInfo {
+  round: number
+  workerMs: number
+  workerOk: boolean
+  workerError?: string
+  reviewerModel?: string
+  reviewerMs?: number
+  reviewerError?: string
+  items: Array<{ id: string; verdict: string; evidence: string }>
+  blockedAttempts: number
+  scope: { ok: boolean; offending: string[]; note?: string }
+  commandLog: Array<{ command: string; allowed: boolean; reason?: string; exitCode?: number | null }>
+}
+
+export interface RecursiveInfo {
+  status: 'running' | 'pass' | 'needs_you'
+  reason?: string
+  plainReason?: string
+  roundsUsed: number
+  maxRounds: number
+  budget: { percent: number; roundsUsed: number; roundsAllowed: number; msUsed: number; msAllowed: number | null }
+  workerModel: string
+  reviewerModel: string
+  reviewerModelNote?: string
+  stub?: boolean
+  items: RecursiveItemInfo[]
+  locked: boolean
+  allowedPaths: string[]
+  awaitingApproval?: { since: number; deadline: number }
+  userForced?: { at: number }
+  openItems: string[]
+  notes: string[]
+  blockedAttempts: number
+  rounds?: RecursiveRoundInfo[]
+}
+
+export interface CursorJobRow {
+  id: string
+  projectId: string
+  chatId: string
+  status: string
+  prompt: string
+  startedAt: number
+  finishedAt?: number
+  summary?: string
+  error?: string
+  mode?: string
+  recursive?: RecursiveInfo
+}
+
+export interface RecursiveSettingsDto {
+  checklistModel: string
+  reviewerModel: string
+  preferDifferentModel: boolean
+  maxRounds: number
+  jobBudget: { rounds?: number; ms?: number }
+  stuckRule: boolean
+  strictness: 'lenient' | 'normal' | 'strict'
+  requireChecklistApproval: boolean
+  checklistApprovalTimeoutHours: number
+  evidence: Record<string, boolean>
+  profile: { default: string[]; projects: Record<string, string[]> }
+  defaultForNewChats: boolean
+  suggestChecksFromFollowUps: boolean
+}
