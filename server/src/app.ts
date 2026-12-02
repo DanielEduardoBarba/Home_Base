@@ -1395,6 +1395,65 @@ app.post("/api/projects/:projectId/cursor-jobs/:jobId/cancel", async (c) => {
   }
 });
 
+app.get("/api/projects/:projectId/cursor-jobs/:jobId", async (c) => {
+  await requireAuth(c);
+  const p = loadProjects().get(c.req.param("projectId"));
+  if (!p) throw new HttpError(404, "Project not found");
+  const { getCursorJob } = await import("./cursor_jobs");
+  const job = getCursorJob(c.req.param("jobId"), { detail: c.req.query("detail") === "1" });
+  if (!job || job.projectId !== p.id) throw new HttpError(404, "Job not found");
+  return c.json({ job });
+});
+
+app.get("/api/recursive/settings", async (c) => {
+  await requireAuth(c);
+  const { loadRecursiveSettings, DEFAULT_SETTINGS } = await import("./recursive/settings");
+  return c.json({ settings: loadRecursiveSettings(), defaults: DEFAULT_SETTINGS });
+});
+
+app.put("/api/recursive/settings", async (c) => {
+  await requireAuth(c);
+  const { loadRecursiveSettings, mergeRecursiveSettings, saveRecursiveSettings } = await import("./recursive/settings");
+  const body = await c.req.json().catch(() => null);
+  try {
+    const next = mergeRecursiveSettings(loadRecursiveSettings(), body);
+    saveRecursiveSettings(next);
+    return c.json({ ok: true, settings: next });
+  } catch (e) {
+    throw new HttpError(400, e instanceof Error ? e.message : String(e));
+  }
+});
+
+app.get("/api/projects/:projectId/cursor-jobs/:jobId/checklist", async (c) => {
+  await requireAuth(c);
+  const p = loadProjects().get(c.req.param("projectId"));
+  if (!p) throw new HttpError(404, "Project not found");
+  const { getRecursiveChecklistView } = await import("./cursor_jobs");
+  const view = getRecursiveChecklistView(c.req.param("jobId"), p.id);
+  if (!view.ok) throw new HttpError(404, view.error);
+  return c.json(view);
+});
+
+app.post("/api/projects/:projectId/cursor-jobs/:jobId/checklist/approve", async (c) => {
+  await requireAuth(c);
+  const p = loadProjects().get(c.req.param("projectId"));
+  if (!p) throw new HttpError(404, "Project not found");
+  const { approveRecursiveChecklist, getRecursiveChecklistView } = await import("./cursor_jobs");
+  const jobId = c.req.param("jobId");
+  const view = getRecursiveChecklistView(jobId, p.id);
+  if (!view.ok) throw new HttpError(404, view.error);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    items?: Array<{ id?: string; text: string; kind?: string }>;
+    allowedPaths?: string[];
+  };
+  const res = approveRecursiveChecklist(
+    jobId,
+    Array.isArray(body.items) ? { items: body.items, allowedPaths: Array.isArray(body.allowedPaths) ? body.allowedPaths.map(String) : undefined } : undefined,
+  );
+  if (!res.ok) throw new HttpError(400, res.error || "could not approve");
+  return c.json({ ok: true });
+});
+
 app.post("/api/projects/:projectId/stop", async (c) => {
   await requireAuth(c);
   const p = loadProjects().get(c.req.param("projectId"));

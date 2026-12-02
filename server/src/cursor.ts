@@ -930,6 +930,7 @@ type QueuedPrompt = {
   source?: ChatMsgSource;
   sourceLabel?: string;
   jobId?: string;
+  keepTabMode?: boolean;
 };
 
 const MAX_CONTEXT_PATHS = 12;
@@ -1937,7 +1938,7 @@ function assistantRoleForMode(mode: string): string {
 
 function normalizeChatMode(raw: string): string {
   const m = String(raw || "agent").toLowerCase();
-  if (m === "ask" || m === "plan" || m === "debug" || m === "agent") return m;
+  if (m === "ask" || m === "plan" || m === "debug" || m === "agent" || m === "recursive") return m;
   return "agent";
 }
 
@@ -2267,6 +2268,42 @@ export async function handleCursorMessage(
       deleted: result.deleted,
       activeId: result.activeId,
     });
+    return;
+  }
+
+  if (type === "send" && (String(msg.mode || "") === "recursive" || msg.recursive === true)) {
+    // Recursive mode from the web chat: same engine/options as the MCP job,
+    // on THIS chat. Only `requireChecklistApproval` may be set per prompt from the UI.
+    const chatId = String(msg.chatId || ws.activeId || "");
+    if (Array.isArray(msg.images) && msg.images.length) {
+      send({ type: "error", error: "Recursive mode does not support image attachments yet — switch to Agent.", chatId });
+      return;
+    }
+    if (Array.isArray(msg.contextPaths) && msg.contextPaths.length) {
+      send({ type: "error", error: "Recursive mode does not support attached files yet — switch to Agent.", chatId });
+      return;
+    }
+    if (String(msg.mode || "") === "recursive") {
+      applyChatMode({ projectId, chatId, mode: "recursive", announce: false });
+    }
+    void (async () => {
+      try {
+        const { startCursorJob } = await import("./cursor_jobs");
+        await startCursorJob({
+          projectId,
+          prompt: String(msg.prompt || ""),
+          model: String(msg.model || defaultModel()),
+          mode: "recursive",
+          cwd: msg.cwd != null ? String(msg.cwd) : undefined,
+          chatId,
+          source: "web",
+          waitMs: 0,
+          recursive: msg.requireChecklistApproval === true ? { requireChecklistApproval: true } : {},
+        });
+      } catch (e) {
+        send({ type: "error", error: e instanceof Error ? e.message : String(e), chatId });
+      }
+    })();
     return;
   }
 
@@ -2657,6 +2694,8 @@ export async function startCursorRun(
     source?: ChatMsgSource;
     sourceLabel?: string;
     jobId?: string;
+    /** Recursive worker runs: keep the chat's picked mode (e.g. "recursive") instead of overwriting it with "agent". */
+    keepTabMode?: boolean;
     /** Fired once the user message is posted and the chat is marked running. */
     onStarted?: () => void;
   },
@@ -2679,6 +2718,7 @@ async function startRun(
     source?: ChatMsgSource;
     sourceLabel?: string;
     jobId?: string;
+    keepTabMode?: boolean;
     onStarted?: () => void;
   },
 ): Promise<void> {
@@ -2735,6 +2775,7 @@ async function startRun(
         source: opts.source,
         sourceLabel: opts.sourceLabel,
         jobId: opts.jobId,
+        keepTabMode: opts.keepTabMode,
       });
       promptQueues.set(key, q);
       broadcast(projectId, {
@@ -2769,7 +2810,7 @@ async function startRun(
   }
 
   if (opts.cwd) tab.cwd = opts.cwd.slice(0, 500);
-  tab.mode = opts.mode;
+  if (!opts.keepTabMode) tab.mode = opts.mode;
   tab.model = opts.model;
 
   if (opts.replaceLastUser) {
@@ -3333,6 +3374,7 @@ async function startRun(
         source: next.source,
         sourceLabel: next.sourceLabel,
         jobId: next.jobId,
+        keepTabMode: next.keepTabMode,
         queueIfBusy: false,
       });
     }

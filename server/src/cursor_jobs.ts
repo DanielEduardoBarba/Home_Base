@@ -57,6 +57,7 @@ import {
 import { join as pathJoin } from "node:path";
 import { editChecklist } from "./recursive/checklist";
 import { runRecursive, plainReason } from "./recursive/engine";
+import { syncUpstream } from "./recursive/scope";
 import type { EngineRoles } from "./recursive/engine";
 import { toPublic, type RecursivePublic } from "./recursive/public";
 import { makeRealChecklistWriter, realReviewerAgent } from "./recursive/roles_real";
@@ -133,6 +134,8 @@ export type CursorJobRunOpts = {
   source?: "web" | "mcp" | "system";
   sourceLabel?: string;
   jobId?: string;
+  /** Recursive worker runs keep the chat's picked mode instead of resetting it to "agent". */
+  keepTabMode?: boolean;
   onStarted?: () => void;
 };
 
@@ -725,6 +728,12 @@ export async function startCursorJob(opts: {
    * field-by-field in resolveRecursiveOptions; there is no stub/test field.
    */
   recursive?: RecursiveMcpParams;
+  /**
+   * Web chat only: run Recursive mode on this EXISTING chat tab (the worker is
+   * a plain Agent-mode run of `prompt` in that chat). Only meaningful with
+   * mode "recursive"; other modes ignore it.
+   */
+  chatId?: string;
 }): Promise<CursorJob> {
   const projectId = String(opts.projectId || "").trim();
   const prompt = String(opts.prompt || "").trim();
@@ -775,7 +784,15 @@ export async function startCursorJob(opts: {
     // Recursive-only params with another mode: ignore (non-recursive jobs behave as before).
   }
 
-  const tab = deps.createChat(projectId, { title, cwd });
+  const reuseChatId = mode === "recursive" ? String(opts.chatId || "").trim() : "";
+  if (reuseChatId) {
+    const existing = deps.workspace(projectId).tabs.find((t) => t.id === reuseChatId);
+    if (!existing) throw new Error(`chat not found: ${reuseChatId}`);
+    if (chatRunning(projectId, reuseChatId)) {
+      throw new Error("This chat is already running — wait or press Stop, then retry.");
+    }
+  }
+  const tab = reuseChatId ? { id: reuseChatId } : deps.createChat(projectId, { title, cwd });
   const job: CursorJob = {
     id: randomBytes(6).toString("hex"),
     projectId,
@@ -834,6 +851,7 @@ export async function startCursorJob(opts: {
       source,
       sourceLabel,
       waitMs: Math.min(45 * 60_000, Math.max(0, Number(opts.waitMs) || 0)),
+      plainWorker: Boolean(reuseChatId),
     });
   }
 
@@ -1147,7 +1165,6 @@ function recursiveSummary(report: RecursiveReport): string {
   ];
   if (report.openItems.length) lines.push(`Open: ${report.openItems.slice(0, 4).join("; ")}`);
   if (report.reviewerModelNote) lines.push(report.reviewerModelNote);
-  if (report.guardDisabled) lines.push("Reviewer read-only guard was OFF.");
   return capSummary(lines.join("\n"));
 }
 
@@ -1157,6 +1174,11 @@ function launchRecursiveJob(a: {
   source: "web" | "mcp" | "system";
   sourceLabel: string;
   waitMs: number;
+  /**
+   * Web chat: the worker is a plain Agent-mode run of the user's prompt in the
+   * existing chat (no handoff pull/commit/push wrapper, chat mode preserved).
+   */
+  plainWorker?: boolean;
 }): Promise<CursorJob> | CursorJob {
   const { job, options } = a;
   const ac = new AbortController();
@@ -1171,7 +1193,6 @@ function launchRecursiveJob(a: {
     workerModel: job.model,
     reviewerModel: options.reviewerModel,
     checklistModel: options.checklistModel,
-    guardDisabled: !options.reviewerReadOnlyCommands,
     notes: [],
     startedAt: Date.now(),
   };
@@ -1205,10 +1226,11 @@ function launchRecursiveJob(a: {
           try {
             await deps.runner(job.projectId, {
               chatId: job.chatId,
-              prompt: handoffPrompt(prompt, job.branch),
+              prompt: a.plainWorker ? prompt : handoffPrompt(prompt, job.branch),
               model: job.model,
               // Worker runs exactly like Agent mode (SDK mode "agent").
               mode: "agent",
+              keepTabMode: a.plainWorker ? true : undefined,
               cwd: job.cwd,
               queueIfBusy: true,
               source: a.source,
@@ -1260,6 +1282,8 @@ function launchRecursiveJob(a: {
             rs.report = r;
             persistRecursiveReport(job.id, r);
           },
+          // Baseline AFTER the pull: only the handoff worker pulls, so only then.
+          syncUpstream: a.plainWorker ? undefined : syncUpstream,
           approveChecklist: (c) =>
             new Promise<Checklist>((resolve, reject) => {
               rs.pendingApproval = { checklist: c, resolve, reject };
@@ -1267,6 +1291,7 @@ function launchRecursiveJob(a: {
         },
       });
       rs.report = report;
+      rs.pendingApproval = undefined;
       persistRecursiveReport(job.id, report);
       const o = report.outcome;
       const status: CursorJobStatus =
@@ -1291,27 +1316,68 @@ function launchRecursiveJob(a: {
   })();
 }
 
-/** Checklist waiting for approval (requireChecklistApproval). Phase 2 UI / tests only; no MCP tool yet. */
+/** Checklist waiting for approval (requireChecklistApproval), or null. */
 export function getRecursivePendingChecklist(jobId: string): Checklist | null {
   return recursiveByJob.get(String(jobId))?.pendingApproval?.checklist ?? null;
 }
 
-/** Approve (optionally edited) the pending checklist; it is then locked and the worker starts. */
+/**
+ * Approve (optionally edited) the pending checklist; it is then locked and the
+ * worker starts. An invalid edit (too few/many items, ...) is refused WITHOUT
+ * ending the wait, so the user can fix it.
+ */
 export function approveRecursiveChecklist(
   jobId: string,
   edits?: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
-): boolean {
+): { ok: boolean; error?: string } {
   const rs = recursiveByJob.get(String(jobId));
   const p = rs?.pendingApproval;
-  if (!rs || !p) return false;
-  rs.pendingApproval = undefined;
-  try {
-    p.resolve(edits ? editChecklist(p.checklist, edits) : p.checklist);
-  } catch (e) {
-    p.reject(e instanceof Error ? e : new Error(String(e)));
-    return false;
+  if (!rs || !p || !rs.report.awaitingApproval) {
+    return { ok: false, error: "no checklist is waiting for approval for this job (already approved, timed out, or not a recursive job)" };
   }
-  return true;
+  if (edits && !edits.items.some((i) => String(i?.text ?? "").trim())) {
+    return { ok: false, error: "an edited checklist needs at least one item with text (the scope-guard item is added automatically)" };
+  }
+  let next: Checklist;
+  try {
+    next = edits ? editChecklist(p.checklist, edits) : p.checklist;
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  rs.pendingApproval = undefined;
+  p.resolve(next);
+  return { ok: true };
+}
+
+/** Checklist view for the UI / MCP: proposed (waiting) or locked, with the approval deadline. */
+export function getRecursiveChecklistView(jobId: string, projectId?: string):
+  | {
+      ok: true;
+      jobId: string;
+      awaitingApproval: boolean;
+      deadline?: number;
+      locked: boolean;
+      items: RecursivePublic["items"];
+      allowedPaths: string[];
+      status: RecursivePublic["status"];
+      reason?: string;
+    }
+  | { ok: false; error: string } {
+  const job = getCursorJob(String(jobId || ""));
+  if (!job || (projectId && job.projectId !== projectId)) return { ok: false, error: "job not found" };
+  const r = job.recursive;
+  if (!r) return { ok: false, error: "not a recursive job" };
+  return {
+    ok: true,
+    jobId: job.id,
+    awaitingApproval: Boolean(r.awaitingApproval) && Boolean(getRecursivePendingChecklist(job.id)),
+    deadline: r.awaitingApproval?.deadline,
+    locked: r.locked,
+    items: r.items,
+    allowedPaths: r.allowedPaths,
+    status: r.status,
+    reason: r.reason,
+  };
 }
 
 /** Cancel hook used by cancelCursorJob for recursive jobs. */

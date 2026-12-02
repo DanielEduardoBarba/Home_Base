@@ -172,6 +172,8 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_cursor_job_status: "projects",
   homebase_cursor_job_list: "projects",
   homebase_cursor_job_cancel: "projects",
+  homebase_cursor_job_checklist: "projects",
+  homebase_cursor_job_approve_checklist: "projects",
   homebase_git_status: "projects",
   homebase_git_branches: "projects",
   homebase_git_log: "projects",
@@ -1414,7 +1416,12 @@ export function buildHomebaseTools(
           strictness: { type: "string", description: "recursive only: lenient | normal | strict (default normal)" },
           requireChecklistApproval: {
             type: "boolean",
-            description: "recursive only: wait for the checklist to be approved before the worker runs (needs the Phase 2 UI)",
+            description:
+              "recursive only: wait for the checklist to be approved (homebase_cursor_job_approve_checklist or the Home Base UI) before the worker runs. Waits at most checklistApprovalTimeoutMinutes (default 24h), then exits needs_you:approval_timeout.",
+          },
+          checklistApprovalTimeoutMinutes: {
+            type: "number",
+            description: "recursive only: how long to wait for checklist approval (default 1440 = 24h; max 10080)",
           },
           evidence: {
             type: "array",
@@ -1485,6 +1492,7 @@ export function buildHomebaseTools(
                     preferDifferentModel: args.preferDifferentModel,
                     strictness: args.strictness,
                     requireChecklistApproval: args.requireChecklistApproval,
+                    checklistApprovalTimeoutMinutes: args.checklistApprovalTimeoutMinutes,
                     evidence: args.evidence,
                     allowedPaths: args.allowedPaths,
                   }
@@ -1520,6 +1528,61 @@ export function buildHomebaseTools(
         });
         if (!job) return json({ ok: false, error: "job not found" });
         return json({ ok: true, job });
+      },
+    };
+    tools.homebase_cursor_job_checklist = {
+      description:
+        "Recursive jobs: read the checklist of a homebase_cursor_job (proposed while awaitingApproval=true, locked afterwards) with the approval deadline.",
+      parameters: {
+        type: "object",
+        properties: { jobId: { type: "string" } },
+        required: ["jobId"],
+      },
+      execute: async (args) => {
+        const { getRecursiveChecklistView } = await import("./cursor_jobs");
+        return json(getRecursiveChecklistView(String(args.jobId || "")));
+      },
+    };
+    tools.homebase_cursor_job_approve_checklist = {
+      description:
+        "Recursive jobs started with requireChecklistApproval: approve the proposed checklist, optionally edited, and lock it so the worker starts. " +
+        "Pass items (3-8 {text, kind: RUNNABLE|MANUAL}) and/or allowedPaths to edit first; the scope-guard item is always kept. " +
+        "An invalid edit is refused and the job keeps waiting. After approval the checklist can no longer be changed.",
+      parameters: {
+        type: "object",
+        properties: {
+          jobId: { type: "string" },
+          items: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { id: { type: "string" }, text: { type: "string" }, kind: { type: "string" } },
+              required: ["text"],
+            },
+            description: "Optional replacement checklist items (omit to approve as proposed)",
+          },
+          allowedPaths: { type: "array", items: { type: "string" }, description: "Optional replacement allowed paths" },
+        },
+        required: ["jobId"],
+      },
+      execute: async (args) => {
+        const { approveRecursiveChecklist, getRecursiveChecklistView } = await import("./cursor_jobs");
+        const jobId = String(args.jobId || "");
+        const before = getRecursiveChecklistView(jobId);
+        if (!before.ok) return json(before);
+        const edits = Array.isArray(args.items)
+          ? {
+              items: (args.items as Array<Record<string, unknown>>).map((i) => ({
+                id: i.id != null ? String(i.id) : undefined,
+                text: String(i.text ?? ""),
+                kind: i.kind != null ? String(i.kind) : undefined,
+              })),
+              allowedPaths: Array.isArray(args.allowedPaths) ? (args.allowedPaths as unknown[]).map(String) : undefined,
+            }
+          : undefined;
+        const res = approveRecursiveChecklist(jobId, edits);
+        if (!res.ok) return json({ ok: false, error: res.error });
+        return json({ ok: true, approved: true, edited: Boolean(edits) });
       },
     };
     tools.homebase_cursor_job_list = {

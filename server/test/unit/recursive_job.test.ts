@@ -209,7 +209,7 @@ describe("MCP/job path: mode:recursive", () => {
     const pending = getRecursivePendingChecklist(j.id);
     expect(pending?.locked).toBe(false);
     expect(getCursorJob(j.id)!.recursive!.status).toBe("running");
-    expect(approveRecursiveChecklist(j.id, { items: [{ text: "x1" }, { text: "x2" }, { text: "x3" }], allowedPaths: ["src/a.ts"] })).toBe(true);
+    expect(approveRecursiveChecklist(j.id, { items: [{ text: "x1" }, { text: "x2" }, { text: "x3" }], allowedPaths: ["src/a.ts"] }).ok).toBe(true);
     for (let i = 0; i < 100 && getCursorJob(j.id)!.status === "running"; i++) await Bun.sleep(50);
     const done = getCursorJob(j.id)!;
     expect(done.status).toBe("done");
