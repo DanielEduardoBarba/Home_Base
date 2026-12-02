@@ -105,12 +105,26 @@ describe("MCP: checklist get / approve (requireChecklistApproval)", () => {
   const mcp = () => tools.buildMcpTools({ ...tools.MCP_FEATURE_DEFAULTS, projects: true });
   const call = async (name: string, args: Record<string, unknown>) => JSON.parse(String(await mcp()[name]!.execute(args)));
 
-  test("tools are registered under the projects permission and the job tool carries the approval params", () => {
+  // Approval is a human action: the function the auth-gated UI route calls (never an AI/MCP tool).
+  const approve = async (jobId: string, edits?: Parameters<typeof approveRecursiveChecklist>[1]) => approveRecursiveChecklist(jobId, edits);
+
+  test("read tool is registered (projects permission); the approve tool is NOT a tool on any AI/MCP surface; job tool carries the approval params", () => {
     expect(tools.MCP_TOOL_FEATURE.homebase_cursor_job_checklist).toBe("projects");
-    expect(tools.MCP_TOOL_FEATURE.homebase_cursor_job_approve_checklist).toBe("projects");
     const m = mcp();
     expect(m.homebase_cursor_job_checklist).toBeDefined();
-    expect(m.homebase_cursor_job_approve_checklist).toBeDefined();
+    for (const surface of ["cursor", "mcp"] as const) {
+      const names = tools.listHomebaseToolNames(surface);
+      expect(names).not.toContain("homebase_cursor_job_approve_checklist");
+      expect(names).not.toContain("homebase_cursor_job_recheck");
+      expect(names).not.toContain("homebase_cursor_job_force_done");
+      expect(names).not.toContain("homebase_cursor_job_edit_checklist");
+      expect(names.filter((n) => /approve|force_done|recheck|edit_checklist/.test(n))).toEqual([]);
+      expect(Object.keys(tools.buildHomebaseTools("p", false, {}, surface)).some((n) => /approve|force_done|recheck|edit_checklist/.test(n))).toBe(false);
+    }
+    for (const n of ["homebase_cursor_job_approve_checklist", "homebase_cursor_job_recheck", "homebase_cursor_job_force_done", "homebase_cursor_job_edit_checklist"]) {
+      expect(tools.AI_DENIED_TOOL_SET.has(n)).toBe(true);
+    }
+    expect(m.homebase_cursor_job_approve_checklist).toBeUndefined();
     const props = (m.homebase_cursor_job!.parameters as { properties: Record<string, unknown> }).properties;
     expect(props.requireChecklistApproval).toBeDefined();
     expect(props.checklistApprovalTimeoutMinutes).toBeDefined();
@@ -127,30 +141,29 @@ describe("MCP: checklist get / approve (requireChecklistApproval)", () => {
     expect(view).toMatchObject({ ok: true, awaitingApproval: true, locked: false });
     expect((view as { items: Array<{ scopeGuard?: boolean }> }).items.some((i) => i.scopeGuard)).toBe(true);
 
-    const bad = await call("homebase_cursor_job_approve_checklist", { jobId: j.id, items: [{ text: "   " }, { text: "" }] });
+    const bad = await approve(j.id, { items: [{ text: "   " }, { text: "" }] });
     expect(bad.ok).toBe(false);
     expect(getRecursivePendingChecklist(j.id)).not.toBeNull(); // still waiting
     expect(getCursorJob(j.id)!.status).toBe("running");
 
-    const ok = await call("homebase_cursor_job_approve_checklist", {
-      jobId: j.id,
+    const ok = await approve(j.id, {
       items: [{ text: "edited a" }, { text: "edited b", kind: "MANUAL" }, { text: "edited c" }],
       allowedPaths: ["src/a.ts"],
     });
-    expect(ok).toMatchObject({ ok: true, approved: true, edited: true });
+    expect(ok.ok).toBe(true);
     const done = await waitStatus(j.id, (s) => s !== "running");
     expect(done.recursive!.locked).toBe(true);
     expect(done.recursive!.awaitingApproval).toBeUndefined();
     expect(done.recursive!.items.map((i) => i.text)).toContain("edited a");
     expect(done.recursive!.items.some((i) => i.scopeGuard)).toBe(true); // scope item cannot be removed by an edit
     // a second approve is refused (already locked)
-    expect((await call("homebase_cursor_job_approve_checklist", { jobId: j.id })).ok).toBe(false);
+    expect((await approve(j.id)).ok).toBe(false);
   });
 
   test("approve without edits locks the proposed checklist as is", async () => {
     const j = await startCursorJob({ projectId: "demo", prompt: "p", mode: "recursive", waitMs: 0, recursive: { requireChecklistApproval: true } });
     await Bun.sleep(150);
-    expect((await call("homebase_cursor_job_approve_checklist", { jobId: j.id })).ok).toBe(true);
+    expect((await approve(j.id)).ok).toBe(true);
     const done = await waitStatus(j.id, (s) => s !== "running");
     expect(done.status).toBe("done");
   });
@@ -169,7 +182,7 @@ describe("MCP: checklist get / approve (requireChecklistApproval)", () => {
     expect(done.recursive!.plainReason).toContain("approval timeout");
     expect(done.recursive!.awaitingApproval).toBeUndefined();
     expect(done.recursive!.locked).toBe(false);
-    const res = await call("homebase_cursor_job_approve_checklist", { jobId: j.id });
+    const res = await approve(j.id);
     expect(res.ok).toBe(false);
   });
 
