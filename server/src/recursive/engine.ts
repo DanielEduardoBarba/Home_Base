@@ -1,0 +1,487 @@
+/**
+ * Recursive mode (Phase 1): the loop engine.
+ *
+ * checklist -> [worker -> scope check -> guarded review]* -> exit reason.
+ * Every path ends in PASSED or NEEDS_YOU with a reason code and plain-language
+ * text (AC12). The engine never calls an agent directly: it calls `roles`
+ * (real or stub). The reviewer ALWAYS goes through `runGuardedReview` from
+ * ./guard (imported here, not injectable), which is what makes the stub hook
+ * and real jobs share one guard.
+ */
+import {
+  buildChecklist,
+  buildReviewerPrompt,
+  buildWorkerFollowUpPrompt,
+  initialResults,
+  lockChecklist,
+  parseReviewerVerdicts,
+} from "./checklist";
+import { runGuardedReview, type ReviewerAgent } from "./guard";
+import { changedSince, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
+import { runOperatorCmd } from "../operator_git_env";
+import {
+  SCOPE_ITEM_ID,
+  type BudgetState,
+  type Checklist,
+  type ChecklistWriterInput,
+  type ChecklistWriterOutput,
+  type ExitReason,
+  type ItemResult,
+  type RecursiveOptions,
+  type RecursiveOutcome,
+  type RecursiveReport,
+  type RoundRecord,
+  type WorkerResult,
+} from "./types";
+
+export const DEFAULT_MAX_ROUNDS = 3;
+export const MIN_ROUNDS = 1;
+export const MAX_ROUNDS = 5;
+/** Time budget = this multiple of the first worker run. */
+export const BUDGET_TIME_MULTIPLE = 3;
+/** Floor so a very short first run does not give a useless budget. */
+export const DEFAULT_MIN_BUDGET_MS = 120_000;
+
+export type EngineRoles = {
+  writeChecklist(input: ChecklistWriterInput): Promise<ChecklistWriterOutput>;
+  runWorker(input: {
+    round: number;
+    prompt: string;
+    kind: "original" | "failed_items";
+  }): Promise<WorkerResult>;
+  reviewerAgent: ReviewerAgent;
+};
+
+export type EngineDeps = {
+  roles: EngineRoles;
+  repoCwd: string;
+  workerModel: string;
+  availableModels: () => Promise<string[]>;
+  /** Injectable clock for budget tests. */
+  now?: () => number;
+  workRoot?: string;
+  isCancelled?: () => boolean;
+  signal?: AbortSignal;
+  onUpdate?: (report: RecursiveReport) => void;
+  /** Phase 2 UI hook: show/edit the checklist before it locks. */
+  approveChecklist?: (c: Checklist) => Promise<Checklist>;
+  minBudgetMs?: number;
+  stub?: boolean;
+  /** Compare `git ls-remote` before/after each review (network). Default off. */
+  checkRemote?: boolean;
+  extraIgnore?: string[];
+};
+
+const REASON_TEXT: Record<ExitReason, string> = {
+  max_rounds: "The agent used all allowed rounds and some checks still fail.",
+  stuck: "The same check failed twice in a row, so we stopped instead of looping.",
+  budget_exceeded: "The job budget (rounds or time) ran out before every check passed. No further agents were started.",
+  evidence_unavailable: "A check could not be verified (no way to run it, or the reviewer failed), so we cannot call it done.",
+  manual_items_open: "Everything we could run passed, but some items need a person to verify them.",
+  scope_violation: "Files were changed outside what was asked (or the review itself changed the copy it was given).",
+  guard_blocked_needed_write: "The reviewer needed to write something to verify an item, and the read-only guard refused.",
+  worker_error: "The agent (or the checklist writer) failed before the work could be checked.",
+  cancelled: "The job was cancelled.",
+  interrupted: "Home Base restarted while this job was running.",
+};
+
+export function plainReason(r: ExitReason): string {
+  return REASON_TEXT[r];
+}
+
+export function clampMaxRounds(n: unknown): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return DEFAULT_MAX_ROUNDS;
+  return Math.min(MAX_ROUNDS, Math.max(MIN_ROUNDS, Math.floor(v)));
+}
+
+export function pickReviewerModel(opts: {
+  worker: string;
+  setting: string;
+  preferDifferent: boolean;
+  available: string[];
+}): { model: string; note?: string } {
+  const setting = String(opts.setting || "auto").trim() || "auto";
+  const worker = String(opts.worker || "auto").trim() || "auto";
+  const explicit = setting !== "auto";
+  if (explicit) {
+    return setting === worker
+      ? { model: setting, note: `Reviewer used the same model as the worker (${worker}) because that model was chosen explicitly.` }
+      : { model: setting };
+  }
+  if (opts.preferDifferent) {
+    const other = opts.available.find((m) => m && m !== "auto" && m !== worker);
+    if (other) return { model: other };
+    return { model: worker, note: `Reviewer used the same model as the worker (${worker}): no other model was available.` };
+  }
+  return setting === worker
+    ? { model: setting, note: `Reviewer used the same model as the worker (${worker}).` }
+    : { model: setting };
+}
+
+function gitEvidence(cwd: string, baseline: ScopeBaseline, changed: string[]): string {
+  const stat = runOperatorCmd("git", ["diff", "--stat", "--no-ext-diff", baseline.head], { cwd, timeoutMs: 30_000 });
+  const parts = [
+    `Files changed since the job started (${changed.length}): ${changed.slice(0, 60).join(", ") || "none"}`,
+    `git diff --stat vs start commit ${baseline.head.slice(0, 8)}:\n${(stat.stdout || "").trim().slice(0, 2500) || "(no tracked-file diff)"}`,
+  ];
+  return parts.join("\n");
+}
+
+export async function runRecursive(input: {
+  prompt: string;
+  options: RecursiveOptions;
+  deps: EngineDeps;
+}): Promise<RecursiveReport> {
+  const { prompt, options: o, deps } = input;
+  const now = deps.now || Date.now;
+  const maxRounds = clampMaxRounds(o.maxRounds);
+  const minBudget = deps.minBudgetMs ?? DEFAULT_MIN_BUDGET_MS;
+  const startedAt = now();
+
+  const budget: BudgetState = {
+    roundsAllowed: Math.max(1, Math.floor(o.jobBudget.rounds ?? maxRounds)),
+    msAllowed: o.jobBudget.ms != null && o.jobBudget.ms > 0 ? Math.floor(o.jobBudget.ms) : null,
+    msUsed: 0,
+    roundsUsed: 0,
+    percent: 0,
+  };
+  const explicitMsBudget = budget.msAllowed != null;
+  const explicitRoundBudget = o.jobBudget.rounds != null && budget.roundsAllowed < maxRounds;
+
+  const report: RecursiveReport = {
+    state: "running",
+    rounds: [],
+    checklist: null,
+    results: [],
+    openItems: [],
+    budget,
+    maxRounds,
+    workerModel: deps.workerModel,
+    reviewerModel: o.reviewerModel,
+    checklistModel: o.checklistModel,
+    guardDisabled: !o.reviewerReadOnlyCommands,
+    notes: [],
+    startedAt,
+    stub: deps.stub || undefined,
+  };
+  if (deps.stub) {
+    report.notes.push("STUB MODE: scripted worker/checklist/reviewer; no live model was used.");
+  }
+  if (!o.reviewerReadOnlyCommands) {
+    report.notes.push("WARNING: the reviewer read-only command guard (layer B) is OFF in settings. Only the throwaway worktree check protects the repo.");
+  }
+
+  const touch = () => {
+    budget.percent = Math.min(
+      100,
+      Math.round(
+        Math.max(
+          budget.roundsUsed / budget.roundsAllowed,
+          budget.msAllowed ? budget.msUsed / budget.msAllowed : 0,
+        ) * 100,
+      ),
+    );
+    try {
+      deps.onUpdate?.(report);
+    } catch {
+      /* callbacks must not break the loop */
+    }
+  };
+
+  const finish = (outcome: RecursiveOutcome, extraNote?: string): RecursiveReport => {
+    report.state = "finished";
+    report.outcome = outcome;
+    report.finishedAt = now();
+    report.plainReason =
+      outcome.status === "pass"
+        ? "All runnable checks passed, the scope guard passed, and nothing is left for a person to verify."
+        : plainReason(outcome.reason);
+    if (extraNote) report.notes.push(extraNote);
+    report.openItems = report.results
+      .filter((r) => r.verdict !== "pass")
+      .map((r) => {
+        const it = report.checklist?.items.find((i) => i.id === r.id);
+        return `${it?.text || r.id} [${r.verdict}]`;
+      });
+    touch();
+    return report;
+  };
+
+  const overBudget = (): boolean => {
+    if (budget.msAllowed != null && budget.msUsed >= budget.msAllowed) return true;
+    return false;
+  };
+  const cancelled = () => Boolean(deps.isCancelled?.());
+
+  // --- scope baseline (before any agent runs) ---
+  let baseline: ScopeBaseline;
+  try {
+    baseline = takeScopeBaseline(deps.repoCwd);
+    if (!baseline.head) throw new Error("not a git repository");
+  } catch (e) {
+    return finish({ status: "needs_you", reason: "evidence_unavailable" }, `Scope baseline could not be taken: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
+
+  // --- 1. checklist ---
+  let checklist: Checklist;
+  {
+    const t0 = now();
+    try {
+      const out = await deps.roles.writeChecklist({ prompt, profileChecks: o.profileChecks, model: o.checklistModel });
+      checklist = buildChecklist(out, { profileChecks: o.profileChecks, writerModel: o.checklistModel, allowedPaths: o.allowedPaths });
+    } catch (e) {
+      budget.msUsed += now() - t0;
+      return finish({ status: "needs_you", reason: "worker_error" }, `Checklist writer failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    budget.msUsed += now() - t0;
+    if (o.requireChecklistApproval && deps.approveChecklist) {
+      report.checklist = checklist;
+      touch();
+      try {
+        checklist = await deps.approveChecklist(checklist);
+      } catch (e) {
+        return finish({ status: "needs_you", reason: "cancelled" }, `Checklist approval did not complete: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    } else if (o.requireChecklistApproval) {
+      report.notes.push("requireChecklistApproval was set but no approval channel is available in this build (Phase 2 UI); the checklist was locked without review.");
+    }
+    checklist = lockChecklist(checklist);
+    report.checklist = checklist;
+    report.results = initialResults(checklist);
+    touch();
+  }
+  const scopeItem = checklist.items.find((i) => i.scopeGuard)!;
+  const results = new Map<string, ItemResult>(report.results.map((r) => [r.id, r]));
+  const syncResults = () => {
+    report.results = checklist.items.map((i) => results.get(i.id)!);
+  };
+
+  // --- 2. rounds ---
+  let followUp: { failed: Array<{ id: string; text: string; evidence: string }> } | null = null;
+  let prevFailedIds = new Set<string>();
+  let firstWorkerMs: number | null = null;
+
+  for (let round = 1; round <= maxRounds; round++) {
+    if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
+    if (round > 1 && (overBudget() || budget.roundsUsed >= budget.roundsAllowed)) {
+      return finish({ status: "needs_you", reason: "budget_exceeded" });
+    }
+    const rec: RoundRecord = {
+      round,
+      startedAt: now(),
+      workerMs: 0,
+      workerOk: false,
+      workerPromptKind: followUp ? "failed_items" : "original",
+      items: [],
+      commandLog: [],
+      blockedAttempts: 0,
+      scope: { ok: true, offending: [] },
+      rejected: [],
+    };
+    report.rounds.push(rec);
+    budget.roundsUsed = round;
+    touch();
+
+    // worker
+    const wPrompt = followUp
+      ? buildWorkerFollowUpPrompt({ originalPrompt: prompt, failed: followUp.failed })
+      : prompt;
+    const w0 = now();
+    let wr: WorkerResult;
+    try {
+      wr = await deps.roles.runWorker({ round, prompt: wPrompt, kind: rec.workerPromptKind });
+    } catch (e) {
+      wr = { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    rec.workerMs = now() - w0;
+    rec.workerOk = wr.ok;
+    rec.workerError = wr.error;
+    budget.msUsed += rec.workerMs;
+    if (firstWorkerMs == null) {
+      firstWorkerMs = rec.workerMs;
+      if (!explicitMsBudget) {
+        budget.msAllowed = Math.max(minBudget, Math.round(firstWorkerMs * BUDGET_TIME_MULTIPLE));
+      }
+    }
+    touch();
+    if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
+    if (!wr.ok) return finish({ status: "needs_you", reason: "worker_error" }, wr.error ? `Worker error: ${wr.error}` : undefined);
+    if (overBudget()) return finish({ status: "needs_you", reason: "budget_exceeded" });
+
+    // scope check (git only, no agent)
+    const changed = changedSince(deps.repoCwd, baseline);
+    const scope = evaluateScope(changed, o.allowedPaths && o.allowedPaths.length ? o.allowedPaths : checklist.allowedPaths);
+    rec.scope = { ok: scope.ok, offending: scope.offending, note: scope.note };
+    results.set(SCOPE_ITEM_ID, {
+      id: SCOPE_ITEM_ID,
+      verdict: scope.ok ? "pass" : "fail",
+      evidence: scope.ok
+        ? `${changed.length} file(s) changed, all within scope${scope.note ? ` (${scope.note})` : ""}`
+        : `Outside scope: ${scope.offending.join(", ")}`,
+      round,
+    });
+    syncResults();
+    touch();
+    if (!scope.ok) {
+      return finish({ status: "needs_you", reason: "scope_violation" }, `Out-of-scope paths: ${scope.offending.join(", ")}`);
+    }
+
+    // reviewer: only open RUNNABLE items (passed items are locked, AC5)
+    const openRunnable = checklist.items.filter((i) => {
+      if (i.scopeGuard || i.kind === "MANUAL") return false;
+      return results.get(i.id)?.verdict !== "pass";
+    });
+    for (const i of checklist.items.filter((x) => x.kind === "MANUAL")) {
+      results.set(i.id, { id: i.id, verdict: "unverified", evidence: "Needs a person to verify.", round });
+    }
+    if (openRunnable.length) {
+      if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
+      if (overBudget()) return finish({ status: "needs_you", reason: "budget_exceeded" });
+      let models: string[] = [];
+      try {
+        models = await deps.availableModels();
+      } catch {
+        models = [];
+      }
+      const pick = pickReviewerModel({
+        worker: deps.workerModel,
+        setting: o.reviewerModel,
+        preferDifferent: o.preferDifferentModel,
+        available: models,
+      });
+      rec.reviewerModel = pick.model;
+      report.reviewerModel = pick.model;
+      if (pick.note) report.reviewerModelNote = pick.note;
+      const rprompt = buildReviewerPrompt({
+        originalPrompt: prompt,
+        items: openRunnable,
+        evidence: gitEvidence(deps.repoCwd, baseline, changed),
+        evidenceTypes: o.evidence,
+        strictness: o.strictness,
+        round,
+      });
+      rec.reviewerPrompt = rprompt.slice(0, 24_000);
+      touch();
+      const r0 = now();
+      const review = await runGuardedReview({
+        repoCwd: deps.repoCwd,
+        reviewerAgent: deps.roles.reviewerAgent,
+        prompt: rprompt,
+        model: pick.model,
+        guard: { readOnlyCommands: o.reviewerReadOnlyCommands },
+        jobId: "job",
+        round,
+        workRoot: deps.workRoot,
+        signal: deps.signal,
+        checkRemote: deps.checkRemote,
+        extraIgnore: deps.extraIgnore,
+      }).catch((e: unknown) => ({
+        ok: false as const,
+        text: "",
+        error: e instanceof Error ? e.message : String(e),
+        commandLog: [],
+        blockedAttempts: 0,
+        worktreeChanged: false,
+        sourceChanged: false,
+        differences: [] as string[],
+        guardDisabled: !o.reviewerReadOnlyCommands,
+        linkedPaths: [] as string[],
+        durationMs: 0,
+      }));
+      rec.reviewerMs = now() - r0;
+      budget.msUsed += rec.reviewerMs;
+      rec.commandLog = review.commandLog;
+      rec.blockedAttempts = review.blockedAttempts;
+      rec.guardChecks = {
+        worktreeChanged: review.worktreeChanged,
+        sourceChanged: review.sourceChanged,
+        differences: review.differences,
+      };
+      touch();
+      if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
+      if (review.worktreeChanged || review.sourceChanged) {
+        return finish({ status: "needs_you", reason: "scope_violation" }, `Reviewer guard check failed: ${review.differences.slice(0, 5).join("; ")}`);
+      }
+      if (!review.ok) {
+        rec.reviewerError = review.error;
+        return finish({ status: "needs_you", reason: "evidence_unavailable" }, `Reviewer failed: ${review.error}`);
+      }
+      const parsed = parseReviewerVerdicts(review.text, checklist.items, new Set(openRunnable.map((i) => i.id)));
+      rec.rejected = [
+        ...parsed.rejectedExtra.map((x) => `reviewer tried to add item "${x}" (ignored)`),
+        ...parsed.rejectedManualPass.map((x) => `reviewer tried to pass MANUAL item ${x} (rejected)`),
+      ];
+      if (parsed.parseError) {
+        rec.reviewerError = parsed.parseError;
+      }
+      for (const i of openRunnable) {
+        const v = parsed.results.get(i.id);
+        results.set(
+          i.id,
+          v
+            ? { id: i.id, verdict: v.verdict, evidence: v.evidence, blockedNeededWrite: v.blockedNeededWrite, round }
+            : { id: i.id, verdict: "unverifiable", evidence: parsed.parseError || "reviewer returned no verdict for this item", round },
+        );
+      }
+      syncResults();
+    }
+    rec.items = checklist.items.map((i) => ({ ...results.get(i.id)! }));
+    touch();
+
+    // decide
+    const runnable = checklist.items.filter((i) => !i.scopeGuard && i.kind === "RUNNABLE");
+    const failed = runnable.filter((i) => results.get(i.id)?.verdict === "fail");
+    const unverifiable = runnable.filter((i) => results.get(i.id)?.verdict === "unverifiable");
+    const manual = checklist.items.filter((i) => i.kind === "MANUAL");
+
+    if (unverifiable.some((i) => results.get(i.id)?.blockedNeededWrite)) {
+      return finish({ status: "needs_you", reason: "guard_blocked_needed_write" });
+    }
+
+    if (failed.length === 0) {
+      if (unverifiable.length) {
+        return o.strictness === "lenient"
+          ? finish({ status: "needs_you", reason: "manual_items_open" }, "Lenient: runnable items the reviewer could not verify are left open, never counted as passed.")
+          : finish({ status: "needs_you", reason: "evidence_unavailable" });
+      }
+      if (manual.length) return finish({ status: "needs_you", reason: "manual_items_open" });
+      return finish({ status: "pass" });
+    }
+
+    // some failed: stuck / max rounds / go again
+    const failedIds = new Set(failed.map((i) => i.id));
+    if (o.stuckRule) {
+      // Same item failing in `stuckThreshold` consecutive reviews.
+      const repeat = [...failedIds].some((id) => prevFailedIds.has(id));
+      if (o.stuckThreshold <= 2 && repeat) return finish({ status: "needs_you", reason: "stuck" });
+      if (o.stuckThreshold > 2) {
+        const streak = failStreak(report.rounds, [...failedIds]);
+        if (streak >= o.stuckThreshold) return finish({ status: "needs_you", reason: "stuck" });
+      }
+    }
+    prevFailedIds = failedIds;
+    if (round >= maxRounds) return finish({ status: "needs_you", reason: "max_rounds" });
+    if (budget.roundsUsed >= budget.roundsAllowed) {
+      return finish({ status: "needs_you", reason: explicitRoundBudget ? "budget_exceeded" : "max_rounds" });
+    }
+    followUp = {
+      failed: failed.map((i) => ({ id: i.id, text: i.text, evidence: results.get(i.id)?.evidence || "" })),
+    };
+  }
+  // unreachable (the loop always returns), but never end silently
+  return finish({ status: "needs_you", reason: "max_rounds" });
+}
+
+function failStreak(rounds: RoundRecord[], ids: string[]): number {
+  let streak = 0;
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    const r = rounds[i]!;
+    const failedHere = new Set(r.items.filter((x) => x.verdict === "fail").map((x) => x.id));
+    if (ids.some((id) => failedHere.has(id))) streak++;
+    else break;
+  }
+  return streak;
+}

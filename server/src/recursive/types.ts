@@ -1,0 +1,181 @@
+/**
+ * Recursive mode (Phase 1): shared types.
+ * Recursive = Agent + verify-and-fix loop. See PLAN_v3.md.
+ */
+
+export type ItemKind = "RUNNABLE" | "MANUAL";
+
+/** Fixed id of the mandatory scope-guard checklist item. */
+export const SCOPE_ITEM_ID = "scope-guard";
+export const SCOPE_ITEM_TEXT = "No files changed outside what was asked";
+
+export type ChecklistItem = {
+  id: string;
+  text: string;
+  kind: ItemKind;
+  /** True only for the engine-owned scope-guard item. */
+  scopeGuard?: boolean;
+  /** Where the item came from (writer, profile, user edit). */
+  source?: "writer" | "profile" | "user" | "system";
+};
+
+export type Checklist = {
+  items: ChecklistItem[];
+  /** Paths/dirs/globs the worker may change. Empty = unscoped (protected paths only). */
+  allowedPaths: string[];
+  locked: boolean;
+  /** Model that wrote it (as reported), for the log. */
+  writerModel?: string;
+  notes?: string[];
+};
+
+export type ItemVerdict = "pass" | "fail" | "unverifiable" | "unverified";
+
+export type ItemResult = {
+  id: string;
+  verdict: ItemVerdict;
+  evidence: string;
+  /** Reviewer says it needed a write to verify and the guard refused. */
+  blockedNeededWrite?: boolean;
+  /** Round in which this verdict was last set. */
+  round: number;
+};
+
+export type Strictness = "lenient" | "normal" | "strict";
+
+export type EvidenceType =
+  | "tests"
+  | "build"
+  | "lint"
+  | "typecheck"
+  | "diff"
+  | "screenshot";
+
+export type ExitReason =
+  | "max_rounds"
+  | "stuck"
+  | "budget_exceeded"
+  | "evidence_unavailable"
+  | "manual_items_open"
+  | "scope_violation"
+  | "guard_blocked_needed_write"
+  | "worker_error"
+  | "cancelled"
+  /** Additive to the plan: Home Base restarted mid-run. */
+  | "interrupted";
+
+export type RecursiveOutcome =
+  | { status: "pass" }
+  | { status: "needs_you"; reason: ExitReason };
+
+export type JobBudgetSpec = {
+  /** Max rounds counted against the budget (default: min(3, maxRounds)). */
+  rounds?: number;
+  /** Max total agent time in ms. Default: 3x the first worker run. */
+  ms?: number;
+};
+
+export type RecursiveOptions = {
+  maxRounds: number;
+  jobBudget: JobBudgetSpec;
+  checklistModel: string;
+  reviewerModel: string;
+  preferDifferentModel: boolean;
+  strictness: Strictness;
+  requireChecklistApproval: boolean;
+  evidence: EvidenceType[];
+  stuckRule: boolean;
+  stuckThreshold: number;
+  /** Layer B on/off. Settings only; never an MCP param. */
+  reviewerReadOnlyCommands: boolean;
+  /** Extra allowed paths (MCP/UI override of the writer's guess). */
+  allowedPaths?: string[];
+  profileChecks: string[];
+};
+
+export type CommandLogEntry = {
+  seq: number;
+  at: number;
+  command: string;
+  allowed: boolean;
+  /** Present when blocked. */
+  category?: string;
+  reason?: string;
+  exitCode?: number | null;
+  outputExcerpt?: string;
+  durationMs?: number;
+  truncated?: boolean;
+};
+
+export type SnapshotCompare = {
+  changed: boolean;
+  differences: string[];
+};
+
+export type RoundRecord = {
+  round: number;
+  startedAt: number;
+  workerMs: number;
+  workerOk: boolean;
+  workerError?: string;
+  /** What the worker was asked this round (round 1 = original prompt). */
+  workerPromptKind: "original" | "failed_items";
+  reviewerModel?: string;
+  reviewerPrompt?: string;
+  reviewerMs?: number;
+  reviewerError?: string;
+  items: ItemResult[];
+  commandLog: CommandLogEntry[];
+  blockedAttempts: number;
+  scope: { ok: boolean; offending: string[]; note?: string };
+  guardChecks?: {
+    worktreeChanged: boolean;
+    sourceChanged: boolean;
+    differences: string[];
+  };
+  rejected: string[];
+};
+
+export type BudgetState = {
+  roundsAllowed: number;
+  msAllowed: number | null;
+  msUsed: number;
+  roundsUsed: number;
+  /** 0-100, whichever of rounds/time is further along. */
+  percent: number;
+};
+
+export type RecursiveReport = {
+  state: "running" | "finished";
+  outcome?: RecursiveOutcome;
+  plainReason?: string;
+  rounds: RoundRecord[];
+  checklist: Checklist | null;
+  results: ItemResult[];
+  openItems: string[];
+  budget: BudgetState;
+  maxRounds: number;
+  reviewerModelNote?: string;
+  workerModel: string;
+  reviewerModel: string;
+  checklistModel: string;
+  guardDisabled: boolean;
+  notes: string[];
+  startedAt: number;
+  finishedAt?: number;
+  stub?: boolean;
+};
+
+/** Everything the engine needs from the outside world (real or stub). */
+export type WorkerResult = { ok: boolean; error?: string };
+
+export type ChecklistWriterInput = {
+  prompt: string;
+  profileChecks: string[];
+  model: string;
+};
+export type ChecklistWriterOutput = {
+  items: Array<{ id?: string; text: string; kind?: string }>;
+  allowedPaths?: string[];
+  notes?: string[];
+};

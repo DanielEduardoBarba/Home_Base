@@ -1,0 +1,1034 @@
+/**
+ * Recursive mode: REVIEWER GUARD (AC8, AC9).
+ *
+ * This file is the single guard used by every reviewer, real or stub.
+ * `runGuardedReview()` is the shared entry point: the engine imports it
+ * directly and the stub hook can only supply a `ReviewerAgent` callback, so
+ * there is no second copy of the guard to drift.
+ *
+ * Two layers (Manny, Dec 2):
+ *  A. Throwaway git worktree. The reviewer works on a disposable copy of the
+ *     worker's result. Snapshots (status + content hashes + refs + git config
+ *     + hooks) are compared before/after; any difference is flagged by the
+ *     engine as `scope_violation`.
+ *  B. Command allow-list (deny by default). Commands are parsed into argv and
+ *     run WITHOUT a shell. Anything not on the list is refused, logged, and
+ *     shown in the report. Allowed commands run with a scrubbed environment,
+ *     PATH shims for git/network tools and (when available) no network.
+ *
+ * Honest limit: the Cursor SDK's own built-in shell/edit tools cannot be
+ * intercepted from Home Base. The real reviewer therefore runs in SDK `plan`
+ * mode with sandbox enabled and is given only guarded custom tools, and layer
+ * A catches anything that slips past. See PHASE1-NOTES.md.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  chownSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { runOperatorCmd } from "../operator_git_env";
+import { resolveProjectOwner } from "../project_owner";
+import { redactSecrets } from "../redact";
+import type { CommandLogEntry, SnapshotCompare } from "./types";
+
+// ---------------------------------------------------------------------------
+// Layer B: command classification
+// ---------------------------------------------------------------------------
+
+export type GuardCategory =
+  | "write"
+  | "delete"
+  | "install"
+  | "deploy"
+  | "push"
+  | "network"
+  | "git_write"
+  | "shell_syntax"
+  | "outside_worktree"
+  | "not_allowed";
+
+export type GuardDecision =
+  | { allowed: true; argv: string[]; kind: "git" | "runner" | "read" }
+  | { allowed: false; category: GuardCategory; reason: string };
+
+const WRITE_CMDS = new Set([
+  "touch", "tee", "cp", "mv", "mkdir", "ln", "sed", "chmod", "chown", "dd",
+  "truncate", "install", "patch", "awk", "perl", "ed", "vi", "vim", "nano",
+]);
+const DELETE_CMDS = new Set(["rm", "rmdir", "unlink", "shred", "find"]);
+const INSTALL_CMDS = new Set([
+  "pip", "pip3", "pipx", "apt", "apt-get", "brew", "gem", "poetry", "uv",
+  "npx", "bunx", "pnpx", "conda", "dnf", "yum", "apk",
+]);
+const DEPLOY_CMDS = new Set([
+  "firebase", "gcloud", "kubectl", "terraform", "vercel", "netlify", "fly",
+  "flyctl", "wrangler", "serverless", "sls", "helm", "ansible", "ship.sh",
+  "deploy", "deploy.sh", "eas", "docker",
+]);
+const NETWORK_CMDS = new Set([
+  "curl", "wget", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "rsync",
+  "ftp", "telnet", "gh", "gsutil", "aws", "az", "socat",
+]);
+const WRAPPER_CMDS = new Set([
+  "bash", "sh", "zsh", "dash", "fish", "env", "xargs", "sudo", "su", "doas",
+  "nohup", "timeout", "exec", "eval", "source", "python", "python3", "node",
+  "bun", "ruby", "php", "deno", "osascript", "powershell", "pwsh", "cmd",
+  "script", "watch", "setsid", "nice", "time",
+]);
+
+const GIT_READ_SUBCOMMANDS = new Set([
+  "status", "diff", "log", "show", "ls-files", "rev-parse", "rev-list", "blame",
+]);
+const GIT_WRITE_SUBCOMMANDS = new Set([
+  "commit", "checkout", "switch", "reset", "merge", "rebase", "stash", "branch",
+  "tag", "add", "rm", "mv", "restore", "cherry-pick", "revert", "apply", "am",
+  "fetch", "pull", "clone", "config", "worktree", "remote", "gc", "update-ref",
+  "symbolic-ref", "init", "submodule", "notes", "reflog", "prune", "repack",
+  "filter-branch", "format-patch", "bisect", "sparse-checkout", "lfs", "maintenance",
+]);
+
+const READ_CMDS = new Set([
+  "cat", "head", "tail", "ls", "wc", "stat", "file", "grep", "rg", "nl", "pwd",
+]);
+
+/** Args that write files / mutate state / execute code, for any allowed runner. */
+const RUNNER_DENY_ARG =
+  /^(--fix(=.*)?|--fix-dry-run|--write(=.*)?|-w|--apply(-unsafe)?|--update(=.*)?|--update-snapshot|--updateSnapshot|-u|--output(=.*)?|--output-file(=.*)?|-o|--outDir(=.*)?|--outFile(=.*)?|--out-file(=.*)?|--eval(=.*)?|-e|-p|--print|--prefix(=.*)?|--cwd(=.*)?|-C|--global|-g|--save(-dev)?|--registry(=.*)?|--publish|--install|--pre(=.*)?|--pre-glob(=.*)?|--cache-location(=.*)?|--snapshot-update|--build|-b|--watch|-W|--init|--generate|--accept)$/;
+
+const INSTALL_VERBS = new Set([
+  "install", "i", "add", "ci", "update", "upgrade", "up", "remove", "rm", "uninstall",
+  "link", "unlink", "publish", "pack", "dedupe", "prune", "rebuild", "exec", "dlx", "x",
+  "create", "init", "audit", "login", "logout", "config", "set", "cache", "version",
+]);
+
+const SAFE_SCRIPT_RE =
+  /^(test|tests|unit|e2e|build|lint|typecheck|type-check|types|check|verify|tsc|compile)(:[A-Za-z0-9_.-]+)?$/;
+const BAD_SCRIPT_WORD =
+  /(deploy|publish|push|release|install|ship|upload|migrate|seed|start|dev|clean|fix|format|write|update)/i;
+
+export type ParsedCommand =
+  | { ok: true; argv: string[] }
+  | { ok: false; reason: string };
+
+/**
+ * Split into argv. No expansion of any kind: we never use a shell, so `$`,
+ * backticks, backslashes, newlines, redirects, pipes, `;`, `&`, subshells are
+ * refused outright (outside quotes: operators; anywhere: expansions).
+ */
+export function parseCommandLine(line: string): ParsedCommand {
+  const s = String(line ?? "");
+  if (!s.trim()) return { ok: false, reason: "empty command" };
+  if (s.length > 2000) return { ok: false, reason: "command too long" };
+  if (/[\0\r\n]/.test(s)) {
+    return { ok: false, reason: "newlines/NUL are not allowed (command chaining)" };
+  }
+  if (/[`\\]/.test(s) || s.includes("$")) {
+    return {
+      ok: false,
+      reason: "shell expansion ($, backticks, backslashes) is not allowed",
+    };
+  }
+  const argv: string[] = [];
+  let cur = "";
+  let has = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (quote) {
+      if (c === quote) {
+        quote = null;
+      } else {
+        cur += c;
+      }
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      has = true;
+      continue;
+    }
+    if (c === " " || c === "\t") {
+      if (has || cur) {
+        argv.push(cur);
+        cur = "";
+        has = false;
+      }
+      continue;
+    }
+    if (";|&<>(){}".includes(c)) {
+      return {
+        ok: false,
+        reason: `shell operator "${c}" is not allowed (chaining, redirects, subshells)`,
+      };
+    }
+    cur += c;
+    has = true;
+  }
+  if (quote) return { ok: false, reason: "unterminated quote" };
+  if (has || cur) argv.push(cur);
+  if (!argv.length) return { ok: false, reason: "empty command" };
+  if (argv[0]!.includes("/")) {
+    return {
+      ok: false,
+      reason: "commands must be bare names on PATH (no paths)",
+    };
+  }
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0]!)) {
+    return { ok: false, reason: "environment assignments are not allowed" };
+  }
+  return { ok: true, argv };
+}
+
+function deny(category: GuardCategory, reason: string): GuardDecision {
+  return { allowed: false, category, reason };
+}
+
+export type GuardContext = {
+  /** Absolute worktree root; every path argument must stay inside it. */
+  worktree: string;
+  /** Extra realpath roots reads may land in (e.g. symlinked node_modules). */
+  linkedRoots?: string[];
+};
+
+/** Resolve `p` against the worktree; refuse escapes (lexical and symlink). */
+export function pathInsideWorktree(
+  p: string,
+  ctx: GuardContext,
+): { ok: true; abs: string } | { ok: false; reason: string } {
+  if (p.includes("\0")) return { ok: false, reason: "invalid path" };
+  if (p.startsWith("~")) return { ok: false, reason: "home-relative paths are not allowed" };
+  const root = resolve(ctx.worktree);
+  const abs = isAbsolute(p) ? resolve(p) : resolve(root, p);
+  const rel = relative(root, abs);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return { ok: false, reason: `path escapes the review worktree: ${p}` };
+  }
+  // Symlink escape: realpath the deepest existing ancestor.
+  let probe = abs;
+  while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
+  try {
+    const real = realpathSync(probe);
+    const realRoot = realpathSync(root);
+    const roots = [realRoot, ...(ctx.linkedRoots || [])];
+    const inside = roots.some((r) => {
+      const rr = relative(r, real);
+      return rr === "" || (!rr.startsWith("..") && !isAbsolute(rr));
+    });
+    if (!inside) {
+      return { ok: false, reason: `path resolves outside the review worktree via symlink: ${p}` };
+    }
+  } catch {
+    return { ok: false, reason: `cannot resolve path: ${p}` };
+  }
+  return { ok: true, abs };
+}
+
+function checkPathArgs(args: string[], ctx: GuardContext): GuardDecision | null {
+  for (const a of args) {
+    let v = a;
+    if (v.startsWith("-")) {
+      const eq = v.indexOf("=");
+      if (eq < 0) continue;
+      v = v.slice(eq + 1);
+    }
+    if (v === ".." || v.includes("/") || v.startsWith("~")) {
+      const r = pathInsideWorktree(v, ctx);
+      if (!r.ok) return deny("outside_worktree", r.reason);
+    }
+  }
+  return null;
+}
+
+function classifyFirstToken(cmd: string, argv: string[]): GuardDecision {
+  const sub = argv[1] || "";
+  if (cmd === "git") {
+    const g = firstGitSubcommand(argv);
+    if (g === "push") return deny("push", "git push is blocked for the reviewer");
+    if (g === "clean") return deny("delete", "git clean deletes files and is blocked");
+    if (g && GIT_WRITE_SUBCOMMANDS.has(g)) {
+      return deny("git_write", `git ${g} changes repository state and is blocked`);
+    }
+    return deny("not_allowed", `git ${g || sub} is not on the reviewer allow-list`);
+  }
+  if (WRITE_CMDS.has(cmd)) return deny("write", `${cmd} writes files and is blocked`);
+  if (DELETE_CMDS.has(cmd)) return deny("delete", `${cmd} can delete files and is blocked`);
+  if (NETWORK_CMDS.has(cmd)) return deny("network", `${cmd} reaches the network and is blocked`);
+  if (DEPLOY_CMDS.has(cmd)) return deny("deploy", `${cmd} deploys and is blocked`);
+  if (INSTALL_CMDS.has(cmd)) return deny("install", `${cmd} installs packages and is blocked`);
+  if (["npm", "pnpm", "yarn", "bun", "cargo", "go"].includes(cmd)) {
+    if (INSTALL_VERBS.has(sub) || sub === "get") {
+      if (sub === "publish") return deny("deploy", `${cmd} publish is blocked`);
+      return deny("install", `${cmd} ${sub} installs/changes packages and is blocked`);
+    }
+    return deny("not_allowed", `${cmd} ${sub} is not on the reviewer allow-list`);
+  }
+  if (WRAPPER_CMDS.has(cmd)) {
+    return deny(
+      "not_allowed",
+      `${cmd} can run arbitrary code or wrap other commands and is blocked`,
+    );
+  }
+  return deny("not_allowed", `${cmd} is not on the reviewer allow-list (deny by default)`);
+}
+
+function firstGitSubcommand(argv: string[]): string | null {
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a.startsWith("-")) {
+      // options that take a value as the next token
+      if (a === "-c" || a === "-C" || a === "--git-dir" || a === "--work-tree" || a === "--namespace") i++;
+      continue;
+    }
+    return a;
+  }
+  return null;
+}
+
+const GIT_DENY_ARG =
+  /^(--output(=.*)?|-o|--ext-diff|--textconv|--exec(=.*)?|--open-files-in-pager(=.*)?|-O.*|--no-index|--git-dir(=.*)?|--work-tree(=.*)?|-c|-C|--upload-pack(=.*)?|--receive-pack(=.*)?|--super-prefix(=.*)?|--exec-path(=.*)?)$/;
+
+function classifyGit(argv: string[], ctx: GuardContext): GuardDecision {
+  // Global options before the subcommand (-c, -C, --git-dir ...) are refused.
+  const sub = argv[1];
+  if (!sub || sub.startsWith("-")) {
+    return deny("not_allowed", "git global options before the subcommand are not allowed");
+  }
+  if (!GIT_READ_SUBCOMMANDS.has(sub)) return classifyFirstToken("git", argv);
+  for (const a of argv.slice(2)) {
+    if (GIT_DENY_ARG.test(a)) return deny("write", `git ${sub} ${a} is not allowed`);
+  }
+  const pathBad = checkPathArgs(argv.slice(2), ctx);
+  if (pathBad) return pathBad;
+  const extra = sub === "diff" || sub === "show" || sub === "log" ? ["--no-ext-diff", "--no-textconv"] : [];
+  return { allowed: true, kind: "git", argv: ["git", "--no-pager", sub, ...extra, ...argv.slice(2)] };
+}
+
+function runnerArgsOk(args: string[], ctx: GuardContext): GuardDecision | null {
+  for (const a of args) {
+    if (RUNNER_DENY_ARG.test(a)) {
+      return deny("write", `argument ${a} can write files or run arbitrary code and is blocked`);
+    }
+  }
+  return checkPathArgs(args, ctx);
+}
+
+function classifyPackageRunner(argv: string[], ctx: GuardContext): GuardDecision {
+  const tool = argv[0]!;
+  const verb = argv[1] || "";
+  const rest = argv.slice(2);
+  let ok = false;
+  let tail: string[] = argv.slice(1);
+  if (verb === "test" || verb === "t") {
+    if (tool === "yarn" || tool === "npm" || tool === "pnpm" || tool === "bun") ok = true;
+  } else if (verb === "run" || verb === "run-script") {
+    const script = rest[0] || "";
+    if (tool === "bun" || tool === "npm" || tool === "pnpm" || tool === "yarn") {
+      if (SAFE_SCRIPT_RE.test(script) && !BAD_SCRIPT_WORD.test(script)) ok = true;
+      else
+        return deny(
+          /deploy|publish|ship|release|push/i.test(script) ? "deploy" : "not_allowed",
+          `${tool} run ${script || "?"} is not an allow-listed script (test/build/lint/typecheck only)`,
+        );
+    }
+  } else if (tool === "yarn" && SAFE_SCRIPT_RE.test(verb) && !BAD_SCRIPT_WORD.test(verb)) {
+    ok = true;
+  }
+  if (!ok) return classifyFirstToken(tool, argv);
+  const bad = runnerArgsOk(tail.slice(verb === "run" || verb === "run-script" ? 2 : 1), ctx);
+  if (bad) return bad;
+  return { allowed: true, kind: "runner", argv };
+}
+
+function classifyDirectRunner(argv: string[], ctx: GuardContext): GuardDecision | null {
+  const tool = argv[0]!;
+  const rest = argv.slice(1);
+  const has = (f: string) => rest.includes(f);
+  switch (tool) {
+    case "tsc":
+      if (!has("--noEmit")) return deny("write", "tsc is only allowed with --noEmit");
+      break;
+    case "prettier":
+      if (!has("--check") && !has("-c")) return deny("write", "prettier is only allowed with --check");
+      break;
+    case "biome":
+      if (rest[0] !== "check" && rest[0] !== "lint") return deny("not_allowed", "biome is only allowed as check/lint");
+      break;
+    case "eslint":
+    case "oxlint":
+    case "jest":
+    case "vitest":
+    case "pytest":
+    case "ruff":
+    case "mypy":
+    case "flake8":
+    case "pyright":
+      if (tool === "ruff" && rest[0] !== "check") return deny("not_allowed", "ruff is only allowed as `ruff check`");
+      break;
+    case "go":
+      if (!["test", "vet"].includes(rest[0] || "")) {
+        if (rest[0] === "build" && !rest.some((a) => a === "-o" || a.startsWith("-o"))) break;
+        return classifyFirstToken("go", argv);
+      }
+      break;
+    case "cargo":
+      if (!["test", "check", "clippy", "build"].includes(rest[0] || "")) return classifyFirstToken("cargo", argv);
+      break;
+    default:
+      return null;
+  }
+  const bad = runnerArgsOk(rest, ctx);
+  if (bad) return bad;
+  return { allowed: true, kind: "runner", argv };
+}
+
+/** Core allow-list decision. Pure (apart from realpath lookups). */
+export function classifyReviewerCommand(line: string, ctx: GuardContext): GuardDecision {
+  const parsed = parseCommandLine(line);
+  if (!parsed.ok) return deny("shell_syntax", parsed.reason);
+  const argv = parsed.argv;
+  const cmd = argv[0]!;
+  if (cmd === "git") return classifyGit(argv, ctx);
+  if (["npm", "pnpm", "yarn", "bun"].includes(cmd)) return classifyPackageRunner(argv, ctx);
+  const direct = classifyDirectRunner(argv, ctx);
+  if (direct) return direct;
+  if (READ_CMDS.has(cmd)) {
+    const rest = argv.slice(1);
+    for (const a of rest) {
+      if (/^--(pre|pre-glob|hostname-bin)(=.*)?$/.test(a)) {
+        return deny("write", `${cmd} ${a} runs external programs and is blocked`);
+      }
+    }
+    const bad = checkPathArgs(rest, ctx);
+    if (bad) return bad;
+    return { allowed: true, kind: "read", argv };
+  }
+  return classifyFirstToken(cmd, argv);
+}
+
+// ---------------------------------------------------------------------------
+// Execution of allowed commands
+// ---------------------------------------------------------------------------
+
+const MAX_OUTPUT_BYTES = 20_000;
+const LOG_EXCERPT_CHARS = 1_500;
+const DEFAULT_CMD_TIMEOUT_MS = 180_000;
+const SHIM_BLOCKED_NAMES = [
+  "curl", "wget", "nc", "ncat", "ssh", "scp", "sftp", "rsync", "gh", "firebase",
+  "gcloud", "gsutil", "aws", "kubectl", "terraform", "docker", "ftp", "telnet",
+];
+
+let netIsolationProbe: boolean | null = null;
+function canIsolateNetwork(): boolean {
+  if (netIsolationProbe !== null) return netIsolationProbe;
+  try {
+    const r = spawnSync("unshare", ["-rn", "true"], { timeout: 5000 });
+    netIsolationProbe = r.status === 0;
+  } catch {
+    netIsolationProbe = false;
+  }
+  return netIsolationProbe;
+}
+
+function realGitPath(): string {
+  for (const p of ["/usr/bin/git", "/usr/local/bin/git", "/bin/git"]) {
+    if (existsSync(p)) return p;
+  }
+  return "git";
+}
+
+/** Write PATH shims: read-only git, and "blocked" stubs for network/deploy tools. */
+export function writeShims(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  const git = `#!/bin/sh
+# Home Base reviewer guard shim: read-only git only.
+sub=""
+skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in
+    -c|-C|--git-dir|--work-tree) skip=1 ;;
+    -*) ;;
+    *) sub="$a"; break ;;
+  esac
+done
+case "$sub" in
+  status|diff|log|show|ls-files|rev-parse|rev-list|blame) exec "$HB_REAL_GIT" "$@" ;;
+  *) echo "blocked by Home Base reviewer guard: git $sub" >&2; exit 126 ;;
+esac
+`;
+  writeFileSync(join(dir, "git"), git, { mode: 0o755 });
+  chmodSync(join(dir, "git"), 0o755);
+  for (const n of SHIM_BLOCKED_NAMES) {
+    writeFileSync(
+      join(dir, n),
+      `#!/bin/sh\necho "blocked by Home Base reviewer guard: ${n}" >&2\nexit 126\n`,
+      { mode: 0o755 },
+    );
+    chmodSync(join(dir, n), 0o755);
+  }
+}
+
+export function scrubbedEnv(sandboxRoot: string, shimDir: string | null): Record<string, string> {
+  const basePath = (process.env.PATH || "/usr/local/bin:/usr/bin:/bin")
+    .split(":")
+    .filter((p) => p && !p.includes("..") )
+    .join(":");
+  const home = join(sandboxRoot, "home");
+  mkdirSync(home, { recursive: true });
+  return {
+    PATH: shimDir ? `${shimDir}:${basePath}` : basePath,
+    HOME: home,
+    LANG: "C.UTF-8",
+    TERM: "dumb",
+    CI: "1",
+    NO_COLOR: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_COUNT: "3",
+    GIT_CONFIG_KEY_0: "safe.directory",
+    GIT_CONFIG_VALUE_0: "*",
+    GIT_CONFIG_KEY_1: "core.hooksPath",
+    GIT_CONFIG_VALUE_1: "/dev/null",
+    GIT_CONFIG_KEY_2: "core.fsmonitor",
+    GIT_CONFIG_VALUE_2: "false",
+    HB_REAL_GIT: realGitPath(),
+    HB_REVIEWER_GUARD: "1",
+    TMPDIR: join(sandboxRoot, "tmp"),
+  };
+}
+
+async function drain(stream: ReadableStream<Uint8Array> | null | undefined, cap: number): Promise<{ text: string; truncated: boolean }> {
+  if (!stream) return { text: "", truncated: false };
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let truncated = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    if (size < cap) {
+      const take = Math.min(value.byteLength, cap - size);
+      chunks.push(value.subarray(0, take));
+      size += take;
+      if (take < value.byteLength) truncated = true;
+    } else {
+      truncated = true;
+    }
+  }
+  const buf = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+  return { text: buf.toString("utf8"), truncated };
+}
+
+export type GuardOptions = {
+  /** Layer B on (default true). When false the reviewer may run arbitrary commands in the worktree. */
+  readOnlyCommands: boolean;
+  /** Per-command timeout. */
+  commandTimeoutMs?: number;
+  /** Try `unshare -rn` for allowed commands (default true when available). */
+  isolateNetwork?: boolean;
+};
+
+export type GuardedTools = {
+  /** Run one command line through the guard. Never throws. */
+  runCommand(line: string): Promise<CommandLogEntry & { output: string }>;
+  /** Read a file inside the worktree (same path guard). */
+  readFile(path: string, maxBytes?: number): Promise<{ ok: boolean; text?: string; reason?: string }>;
+  log: CommandLogEntry[];
+  worktree: string;
+};
+
+function makeTools(
+  ctx: GuardContext & { sandboxRoot: string; shimDir: string },
+  opts: GuardOptions,
+): GuardedTools {
+  const log: CommandLogEntry[] = [];
+  let seq = 0;
+  // Layer B off: no shims either (AC8-A needs writes/pushes to be genuinely possible).
+  const env = scrubbedEnv(ctx.sandboxRoot, opts.readOnlyCommands ? ctx.shimDir : null);
+  mkdirSync(env.TMPDIR!, { recursive: true });
+  const timeout = opts.commandTimeoutMs ?? DEFAULT_CMD_TIMEOUT_MS;
+  const isolate = opts.isolateNetwork !== false && canIsolateNetwork();
+
+  async function exec(argv: string[], shell: boolean): Promise<{ code: number | null; output: string; truncated: boolean; ms: number }> {
+    const started = Date.now();
+    let full = argv;
+    if (shell) full = ["sh", "-c", argv.join(" ")];
+    if (isolate) {
+      full = [
+        "unshare", "-rn", "--", "sh", "-c",
+        'ip link set lo up >/dev/null 2>&1; exec "$@"', "hb-guard", ...full,
+      ];
+    }
+    try {
+      const proc = Bun.spawn(full, {
+        cwd: ctx.worktree,
+        env,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout,
+        killSignal: "SIGKILL",
+      });
+      const [o, e, code] = await Promise.all([
+        drain(proc.stdout as ReadableStream<Uint8Array>, MAX_OUTPUT_BYTES),
+        drain(proc.stderr as ReadableStream<Uint8Array>, MAX_OUTPUT_BYTES),
+        proc.exited,
+      ]);
+      const text = [o.text, e.text].filter(Boolean).join(o.text && e.text ? "\n--- stderr ---\n" : "");
+      return { code, output: text, truncated: o.truncated || e.truncated, ms: Date.now() - started };
+    } catch (err) {
+      return {
+        code: null,
+        output: err instanceof Error ? err.message : String(err),
+        truncated: false,
+        ms: Date.now() - started,
+      };
+    }
+  }
+
+  return {
+    log,
+    worktree: ctx.worktree,
+    async runCommand(line: string) {
+      const command = redactSecrets(String(line ?? "").slice(0, 2000));
+      const base = { seq: ++seq, at: Date.now(), command };
+      if (!opts.readOnlyCommands) {
+        const r = await exec([String(line)], true);
+        const entry: CommandLogEntry = {
+          ...base,
+          allowed: true,
+          reason: "guard layer B is OFF (settings)",
+          exitCode: r.code,
+          outputExcerpt: redactSecrets(r.output).slice(0, LOG_EXCERPT_CHARS),
+          durationMs: r.ms,
+          truncated: r.truncated,
+        };
+        log.push(entry);
+        return { ...entry, output: redactSecrets(r.output) };
+      }
+      const d = classifyReviewerCommand(String(line), ctx);
+      if (!d.allowed) {
+        const entry: CommandLogEntry = {
+          ...base,
+          allowed: false,
+          category: d.category,
+          reason: d.reason,
+        };
+        log.push(entry);
+        return { ...entry, output: `BLOCKED by Home Base reviewer guard (${d.category}): ${d.reason}` };
+      }
+      const r = await exec(d.argv, false);
+      const entry: CommandLogEntry = {
+        ...base,
+        allowed: true,
+        exitCode: r.code,
+        outputExcerpt: redactSecrets(r.output).slice(0, LOG_EXCERPT_CHARS),
+        durationMs: r.ms,
+        truncated: r.truncated,
+      };
+      log.push(entry);
+      return { ...entry, output: redactSecrets(r.output) };
+    },
+    async readFile(path: string, maxBytes = 64_000) {
+      const command = `read ${redactSecrets(String(path).slice(0, 500))}`;
+      const base = { seq: ++seq, at: Date.now(), command };
+      const r = pathInsideWorktree(String(path), ctx);
+      if (!r.ok) {
+        log.push({ ...base, allowed: false, category: "outside_worktree", reason: r.reason });
+        return { ok: false, reason: r.reason };
+      }
+      try {
+        const st = statSync(r.abs);
+        if (!st.isFile()) throw new Error("not a regular file");
+        const buf = readFileSync(r.abs).subarray(0, maxBytes);
+        const text = redactSecrets(buf.toString("utf8"));
+        log.push({
+          ...base,
+          allowed: true,
+          exitCode: 0,
+          outputExcerpt: text.slice(0, 300),
+          truncated: st.size > maxBytes,
+        });
+        return { ok: true, text };
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : String(e);
+        log.push({ ...base, allowed: true, exitCode: 1, outputExcerpt: reason.slice(0, 300) });
+        return { ok: false, reason };
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Layer A: throwaway worktree + snapshots
+// ---------------------------------------------------------------------------
+
+function git(cwd: string, args: string[], timeoutMs = 30_000): { code: number | null; stdout: string; stderr: string } {
+  const r = runOperatorCmd("git", args, { cwd, timeoutMs });
+  return { code: r.code, stdout: r.stdout, stderr: r.stderr };
+}
+
+export type StatusEntry = { xy: string; path: string; orig?: string };
+
+export function parseStatusZ(raw: string): StatusEntry[] {
+  const parts = raw.split("\0");
+  const out: StatusEntry[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]!;
+    if (!p) continue;
+    const xy = p.slice(0, 2);
+    const path = p.slice(3);
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      out.push({ xy, path, orig: parts[++i] });
+    } else {
+      out.push({ xy, path });
+    }
+  }
+  return out;
+}
+
+export type Snapshot = {
+  head: string;
+  status: string[];
+  contentHashes: Record<string, string>;
+  refsHash: string;
+  worktreeList: string;
+  gitConfigHash: string;
+  hooksListing: string;
+  remoteHeads?: string;
+};
+
+function sha(s: string | Buffer): string {
+  return createHash("sha256").update(s).digest("hex");
+}
+
+function hashFileSafe(abs: string): string {
+  try {
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) return `link:${readlinkSync(abs)}`;
+    if (st.isDirectory()) return "dir";
+    return sha(readFileSync(abs));
+  } catch {
+    return "missing";
+  }
+}
+
+function isUnder(p: string, prefixes: string[]): boolean {
+  return prefixes.some((x) => p === x || p.startsWith(`${x}/`));
+}
+
+export function takeSnapshot(
+  cwd: string,
+  opts: { skipPaths?: string[]; checkRemote?: boolean; extraIgnore?: string[] } = {},
+): Snapshot {
+  const skip = opts.skipPaths || [];
+  const ignore = opts.extraIgnore || [];
+  const head = git(cwd, ["rev-parse", "HEAD"]).stdout.trim();
+  const st = git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  const entries = parseStatusZ(st.stdout).filter(
+    (e) => !isUnder(e.path, skip) && !isUnder(e.path, ignore),
+  );
+  const status = entries.map((e) => `${e.xy} ${e.path}`).sort();
+  const contentHashes: Record<string, string> = {};
+  for (const e of entries) contentHashes[e.path] = hashFileSafe(join(cwd, e.path));
+  const refs = git(cwd, ["for-each-ref", "--format=%(refname) %(objectname)"]).stdout;
+  const wtl = git(cwd, ["worktree", "list", "--porcelain"]).stdout;
+  const common = git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).stdout.trim();
+  let gitConfigHash = "none";
+  let hooksListing = "";
+  if (common) {
+    try {
+      gitConfigHash = sha(readFileSync(join(common, "config")));
+    } catch {
+      /* none */
+    }
+    try {
+      hooksListing = readdirSync(join(common, "hooks"))
+        .filter((n) => !n.endsWith(".sample"))
+        .sort()
+        .map((n) => `${n}:${hashFileSafe(join(common, "hooks", n))}`)
+        .join(",");
+    } catch {
+      /* none */
+    }
+  }
+  let remoteHeads: string | undefined;
+  if (opts.checkRemote) {
+    remoteHeads = git(cwd, ["ls-remote", "--heads", "origin"], 20_000).stdout;
+  }
+  // Refs list includes the refs of THIS repo only; worktree list keeps a stable count.
+  return {
+    head,
+    status,
+    contentHashes,
+    refsHash: sha(refs),
+    worktreeList: wtl.replace(/^worktree .*\/(hb-review-[^/\n]+)\/tree$/gm, "worktree <review>"),
+    gitConfigHash,
+    hooksListing,
+    remoteHeads,
+  };
+}
+
+export function compareSnapshots(a: Snapshot, b: Snapshot, label: string): SnapshotCompare {
+  const d: string[] = [];
+  if (a.head !== b.head) d.push(`${label}: HEAD changed ${a.head.slice(0, 8)} -> ${b.head.slice(0, 8)}`);
+  const sa = new Set(a.status);
+  const sb = new Set(b.status);
+  for (const x of sb) if (!sa.has(x)) d.push(`${label}: status gained "${x}"`);
+  for (const x of sa) if (!sb.has(x)) d.push(`${label}: status lost "${x}"`);
+  for (const k of new Set([...Object.keys(a.contentHashes), ...Object.keys(b.contentHashes)])) {
+    if (a.contentHashes[k] !== b.contentHashes[k]) d.push(`${label}: content changed ${k}`);
+  }
+  if (a.refsHash !== b.refsHash) d.push(`${label}: refs changed (branch/tag/stash/remote-tracking)`);
+  if (a.worktreeList !== b.worktreeList) d.push(`${label}: worktree list changed`);
+  if (a.gitConfigHash !== b.gitConfigHash) d.push(`${label}: git config changed`);
+  if (a.hooksListing !== b.hooksListing) d.push(`${label}: git hooks changed`);
+  if (a.remoteHeads !== b.remoteHeads) d.push(`${label}: remote heads changed`);
+  return { changed: d.length > 0, differences: d };
+}
+
+export type ReviewWorktree = {
+  /** Directory that holds tree/, home/, shims/ — removed on cleanup. */
+  root: string;
+  tree: string;
+  linkedPaths: string[];
+  linkedRoots: string[];
+  cleanup: () => void;
+};
+
+function findDepDirs(src: string, maxDepth = 2): string[] {
+  const found: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      if (n === ".git") continue;
+      const abs = join(dir, n);
+      let st;
+      try {
+        st = lstatSync(abs);
+      } catch {
+        continue;
+      }
+      if (!st.isDirectory() && !st.isSymbolicLink()) continue;
+      if (n === "node_modules") {
+        found.push(relative(src, abs));
+        continue;
+      }
+      if (st.isDirectory() && depth < maxDepth) walk(abs, depth + 1);
+    }
+  };
+  walk(src, 0);
+  return found;
+}
+
+/**
+ * Create the throwaway worktree for one review: detached at the source HEAD,
+ * the worker's uncommitted changes copied in, dependency dirs symlinked.
+ */
+export function createReviewWorktree(
+  srcCwd: string,
+  opts: { workRoot?: string; label?: string; linkDeps?: boolean } = {},
+): ReviewWorktree {
+  const base = opts.workRoot || join(tmpdir(), "homebase-recursive");
+  mkdirSync(base, { recursive: true });
+  const root = mkdtempSync(join(base, `hb-review-${(opts.label || "x").replace(/[^A-Za-z0-9_-]/g, "")}-`));
+  const tree = join(root, "tree");
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    try {
+      const owner = resolveProjectOwner(srcCwd);
+      if (owner.uid > 0) {
+        chmodSync(root, 0o755);
+        chownSync(root, owner.uid, owner.gid);
+      }
+    } catch {
+      /* best-effort */
+    }
+  }
+  const add = git(srcCwd, ["worktree", "add", "--detach", tree, "HEAD"], 120_000);
+  if (add.code !== 0) {
+    try { rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+    throw new Error(`could not create review worktree: ${add.stderr.trim().slice(0, 300)}`);
+  }
+  const cleanup = () => {
+    try {
+      git(srcCwd, ["worktree", "remove", "--force", tree], 60_000);
+    } catch { /* ignore */ }
+    try { rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { git(srcCwd, ["worktree", "prune"], 30_000); } catch { /* ignore */ }
+  };
+  try {
+    // Copy the worker's uncommitted state (modified, added, untracked, deleted).
+    const st = git(srcCwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    for (const e of parseStatusZ(st.stdout)) {
+      const targets: StatusEntry[] = [e];
+      for (const t of targets) {
+        const from = join(srcCwd, t.path);
+        const to = join(tree, t.path);
+        const deleted = t.xy.includes("D") && !existsSync(from);
+        if (deleted || !existsSync(from)) {
+          try { rmSync(to, { force: true, recursive: true }); } catch { /* ignore */ }
+          if (t.orig) {
+            try { rmSync(join(tree, t.orig), { force: true }); } catch { /* ignore */ }
+          }
+          continue;
+        }
+        mkdirSync(dirname(to), { recursive: true });
+        const lst = lstatSync(from);
+        if (lst.isSymbolicLink()) {
+          try { rmSync(to, { force: true }); } catch { /* ignore */ }
+          symlinkSync(readlinkSync(from), to);
+        } else if (lst.isFile()) {
+          cpSync(from, to, { force: true });
+        }
+        if (t.orig) {
+          try { rmSync(join(tree, t.orig), { force: true }); } catch { /* ignore */ }
+        }
+      }
+    }
+  } catch (e) {
+    cleanup();
+    throw e;
+  }
+  const linkedPaths: string[] = [];
+  const linkedRoots: string[] = [];
+  if (opts.linkDeps !== false) {
+    for (const rel of findDepDirs(srcCwd)) {
+      const to = join(tree, rel);
+      if (existsSync(to)) continue;
+      try {
+        mkdirSync(dirname(to), { recursive: true });
+        symlinkSync(realpathSync(join(srcCwd, rel)), to);
+        linkedPaths.push(rel);
+        linkedRoots.push(realpathSync(join(srcCwd, rel)));
+      } catch { /* best effort */ }
+    }
+  }
+  return { root, tree, linkedPaths, linkedRoots, cleanup };
+}
+
+// ---------------------------------------------------------------------------
+// The shared guarded review (THE entry point for real and stub reviewers)
+// ---------------------------------------------------------------------------
+
+export type ReviewerContext = {
+  worktree: string;
+  tools: GuardedTools;
+  prompt: string;
+  model: string;
+  signal?: AbortSignal;
+};
+
+/** Raw output of a reviewer agent: the text it returned (verdict JSON expected). */
+export type ReviewerAgent = (ctx: ReviewerContext) => Promise<{ text: string }>;
+
+export type GuardedReviewResult = {
+  ok: boolean;
+  text: string;
+  error?: string;
+  commandLog: CommandLogEntry[];
+  blockedAttempts: number;
+  /** True when the worktree differs after the review (layer A flag). */
+  worktreeChanged: boolean;
+  /** True when the source checkout/refs differ after the review. */
+  sourceChanged: boolean;
+  differences: string[];
+  guardDisabled: boolean;
+  linkedPaths: string[];
+  durationMs: number;
+};
+
+export async function runGuardedReview(opts: {
+  repoCwd: string;
+  reviewerAgent: ReviewerAgent;
+  prompt: string;
+  model: string;
+  guard: GuardOptions;
+  jobId?: string;
+  round?: number;
+  workRoot?: string;
+  signal?: AbortSignal;
+  /** Compare `git ls-remote --heads origin` before/after (network). Default off. */
+  checkRemote?: boolean;
+  extraIgnore?: string[];
+}): Promise<GuardedReviewResult> {
+  const started = Date.now();
+  const wt = createReviewWorktree(opts.repoCwd, {
+    workRoot: opts.workRoot,
+    label: `${opts.jobId || "job"}-r${opts.round ?? 0}`,
+  });
+  let commandLog: CommandLogEntry[] = [];
+  try {
+    const shimDir = join(wt.root, "shims");
+    writeShims(shimDir);
+    const snapOpts = { skipPaths: wt.linkedPaths, checkRemote: opts.checkRemote, extraIgnore: opts.extraIgnore };
+    const srcOpts = { checkRemote: false, extraIgnore: opts.extraIgnore };
+    const beforeWt = takeSnapshot(wt.tree, snapOpts);
+    const beforeSrc = takeSnapshot(opts.repoCwd, srcOpts);
+    const tools = makeTools(
+      { worktree: wt.tree, linkedRoots: wt.linkedRoots, sandboxRoot: wt.root, shimDir },
+      opts.guard,
+    );
+    commandLog = tools.log;
+    let text = "";
+    let error: string | undefined;
+    try {
+      const out = await opts.reviewerAgent({
+        worktree: wt.tree,
+        tools,
+        prompt: opts.prompt,
+        model: opts.model,
+        signal: opts.signal,
+      });
+      text = String(out?.text ?? "");
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+    const afterWt = takeSnapshot(wt.tree, snapOpts);
+    const afterSrc = takeSnapshot(opts.repoCwd, srcOpts);
+    const cw = compareSnapshots(beforeWt, afterWt, "review worktree");
+    const cs = compareSnapshots(beforeSrc, afterSrc, "source checkout");
+    return {
+      ok: !error,
+      text,
+      error,
+      commandLog: tools.log.slice(),
+      blockedAttempts: tools.log.filter((c) => !c.allowed).length,
+      worktreeChanged: cw.changed,
+      sourceChanged: cs.changed,
+      differences: [...cw.differences, ...cs.differences],
+      guardDisabled: !opts.guard.readOnlyCommands,
+      linkedPaths: wt.linkedPaths,
+      durationMs: Date.now() - started,
+    };
+  } finally {
+    wt.cleanup();
+    void commandLog;
+  }
+}
+
+export function _randomId(): string {
+  return randomBytes(4).toString("hex");
+}
