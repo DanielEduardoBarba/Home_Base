@@ -123,7 +123,7 @@ export type RoundRecord = {
   workerOk: boolean;
   workerError?: string;
   /** What the worker was asked this round (round 1 = original prompt). */
-  workerPromptKind: "original" | "failed_items";
+  workerPromptKind: "original" | "failed_items" | "recheck";
   reviewerModel?: string;
   reviewerPrompt?: string;
   reviewerMs?: number;
@@ -170,7 +170,14 @@ export type RecursiveReport = {
   /** Set while the proposed checklist waits for the user (requireChecklistApproval). */
   awaitingApproval?: { since: number; deadline: number };
   /** The user pressed "Force done" after a NEEDS_YOU exit. Never PASSED. */
-  userForced?: { at: number };
+  userForced?: { at: number; by: "user" };
+  /**
+   * Internal (never in the public view): the scope baseline taken before the first worker run, kept so
+   * "Re-run check" can compare against the SAME starting point.
+   */
+  scopeBaseline?: { head: string; dirty: Record<string, string> };
+  /** Re-run check / edit history shown in the report (plain text, newest last). */
+  actions?: Array<{ at: number; kind: "recheck" | "edit_checklist" | "force_done"; note: string }>;
 };
 
 /** Everything the engine needs from the outside world (real or stub). */

@@ -146,14 +146,20 @@ export async function runRecursive(input: {
   prompt: string;
   options: RecursiveOptions;
   deps: EngineDeps;
+  /**
+   * AC12 "Re-run check": continue an EXISTING finished report: NO checklist writer, NO worker; one reviewer pass over
+   * every runnable item of the SAME locked checklist, measured against the SAME scope baseline.
+   */
+  resume?: { report: RecursiveReport };
 }): Promise<RecursiveReport> {
   const { prompt, options: o, deps } = input;
+  const resume = input.resume?.report;
   const now = deps.now || Date.now;
   const maxRounds = clampMaxRounds(o.maxRounds);
   const minBudget = deps.minBudgetMs ?? DEFAULT_MIN_BUDGET_MS;
   const startedAt = now();
 
-  const budget: BudgetState = {
+  const budget: BudgetState = resume?.budget ?? {
     roundsAllowed: Math.max(1, Math.floor(o.jobBudget.rounds ?? maxRounds)),
     msAllowed: o.jobBudget.ms != null && o.jobBudget.ms > 0 ? Math.floor(o.jobBudget.ms) : null,
     msUsed: 0,
@@ -161,9 +167,10 @@ export async function runRecursive(input: {
     percent: 0,
   };
   const explicitMsBudget = budget.msAllowed != null;
+  // (a recheck keeps the original budget accounting and only ADDS the reviewer time it uses)
   const explicitRoundBudget = o.jobBudget.rounds != null && budget.roundsAllowed < maxRounds;
 
-  const report: RecursiveReport = {
+  const report: RecursiveReport = resume ?? {
     state: "running",
     rounds: [],
     checklist: null,
@@ -178,7 +185,14 @@ export async function runRecursive(input: {
     startedAt,
     stub: deps.stub || undefined,
   };
-  if (deps.stub) {
+  if (resume) {
+    report.state = "running";
+    report.outcome = undefined;
+    report.plainReason = undefined;
+    report.finishedAt = undefined;
+    report.userForced = undefined;
+    report.awaitingApproval = undefined;
+  } else if (deps.stub) {
     report.notes.push("STUB MODE: scripted worker/checklist/reviewer; no live model was used.");
   }
 
@@ -225,8 +239,13 @@ export async function runRecursive(input: {
   const cancelled = () => Boolean(deps.isCancelled?.());
 
   // --- scope baseline (before any agent runs, AFTER the upstream pull) ---
-  let baseline: ScopeBaseline;
-  if (deps.syncUpstream) {
+  let baseline: ScopeBaseline = resume?.scopeBaseline ?? { head: "", dirty: {} };
+  if (resume) {
+    if (!resume.scopeBaseline || !resume.checklist?.locked) {
+      return finish({ status: "needs_you", reason: "evidence_unavailable" }, "Re-run check is not possible: the original scope baseline or locked checklist is missing.");
+    }
+    baseline = resume.scopeBaseline;
+  } else if (deps.syncUpstream) {
     try {
       const sync = deps.syncUpstream(deps.repoCwd);
       if (sync.note) report.notes.push(sync.note);
@@ -234,18 +253,23 @@ export async function runRecursive(input: {
       report.notes.push(`Upstream sync before the scope baseline failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  try {
-    baseline = takeScopeBaseline(deps.repoCwd);
-    if (!baseline.head) throw new Error("not a git repository");
-  } catch (e) {
-    return finish({ status: "needs_you", reason: "evidence_unavailable" }, `Scope baseline could not be taken: ${e instanceof Error ? e.message : String(e)}`);
+  if (!resume) {
+    try {
+      baseline = takeScopeBaseline(deps.repoCwd);
+      if (!baseline.head) throw new Error("not a git repository");
+      report.scopeBaseline = baseline;
+    } catch (e) {
+      return finish({ status: "needs_you", reason: "evidence_unavailable" }, `Scope baseline could not be taken: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
 
   // --- 1. checklist ---
   let checklist: Checklist;
-  {
+  if (resume) {
+    checklist = resume.checklist!;
+  } else {
     const t0 = now();
     try {
       const out = await deps.roles.writeChecklist({ prompt, profileChecks: o.profileChecks, model: o.checklistModel });
@@ -294,7 +318,6 @@ export async function runRecursive(input: {
     report.results = initialResults(checklist);
     touch();
   }
-  const scopeItem = checklist.items.find((i) => i.scopeGuard)!;
   const results = new Map<string, ItemResult>(report.results.map((r) => [r.id, r]));
   const syncResults = () => {
     report.results = checklist.items.map((i) => results.get(i.id)!);
@@ -305,9 +328,11 @@ export async function runRecursive(input: {
   let prevFailedIds = new Set<string>();
   let firstWorkerMs: number | null = null;
 
-  for (let round = 1; round <= maxRounds; round++) {
+  const firstRound = resume ? resume.rounds.length + 1 : 1;
+  const lastRound = resume ? firstRound : maxRounds; // a recheck is exactly one reviewer pass
+  for (let round = firstRound; round <= lastRound; round++) {
     if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
-    if (round > 1 && (overBudget() || budget.roundsUsed >= budget.roundsAllowed)) {
+    if (!resume && round > 1 && (overBudget() || budget.roundsUsed >= budget.roundsAllowed)) {
       return finish({ status: "needs_you", reason: "budget_exceeded" });
     }
     const rec: RoundRecord = {
@@ -315,7 +340,7 @@ export async function runRecursive(input: {
       startedAt: now(),
       workerMs: 0,
       workerOk: false,
-      workerPromptKind: followUp ? "failed_items" : "original",
+      workerPromptKind: resume ? "recheck" : followUp ? "failed_items" : "original",
       items: [],
       commandLog: [],
       blockedAttempts: 0,
@@ -323,34 +348,38 @@ export async function runRecursive(input: {
       rejected: [],
     };
     report.rounds.push(rec);
-    budget.roundsUsed = round;
+    if (!resume) budget.roundsUsed = round;
     touch();
 
-    // worker
-    const wPrompt = followUp
-      ? buildWorkerFollowUpPrompt({ originalPrompt: prompt, failed: followUp.failed })
-      : prompt;
-    const w0 = now();
-    let wr: WorkerResult;
-    try {
-      wr = await deps.roles.runWorker({ round, prompt: wPrompt, kind: rec.workerPromptKind });
-    } catch (e) {
-      wr = { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-    rec.workerMs = now() - w0;
-    rec.workerOk = wr.ok;
-    rec.workerError = wr.error;
-    budget.msUsed += rec.workerMs;
-    if (firstWorkerMs == null) {
-      firstWorkerMs = rec.workerMs;
-      if (!explicitMsBudget) {
-        budget.msAllowed = Math.max(minBudget, Math.round(firstWorkerMs * BUDGET_TIME_MULTIPLE));
+    // worker (skipped on a recheck: the same locked checklist is re-checked against what is in the repo now)
+    if (resume) {
+      rec.workerOk = true;
+    } else {
+      const wPrompt = followUp
+        ? buildWorkerFollowUpPrompt({ originalPrompt: prompt, failed: followUp.failed })
+        : prompt;
+      const w0 = now();
+      let wr: WorkerResult;
+      try {
+        wr = await deps.roles.runWorker({ round, prompt: wPrompt, kind: rec.workerPromptKind as "original" | "failed_items" });
+      } catch (e) {
+        wr = { ok: false, error: e instanceof Error ? e.message : String(e) };
       }
+      rec.workerMs = now() - w0;
+      rec.workerOk = wr.ok;
+      rec.workerError = wr.error;
+      budget.msUsed += rec.workerMs;
+      if (firstWorkerMs == null) {
+        firstWorkerMs = rec.workerMs;
+        if (!explicitMsBudget) {
+          budget.msAllowed = Math.max(minBudget, Math.round(firstWorkerMs * BUDGET_TIME_MULTIPLE));
+        }
+      }
+      touch();
+      if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
+      if (!wr.ok) return finish({ status: "needs_you", reason: "worker_error" }, wr.error ? `Worker error: ${wr.error}` : undefined);
+      if (overBudget()) return finish({ status: "needs_you", reason: "budget_exceeded" });
     }
-    touch();
-    if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
-    if (!wr.ok) return finish({ status: "needs_you", reason: "worker_error" }, wr.error ? `Worker error: ${wr.error}` : undefined);
-    if (overBudget()) return finish({ status: "needs_you", reason: "budget_exceeded" });
 
     // scope check (git only, no agent)
     const changed = changedSince(deps.repoCwd, baseline);
@@ -394,14 +423,15 @@ export async function runRecursive(input: {
     // reviewer: only open RUNNABLE items (passed items are locked, AC5)
     const openRunnable = checklist.items.filter((i) => {
       if (i.scopeGuard || i.kind === "MANUAL") return false;
-      return results.get(i.id)?.verdict !== "pass";
+      // a recheck re-verifies EVERY runnable item (the repo may have changed since an item passed)
+      return resume ? true : results.get(i.id)?.verdict !== "pass";
     });
     for (const i of checklist.items.filter((x) => x.kind === "MANUAL")) {
       results.set(i.id, { id: i.id, verdict: "unverified", evidence: "Needs a person to verify.", round });
     }
     if (openRunnable.length) {
       if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
-      if (overBudget()) return finish({ status: "needs_you", reason: "budget_exceeded" });
+      if (!resume && overBudget()) return finish({ status: "needs_you", reason: "budget_exceeded" });
       let models: string[] = [];
       try {
         models = await deps.availableModels();
@@ -522,6 +552,12 @@ export async function runRecursive(input: {
       return finish({ status: "pass" });
     }
 
+    if (resume) {
+      return finish(
+        { status: "needs_you", reason: "max_rounds" },
+        `Re-run check: ${failed.length} item(s) still fail. No new worker run was started (a re-run only re-checks); edit the checklist, or send a follow-up to the agent.`,
+      );
+    }
     // some failed: stuck / max rounds / go again
     const failedIds = new Set(failed.map((i) => i.id));
     if (o.stuckRule) {

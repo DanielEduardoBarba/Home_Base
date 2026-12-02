@@ -1454,6 +1454,67 @@ app.post("/api/projects/:projectId/cursor-jobs/:jobId/checklist/approve", async 
   return c.json({ ok: true });
 });
 
+// --- Recursive mode: AC12 post-exit actions + AC16 correction offers. HUMAN-ONLY (web session auth); no MCP tool. ---
+async function recursiveJobRoute(c: Parameters<typeof requireAuth>[0]) {
+  await requireAuth(c);
+  const p = loadProjects().get(c.req.param("projectId") || "");
+  if (!p) throw new HttpError(404, "Project not found");
+  return p;
+}
+
+app.post("/api/projects/:projectId/cursor-jobs/:jobId/recheck", async (c) => {
+  const p = await recursiveJobRoute(c);
+  const { recheckRecursiveJob } = await import("./cursor_jobs");
+  const res = recheckRecursiveJob(c.req.param("jobId"), p.id);
+  if (!res.ok) throw new HttpError(400, res.error || "could not re-run the check");
+  return c.json({ ok: true });
+});
+
+app.post("/api/projects/:projectId/cursor-jobs/:jobId/force-done", async (c) => {
+  const p = await recursiveJobRoute(c);
+  const body = (await c.req.json().catch(() => ({}))) as { confirm?: boolean };
+  const { forceDoneRecursiveJob } = await import("./cursor_jobs");
+  const res = forceDoneRecursiveJob(c.req.param("jobId"), p.id, body.confirm === true);
+  if (!res.ok) throw new HttpError(400, res.error || "could not force done");
+  return c.json({ ok: true });
+});
+
+app.post("/api/projects/:projectId/cursor-jobs/:jobId/checklist/edit", async (c) => {
+  const p = await recursiveJobRoute(c);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    items?: Array<{ id?: string; text: string; kind?: string }>;
+    allowedPaths?: string[];
+  };
+  if (!Array.isArray(body.items)) throw new HttpError(400, "items is required");
+  const { editFinishedRecursiveChecklist } = await import("./cursor_jobs");
+  const res = editFinishedRecursiveChecklist(c.req.param("jobId"), p.id, {
+    items: body.items,
+    allowedPaths: Array.isArray(body.allowedPaths) ? body.allowedPaths.map(String) : undefined,
+  });
+  if (!res.ok) throw new HttpError(400, res.error || "could not edit the checklist");
+  return c.json({ ok: true });
+});
+
+app.post("/api/projects/:projectId/recursive-offers/:offerId/accept", async (c) => {
+  const p = await recursiveJobRoute(c);
+  const body = (await c.req.json().catch(() => ({}))) as { target?: string; text?: string };
+  const { acceptCorrectionOffer } = await import("./cursor_jobs");
+  const res = acceptCorrectionOffer(p.id, c.req.param("offerId"), {
+    target: body.target === "checklist" ? "checklist" : body.target === "profile" ? "profile" : ("" as "profile"),
+    text: typeof body.text === "string" ? body.text : undefined,
+  });
+  if (!res.ok) throw new HttpError(400, res.error || "could not save the check");
+  return c.json({ ok: true, savedTo: res.savedTo });
+});
+
+app.post("/api/projects/:projectId/recursive-offers/:offerId/decline", async (c) => {
+  const p = await recursiveJobRoute(c);
+  const { declineCorrectionOffer } = await import("./cursor_jobs");
+  const res = declineCorrectionOffer(p.id, c.req.param("offerId"));
+  if (!res.ok) throw new HttpError(400, res.error || "could not decline");
+  return c.json({ ok: true });
+});
+
 app.post("/api/projects/:projectId/stop", async (c) => {
   await requireAuth(c);
   const p = loadProjects().get(c.req.param("projectId"));

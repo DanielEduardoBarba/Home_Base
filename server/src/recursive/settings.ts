@@ -258,6 +258,24 @@ export function mergeRecursiveSettings(base: RecursiveSettings, patch: unknown):
   return out;
 }
 
+/**
+ * Append ONE check to a project's profile (AC16 accepted offer). Starts from the default profile when the project
+ * has none yet. Dedupes, bounds length and count. Throws a plain message when it cannot.
+ */
+export function appendProfileCheck(projectId: string, text: string, path = SETTINGS_PATH): { added: boolean; checks: string[] } {
+  const t = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!t) throw new Error("the check is empty");
+  if (t.length > 400) throw new Error("a check can be at most 400 characters");
+  const s = loadRecursiveSettings(path);
+  const current = [...(s.profile.projects[projectId] ?? s.profile.default)];
+  if (current.some((c) => c.trim().toLowerCase() === t.toLowerCase())) return { added: false, checks: current };
+  if (current.length >= 20) throw new Error("this project's profile already has 20 checks; remove one in Settings > Recursive first");
+  current.push(t);
+  s.profile.projects = { ...s.profile.projects, [projectId]: current };
+  saveRecursiveSettings(s, path);
+  return { added: true, checks: current };
+}
+
 export function saveRecursiveSettings(next: RecursiveSettings, path = SETTINGS_PATH): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;

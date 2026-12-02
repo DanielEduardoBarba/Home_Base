@@ -106,6 +106,21 @@ export function editChecklist(
   return { ...built, notes: [...(c.notes || []), "Edited by user before lock."] };
 }
 
+/**
+ * AC12 "Edit checklist" AFTER an exit (the run is not running). Same builder rules (3-8 items, scope-guard item
+ * re-asserted), then re-locked. Callers keep verdicts only for items whose text is unchanged.
+ */
+export function editLockedChecklist(
+  c: Checklist,
+  next: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+): Checklist {
+  const built = buildChecklist(
+    { items: next.items, allowedPaths: next.allowedPaths ?? c.allowedPaths },
+    { writerModel: c.writerModel },
+  );
+  return lockChecklist({ ...built, notes: [...(c.notes || []), "Edited by user after the run; re-locked."] });
+}
+
 export function buildChecklistWriterPrompt(opts: {
   prompt: string;
   profileChecks: string[];

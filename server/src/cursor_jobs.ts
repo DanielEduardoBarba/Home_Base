@@ -55,13 +55,22 @@ import {
   writeFileSync as fsWrite,
 } from "node:fs";
 import { join as pathJoin } from "node:path";
-import { editChecklist } from "./recursive/checklist";
+import { editChecklist, editLockedChecklist } from "./recursive/checklist";
+import {
+  addOffer,
+  detectCorrection,
+  getOffer,
+  openOffersForChat,
+  setOfferStatus,
+  type CorrectionOffer,
+} from "./recursive/corrections";
 import { runRecursive, plainReason } from "./recursive/engine";
 import { syncUpstream } from "./recursive/scope";
 import type { EngineRoles } from "./recursive/engine";
 import { toPublic, type RecursivePublic } from "./recursive/public";
 import { makeRealChecklistWriter, realReviewerAgent } from "./recursive/roles_real";
 import {
+  appendProfileCheck,
   loadRecursiveSettings,
   resolveRecursiveOptions,
   type RecursiveMcpParams,
@@ -69,6 +78,7 @@ import {
 import { createStubRoles, LAUNCH_STUB, loadStubScript } from "./recursive/stub";
 import type {
   Checklist,
+  ItemResult,
   RecursiveOptions,
   RecursiveReport,
 } from "./recursive/types";
@@ -201,6 +211,12 @@ type RecursiveRunState = {
   ac: AbortController;
   cancelled: boolean;
   done: Promise<void>;
+  /** Kept so a human-triggered "Re-run check" can reuse the same roles/options (no new worker). */
+  roles?: EngineRoles;
+  options?: RecursiveOptions;
+  isStub?: boolean;
+  /** A post-exit action (re-run) is in flight: other actions are refused. */
+  busy?: boolean;
   pendingApproval?: {
     checklist: Checklist;
     resolve: (c: Checklist) => void;
@@ -291,7 +307,7 @@ function publicJob(job: CursorJob): CursorJob {
   return {
     ...job,
     callbackAuthExpected: Boolean(job.callbackAuthExpected),
-    ...(rs ? { recursive: toPublic(rs.report) } : {}),
+    ...(rs ? { recursive: toPublic(rs.report, { actions: recursiveActionsFor(job, rs), offers: offersFor(job) }) } : {}),
   };
 }
 
@@ -988,7 +1004,7 @@ export function getCursorJob(
   maybeFinishIfIdle(job);
   const pub = publicJob(job);
   const rs = recursiveByJob.get(job.id);
-  if (opts.detail && rs) pub.recursive = toPublic(rs.report, { detail: true });
+  if (opts.detail && rs) pub.recursive = toPublic(rs.report, { detail: true, actions: recursiveActionsFor(job, rs), offers: offersFor(job) });
   return pub;
 }
 
@@ -1250,6 +1266,9 @@ function launchRecursiveJob(a: {
     recursiveByJob.delete(job.id);
     return finishJob(job, "error", e instanceof Error ? e.message : String(e));
   }
+  rs.roles = roles;
+  rs.options = options;
+  rs.isStub = isStub;
   if (isStub) {
     rs.report.stub = true;
     appendTrace("warn", `cursor job ${job.id} runs in recursive STUB mode (launch-time env)`, "cursor-job");
@@ -1378,6 +1397,262 @@ export function getRecursiveChecklistView(jobId: string, projectId?: string):
     status: r.status,
     reason: r.reason,
   };
+}
+
+// ---------------------------------------------------------------------------
+// AC16 correction offers. OFFER ONLY: nothing is saved until the user accepts.
+// ---------------------------------------------------------------------------
+
+let profileSettingsPath: string | undefined;
+/** Test-only: where an accepted profile offer is written. */
+export function _setProfileSettingsPathForTests(p: string | undefined): void {
+  profileSettingsPath = p;
+}
+
+function latestRecursiveJobForChat(projectId: string, chatId: string): CursorJob | undefined {
+  let best: CursorJob | undefined;
+  for (const j of jobs.values()) {
+    if (j.projectId !== projectId || j.chatId !== chatId || !recursiveByJob.has(j.id)) continue;
+    if (!best || j.startedAt > best.startedAt) best = j;
+  }
+  return best;
+}
+
+function offersFor(job: CursorJob): RecursivePublic["offers"] {
+  // shown on the newest recursive job of the chat only (that is the one the UI displays)
+  if (latestRecursiveJobForChat(job.projectId, job.chatId)?.id !== job.id) return undefined;
+  const list = openOffersForChat(job.projectId, job.chatId);
+  return list.map((o) => ({ id: o.id, kind: o.kind, text: o.text, why: o.why, createdAt: o.createdAt }));
+}
+
+/**
+ * Called for a user's follow-up typed in the WEB chat (never for MCP / system sources). If it looks like a correction
+ * of the chat's last finished recursive job, or repeats its requirements, record an OFFER. Never saves anything.
+ */
+export function noteFollowUpForCorrection(a: {
+  projectId: string;
+  chatId: string;
+  text: string;
+  source: "web" | "mcp" | "system" | string | undefined;
+}): CorrectionOffer | null {
+  if (a.source !== "web") return null;
+  const prev = latestRecursiveJobForChat(a.projectId, a.chatId);
+  if (!prev || prev.status === "queued" || prev.status === "running") return null;
+  if (prev.status === "error" || prev.status === "interrupted") return null;
+  const d = detectCorrection(a.text, prev.prompt);
+  if (!d) return null;
+  return addOffer({ projectId: a.projectId, chatId: a.chatId, jobId: prev.id, kind: d.kind, text: d.text, why: d.why });
+}
+
+export function acceptCorrectionOffer(
+  projectId: string,
+  offerId: string,
+  body: { target: "profile" | "checklist"; text?: string },
+): { ok: boolean; error?: string; savedTo?: string } {
+  const offer = getOffer(offerId);
+  if (!offer || offer.projectId !== projectId) return { ok: false, error: "offer not found (it may have expired after a restart)" };
+  if (offer.status !== "offered") return { ok: false, error: `this offer was already ${offer.status}` };
+  const text = String(body.text ?? offer.text).replace(/\s+/g, " ").trim();
+  if (!text) return { ok: false, error: "the check is empty" };
+  if (text.length > 300) return { ok: false, error: "a check can be at most 300 characters" };
+  if (body.target === "profile") {
+    try {
+      appendProfileCheck(projectId, text, profileSettingsPath);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    setOfferStatus(offer.id, "accepted");
+    return { ok: true, savedTo: "profile" };
+  }
+  if (body.target === "checklist") {
+    const job = latestRecursiveJobForChat(projectId, offer.chatId);
+    const rs = job ? recursiveByJob.get(job.id) : undefined;
+    const cl = rs?.report.checklist;
+    if (!job || !rs || !cl) return { ok: false, error: "there is no finished checklist to add to" };
+    const existing = cl.items.filter((i) => !i.scopeGuard);
+    if (existing.length >= 8) return { ok: false, error: "the checklist already has 8 items; remove one with Edit checklist first" };
+    const res = editFinishedRecursiveChecklist(job.id, projectId, {
+      items: [...existing.map((i) => ({ id: i.id, text: i.text, kind: i.kind })), { text, kind: "RUNNABLE" }],
+      allowedPaths: cl.allowedPaths,
+    });
+    if (!res.ok) return res;
+    setOfferStatus(offer.id, "accepted");
+    return { ok: true, savedTo: "checklist" };
+  }
+  return { ok: false, error: 'target must be "profile" or "checklist"' };
+}
+
+export function declineCorrectionOffer(projectId: string, offerId: string): { ok: boolean; error?: string } {
+  const offer = getOffer(offerId);
+  if (!offer || offer.projectId !== projectId) return { ok: false, error: "offer not found" };
+  if (offer.status !== "offered") return { ok: false, error: `this offer was already ${offer.status}` };
+  setOfferStatus(offer.id, "declined"); // nothing saved anywhere
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// AC12 post-exit actions. HUMAN-ONLY: reachable only from the auth-gated web
+// routes in app.ts. There is deliberately no MCP/AI tool for any of them (the
+// names are also in AI_DENIED_TOOLS as defense in depth).
+// ---------------------------------------------------------------------------
+
+function recursiveActionsFor(job: CursorJob, rs: RecursiveRunState): NonNullable<RecursivePublic["actions"]> {
+  const base = { recheck: false, forceDone: false, editChecklist: false, busy: Boolean(rs.busy) };
+  const r = rs.report;
+  if (r.state !== "finished" || r.outcome?.status !== "needs_you") return base;
+  if (job.status !== "needs_you" && job.status !== "cancelled") return base;
+  if (rs.busy) return base;
+  const locked = Boolean(r.checklist?.locked);
+  const canRerun = locked && Boolean(r.scopeBaseline) && Boolean(rs.roles) && Boolean(rs.options);
+  return {
+    busy: false,
+    recheck: canRerun,
+    forceDone: !r.userForced,
+    editChecklist: locked,
+    ...(!canRerun ? { unavailableReason: locked ? "Re-run needs the original run state, which is gone (restart or old job)." : "The checklist was never locked, so there is nothing to re-check." } : {}),
+  };
+}
+
+function recursiveActionGate(
+  jobId: string,
+  projectId: string | undefined,
+  need: "recheck" | "forceDone" | "editChecklist",
+): { ok: true; job: CursorJob; rs: RecursiveRunState } | { ok: false; error: string } {
+  const job = jobs.get(String(jobId || "").trim());
+  if (!job || (projectId && job.projectId !== projectId)) return { ok: false, error: "job not found" };
+  const rs = recursiveByJob.get(job.id);
+  if (!rs) return { ok: false, error: "not a recursive job, or its live state is gone (Home Base restarted)" };
+  if (rs.busy || rs.report.state === "running") return { ok: false, error: "the job is still running; wait for it to finish (or stop it first)" };
+  const a = recursiveActionsFor(job, rs);
+  if (!a[need]) {
+    return { ok: false, error: a.unavailableReason && need === "recheck" ? a.unavailableReason : `${need} is not available for this job right now (it must have exited NEEDS_YOU${need === "forceDone" ? " and not already be force-done" : ""})` };
+  }
+  return { ok: true, job, rs };
+}
+
+function logRecursiveAction(rs: RecursiveRunState, kind: "recheck" | "edit_checklist" | "force_done", note: string): void {
+  (rs.report.actions ||= []).push({ at: Date.now(), kind, note });
+  rs.report.notes.push(note);
+}
+
+/**
+ * "Re-run check": the reviewer ONLY, on the SAME locked checklist and the SAME scope baseline. No checklist
+ * writer, no worker. Returns as soon as it started; the job shows running, then the new verdicts.
+ */
+export function recheckRecursiveJob(jobId: string, projectId?: string): { ok: boolean; error?: string } {
+  const g = recursiveActionGate(jobId, projectId, "recheck");
+  if (!g.ok) return g;
+  const { job, rs } = g;
+  const options = rs.options!;
+  rs.busy = true;
+  rs.cancelled = false;
+  rs.ac = new AbortController();
+  const ac = rs.ac;
+  job.status = "running";
+  job.finishedAt = undefined;
+  job.error = undefined;
+  logRecursiveAction(rs, "recheck", "Re-run check started by you: reviewer only, same locked checklist, same scope baseline; no new worker run.");
+  rs.done = (async () => {
+    try {
+      const report = await runRecursive({
+        prompt: job.prompt,
+        options,
+        resume: { report: rs.report },
+        deps: {
+          roles: rs.roles!,
+          repoCwd: job.cwd,
+          workerModel: job.model,
+          availableModels: () => deps.modelIds(),
+          workRoot: recursiveWorkRoot,
+          minBudgetMs: recursiveMinBudgetMs,
+          isCancelled: () => rs.cancelled,
+          signal: ac.signal,
+          stub: rs.isStub,
+          onUpdate: (r) => {
+            rs.report = r;
+            persistRecursiveReport(job.id, r);
+          },
+        },
+      });
+      rs.report = report;
+      persistRecursiveReport(job.id, report);
+      const o = report.outcome;
+      const status: CursorJobStatus =
+        o?.status === "pass" ? "done" : o?.status === "needs_you" && o.reason === "cancelled" ? "cancelled" : "needs_you";
+      rs.busy = false;
+      await finishJob(job, status, undefined, recursiveSummary(report));
+    } catch (e) {
+      rs.busy = false;
+      rs.report.state = "finished";
+      rs.report.outcome = { status: "needs_you", reason: "evidence_unavailable" };
+      await finishJob(job, "needs_you", e instanceof Error ? e.message : String(e), undefined);
+    }
+  })();
+  return { ok: true };
+}
+
+/**
+ * "Force done": an explicit human decision. Recorded as user-forced; the report status/reason stay NEEDS_YOU (it is
+ * NEVER shown as PASSED) and the job status stays needs_you for MCP/webhook consumers. Requires confirm === true.
+ */
+export function forceDoneRecursiveJob(jobId: string, projectId: string | undefined, confirm: boolean): { ok: boolean; error?: string } {
+  if (confirm !== true) return { ok: false, error: "Force done must be confirmed explicitly (confirm: true)" };
+  const g = recursiveActionGate(jobId, projectId, "forceDone");
+  if (!g.ok) return g;
+  const { job, rs } = g;
+  rs.report.userForced = { at: Date.now(), by: "user" };
+  const open = rs.report.openItems.length;
+  logRecursiveAction(rs, "force_done", `You forced this job to done with ${open} item(s) still open. This was NOT verified by Recursive mode.`);
+  job.summary = capSummary(`FORCED DONE BY YOU - not verified (${open} open item(s)).\n${job.summary || ""}`);
+  persistRecursiveReport(job.id, rs.report);
+  return { ok: true };
+}
+
+/**
+ * "Edit checklist" after an exit (never while running). Re-locks. Verdicts are kept only for items whose text is
+ * unchanged; edited/new items (and the scope item if the allowed paths changed) become "unverified" until a re-run.
+ * It never turns a failed run into a PASS by itself.
+ */
+export function editFinishedRecursiveChecklist(
+  jobId: string,
+  projectId: string | undefined,
+  edits: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+): { ok: boolean; error?: string } {
+  const g = recursiveActionGate(jobId, projectId, "editChecklist");
+  if (!g.ok) return g;
+  const { rs } = g;
+  const r = rs.report;
+  if (!edits || !Array.isArray(edits.items) || !edits.items.some((i) => String(i?.text ?? "").trim())) {
+    return { ok: false, error: "an edited checklist needs at least one item with text (the scope-guard item is kept automatically)" };
+  }
+  const old = r.checklist!;
+  let next: Checklist;
+  try {
+    next = editLockedChecklist(old, edits);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  const key = (t: string) => t.trim().toLowerCase();
+  const oldByText = new Map(old.items.filter((i) => !i.scopeGuard).map((i) => [key(i.text), i]));
+  const oldResults = new Map(r.results.map((x) => [x.id, x]));
+  const lastRound = r.rounds.length;
+  const pathsSame = JSON.stringify([...(old.allowedPaths || [])].sort()) === JSON.stringify([...(next.allowedPaths || [])].sort());
+  const results: ItemResult[] = next.items.map((i) => {
+    const prior = i.scopeGuard ? old.items.find((x) => x.scopeGuard) : oldByText.get(key(i.text));
+    const pr = prior ? oldResults.get(prior.id) : undefined;
+    const keep = pr && (!i.scopeGuard || pathsSame) && (prior!.kind === i.kind);
+    return keep
+      ? { ...pr!, id: i.id }
+      : { id: i.id, verdict: "unverified", evidence: "Checklist edited by you: not checked yet. Use Re-run check.", round: lastRound };
+  });
+  r.checklist = next;
+  r.results = results;
+  r.openItems = results
+    .filter((x) => x.verdict !== "pass")
+    .map((x) => `${next.items.find((i) => i.id === x.id)?.text || x.id} [${x.verdict}]`);
+  logRecursiveAction(rs, "edit_checklist", `You edited the checklist after the run (${next.items.length} items, re-locked). Items you changed need a Re-run check; the status is unchanged.`);
+  persistRecursiveReport(g.job.id, r);
+  return { ok: true };
 }
 
 /** Cancel hook used by cancelCursorJob for recursive jobs. */

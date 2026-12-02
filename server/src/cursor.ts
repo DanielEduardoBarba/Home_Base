@@ -2288,7 +2288,13 @@ export async function handleCursorMessage(
     }
     void (async () => {
       try {
-        const { startCursorJob } = await import("./cursor_jobs");
+        const { startCursorJob, noteFollowUpForCorrection } = await import("./cursor_jobs");
+        // AC16: may record an OFFER about the previous job (never saves anything), BEFORE the new job exists.
+        try {
+          noteFollowUpForCorrection({ projectId, chatId, text: String(msg.prompt || ""), source: "web" });
+        } catch {
+          /* offers are best-effort */
+        }
         await startCursorJob({
           projectId,
           prompt: String(msg.prompt || ""),
@@ -2308,6 +2314,14 @@ export async function handleCursorMessage(
   }
 
   if (type === "send") {
+    if (msg.replaceLastUser !== true) {
+      // AC16: a typed follow-up may look like a correction of the chat's last Recursive job -> record an OFFER only.
+      const offerChat = String(msg.chatId || ws.activeId || "");
+      const offerText = String(msg.prompt || "");
+      void import("./cursor_jobs")
+        .then((m) => m.noteFollowUpForCorrection({ projectId, chatId: offerChat, text: offerText, source: "web" }))
+        .catch(() => undefined);
+    }
     void startRun(projectId, {
       chatId: String(msg.chatId || ws.activeId || ""),
       prompt: String(msg.prompt || ""),

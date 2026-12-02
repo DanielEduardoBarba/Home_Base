@@ -30,7 +30,13 @@ export type RecursivePublic = {
   /** Set while the proposed checklist waits for the user. */
   awaitingApproval?: { since: number; deadline: number };
   /** The user pressed Force done after a NEEDS_YOU exit (never shown as PASSED). */
-  userForced?: { at: number };
+  userForced?: { at: number; by?: "user" };
+  /** Which post-exit buttons make sense right now (server-decided; the routes re-check). */
+  actions?: { recheck: boolean; forceDone: boolean; editChecklist: boolean; busy: boolean; unavailableReason?: string };
+  /** AC16: unsaved suggestions ("Add this as a check?"). Nothing is saved until the user accepts one. */
+  offers?: Array<{ id: string; kind: "correction" | "repeat"; text: string; why: string; createdAt: number }>;
+  /** Plain-text history of Re-run / Edit / Force done. */
+  actionLog?: Array<{ at: number; kind: string; note: string }>;
   openItems: string[];
   notes: string[];
   blockedAttempts: number;
@@ -40,7 +46,10 @@ export type RecursivePublic = {
 
 const MAX_LOG = 200;
 
-export function toPublic(report: RecursiveReport, opts: { detail?: boolean } = {}): RecursivePublic {
+export function toPublic(
+  report: RecursiveReport,
+  opts: { detail?: boolean; actions?: RecursivePublic["actions"]; offers?: RecursivePublic["offers"] } = {},
+): RecursivePublic {
   const log: Array<CommandLogEntry & { round: number }> = [];
   for (const r of report.rounds) {
     for (const c of r.commandLog) {
@@ -86,6 +95,9 @@ export function toPublic(report: RecursiveReport, opts: { detail?: boolean } = {
     allowedPaths: report.checklist?.allowedPaths || [],
     awaitingApproval: report.awaitingApproval,
     userForced: report.userForced,
+    ...(opts.actions ? { actions: opts.actions } : {}),
+    ...(opts.offers && opts.offers.length ? { offers: opts.offers } : {}),
+    ...(report.actions?.length ? { actionLog: report.actions.slice(-20) } : {}),
     openItems: report.openItems,
     notes: report.notes,
     blockedAttempts: blocked,
