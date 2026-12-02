@@ -1575,6 +1575,35 @@ export const api = {
       `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/checklist/approve`,
       { method: 'POST', body: JSON.stringify(edits ?? {}) },
     ),
+  recheckRecursive: (id: string, jobId: string) =>
+    request<{ ok: boolean }>(`/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/recheck`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  forceDoneRecursive: (id: string, jobId: string) =>
+    request<{ ok: boolean }>(`/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/force-done`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    }),
+  editRecursiveChecklist: (
+    id: string,
+    jobId: string,
+    edits: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+  ) =>
+    request<{ ok: boolean }>(`/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/checklist/edit`, {
+      method: 'POST',
+      body: JSON.stringify(edits),
+    }),
+  acceptRecursiveOffer: (id: string, offerId: string, body: { target: 'profile' | 'checklist'; text?: string }) =>
+    request<{ ok: boolean; savedTo?: string }>(`/api/projects/${id}/recursive-offers/${encodeURIComponent(offerId)}/accept`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  declineRecursiveOffer: (id: string, offerId: string) =>
+    request<{ ok: boolean }>(`/api/projects/${id}/recursive-offers/${encodeURIComponent(offerId)}/decline`, {
+      method: 'POST',
+      body: '{}',
+    }),
   recursiveSettings: () =>
     request<{ settings: RecursiveSettingsDto; defaults: RecursiveSettingsDto }>('/api/recursive/settings'),
   saveRecursiveSettings: (patch: Partial<RecursiveSettingsDto>) =>

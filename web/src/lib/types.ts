@@ -213,6 +213,14 @@ export interface RecursiveRoundInfo {
   commandLog: Array<{ command: string; allowed: boolean; reason?: string; exitCode?: number | null }>
 }
 
+export interface RecursiveOffer {
+  id: string
+  kind: 'correction' | 'repeat'
+  text: string
+  why: string
+  createdAt: number
+}
+
 export interface RecursiveInfo {
   status: 'running' | 'pass' | 'needs_you'
   reason?: string
@@ -228,7 +236,12 @@ export interface RecursiveInfo {
   locked: boolean
   allowedPaths: string[]
   awaitingApproval?: { since: number; deadline: number }
-  userForced?: { at: number }
+  userForced?: { at: number; by?: 'user' }
+  /** Which post-exit buttons make sense right now (server-decided; the routes re-check). */
+  actions?: { recheck: boolean; forceDone: boolean; editChecklist: boolean; busy: boolean; unavailableReason?: string }
+  actionLog?: Array<{ at: number; kind: string; note: string }>
+  /** Unsaved suggestions ("Add this as a check?"). Nothing is saved until the user accepts. */
+  offers?: RecursiveOffer[]
   openItems: string[]
   notes: string[]
   blockedAttempts: number

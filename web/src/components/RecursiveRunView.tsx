@@ -263,7 +263,7 @@ function ApprovalControl({
         <span className="text-[11px] text-mute">{nonEmpty.length}/8 items (3 minimum — short lists are padded)</span>
       </div>
       <label className="block text-[11px] text-mute">
-        Allowed paths (one per line; empty = only protected files like .git, .env and lockfiles are guarded)
+        Allowed paths (one per line; empty = taken from the prompt; if nothing can be derived, any non-protected change ends the job as “needs you”)
         <textarea
           className="mt-1 w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs font-mono"
           rows={2}
@@ -300,6 +300,265 @@ function ApprovalControl({
         )}
       </div>
       <p className="text-[11px] text-mute">Once approved the checklist is locked for the whole job.</p>
+    </div>
+  )
+}
+
+/** After-exit editor (Edit checklist): same rules as before the lock; re-locks on save. Never runs anything. */
+function EditFinishedChecklist({
+  projectId,
+  job,
+  onDone,
+}: {
+  projectId: string
+  job: CursorJobRow
+  onDone: () => void
+}) {
+  const info = job.recursive!
+  const [items, setItems] = useState<Draft[]>(() =>
+    info.items.filter((i) => !i.scopeGuard).map((i): Draft => ({ id: i.id, text: i.text, kind: i.kind === 'MANUAL' ? 'MANUAL' : 'RUNNABLE' })),
+  )
+  const [paths, setPaths] = useState(info.allowedPaths.join('\n'))
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const nonEmpty = items.filter((i) => i.text.trim())
+
+  async function save() {
+    setBusy(true)
+    setErr('')
+    try {
+      await api.editRecursiveChecklist(projectId, job.id, {
+        items: nonEmpty.map((i) => ({ id: i.id, text: i.text.trim(), kind: i.kind })),
+        allowedPaths: paths
+          .split(/[\n,]/)
+          .map((p) => p.trim())
+          .filter(Boolean),
+      })
+      onDone()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2 rounded-[var(--radius-control)] border border-line/60 p-2" data-testid="recursive-edit-checklist">
+      <p className="text-[11px] text-mute leading-snug">
+        Edit the checklist and re-lock it. Items you leave unchanged keep their result; changed or new items start as
+        “unverified”. This does not run anything and cannot mark the job as passed — use Re-run check afterwards.
+      </p>
+      <ul className="space-y-1.5">
+        {items.map((it, idx) => (
+          <li key={it.id ?? `new-${idx}`} className="flex items-start gap-1.5">
+            <textarea
+              className="flex-1 min-w-0 rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs resize-y"
+              rows={2}
+              value={it.text}
+              maxLength={300}
+              aria-label={`Checklist item ${idx + 1}`}
+              onChange={(e) => setItems(items.map((x, i) => (i === idx ? { ...x, text: e.target.value } : x)))}
+            />
+            <select
+              className="hb-select py-1 text-[11px]"
+              value={it.kind}
+              aria-label={`Item ${idx + 1} kind`}
+              onChange={(e) =>
+                setItems(items.map((x, i) => (i === idx ? { ...x, kind: e.target.value === 'MANUAL' ? 'MANUAL' : 'RUNNABLE' } : x)))
+              }
+            >
+              <option value="RUNNABLE">Runnable</option>
+              <option value="MANUAL">Manual</option>
+            </select>
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost !min-h-8 !px-2 text-xs"
+              aria-label={`Remove item ${idx + 1}`}
+              onClick={() => setItems(items.filter((_, i) => i !== idx))}
+            >
+              ✕
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        className="hb-btn hb-btn-ghost !min-h-8 text-xs"
+        disabled={items.length >= 8}
+        onClick={() => setItems([...items, { text: '', kind: 'RUNNABLE' }])}
+      >
+        + Add item
+      </button>
+      <label className="block text-[11px] text-mute">
+        Allowed paths (one per line; changing them resets the scope check to “unverified”)
+        <textarea
+          className="mt-1 w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs font-mono"
+          rows={2}
+          value={paths}
+          onChange={(e) => setPaths(e.target.value)}
+        />
+      </label>
+      {err && <p className="text-xs text-danger">{err}</p>}
+      <div className="flex gap-2">
+        <button type="button" className="hb-btn hb-btn-primary !min-h-9 text-xs" disabled={busy || nonEmpty.length === 0} onClick={() => void save()}>
+          {busy ? '…' : 'Save & re-lock'}
+        </button>
+        <button type="button" className="hb-btn hb-btn-ghost !min-h-9 text-xs" disabled={busy} onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Post-exit buttons (AC12): Re-run check / Force done / Edit checklist. Human-only, enabled by the server's `actions`. */
+function PostExitActions({ projectId, job, onChanged }: { projectId: string; job: CursorJobRow; onChanged?: () => void }) {
+  const info = job.recursive!
+  const a = info.actions
+  const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [err, setErr] = useState('')
+  if (info.status !== 'needs_you' || !a) return null
+
+  async function run(fn: () => Promise<unknown>) {
+    setBusy(true)
+    setErr('')
+    try {
+      await fn()
+      onChanged?.()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mt-2 space-y-2" data-testid="recursive-post-exit">
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="hb-btn hb-btn-primary !min-h-8 text-xs"
+          disabled={busy || !a.recheck}
+          title={
+            a.recheck
+              ? 'Runs the reviewer again on the same locked checklist. No new agent run.'
+              : a.unavailableReason || 'Not available right now'
+          }
+          onClick={() => void run(() => api.recheckRecursive(projectId, job.id))}
+        >
+          Re-run check
+        </button>
+        <button
+          type="button"
+          className="hb-btn hb-btn-ghost !min-h-8 text-xs"
+          disabled={busy || !a.editChecklist}
+          title={a.editChecklist ? 'Change the checks, then re-run' : 'Not available right now'}
+          onClick={() => setEditing((v) => !v)}
+        >
+          {editing ? 'Close editor' : 'Edit checklist'}
+        </button>
+        <HoldButton
+          label="Force done"
+          holdLabel="Hold…"
+          holdMs={1200}
+          tone="warn"
+          disabled={busy || !a.forceDone}
+          title="Mark this job done by your own decision. It is recorded as forced and never shown as passed."
+          className="!min-h-8 !px-3 text-xs"
+          onConfirm={() => void run(() => api.forceDoneRecursive(projectId, job.id))}
+        />
+      </div>
+      {err && <p className="text-xs text-danger">{err}</p>}
+      {editing && a.editChecklist && (
+        <EditFinishedChecklist
+          projectId={projectId}
+          job={job}
+          onDone={() => {
+            setEditing(false)
+            onChanged?.()
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** AC16: "Looks like a correction — save it as a check?" Offer only: nothing is saved until you choose. */
+function CorrectionOffers({ projectId, job, onChanged }: { projectId: string; job: CursorJobRow; onChanged?: () => void }) {
+  const info = job.recursive!
+  const offers = info.offers ?? []
+  const [texts, setTexts] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  if (!offers.length && !msg) return null
+
+  async function act(fn: () => Promise<unknown>, done: string) {
+    setBusy(true)
+    setMsg('')
+    try {
+      await fn()
+      setMsg(done)
+      onChanged?.()
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2" data-testid="recursive-offers">
+      {offers.map((o) => {
+        const text = texts[o.id] ?? o.text
+        return (
+          <div key={o.id} className="rounded-[var(--radius-control)] border border-accent/40 bg-accent/5 px-2.5 py-2 space-y-1.5">
+            <p className="text-xs text-fg font-semibold">
+              {o.kind === 'repeat' ? 'You asked for this again.' : 'That looks like a correction.'} Save it as a check?
+            </p>
+            <p className="text-[11px] text-mute">Nothing is saved unless you choose below ({o.why}).</p>
+            <textarea
+              className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs resize-y"
+              rows={2}
+              maxLength={300}
+              value={text}
+              aria-label="Check text"
+              onChange={(e) => setTexts({ ...texts, [o.id]: e.target.value })}
+            />
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="hb-btn hb-btn-primary !min-h-8 text-xs"
+                disabled={busy || !text.trim()}
+                title="Adds it to this project's standing checks, used for future jobs"
+                onClick={() => void act(() => api.acceptRecursiveOffer(projectId, o.id, { target: 'profile', text }), 'Added to this project’s checks.')}
+              >
+                Add to project checks
+              </button>
+              {info.actions?.editChecklist && (
+                <button
+                  type="button"
+                  className="hb-btn hb-btn-ghost !min-h-8 text-xs"
+                  disabled={busy || !text.trim()}
+                  title="Adds it to this job's checklist (unverified until you re-run the check)"
+                  onClick={() => void act(() => api.acceptRecursiveOffer(projectId, o.id, { target: 'checklist', text }), 'Added to this checklist. Use Re-run check.')}
+                >
+                  Add to this checklist
+                </button>
+              )}
+              <button
+                type="button"
+                className="hb-btn hb-btn-ghost !min-h-8 text-xs"
+                disabled={busy}
+                onClick={() => void act(() => api.declineRecursiveOffer(projectId, o.id), 'OK, not saved.')}
+              >
+                No thanks
+              </button>
+            </div>
+          </div>
+        )
+      })}
+      {msg && <p className="text-[11px] text-mute">{msg}</p>}
     </div>
   )
 }
@@ -408,7 +667,9 @@ export function RecursiveChecklistPanel({
           }`}
         >
           <p className="font-semibold">
-            {info.status === 'pass' ? 'Done — every check passed' : `Needs you${info.reason ? ` · ${info.reason.replace(/_/g, ' ')}` : ''}`}
+            {info.status === 'pass'
+              ? 'Done — every check passed'
+              : `${info.userForced ? 'Forced done (not verified)' : 'Needs you'}${info.reason ? ` · ${info.reason.replace(/_/g, ' ')}` : ''}`}
           </p>
           {info.status !== 'pass' && reason && <p className="mt-0.5">{reason}</p>}
           {info.status !== 'pass' && info.openItems.length > 0 && (
@@ -423,8 +684,15 @@ export function RecursiveChecklistPanel({
           {info.reason === 'approval_timeout' && (
             <p className="mt-1 font-semibold">The checklist was never approved, so nothing was changed. Send the prompt again to restart.</p>
           )}
+          {info.userForced && (
+            <p className="mt-1 font-semibold" data-testid="recursive-forced">
+              Marked done by you on {new Date(info.userForced.at).toLocaleString()} — not verified by Recursive mode.
+            </p>
+          )}
+          <PostExitActions projectId={projectId} job={job} onChanged={onChanged} />
         </div>
       )}
+      <CorrectionOffers projectId={projectId} job={job} onChanged={onChanged} />
 
       {awaiting ? (
         <ApprovalControl projectId={projectId} job={job} onChanged={onChanged} />
@@ -521,6 +789,14 @@ export function RecursiveChatRun({
     return () => clearInterval(t)
   }, [active, load])
 
+  // A correction offer can appear after the job ended (you typed a follow-up): poll slowly for ~30 min after it ended.
+  const recentlyFinished = !!job && !active && Date.now() - (job.finishedAt ?? 0) < 30 * 60_000
+  useEffect(() => {
+    if (!recentlyFinished) return
+    const t = setInterval(() => void load(), 6000)
+    return () => clearInterval(t)
+  }, [recentlyFinished, load])
+
   // Only show a finished job that was started by this page session (or is awaiting nothing): keep it to the latest one.
   if (!job && !launching) return null
   if (!job) {
@@ -532,7 +808,7 @@ export function RecursiveChatRun({
   }
   const finished = !isRecursiveActive(job)
   // Old finished jobs are only shown briefly after they end, via the jobs panel; here: only if it just finished.
-  if (finished && (!launchedAt || (job.finishedAt ?? 0) < launchedAt)) return null
+  if (finished && (!launchedAt || (job.finishedAt ?? 0) < launchedAt) && !job.recursive?.offers?.length) return null
   return (
     <section className="hb-surface p-2.5 space-y-2 mb-2" data-testid="recursive-chat-run">
       {isRecursiveActive(job) && <RecursiveStatusStrip projectId={projectId} job={job} onChanged={() => void load()} />}
