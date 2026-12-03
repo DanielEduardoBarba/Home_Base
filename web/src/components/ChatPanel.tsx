@@ -3254,6 +3254,15 @@ export function ChatPanel({
     }
   }, [isAgent, agentChatId, tabs, activeId])
 
+  // Tell the server which tab is open so Clear chats can skip the workspace activeId.
+  const lastSelectSent = useRef('')
+  useEffect(() => {
+    if (!activeId || !socketOpen()) return
+    if (lastSelectSent.current === activeId) return
+    lastSelectSent.current = activeId
+    wsRef.current?.send(JSON.stringify({ type: 'select', chatId: activeId }))
+  }, [activeId, connState])
+
   if (!project) {
     // Work already applies .hb-with-nav — don't double-pad when embedded.
     const emptyNav = !isDock && !isAgent && !embedded

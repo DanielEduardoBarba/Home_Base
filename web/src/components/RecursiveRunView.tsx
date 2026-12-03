@@ -811,7 +811,7 @@ export function RecursiveChatRun({
   if (finished && (!launchedAt || (job.finishedAt ?? 0) < launchedAt) && !job.recursive?.offers?.length) return null
   return (
     <section
-      className="hb-surface p-2.5 space-y-2 mb-2 shrink-0 max-h-[55vh] overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]"
+      className="hb-recursive-run hb-surface p-2.5 space-y-2 mb-2 shrink-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]"
       data-testid="recursive-chat-run"
     >
       {isRecursiveActive(job) && <RecursiveStatusStrip projectId={projectId} job={job} onChanged={() => void load()} />}

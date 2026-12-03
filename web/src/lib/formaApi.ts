@@ -79,6 +79,30 @@ export function panelMode(s: Pick<FormaStatus, 'enabled' | 'install' | 'installi
 
 export const shortSha = (sha: string) => sha.slice(0, 12)
 
+/** Settings hub row title and hint, so the copy stays current after install. */
+export function hubRowCopy(s: FormaStatus | null): { title: string; hint: string } {
+  const off = {
+    title: 'Install Forma 3D viewer',
+    hint: 'Optional · off until you press Install · confirms the exact commit',
+  }
+  if (!s) return off
+  const mode = panelMode(s)
+  if (mode === 'ready') {
+    return {
+      title: 'Forma 3D viewer',
+      hint: s.install.version ? `Installed · ${s.install.version}` : 'Installed · View in Forma is available in chats',
+    }
+  }
+  if (mode === 'installing') return { title: 'Forma 3D viewer', hint: 'Installing…' }
+  if (s.enabled) {
+    return {
+      title: 'Install Forma 3D viewer',
+      hint: mode === 'failed' ? 'Install failed · open Details to retry' : 'On · press Install to download the pinned commit',
+    }
+  }
+  return off
+}
+
 /** Shared 20s cache so many chat buttons do not each hit the server. */
 let cached: { at: number; p: Promise<FormaStatus | null> } | null = null
 export function formaReadyCached(): Promise<boolean> {

@@ -76,6 +76,7 @@ describe('clear chats helpers', () => {
     expect(skippedSentence(2, { open_in_ui: 1, recently_active: 1 })).toBe(
       'Skipped 2: 1 open in this window, 1 active in the last 15 minutes',
     )
+    expect(skippedSentence(1, { open_elsewhere: 1 })).toBe('Skipped 1: 1 open in another window')
     expect(
       resultMessage({ ok: true, cleared: 4, skipped: 1, skippedByReason: { job_running: 1 }, untouched: 0, permanent: true }),
     ).toBe('Cleared 4 chats. Skipped 1: 1 has a running job.')

@@ -10,9 +10,12 @@ const { createChat, deleteChat, getWorkspace, listChatsForClear } = await import
 const {
   CLEAR_ALL_WORD,
   ClearScopeError,
+  RECENT_ACTIVE_MS,
   clearChats,
+  isRecentlyActive,
   previewClearChats,
 } = await import("../../src/chat_clear");
+const { OPEN_CHAT_TTL_MS, _resetOpenChatsForTests, openChatIds, reportOpenChats } = await import("../../src/open_chats");
 const {
   _resetCursorJobsForTests,
   _setCursorJobDepsForTests,
@@ -485,5 +488,125 @@ describe("clear chats: open and recently active are skipped", () => {
       ClearScopeError,
     );
     expect(titles(A)).toHaveLength(4);
+  });
+
+  test("exact 15-minute boundary is recently_active; one millisecond older is cleared", () => {
+    seed();
+    const edge = getWorkspace(A).tabs.find((t) => t.title === "a-agent-1")!;
+    const stale = getWorkspace(A).tabs.find((t) => t.title === "a-agent-2")!;
+    const now = Date.now();
+    edge.updatedAt = now - RECENT_ACTIVE_MS;
+    stale.updatedAt = now - RECENT_ACTIVE_MS - 1;
+    const d = deps({ now: () => now });
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, d);
+    expect(pv.skippedByReason).toEqual({ recently_active: 1 });
+    expect(pv.willClear).toBe(2); // a-agent-2 + a-legacy
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: pv.willClear }, d);
+    expect(r.cleared).toBe(2);
+    expect(titles(A)).toEqual(["a-agent-1", "a-work"]);
+  });
+
+  test("missing, unparseable, or future-dated updatedAt is recently_active", () => {
+    seed();
+    const missing = getWorkspace(A).tabs.find((t) => t.title === "a-agent-1")!;
+    const bad = getWorkspace(A).tabs.find((t) => t.title === "a-agent-2")!;
+    const future = getWorkspace(A).tabs.find((t) => t.title === "a-legacy")!;
+    const now = Date.now();
+    (missing as { updatedAt?: number }).updatedAt = 0;
+    (bad as { updatedAt?: unknown }).updatedAt = "not-a-date";
+    future.updatedAt = now + 60_000;
+    const d = deps({ now: () => now });
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, d);
+    expect(pv.willClear).toBe(0);
+    expect(pv.skippedByReason).toEqual({ recently_active: 3 });
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: 0 }, d);
+    expect(r.cleared).toBe(0);
+    expect(titles(A)).toEqual(["a-agent-1", "a-agent-2", "a-legacy", "a-work"]);
+  });
+
+  test("isRecentlyActive fail-safe cases", () => {
+    const now = 1_700_000_000_000;
+    expect(isRecentlyActive(undefined, now)).toBe(true);
+    expect(isRecentlyActive(null, now)).toBe(true);
+    expect(isRecentlyActive(0, now)).toBe(true);
+    expect(isRecentlyActive(Number.NaN, now)).toBe(true);
+    expect(isRecentlyActive("nope", now)).toBe(true);
+    expect(isRecentlyActive(now + 1, now)).toBe(true);
+    expect(isRecentlyActive(now - RECENT_ACTIVE_MS, now)).toBe(true);
+    expect(isRecentlyActive(now - RECENT_ACTIVE_MS - 1, now)).toBe(false);
+    expect(isRecentlyActive(now - 60_000, now)).toBe(true);
+  });
+});
+
+describe("clear chats: open in another window", () => {
+  test("a chat reported open by another client is skipped as open_elsewhere", () => {
+    seed();
+    const other = getWorkspace(A).tabs.find((t) => t.title === "a-agent-1")!;
+    const now = Date.now();
+    const d = deps({
+      now: () => now,
+      openElsewhereIds: () => new Set([other.id]),
+    });
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, d);
+    expect(pv.willClear).toBe(2);
+    expect(pv.skippedByReason).toEqual({ open_elsewhere: 1 });
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: pv.willClear }, d);
+    expect(r.cleared).toBe(pv.willClear);
+    expect(r.skipped).toBe(1);
+    expect(r.skippedByReason).toEqual({ open_elsewhere: 1 });
+    expect(titles(A)).toEqual(["a-agent-1", "a-work"]);
+  });
+
+  test("keepChatIds of the requesting client still counts as open_in_ui, not open_elsewhere", () => {
+    seed();
+    const keep = getWorkspace(A).tabs.find((t) => t.title === "a-agent-1")!.id;
+    const now = Date.now();
+    const d = deps({
+      now: () => now,
+      openElsewhereIds: () => new Set([keep]),
+    });
+    const pv = previewClearChats({ scope: "workspace", projectId: A, keepChatIds: [keep] }, d);
+    expect(pv.skippedByReason).toEqual({ open_in_ui: 1 });
+    expect(pv.skippedByReason.open_elsewhere).toBeUndefined();
+  });
+
+  test("a report that arrives between preview and delete is re-checked and skipped", () => {
+    seed();
+    const target = getWorkspace(A).tabs.find((t) => t.title === "a-agent-1")!;
+    const now = Date.now();
+    // plan() reads presence once; the pre-delete recheck reads it again. Appear only on the recheck
+    // so expectedCount still matches (a mid-plan change would 409, which is also correct).
+    let reads = 0;
+    const d = deps({
+      now: () => now,
+      openElsewhereIds: () => {
+        reads++;
+        return reads >= 3 ? new Set([target.id]) : new Set();
+      },
+    });
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, d);
+    expect(pv.willClear).toBe(3);
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: pv.willClear }, d);
+    expect(r.cleared).toBe(2);
+    expect(r.skipped).toBe(1);
+    expect(r.skippedByReason).toEqual({ open_elsewhere: 1 });
+    expect(titles(A)).toEqual(["a-agent-1", "a-work"]);
+  });
+
+  test("expired presence reports are not skipped; exact TTL still protects", () => {
+    _resetOpenChatsForTests();
+    seed();
+    const protectedChat = getWorkspace(A).tabs.find((t) => t.title === "a-agent-1")!;
+    const expired = getWorkspace(A).tabs.find((t) => t.title === "a-agent-2")!;
+    const now = Date.now();
+    reportOpenChats("client-a", [protectedChat.id], now - OPEN_CHAT_TTL_MS);
+    reportOpenChats("client-b", [expired.id], now - OPEN_CHAT_TTL_MS - 1);
+    const d = deps({ now: () => now, openElsewhereIds: (t) => openChatIds(t) });
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, d);
+    expect(pv.skippedByReason).toEqual({ open_elsewhere: 1 });
+    expect(pv.willClear).toBe(2); // a-agent-2 + a-legacy
+    clearChats({ scope: "workspace", projectId: A, expectedCount: pv.willClear }, d);
+    expect(titles(A)).toEqual(["a-agent-1", "a-work"]);
+    _resetOpenChatsForTests();
   });
 });
