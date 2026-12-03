@@ -215,9 +215,9 @@ function ApprovalControl({
       </p>
       <ul className="space-y-1.5">
         {items.map((it, idx) => (
-          <li key={it.id ?? `new-${idx}`} className="flex items-start gap-1.5">
+          <li key={it.id ?? `new-${idx}`} className="flex flex-wrap items-start gap-1.5">
             <textarea
-              className="flex-1 min-w-0 rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs resize-y"
+              className="basis-full sm:basis-0 sm:flex-1 min-w-0 rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs resize-y"
               rows={2}
               value={it.text}
               maxLength={300}
@@ -275,7 +275,7 @@ function ApprovalControl({
         />
       </label>
       {err && <p className="text-xs text-danger">{err}</p>}
-      <div className="flex flex-wrap gap-2">
+      <div className="sticky bottom-0 z-10 -mx-2.5 -mb-1 flex flex-wrap gap-2 border-t border-line/60 bg-[var(--hb-panel)] px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         <button
           type="button"
           className="hb-btn hb-btn-primary !min-h-9 text-xs"
@@ -350,9 +350,9 @@ function EditFinishedChecklist({
       </p>
       <ul className="space-y-1.5">
         {items.map((it, idx) => (
-          <li key={it.id ?? `new-${idx}`} className="flex items-start gap-1.5">
+          <li key={it.id ?? `new-${idx}`} className="flex flex-wrap items-start gap-1.5">
             <textarea
-              className="flex-1 min-w-0 rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs resize-y"
+              className="basis-full sm:basis-0 sm:flex-1 min-w-0 rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs resize-y"
               rows={2}
               value={it.text}
               maxLength={300}
