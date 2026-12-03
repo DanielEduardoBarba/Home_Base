@@ -79,8 +79,8 @@ export function softReset(): { ok: boolean; removed: number } {
   } catch {
     /* ignore */
   }
-  // Home Access widgets
-  for (const name of ["home_access.json"]) {
+  // Home Access widgets + Home Base Bots roster/memory
+  for (const name of ["home_access.json", "bots.json"]) {
     const p = join(RUNTIME_DIR, name);
     if (existsSync(p)) {
       try {

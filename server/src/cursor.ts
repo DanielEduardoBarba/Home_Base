@@ -90,6 +90,12 @@ export type ChatMsg = {
   model?: string;
   /** Cursor job id when this message came from homebase_cursor_job. */
   jobId?: string;
+  /**
+   * Recursive overlay phase. `cross_check` = reviewer→worker follow-up after the
+   * first pass (failed checklist items); stamped on that user bubble and on
+   * assistant/tool bubbles in the same turn.
+   */
+  recursivePhase?: "cross_check";
   tool?: {
     name: string;
     status: string;
@@ -172,6 +178,8 @@ const running = new Map<string, AbortController>();
 const liveRuns = new Map<string, AgentRun>();
 /** Last terminal run failure per chat (in-memory; for MCP job settle). */
 const lastRunErrors = new Map<string, string>();
+/** Active run recursive phase (cross_check) — stamps streaming bubbles for that turn. */
+const runRecursivePhase = new Map<string, "cross_check">();
 /** Debounced disk flushes so mid-run deploys keep assistant/tool history. */
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const SAVE_DEBOUNCE_MS = 400;
@@ -884,6 +892,24 @@ export function defaultModel(): string {
   return (process.env.CURSOR_MODEL || "composer-2.5").trim() || "composer-2.5";
 }
 
+type ListedModel = {
+  id: string;
+  displayName: string;
+  description?: string;
+  parameters?: Array<{
+    id: string;
+    displayName?: string;
+    values: Array<{ value: string; displayName?: string }>;
+  }>;
+  variants?: Array<{
+    params: Array<{ id: string; value: string }>;
+    displayName: string;
+    description?: string;
+    isDefault?: boolean;
+    isMaxMode?: boolean;
+  }>;
+};
+
 export async function listModels(): Promise<Record<string, unknown>> {
   const configured = cursorConfigured();
   if (!configured) {
@@ -894,14 +920,29 @@ export async function listModels(): Promise<Record<string, unknown>> {
       error: "Cursor API key not set — add it in Settings or onboarding",
     };
   }
-  const byId = new Map<string, { id: string; displayName: string; description?: string }>();
-  const add = (id: string, displayName?: string, description?: string) => {
+  const byId = new Map<string, ListedModel>();
+  const add = (
+    id: string,
+    displayName?: string,
+    description?: string,
+    extra?: Pick<ListedModel, "parameters" | "variants">,
+  ) => {
     const key = String(id || "").trim();
-    if (!key || byId.has(key)) return;
+    if (!key) return;
+    const existing = byId.get(key);
+    if (existing) {
+      // Prefer richer catalog metadata when a later source has parameters.
+      if (!existing.parameters?.length && extra?.parameters?.length) existing.parameters = extra.parameters;
+      if (!existing.variants?.length && extra?.variants?.length) existing.variants = extra.variants;
+      if (!existing.description && description) existing.description = description;
+      return;
+    }
     byId.set(key, {
       id: key,
       displayName: String(displayName || key).trim() || key,
       ...(description ? { description } : {}),
+      ...(extra?.parameters?.length ? { parameters: extra.parameters } : {}),
+      ...(extra?.variants?.length ? { variants: extra.variants } : {}),
     });
   };
   add("auto", "Auto", "Auto model routing");
@@ -913,8 +954,13 @@ export async function listModels(): Promise<Record<string, unknown>> {
     if (Array.isArray(listed)) {
       for (const m of listed) {
         if (!m || typeof m !== "object") continue;
-        const item = m as { id?: string; displayName?: string; description?: string; aliases?: string[] };
-        if (item.id) add(item.id, item.displayName, item.description);
+        const item = m as ListedModel & { aliases?: string[] };
+        if (item.id) {
+          add(item.id, item.displayName, item.description, {
+            parameters: item.parameters,
+            variants: item.variants,
+          });
+        }
         for (const a of item.aliases || []) add(String(a));
       }
     }
@@ -930,8 +976,13 @@ export async function listModels(): Promise<Record<string, unknown>> {
       if (Array.isArray(models)) {
         for (const m of models) {
           if (!m || typeof m !== "object") continue;
-          const item = m as { id?: string; displayName?: string; description?: string };
-          if (item.id) add(item.id, item.displayName, item.description);
+          const item = m as ListedModel;
+          if (item.id) {
+            add(item.id, item.displayName, item.description, {
+              parameters: item.parameters,
+              variants: item.variants,
+            });
+          }
         }
       }
     }
@@ -1007,9 +1058,12 @@ function broadcast(projectId: string, payload: unknown): void {
   }
 }
 
+export type ModelParamValue = { id: string; value: string };
+
 type QueuedPrompt = {
   prompt: string;
   model: string;
+  modelParams?: ModelParamValue[];
   mode: string;
   cwd?: string;
   images?: ChatImage[];
@@ -1018,7 +1072,24 @@ type QueuedPrompt = {
   sourceLabel?: string;
   jobId?: string;
   keepTabMode?: boolean;
+  /** When true, do not append another user bubble (already posted). */
+  skipUserMessage?: boolean;
 };
+
+function parseModelParams(raw: unknown): ModelParamValue[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ModelParamValue[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as { id?: unknown; value?: unknown };
+    const id = String(o.id || "").trim().slice(0, 64);
+    const value = String(o.value ?? "").trim().slice(0, 64);
+    if (!id || !value) continue;
+    out.push({ id, value });
+    if (out.length >= 16) break;
+  }
+  return out.length ? out : undefined;
+}
 
 const MAX_CONTEXT_PATHS = 12;
 const MAX_CONTEXT_FILE_CHARS = 48_000;
@@ -1509,11 +1580,20 @@ function ensureSeatAgentEnv(cwd?: string): void {
   }
 }
 
+function toModelSelection(model: string, params?: ModelParamValue[]): { id: string; params?: ModelParamValue[] } {
+  const id = model || defaultModel();
+  const cleaned = (params || [])
+    .map((p) => ({ id: String(p.id || "").trim(), value: String(p.value ?? "").trim() }))
+    .filter((p) => p.id && p.value);
+  return cleaned.length ? { id, params: cleaned } : { id };
+}
+
 async function createAgentHandle(opts: {
   projectId: string;
   chatId: string;
   cwd: string;
   model: string;
+  modelParams?: ModelParamValue[];
   mode: string;
   agentId?: string | null;
 }): Promise<{
@@ -1571,12 +1651,15 @@ async function createAgentHandle(opts: {
   // HB-OWN-02: when homebased is root, run the SDK in a setpriv child as the
   // checkout owner (real uid/gid/groups). Keep post-run ownership repair as a
   // backstop for any leftover root-owned files.
+  const modelSel = toModelSelection(opts.model || defaultModel(), opts.modelParams);
+
   if (shouldRunSdkAsOwner(opts.cwd)) {
     const owner = resolveProjectOwner(opts.cwd);
     const { agent, childUid } = await createOwnerSdkAgentHandle({
       cwd: opts.cwd,
       apiKey,
-      model: opts.model || defaultModel(),
+      model: modelSel.id,
+      modelParams: modelSel.params,
       mode: opts.mode,
       agentId: opts.agentId,
       tools: customTools,
@@ -1596,7 +1679,6 @@ async function createAgentHandle(opts: {
     customTools,
   };
 
-  const modelSel = { id: opts.model || defaultModel() };
   const sdkMode = opts.mode === "plan" ? "plan" : "agent";
 
   const createOpts = {
@@ -2025,7 +2107,8 @@ function assistantRoleForMode(mode: string): string {
 
 function normalizeChatMode(raw: string): string {
   const m = String(raw || "agent").toLowerCase();
-  if (m === "ask" || m === "plan" || m === "debug" || m === "agent" || m === "recursive") return m;
+  // Recursive is a toggle overlay, not a stored chat mode.
+  if (m === "ask" || m === "plan" || m === "debug" || m === "agent") return m;
   return "agent";
 }
 
@@ -2078,6 +2161,7 @@ function upsertStreamingBubble(
   role: string,
   chunk: string,
   mode: "append" | "replace" = "append",
+  phase?: "cross_check",
 ): ChatMsg {
   // Starting assistant-family text closes an open thinking bubble.
   if (role !== "thinking") {
@@ -2109,8 +2193,11 @@ function upsertStreamingBubble(
       streaming: true,
       at: Date.now(),
       ...(role === "plan" ? { planState: "open" as const } : {}),
+      ...(phase ? { recursivePhase: phase } : {}),
     };
     tab.messages.push(bubble);
+  } else if (phase && !bubble.recursivePhase) {
+    bubble.recursivePhase = phase;
   }
   bubble.text = mode === "replace" ? chunk : `${bubble.text || ""}${chunk}`;
   bubble.at = Date.now();
@@ -2360,34 +2447,61 @@ export async function handleCursorMessage(
   }
 
   if (type === "send" && (String(msg.mode || "") === "recursive" || msg.recursive === true)) {
-    // Recursive mode from the web chat: same engine/options as the MCP job,
-    // on THIS chat. Only `requireChecklistApproval` may be set per prompt from the UI.
+    // Recursive overlay from the web chat: checklist → worker → reviewer on THIS chat.
+    // Base mode stays Agent/Ask/Plan/Debug (Recursive is not a replacement mode).
     const chatId = String(msg.chatId || ws.activeId || "");
     if (Array.isArray(msg.images) && msg.images.length) {
-      send({ type: "error", error: "Recursive mode does not support image attachments yet — switch to Agent.", chatId });
+      send({ type: "error", error: "Recursive does not support image attachments yet — turn it off for this prompt.", chatId });
       return;
     }
     if (Array.isArray(msg.contextPaths) && msg.contextPaths.length) {
-      send({ type: "error", error: "Recursive mode does not support attached files yet — switch to Agent.", chatId });
+      send({ type: "error", error: "Recursive does not support attached files yet — turn it off for this prompt.", chatId });
       return;
     }
-    if (String(msg.mode || "") === "recursive") {
-      applyChatMode({ projectId, chatId, mode: "recursive", announce: false });
+    const rawMode = String(msg.mode || "agent").toLowerCase();
+    const workerMode =
+      rawMode === "ask" || rawMode === "plan" || rawMode === "debug" || rawMode === "agent"
+        ? rawMode
+        : "agent";
+    // Keep the chat on the selected base mode (never store "recursive" as the mode).
+    applyChatMode({ projectId, chatId, mode: workerMode, announce: false });
+    const prompt = String(msg.prompt || "");
+    // Post the user bubble immediately so it stays visible while checklist writing runs.
+    const tab = ws.tabs.find((t) => t.id === chatId);
+    if (tab && prompt.trim()) {
+      const last = tab.messages[tab.messages.length - 1];
+      const already =
+        last?.role === "user" && String(last.text || "").trim() === prompt.trim();
+      if (!already) {
+        tab.messages.push({
+          id: randomBytes(6).toString("hex"),
+          role: "user",
+          text: prompt,
+          at: Date.now(),
+          source: "web",
+          model: String(msg.model || defaultModel()),
+        });
+        tab.updatedAt = Date.now();
+        saveWorkspace(projectId);
+        broadcast(projectId, { type: "tab", tab });
+      }
     }
     void (async () => {
       try {
         const { startCursorJob, noteFollowUpForCorrection } = await import("./cursor_jobs");
         // AC16: may record an OFFER about the previous job (never saves anything), BEFORE the new job exists.
         try {
-          noteFollowUpForCorrection({ projectId, chatId, text: String(msg.prompt || ""), source: "web" });
+          noteFollowUpForCorrection({ projectId, chatId, text: prompt, source: "web" });
         } catch {
           /* offers are best-effort */
         }
         await startCursorJob({
           projectId,
-          prompt: String(msg.prompt || ""),
+          prompt,
           model: String(msg.model || defaultModel()),
+          modelParams: parseModelParams(msg.modelParams),
           mode: "recursive",
+          workerMode,
           cwd: msg.cwd != null ? String(msg.cwd) : undefined,
           chatId,
           source: "web",
@@ -2414,6 +2528,7 @@ export async function handleCursorMessage(
       chatId: String(msg.chatId || ws.activeId || ""),
       prompt: String(msg.prompt || ""),
       model: String(msg.model || defaultModel()),
+      modelParams: parseModelParams(msg.modelParams),
       mode: String(msg.mode || "agent"),
       cwd: msg.cwd != null ? String(msg.cwd) : undefined,
       images: normalizeChatImages(msg.images),
@@ -2454,6 +2569,7 @@ export async function handleCursorMessage(
       chatId,
       prompt,
       model: String(msg.model || tab.model || defaultModel()),
+      modelParams: parseModelParams(msg.modelParams),
       mode: String(msg.mode || tab.mode || "agent"),
       cwd: tab.cwd || undefined,
       images,
@@ -2787,6 +2903,7 @@ export async function startCursorRun(
     chatId: string;
     prompt: string;
     model: string;
+    modelParams?: ModelParamValue[];
     mode: string;
     cwd?: string;
     images?: ChatImage[];
@@ -2796,8 +2913,12 @@ export async function startCursorRun(
     source?: ChatMsgSource;
     sourceLabel?: string;
     jobId?: string;
-    /** Recursive worker runs: keep the chat's picked mode (e.g. "recursive") instead of overwriting it with "agent". */
+    /** Recursive worker runs: keep the chat's picked mode instead of overwriting it with "agent". */
     keepTabMode?: boolean;
+    /** Skip posting the user bubble (already posted at recursive kickoff). */
+    skipUserMessage?: boolean;
+    /** Recursive follow-up after reviewer fail — highlight as cross-check. */
+    recursivePhase?: "cross_check";
     /** Fired once the user message is posted and the chat is marked running. */
     onStarted?: () => void;
   },
@@ -2811,6 +2932,7 @@ async function startRun(
     chatId: string;
     prompt: string;
     model: string;
+    modelParams?: ModelParamValue[];
     mode: string;
     cwd?: string;
     images?: ChatImage[];
@@ -2821,6 +2943,8 @@ async function startRun(
     sourceLabel?: string;
     jobId?: string;
     keepTabMode?: boolean;
+    skipUserMessage?: boolean;
+    recursivePhase?: "cross_check";
     onStarted?: () => void;
   },
 ): Promise<void> {
@@ -2870,6 +2994,7 @@ async function startRun(
       q.push({
         prompt,
         model: opts.model,
+        modelParams: opts.modelParams,
         mode: opts.mode,
         cwd: opts.cwd,
         images,
@@ -2878,6 +3003,7 @@ async function startRun(
         sourceLabel: opts.sourceLabel,
         jobId: opts.jobId,
         keepTabMode: opts.keepTabMode,
+        skipUserMessage: opts.skipUserMessage,
       });
       promptQueues.set(key, q);
       broadcast(projectId, {
@@ -2931,18 +3057,32 @@ async function startRun(
     tab.title = prompt.slice(0, 32) + (prompt.length > 32 ? "…" : "");
   }
   const msgSource: ChatMsgSource = opts.source || "web";
-  tab.messages.push({
-    id: randomBytes(6).toString("hex"),
-    role: "user",
-    text: prompt,
-    at: Date.now(),
-    source: msgSource,
-    model: opts.model,
-    ...(opts.sourceLabel ? { sourceLabel: opts.sourceLabel.slice(0, 64) } : {}),
-    ...(opts.jobId ? { jobId: opts.jobId.slice(0, 32) } : {}),
-    ...(images.length ? { images } : {}),
-    ...(contextPaths.length ? { contextPaths } : {}),
-  });
+  const lastMsg = tab.messages[tab.messages.length - 1];
+  const duplicateUser =
+    lastMsg?.role === "user" && String(lastMsg.text || "").trim() === prompt.trim();
+  if (!opts.skipUserMessage && !duplicateUser) {
+    tab.messages.push({
+      id: randomBytes(6).toString("hex"),
+      role: "user",
+      text: prompt,
+      at: Date.now(),
+      source: msgSource,
+      model: opts.model,
+      ...(opts.sourceLabel ? { sourceLabel: opts.sourceLabel.slice(0, 64) } : {}),
+      ...(opts.jobId ? { jobId: opts.jobId.slice(0, 32) } : {}),
+      ...(opts.recursivePhase ? { recursivePhase: opts.recursivePhase } : {}),
+      ...(images.length ? { images } : {}),
+      ...(contextPaths.length ? { contextPaths } : {}),
+    });
+  } else if (duplicateUser && opts.jobId && lastMsg) {
+    // Attach job meta onto the already-posted user bubble.
+    lastMsg.jobId = opts.jobId.slice(0, 32);
+    if (opts.sourceLabel) lastMsg.sourceLabel = opts.sourceLabel.slice(0, 64);
+    lastMsg.source = msgSource;
+    if (opts.recursivePhase) lastMsg.recursivePhase = opts.recursivePhase;
+  }
+  if (opts.recursivePhase === "cross_check") runRecursivePhase.set(key, "cross_check");
+  else runRecursivePhase.delete(key);
   tab.running = true;
   tab.updatedAt = Date.now();
   saveWorkspace(projectId);
@@ -2992,6 +3132,7 @@ async function startRun(
         chatId: opts.chatId,
         cwd,
         model: opts.model,
+        modelParams: opts.modelParams,
         mode: opts.mode,
         agentId,
       });
@@ -3020,6 +3161,7 @@ async function startRun(
         ? { text: wrapped, images: toSdkImages(images) }
         : wrapped;
     const textRole = assistantRoleForMode(opts.mode);
+    const phase = () => runRecursivePhase.get(key);
     const sendOpts = {
       mode: opts.mode === "plan" ? "plan" : "agent",
       onDelta: async ({ update }: { update: Record<string, unknown> }) => {
@@ -3039,7 +3181,7 @@ async function startRun(
 
         if (mapped.type === "text-delta" || mapped.type === "text-snapshot") {
           const how = mapped.type === "text-snapshot" ? "replace" : "append";
-          upsertStreamingBubble(tab, textRole, String(mapped.text || ""), how);
+          upsertStreamingBubble(tab, textRole, String(mapped.text || ""), how, phase());
           mapped.role = textRole;
           scheduleSaveWorkspace(projectId);
           broadcast(projectId, mapped);
@@ -3047,7 +3189,7 @@ async function startRun(
         }
         if (mapped.type === "thinking-delta" || mapped.type === "thinking-snapshot") {
           const how = mapped.type === "thinking-snapshot" ? "replace" : "append";
-          upsertStreamingBubble(tab, "thinking", String(mapped.text || ""), how);
+          upsertStreamingBubble(tab, "thinking", String(mapped.text || ""), how, phase());
           scheduleSaveWorkspace(projectId);
           broadcast(projectId, mapped);
           return;
@@ -3201,17 +3343,21 @@ async function startRun(
             after: after ?? toolMsg?.tool?.after,
           };
           if (!toolMsg) {
+            const p = phase();
             toolMsg = {
               id: randomBytes(6).toString("hex"),
               role: "tool",
               text: "",
               at: Date.now(),
               tool: toolFields,
+              ...(p ? { recursivePhase: p } : {}),
             };
             tab.messages.push(toolMsg);
           } else {
             toolMsg.tool = toolFields;
             toolMsg.at = Date.now();
+            const p = phase();
+            if (p && !toolMsg.recursivePhase) toolMsg.recursivePhase = p;
           }
 
           // Dedicated file bubble for completed AI edits (click → diff editor).
@@ -3451,6 +3597,7 @@ async function startRun(
   } finally {
     liveRuns.delete(key);
     running.delete(key);
+    runRecursivePhase.delete(key);
     tab.running = false;
     tab.updatedAt = Date.now();
     finalizeInterruptedTools(tab, "cancelled");
@@ -3469,6 +3616,7 @@ async function startRun(
         chatId: opts.chatId,
         prompt: next.prompt,
         model: next.model,
+        modelParams: next.modelParams,
         mode: next.mode,
         cwd: next.cwd,
         images: next.images,
@@ -3477,6 +3625,7 @@ async function startRun(
         sourceLabel: next.sourceLabel,
         jobId: next.jobId,
         keepTabMode: next.keepTabMode,
+        skipUserMessage: next.skipUserMessage,
         queueIfBusy: false,
       });
     }

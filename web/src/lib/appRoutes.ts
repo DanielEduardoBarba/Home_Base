@@ -40,6 +40,7 @@ export function parseAppPath(pathname: string): ParseResult {
     parts.length === 1 &&
     (head === 'access' ||
       head === 'agent' ||
+      head === 'bots' ||
       head === 'vision' ||
       head === 'usage' ||
       head === 'contingency' ||
@@ -76,6 +77,7 @@ export function serializeAppPath(loc: AppLocation): string {
   if (loc.area === 'home') return '/'
   if (loc.area === 'access') return '/access'
   if (loc.area === 'agent') return '/agent'
+  if (loc.area === 'bots') return '/bots'
   if (loc.area === 'vision') return '/vision'
   if (loc.area === 'usage') return '/usage'
   if (loc.area === 'contingency') return '/contingency'

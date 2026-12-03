@@ -19,6 +19,7 @@ const VALID_AREAS: AppArea[] = [
   'homework',
   'access',
   'agent',
+  'bots',
   'vision',
   'usage',
   'contingency',

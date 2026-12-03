@@ -61,6 +61,12 @@ export type ChatMsg = {
   model?: string
   /** Cursor job id when this message came from homebase_cursor_job. */
   jobId?: string
+  /**
+   * Recursive overlay phase. `cross_check` = reviewer→worker follow-up after the
+   * first pass (failed checklist items); also stamped on assistant/tool bubbles
+   * in that same turn so the UI can highlight "recursed" work.
+   */
+  recursivePhase?: 'cross_check'
   tool?: {
     name: string
     status: string
@@ -108,7 +114,9 @@ export function chatImageSrc(img: ChatImage): string {
 }
 
 /** Cursor IDE–style conversation modes (Ask/Debug approximated via tool policy). */
-export type ChatMode = 'agent' | 'ask' | 'plan' | 'debug' | 'recursive'
+export type ChatMode = 'agent' | 'ask' | 'plan' | 'debug'
+/** @deprecated Recursive is a toggle overlay, not a chat mode. Kept for legacy wire payloads. */
+export type LegacyChatMode = ChatMode | 'recursive'
 
 export type ApprovalPolicy = 'ask' | 'auto'
 

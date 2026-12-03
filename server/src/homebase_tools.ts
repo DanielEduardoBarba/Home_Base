@@ -99,7 +99,8 @@ export type McpFeatureId =
   | "homeAccess"
   | "vision"
   | "browser"
-  | "presence";
+  | "presence"
+  | "bots";
 
 export type McpFeatures = Record<McpFeatureId, boolean>;
 
@@ -111,6 +112,7 @@ export const MCP_FEATURE_DEFAULTS: McpFeatures = {
   vision: false,
   browser: false,
   presence: true,
+  bots: true,
 };
 
 export const MCP_FEATURE_META: {
@@ -160,6 +162,13 @@ export const MCP_FEATURE_META: {
     id: "presence",
     label: "Desktop presence",
     hint: "Show AI character on operator desktop + chat with the human",
+    defaultOn: true,
+  },
+  {
+    id: "bots",
+    label: "Home Base Bots",
+    hint:
+      "List / create / update seatmate bots, memory, sections, groups, and dispatch chat into a bot workspace",
     defaultOn: true,
   },
 ];
@@ -247,6 +256,20 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_presence_express: "presence",
   homebase_presence_chat_send: "presence",
   homebase_presence_chat_read: "presence",
+  homebase_bot_list: "bots",
+  homebase_bot_get: "bots",
+  homebase_bot_create: "bots",
+  homebase_bot_update: "bots",
+  homebase_bot_delete: "bots",
+  homebase_bot_section_upsert: "bots",
+  homebase_bot_section_delete: "bots",
+  homebase_bot_memory_list: "bots",
+  homebase_bot_memory_add: "bots",
+  homebase_bot_memory_forget: "bots",
+  homebase_bot_group_create: "bots",
+  homebase_bot_group_update: "bots",
+  homebase_bot_group_delete: "bots",
+  homebase_bot_chat_send: "bots",
 };
 
 export function normalizeMcpFeatures(
@@ -329,6 +352,27 @@ export function wrapPrompt(
   const browserBit =
     `Isolated Chrome (MCP feature \"browser\", off by default): ${BROWSER_GUIDANCE} ` +
     `Use homebase_browser_open → observe → click/fill by ref (screenshot only if pixels needed). `;
+
+  let botBit = "";
+  try {
+    const {
+      findBotByProjectId,
+      findBotGroupByChat,
+      buildBotPromptContext,
+      buildGroupPromptContext,
+    } = require("./bots") as typeof import("./bots");
+    const group =
+      opts.chatId && findBotGroupByChat(projectId, opts.chatId);
+    if (group) {
+      botBit = `${buildGroupPromptContext(group.id)}\n`;
+    } else {
+      const bot = findBotByProjectId(projectId);
+      if (bot) botBit = `${buildBotPromptContext(bot.id)}\n`;
+    }
+  } catch {
+    /* bots module optional at boot */
+  }
+
   return (
     `${CONTEXT_MARKER}\n` +
     `Private metadata (do not quote, paraphrase, or repeat):\n` +
@@ -346,6 +390,7 @@ export function wrapPrompt(
     `When the task needs planning vs implementing (or Ask/Debug), call homebase_propose_mode ` +
     `so the user can Switch/Stay mid-chat — do not only narrate a mode change. ` +
     `Answer the user message below in a normal concise voice.\n---\n` +
+    (botBit ? `${botBit}---\n` : "") +
     text
   );
 }
@@ -1408,7 +1453,12 @@ export function buildHomebaseTools(
           mode: {
             type: "string",
             description:
-              "agent (default) | ask | plan | debug | recursive (Agent + verify-and-fix loop: checklist, worker, read-only reviewer, up to maxRounds)",
+              "agent (default) | ask | plan | debug | recursive (legacy shorthand: Agent + verify-and-fix loop). Prefer mode agent|plan|… with recursive:true for the overlay.",
+          },
+          recursive: {
+            type: "boolean",
+            description:
+              "Overlay: checklist + read-only checker + fix rounds on top of mode (agent|ask|plan|debug). Prefer this over mode:\"recursive\".",
           },
           maxRounds: {
             type: "number",
@@ -1478,11 +1528,32 @@ export function buildHomebaseTools(
           const { startCursorJob } = await import("./cursor_jobs");
           const { getMcpRequestContext } = await import("./mcp_context");
           const mcpCtx = getMcpRequestContext();
+          const rawMode = String(args.mode ?? "agent").trim().toLowerCase();
+          const wantsRecursive = rawMode === "recursive" || args.recursive === true;
+          const workerMode =
+            rawMode === "ask" || rawMode === "plan" || rawMode === "debug" || rawMode === "agent"
+              ? rawMode
+              : "agent";
+          const recursiveParams = wantsRecursive
+            ? {
+                maxRounds: args.maxRounds,
+                jobBudget: args.jobBudget,
+                checklistModel: args.checklistModel,
+                reviewerModel: args.reviewerModel,
+                preferDifferentModel: args.preferDifferentModel,
+                strictness: args.strictness,
+                requireChecklistApproval: args.requireChecklistApproval,
+                checklistApprovalTimeoutMinutes: args.checklistApprovalTimeoutMinutes,
+                evidence: args.evidence,
+                allowedPaths: args.allowedPaths,
+              }
+            : undefined;
           const job = await startCursorJob({
             projectId: resolvePid(args),
             prompt: String(args.prompt || ""),
             model: args.model != null ? String(args.model) : undefined,
-            mode: args.mode != null ? String(args.mode) : undefined,
+            mode: wantsRecursive ? "recursive" : workerMode,
+            workerMode,
             cwd: args.cwd != null ? String(args.cwd) : undefined,
             title: args.title != null ? String(args.title) : undefined,
             branch: args.branch != null ? String(args.branch) : undefined,
@@ -1494,21 +1565,7 @@ export function buildHomebaseTools(
             source: "mcp",
             sourceLabel: mcpCtx?.actorLabel || undefined,
             // Recursive params are an explicit allow-list: no other args reach the engine.
-            recursive:
-              String(args.mode ?? "").trim() === "recursive"
-                ? {
-                    maxRounds: args.maxRounds,
-                    jobBudget: args.jobBudget,
-                    checklistModel: args.checklistModel,
-                    reviewerModel: args.reviewerModel,
-                    preferDifferentModel: args.preferDifferentModel,
-                    strictness: args.strictness,
-                    requireChecklistApproval: args.requireChecklistApproval,
-                    checklistApprovalTimeoutMinutes: args.checklistApprovalTimeoutMinutes,
-                    evidence: args.evidence,
-                    allowedPaths: args.allowedPaths,
-                  }
-                : undefined,
+            recursive: recursiveParams,
           });
           return json({ ok: true, job });
         } catch (e) {
@@ -2489,6 +2546,342 @@ export function buildHomebaseTools(
         return json({ messages: listPresenceChat(since), now: Date.now() });
       },
     };
+  }
+
+  // Home Base Bots — seatmate roster / memory / MCP control (feature: bots).
+  {
+    const jsonBot = (v: unknown) => JSON.stringify(v);
+    tools.homebase_bot_list = {
+      description:
+        "List Home Base Bots (persistent seatmates): sections, bots, multi-bot groups, and BOT_WORKSPACES root. " +
+        "Pass includeHidden:true to see bots hidden from the sidebar.",
+      parameters: {
+        type: "object",
+        properties: {
+          includeHidden: { type: "boolean" },
+        },
+      },
+      execute: async (args) => {
+        const { listBotRoster } = await import("./bots");
+        return jsonBot(
+          listBotRoster({ includeHidden: args.includeHidden === true }),
+        );
+      },
+    };
+    tools.homebase_bot_get = {
+      description:
+        "Get one Home Base Bot by id, slug, or projectId (includes workspace path + primary chat).",
+      parameters: {
+        type: "object",
+        properties: { botId: { type: "string" } },
+        required: ["botId"],
+      },
+      execute: async (args) => {
+        const { getBot, listBotMemory } = await import("./bots");
+        const bot = getBot(String(args.botId || ""));
+        if (!bot) return jsonBot({ error: "bot not found" });
+        const memory = listBotMemory(bot.id);
+        return jsonBot({ bot, memory });
+      },
+    };
+    tools.homebase_bot_memory_list = {
+      description:
+        "List durable memory for a Home Base Bot (per-bot + shared operator facts).",
+      parameters: {
+        type: "object",
+        properties: { botId: { type: "string" } },
+        required: ["botId"],
+      },
+      execute: async (args) => {
+        const { listBotMemory } = await import("./bots");
+        return jsonBot(listBotMemory(String(args.botId || "")));
+      },
+    };
+
+    if (!readonly) {
+      tools.homebase_bot_create = {
+        description:
+          "Create a Home Base Bot: dedicated ~/BOT_WORKSPACES/<slug> project, primary chat, optional label/instructions/section.",
+        parameters: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            slug: { type: "string" },
+            label: { type: "string" },
+            color: { type: "string" },
+            avatar: { type: "string" },
+            instructions: { type: "string" },
+            sectionId: { type: "string" },
+            model: { type: "string" },
+          },
+          required: ["name"],
+        },
+        execute: async (args) => {
+          const { createBot } = await import("./bots");
+          const bot = await createBot({
+            name: String(args.name || ""),
+            slug: args.slug != null ? String(args.slug) : undefined,
+            label: args.label != null ? String(args.label) : undefined,
+            color: args.color != null ? String(args.color) : undefined,
+            avatar: args.avatar != null ? String(args.avatar) : undefined,
+            instructions:
+              args.instructions != null ? String(args.instructions) : undefined,
+            sectionId:
+              args.sectionId != null ? String(args.sectionId) : undefined,
+            model: args.model != null ? String(args.model) : undefined,
+          });
+          return jsonBot({ bot });
+        },
+      };
+      tools.homebase_bot_update = {
+        description:
+          "Update a Home Base Bot (name, label, color, avatar, instructions, section, pin/hide, model, skills).",
+        parameters: {
+          type: "object",
+          properties: {
+            botId: { type: "string" },
+            name: { type: "string" },
+            label: { type: "string" },
+            color: { type: "string" },
+            avatar: { type: "string" },
+            instructions: { type: "string" },
+            sectionId: { type: "string" },
+            pinned: { type: "boolean" },
+            hidden: { type: "boolean" },
+            model: { type: "string" },
+          },
+          required: ["botId"],
+        },
+        execute: async (args) => {
+          const { updateBot } = await import("./bots");
+          const bot = updateBot(String(args.botId || ""), {
+            name: args.name != null ? String(args.name) : undefined,
+            label: args.label != null ? String(args.label) : undefined,
+            color: args.color != null ? String(args.color) : undefined,
+            avatar: args.avatar != null ? String(args.avatar) : undefined,
+            instructions:
+              args.instructions != null ? String(args.instructions) : undefined,
+            sectionId:
+              args.sectionId !== undefined
+                ? args.sectionId
+                  ? String(args.sectionId)
+                  : null
+                : undefined,
+            pinned: typeof args.pinned === "boolean" ? args.pinned : undefined,
+            hidden: typeof args.hidden === "boolean" ? args.hidden : undefined,
+            model: args.model != null ? String(args.model) : undefined,
+          });
+          return jsonBot({ bot });
+        },
+      };
+      tools.homebase_bot_delete = {
+        description:
+          "Delete a Home Base Bot (memory + roster). Workspace folder is tombstoned; files stay on disk.",
+        parameters: {
+          type: "object",
+          properties: { botId: { type: "string" } },
+          required: ["botId"],
+        },
+        execute: async (args) => {
+          const { deleteBot } = await import("./bots");
+          return jsonBot(deleteBot(String(args.botId || "")));
+        },
+      };
+      tools.homebase_bot_section_upsert = {
+        description: "Create or rename a Bots sidebar section (group heading).",
+        parameters: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            name: { type: "string" },
+            order: { type: "number" },
+          },
+          required: ["name"],
+        },
+        execute: async (args) => {
+          const { upsertBotSection } = await import("./bots");
+          return jsonBot({
+            section: upsertBotSection({
+              id: args.id != null ? String(args.id) : undefined,
+              name: String(args.name || ""),
+              order: args.order != null ? Number(args.order) : undefined,
+            }),
+          });
+        },
+      };
+      tools.homebase_bot_section_delete = {
+        description: "Delete a Bots sidebar section (bots become unsectioned).",
+        parameters: {
+          type: "object",
+          properties: { sectionId: { type: "string" } },
+          required: ["sectionId"],
+        },
+        execute: async (args) => {
+          const { deleteBotSection } = await import("./bots");
+          return jsonBot(deleteBotSection(String(args.sectionId || "")));
+        },
+      };
+      tools.homebase_bot_memory_add = {
+        description:
+          "Add durable memory for a bot (or shared:true for operator-wide facts like name/timezone). " +
+          "Never store secrets/passwords.",
+        parameters: {
+          type: "object",
+          properties: {
+            botId: { type: "string" },
+            text: { type: "string" },
+            kind: {
+              type: "string",
+              description: "preference | rule | fact | work_log",
+            },
+            shared: { type: "boolean" },
+          },
+          required: ["text"],
+        },
+        execute: async (args) => {
+          const { addBotMemory } = await import("./bots");
+          const kind = String(args.kind || "fact");
+          return jsonBot({
+            item: addBotMemory({
+              botId: args.botId != null ? String(args.botId) : undefined,
+              text: String(args.text || ""),
+              kind:
+                kind === "preference" ||
+                kind === "rule" ||
+                kind === "fact" ||
+                kind === "work_log"
+                  ? kind
+                  : "fact",
+              shared: args.shared === true,
+              source: "mcp",
+            }),
+          });
+        },
+      };
+      tools.homebase_bot_memory_forget = {
+        description: "Remove a memory item by memoryId (optionally scoped to botId).",
+        parameters: {
+          type: "object",
+          properties: {
+            memoryId: { type: "string" },
+            botId: { type: "string" },
+          },
+          required: ["memoryId"],
+        },
+        execute: async (args) => {
+          const { forgetBotMemory } = await import("./bots");
+          return jsonBot(
+            forgetBotMemory({
+              memoryId: String(args.memoryId || ""),
+              botId: args.botId != null ? String(args.botId) : undefined,
+            }),
+          );
+        },
+      };
+      tools.homebase_bot_group_create = {
+        description:
+          "Create a multi-bot collaboration group (2–6 bots) with a shared chat thread.",
+        parameters: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            botIds: { type: "array", items: { type: "string" } },
+            sectionId: { type: "string" },
+          },
+          required: ["botIds"],
+        },
+        execute: async (args) => {
+          const { createBotGroup } = await import("./bots");
+          const botIds = Array.isArray(args.botIds)
+            ? args.botIds.map((x) => String(x))
+            : [];
+          const group = await createBotGroup({
+            name: args.name != null ? String(args.name) : undefined,
+            botIds,
+            sectionId:
+              args.sectionId != null ? String(args.sectionId) : undefined,
+          });
+          return jsonBot({ group });
+        },
+      };
+      tools.homebase_bot_group_update = {
+        description: "Rename a bot group or change membership / section.",
+        parameters: {
+          type: "object",
+          properties: {
+            groupId: { type: "string" },
+            name: { type: "string" },
+            botIds: { type: "array", items: { type: "string" } },
+            sectionId: { type: "string" },
+          },
+          required: ["groupId"],
+        },
+        execute: async (args) => {
+          const { updateBotGroup } = await import("./bots");
+          return jsonBot({
+            group: updateBotGroup(String(args.groupId || ""), {
+              name: args.name != null ? String(args.name) : undefined,
+              botIds: Array.isArray(args.botIds)
+                ? args.botIds.map((x) => String(x))
+                : undefined,
+              sectionId:
+                args.sectionId !== undefined
+                  ? args.sectionId
+                    ? String(args.sectionId)
+                    : null
+                  : undefined,
+            }),
+          });
+        },
+      };
+      tools.homebase_bot_group_delete = {
+        description: "Delete a multi-bot group (chat history remains on the host project).",
+        parameters: {
+          type: "object",
+          properties: { groupId: { type: "string" } },
+          required: ["groupId"],
+        },
+        execute: async (args) => {
+          const { deleteBotGroup } = await import("./bots");
+          return jsonBot(deleteBotGroup(String(args.groupId || "")));
+        },
+      };
+      tools.homebase_bot_chat_send = {
+        description:
+          "Dispatch a message into a Home Base Bot's primary chat (starts a Cursor agent run in that bot's workspace). " +
+          "Use from another MCP client (e.g. remote Grok over VPN) to control a seatmate. " +
+          "Returns immediately with status started; poll the chat or use a Cursor job webhook for long work.",
+        parameters: {
+          type: "object",
+          properties: {
+            botId: { type: "string" },
+            prompt: { type: "string" },
+            sourceLabel: { type: "string" },
+            waitMs: {
+              type: "number",
+              description: "Optional short wait before return (max 120000)",
+            },
+          },
+          required: ["botId", "prompt"],
+        },
+        execute: async (args) => {
+          const { botChatSend } = await import("./bots");
+          const { getMcpRequestContext } = await import("./mcp_context");
+          const ctx = getMcpRequestContext();
+          return jsonBot(
+            await botChatSend({
+              botId: String(args.botId || ""),
+              prompt: String(args.prompt || ""),
+              sourceLabel:
+                args.sourceLabel != null
+                  ? String(args.sourceLabel)
+                  : ctx?.actorLabel || "MCP",
+              waitMs: args.waitMs != null ? Number(args.waitMs) : undefined,
+            }),
+          );
+        },
+      };
+    }
   }
 
   // Defense in depth — never return denied security tools on any AI surface.

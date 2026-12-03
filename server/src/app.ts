@@ -121,6 +121,23 @@ import {
   upsertAccessWidget,
 } from "./home_access";
 import {
+  addBotMemory,
+  botChatSend,
+  createBot,
+  createBotGroup,
+  deleteBot,
+  deleteBotGroup,
+  deleteBotSection,
+  forgetBotMemory,
+  getBot,
+  getBotGroup,
+  listBotMemory,
+  listBotRoster,
+  updateBot,
+  updateBotGroup,
+  upsertBotSection,
+} from "./bots";
+import {
   authorizeContingency,
   contingencyStatus,
   executeContingency,
@@ -2826,6 +2843,179 @@ app.post("/api/home-access/widgets/:id/invoke", async (c) => {
   const id = c.req.param("id");
   const body = (await readJson(c).catch(() => ({}))) as { value?: unknown };
   return c.json({ widget: await invokeAccessWidget(id, { value: body.value }) });
+});
+
+/** Home Base Bots — roster, memory, groups, chat dispatch. Static paths before :botId. */
+app.get("/api/bots", async (c) => {
+  await requireAuth(c);
+  const includeHidden =
+    c.req.query("includeHidden") === "1" || c.req.query("includeHidden") === "true";
+  return c.json(listBotRoster({ includeHidden }));
+});
+
+app.post("/api/bots", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  const bot = await createBot({
+    name: String(body.name || ""),
+    slug: body.slug != null ? String(body.slug) : undefined,
+    label: body.label != null ? String(body.label) : undefined,
+    color: body.color != null ? String(body.color) : undefined,
+    avatar: body.avatar != null ? String(body.avatar) : undefined,
+    instructions: body.instructions != null ? String(body.instructions) : undefined,
+    sectionId: body.sectionId != null ? String(body.sectionId) : undefined,
+    model: body.model != null ? String(body.model) : undefined,
+    skills: body.skills as
+      | { browser?: boolean; vision?: boolean; git?: boolean; notify?: boolean }
+      | undefined,
+  });
+  return c.json({ bot });
+});
+
+app.post("/api/bots/sections", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  return c.json({
+    section: upsertBotSection({
+      id: body.id != null ? String(body.id) : undefined,
+      name: String(body.name || ""),
+      order: body.order != null ? Number(body.order) : undefined,
+    }),
+  });
+});
+
+app.delete("/api/bots/sections/:sectionId", async (c) => {
+  await requireAuth(c);
+  return c.json(deleteBotSection(c.req.param("sectionId")));
+});
+
+app.delete("/api/bots/memory/:memoryId", async (c) => {
+  await requireAuth(c);
+  const botId = c.req.query("botId") || undefined;
+  return c.json(
+    forgetBotMemory({
+      memoryId: c.req.param("memoryId"),
+      botId: botId || undefined,
+    }),
+  );
+});
+
+app.get("/api/bots/groups/:groupId", async (c) => {
+  await requireAuth(c);
+  const group = getBotGroup(c.req.param("groupId"));
+  if (!group) throw new HttpError(404, "group not found");
+  return c.json({ group });
+});
+
+app.post("/api/bots/groups", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  const botIds = Array.isArray(body.botIds) ? body.botIds.map((x) => String(x)) : [];
+  const group = await createBotGroup({
+    name: body.name != null ? String(body.name) : undefined,
+    botIds,
+    sectionId: body.sectionId != null ? String(body.sectionId) : undefined,
+  });
+  return c.json({ group });
+});
+
+app.patch("/api/bots/groups/:groupId", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  const group = updateBotGroup(c.req.param("groupId"), {
+    name: body.name != null ? String(body.name) : undefined,
+    botIds: Array.isArray(body.botIds) ? body.botIds.map((x) => String(x)) : undefined,
+    sectionId:
+      body.sectionId !== undefined
+        ? body.sectionId == null || body.sectionId === ""
+          ? null
+          : String(body.sectionId)
+        : undefined,
+  });
+  return c.json({ group });
+});
+
+app.delete("/api/bots/groups/:groupId", async (c) => {
+  await requireAuth(c);
+  return c.json(deleteBotGroup(c.req.param("groupId")));
+});
+
+app.get("/api/bots/:botId/memory", async (c) => {
+  await requireAuth(c);
+  return c.json(listBotMemory(c.req.param("botId")));
+});
+
+app.post("/api/bots/:botId/memory", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  const kind = String(body.kind || "fact");
+  return c.json({
+    item: addBotMemory({
+      botId: c.req.param("botId"),
+      text: String(body.text || ""),
+      kind:
+        kind === "preference" || kind === "rule" || kind === "fact" || kind === "work_log"
+          ? kind
+          : "fact",
+      shared: body.shared === true,
+      source: "human",
+    }),
+  });
+});
+
+app.post("/api/bots/:botId/chat", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  return c.json(
+    await botChatSend({
+      botId: c.req.param("botId"),
+      prompt: String(body.prompt || ""),
+      sourceLabel: body.sourceLabel != null ? String(body.sourceLabel) : "Web",
+      waitMs: body.waitMs != null ? Number(body.waitMs) : undefined,
+    }),
+  );
+});
+
+app.get("/api/bots/:botId", async (c) => {
+  await requireAuth(c);
+  const bot = getBot(c.req.param("botId"));
+  if (!bot) throw new HttpError(404, "bot not found");
+  return c.json({ bot, memory: listBotMemory(bot.id) });
+});
+
+app.patch("/api/bots/:botId", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  const bot = updateBot(c.req.param("botId"), {
+    name: body.name != null ? String(body.name) : undefined,
+    label: body.label !== undefined ? (body.label == null ? null : String(body.label)) : undefined,
+    color: body.color != null ? String(body.color) : undefined,
+    avatar: body.avatar != null ? String(body.avatar) : undefined,
+    instructions: body.instructions != null ? String(body.instructions) : undefined,
+    sectionId:
+      body.sectionId !== undefined
+        ? body.sectionId == null || body.sectionId === ""
+          ? null
+          : String(body.sectionId)
+        : undefined,
+    pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
+    hidden: typeof body.hidden === "boolean" ? body.hidden : undefined,
+    model:
+      body.model !== undefined
+        ? body.model == null || body.model === ""
+          ? null
+          : String(body.model)
+        : undefined,
+    skills: body.skills as
+      | { browser?: boolean; vision?: boolean; git?: boolean; notify?: boolean }
+      | undefined,
+  });
+  return c.json({ bot });
+});
+
+app.delete("/api/bots/:botId", async (c) => {
+  await requireAuth(c);
+  return c.json(deleteBot(c.req.param("botId")));
 });
 
 /**

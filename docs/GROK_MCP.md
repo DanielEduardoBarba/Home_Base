@@ -266,6 +266,9 @@ Placeholders:
 | `homebase_presence_express` | Blob on laptop: `mood` / `form` / `color` / `energy` / `bubble` / `name` |
 | `homebase_presence_status` | Who is remoted in + guidance |
 | `homebase_presence_chat_send` / `_read` | Short questions only (not job reports) |
+| `homebase_bot_list` / `_get` / `_create` / `_update` / `_delete` | Home Base Bots (laptop seatmates under `~/BOT_WORKSPACES`) |
+| `homebase_bot_memory_*` / `_section_*` / `_group_*` | Memory, sidebar sections, multi-bot groups |
+| `homebase_bot_chat_send` | Drive a seatmate’s primary Cursor chat from this MCP client |
 
 ### homebase_ping
 

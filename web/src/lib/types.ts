@@ -1,13 +1,70 @@
-/** Top-level areas after login (dashboard / homework / access / agent / vision / usage / contingency / settings). */
+/** Top-level areas after login (dashboard / homework / access / agent / bots / vision / usage / contingency / settings). */
 export type AppArea =
   | 'home'
   | 'homework'
   | 'access'
   | 'agent'
+  | 'bots'
   | 'vision'
   | 'usage'
   | 'contingency'
   | 'settings'
+
+export type BotMemoryKind = 'preference' | 'rule' | 'fact' | 'work_log'
+
+export type BotMemoryItem = {
+  id: string
+  kind: BotMemoryKind
+  text: string
+  shared?: boolean
+  createdAt: number
+  updatedAt: number
+  source?: string
+}
+
+export type BotSection = {
+  id: string
+  name: string
+  order: number
+}
+
+export type BotSkills = {
+  browser?: boolean
+  vision?: boolean
+  git?: boolean
+  notify?: boolean
+}
+
+export type BotProfile = {
+  id: string
+  name: string
+  slug: string
+  label?: string
+  color: string
+  avatar: string
+  instructions: string
+  sectionId?: string | null
+  pinned: boolean
+  hidden: boolean
+  projectId: string
+  workspacePath: string
+  primaryChatId: string
+  model?: string
+  skills: BotSkills
+  createdAt: number
+  updatedAt: number
+}
+
+export type BotGroup = {
+  id: string
+  name: string
+  botIds: string[]
+  projectId: string
+  chatId: string
+  sectionId?: string | null
+  createdAt: number
+  updatedAt: number
+}
 
 export type Tab =
   | 'apps'
@@ -162,10 +219,32 @@ export interface Project {
   }
 }
 
+/** Cursor SDK model parameter value (e.g. effort=high, fast=true, context=500k). */
+export interface ModelParamValue {
+  id: string
+  value: string
+}
+
+export interface ModelParameterDefinition {
+  id: string
+  displayName?: string
+  values: Array<{ value: string; displayName?: string }>
+}
+
+export interface ModelVariant {
+  params: ModelParamValue[]
+  displayName: string
+  description?: string
+  isDefault?: boolean
+  isMaxMode?: boolean
+}
+
 export interface CursorModel {
   id: string
   displayName: string
   description: string
+  parameters?: ModelParameterDefinition[]
+  variants?: ModelVariant[]
 }
 
 export interface NotificationItem {

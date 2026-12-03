@@ -25,6 +25,11 @@ import type {
 import { fileToCompressedChatImage, formatMb } from '../lib/chatImageCompress'
 import { chatImageSrc } from '../lib/chatTypes'
 import { mergeChatMessages, renderableImages } from '../lib/chatMerge'
+import {
+  groupChatMessages,
+  toolGroupLine,
+  toolGroupSummary,
+} from '../lib/chatToolGroup'
 import { useNotifyOptional } from '../lib/NotifyContext'
 import { presentFromMessage, presentFromTool, presentLabel } from '../lib/present'
 import { useSceneRefresh } from '../lib/sceneRefresh'
@@ -45,7 +50,13 @@ import {
   polishThinking,
   prettyToolName,
 } from '../lib/toolFormat'
-import type { CursorModel, FsEntry, Project } from '../lib/types'
+import type {
+  CursorModel,
+  FsEntry,
+  ModelParamValue,
+  ModelParameterDefinition,
+  Project,
+} from '../lib/types'
 import {
   connStateLabel,
   connectWithReconnect,
@@ -57,15 +68,91 @@ import { FilesTab } from './FilesTab'
 import { IconBtn } from './IconBtn'
 import { ProjectSelect } from './ProjectSelect'
 import { ShellTab } from './ShellTab'
+import { IosToggle } from './IosToggle'
 import { RecursiveChatRun } from './RecursiveRunView'
 
 const MAX_DRAFT_CONTEXT = 12
 
 const MODEL_STORAGE_KEY = 'hb-cursor-model'
+/** Per-model SDK params (effort / fast / context) — Cursor-style. */
+const MODEL_PARAMS_STORAGE_KEY = 'hb-cursor-model-params'
 const MODE_STORAGE_KEY = 'hb-cursor-mode'
 const APPROVAL_STORAGE_KEY = 'hb-cursor-approval-policy'
-/** Recursive mode: ask to review the checklist before the worker runs (per prompt; default from Settings > Recursive). */
+
+function readStoredModelParams(): Record<string, ModelParamValue[]> {
+  try {
+    const raw = localStorage.getItem(MODEL_PARAMS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object') return {}
+    const out: Record<string, ModelParamValue[]> = {}
+    for (const [mid, list] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!Array.isArray(list)) continue
+      const params = list
+        .map((p) => {
+          if (!p || typeof p !== 'object') return null
+          const o = p as { id?: unknown; value?: unknown }
+          const id = String(o.id || '').trim()
+          const value = String(o.value ?? '').trim()
+          return id && value ? { id, value } : null
+        })
+        .filter((p): p is ModelParamValue => !!p)
+      if (params.length) out[mid] = params
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writeStoredModelParams(map: Record<string, ModelParamValue[]>) {
+  try {
+    localStorage.setItem(MODEL_PARAMS_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    /* ignore */
+  }
+}
+
+function defaultParamsForModel(m: CursorModel | undefined): ModelParamValue[] {
+  if (!m) return []
+  const def = m.variants?.find((v) => v.isDefault) || m.variants?.[0]
+  if (def?.params?.length) return def.params.map((p) => ({ id: p.id, value: p.value }))
+  return []
+}
+
+function paramLabel(def: ModelParameterDefinition): string {
+  if (def.displayName?.trim()) return def.displayName.trim()
+  const id = def.id.toLowerCase()
+  if (id === 'fast') return 'Fast'
+  if (id === 'effort' || id === 'thinking') return 'Effort'
+  if (id === 'context' || id === 'context_window' || id === 'contextWindow') return 'Context'
+  return def.id
+}
+
+function isToggleParam(def: ModelParameterDefinition): boolean {
+  const vals = def.values.map((v) => v.value.toLowerCase())
+  if (vals.length !== 2) return false
+  const set = new Set(vals)
+  return (
+    (set.has('true') && set.has('false')) ||
+    (set.has('on') && set.has('off')) ||
+    (set.has('1') && set.has('0'))
+  )
+}
+
+function toggleOnValue(def: ModelParameterDefinition): string {
+  const hit = def.values.find((v) => ['true', 'on', '1'].includes(v.value.toLowerCase()))
+  return hit?.value || def.values[0]?.value || 'true'
+}
+
+function toggleOffValue(def: ModelParameterDefinition): string {
+  const hit = def.values.find((v) => ['false', 'off', '0'].includes(v.value.toLowerCase()))
+  return hit?.value || def.values[1]?.value || def.values[0]?.value || 'false'
+}
+/** Review checklist before the recursive worker runs (per prompt; default from Settings > Recursive). */
 const RECURSIVE_REVIEW_KEY = 'hb-recursive-review-first'
+/** Recursive is a toggle on top of Agent/Ask/Plan/Debug — not a replacement mode. */
+const RECURSIVE_ON_KEY = 'hb-recursive-on'
 /** Previous system default — treat as unset so Auto becomes the new default. */
 const LEGACY_DEFAULT_MODELS = new Set(['composer-2.5', 'composer-2', 'composer-1.5'])
 const CHAT_MODES: { id: ChatMode; label: string; title: string }[] = [
@@ -73,12 +160,14 @@ const CHAT_MODES: { id: ChatMode; label: string; title: string }[] = [
   { id: 'ask', label: 'Ask', title: 'Read-only Q&A — no edits or shell' },
   { id: 'plan', label: 'Plan', title: 'Design first, implement after you approve' },
   { id: 'debug', label: 'Debug', title: 'Hypothesis-driven debugging' },
-  {
-    id: 'recursive',
-    label: 'Recursive',
-    title: 'Dynamic Recursive — Agent plus a checklist and a read-only checker, with fix rounds until it passes',
-  },
 ]
+
+function normalizeUiMode(raw: string | undefined | null): ChatMode {
+  const m = String(raw || 'agent').toLowerCase()
+  if (m === 'ask' || m === 'plan' || m === 'debug' || m === 'agent') return m
+  // Legacy chats stored mode:"recursive" — treat as Agent + Recursive toggle.
+  return 'agent'
+}
 /** Work chat dock: '1' = open, anything else / missing = minimized (default). */
 const DOCK_OPEN_KEY = 'hb-chat-dock-open'
 
@@ -188,6 +277,134 @@ function ThinkingDetails({
       {summary}
       {children}
     </details>
+  )
+}
+
+/** Bunch consecutive search/read/write cards into one dropdown so the transcript stays readable. */
+function ToolActivityGroup({
+  messages,
+  onPresent,
+}: {
+  messages: ChatMsg[]
+  onPresent?: (req: PresentRequest) => void
+}) {
+  const summary = toolGroupSummary(messages)
+  const [open, setOpen] = useState(() => summary.running)
+  useEffect(() => {
+    if (summary.running) setOpen(true)
+  }, [summary.running])
+  return (
+    <div className="hb-chat-bubble-inset min-w-0 max-w-full" data-testid="tool-activity-group">
+      <details
+        className="hb-chat-tool-group rounded-xl px-3 py-2 text-xs"
+        open={open}
+        onToggle={(e) => setOpen(e.currentTarget.open)}
+      >
+        <summary className="cursor-pointer select-none list-none flex items-center gap-2 flex-wrap min-w-0">
+          <MsgPhaseBadge kind={summary.running ? 'tool' : 'done'} live={summary.running} />
+          <span className="text-violet font-semibold">{summary.title}</span>
+          <span className="text-mute truncate min-w-0">{summary.counts}</span>
+          {summary.hasError && <span className="text-danger font-semibold">error</span>}
+          {summary.running ? (
+            <span className="text-sky">running…</span>
+          ) : (
+            <span className="text-mute normal-case tracking-normal text-[11px]">
+              {open ? 'tap to hide' : 'tap to expand'}
+            </span>
+          )}
+        </summary>
+        <ul className="hb-chat-tool-group-list mt-2 space-y-1.5">
+          {messages.map((m) => {
+            const hint =
+              presentFromMessage(m) ||
+              (m.role === 'tool'
+                ? presentFromTool(m.tool?.name || '', m.tool?.path, m.tool?.sessionId, {
+                    command: m.tool?.command,
+                    output: m.tool?.output,
+                    before: m.tool?.before,
+                    after: m.tool?.after,
+                  })
+                : null)
+            const clickable = Boolean(
+              hint &&
+                onPresent &&
+                (m.role === 'file' ||
+                  m.tool?.status === 'completed' ||
+                  m.tool?.status === 'error' ||
+                  m.tool?.sessionId),
+            )
+            const st = m.role === 'tool' ? m.tool?.status || 'done' : 'done'
+            return (
+              <li
+                key={m.id}
+                className={`hb-chat-tool-group-item rounded-lg border border-line/50 px-2 py-1.5${
+                  clickable ? ' hb-chat-tool--clickable' : ''
+                }`}
+                role={clickable ? 'button' : undefined}
+                tabIndex={clickable ? 0 : undefined}
+                onClick={
+                  clickable
+                    ? (e) => {
+                        if ((e.target as HTMLElement).closest('button')) return
+                        onPresent!(hint!)
+                      }
+                    : undefined
+                }
+                onKeyDown={
+                  clickable
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          onPresent!(hint!)
+                        }
+                      }
+                    : undefined
+                }
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <span className="text-violet font-semibold shrink-0">
+                    {m.role === 'file'
+                      ? m.file?.action || 'file'
+                      : prettyToolName(m.tool?.name || 'tool')}
+                  </span>
+                  <span className="text-mute font-mono text-[11px] break-words min-w-0 flex-1">
+                    {toolGroupLine(m).replace(/^(read|write|edit|search|glob|delete|fetch|file)\s*[·•]?\s*/i, '') ||
+                      toolGroupLine(m)}
+                  </span>
+                  <span
+                    className={
+                      st === 'completed' || st === 'done'
+                        ? 'text-ok shrink-0'
+                        : st === 'error'
+                          ? 'text-danger shrink-0'
+                          : 'text-sky shrink-0'
+                    }
+                  >
+                    {st === 'completed' || st === 'done'
+                      ? 'done'
+                      : st === 'running'
+                        ? '…'
+                        : st}
+                  </span>
+                  {clickable && (
+                    <button
+                      type="button"
+                      className="text-accent font-semibold hover:underline shrink-0"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onPresent!(hint!)
+                      }}
+                    >
+                      {presentLabel(hint!)}
+                    </button>
+                  )}
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      </details>
+    </div>
   )
 }
 
@@ -360,6 +577,7 @@ function MessageCard({
 
   if (m.role === 'user') {
     const fromMcp = m.source === 'mcp'
+    const crossCheck = m.recursivePhase === 'cross_check'
     return (
       <div className="ml-6 min-w-0 max-w-full relative">
         <McpMsgSourceLine
@@ -372,10 +590,11 @@ function MessageCard({
         <div
           className={`hb-chat-user hb-chat-copyable rounded-2xl px-3.5 py-3 text-sm leading-relaxed shadow-sm whitespace-pre-wrap break-words${
             fromMcp ? ' hb-chat-user--mcp' : ''
-          }`}
+          }${crossCheck ? ' hb-chat-user--cross-check' : ''}`}
           title="Hold to copy"
           {...lp}
         >
+          {crossCheck && <div className="hb-chat-cross-check-eyebrow">Cross-check</div>}
           {!!m.contextPaths?.length && (
             <div className="hb-chat-ctx-row mb-2">
               {m.contextPaths.map((p) => (
@@ -427,6 +646,7 @@ function MessageCard({
   }
   if (m.role === 'thinking') {
     const body = m.streaming ? m.text || '' : polishThinking(m.text || '')
+    const crossCheck = m.recursivePhase === 'cross_check'
     return (
       <div className="relative min-w-0 max-w-full" {...lp}>
         <ThinkingDetails
@@ -434,9 +654,10 @@ function MessageCard({
           preferOpen={preferThinkingOpen}
           className={`hb-chat-thinking hb-chat-bubble-inset hb-chat-copyable rounded-xl px-3 py-2 text-xs text-amber min-w-0 max-w-full${
             m.streaming ? ' hb-chat-thinking-live' : ''
-          }`}
+          }${crossCheck ? ' hb-chat-thinking--cross-check' : ''}`}
           summary={
             <summary className="cursor-pointer select-none list-none flex items-center gap-2 flex-wrap min-w-0">
+              {crossCheck && <span className="hb-chat-cross-check-eyebrow !mb-0">Recursed</span>}
               <MsgPhaseBadge
                 kind={m.streaming ? 'thinking' : 'done'}
                 startedAt={m.at}
@@ -480,12 +701,13 @@ function MessageCard({
     const status = m.tool?.status || 'running'
     const running = status === 'running' || status === 'pending'
     const clickable = Boolean(hint && onPresent && (status === 'completed' || status === 'error' || m.tool?.sessionId))
+    const crossCheck = m.recursivePhase === 'cross_check'
     return (
       <div className="hb-chat-bubble-inset min-w-0 max-w-full relative">
         <div
           className={`hb-chat-tool hb-chat-copyable rounded-xl px-3 py-2.5 text-xs${
             clickable ? ' hb-chat-tool--clickable' : ''
-          }`}
+          }${crossCheck ? ' hb-chat-tool--cross-check' : ''}`}
           title={clickable ? 'Tap to open · hold to copy' : 'Hold to copy'}
           role={clickable ? 'button' : undefined}
           tabIndex={clickable ? 0 : undefined}
@@ -745,16 +967,18 @@ function MessageCard({
     )
   }
   const modeChrome = m.role === 'ask' ? 'Ask' : m.role === 'debug' ? 'Debug' : null
+  const crossCheck = m.recursivePhase === 'cross_check'
   return (
     <div className="hb-chat-bubble-inset min-w-0 max-w-full relative">
       <div
         className={`hb-chat-assistant hb-chat-copyable rounded-2xl px-3.5 py-3 text-sm leading-relaxed shadow-sm${
           m.role === 'ask' ? ' hb-chat-ask' : m.role === 'debug' ? ' hb-chat-debug' : ''
-        }`}
+        }${crossCheck ? ' hb-chat-assistant--cross-check' : ''}`}
         title="Hold to copy"
         {...lp}
       >
         <div className="hb-msg-badge-row">
+          {crossCheck && <span className="hb-chat-cross-check-eyebrow !mb-0">Recursed</span>}
           {modeChrome && <span className="hb-chat-card-eyebrow">{modeChrome}</span>}
           <MsgPhaseBadge
             kind={m.streaming ? 'writing' : 'done'}
@@ -885,8 +1109,11 @@ export function ChatPanel({
     images: ChatImage[]
     contextPaths: string[]
     model: string
+    modelParams?: ModelParamValue[]
     mode: ChatMode
     approvalPolicy: ApprovalPolicy
+    recursive?: boolean
+    requireChecklistApproval?: boolean
   } | null>(null)
   const [input, setInput] = useState('')
   const [connState, setConnState] = useState<WsConnState>('connecting')
@@ -911,10 +1138,18 @@ export function ChatPanel({
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
   const [mode, setMode] = useState<ChatMode>(() => {
     try {
-      const saved = (localStorage.getItem(MODE_STORAGE_KEY) || 'agent') as ChatMode
-      return CHAT_MODES.some((m) => m.id === saved) ? saved : 'agent'
+      return normalizeUiMode(localStorage.getItem(MODE_STORAGE_KEY) || 'agent')
     } catch {
       return 'agent'
+    }
+  })
+  const [recursiveOn, setRecursiveOn] = useState<boolean>(() => {
+    try {
+      if (localStorage.getItem(RECURSIVE_ON_KEY) === '1') return true
+      // Legacy: mode picker used to store "recursive" as the chat mode.
+      return localStorage.getItem(MODE_STORAGE_KEY) === 'recursive'
+    } catch {
+      return false
     }
   })
   const [reviewFirst, setReviewFirst] = useState<boolean>(() => {
@@ -924,7 +1159,7 @@ export function ChatPanel({
       return false
     }
   })
-  // Recursive mode: last launch time (shows "Starting…" until the job appears) and whether a job owns the composer.
+  // Recursive overlay: last launch time (shows "Starting…" until the job appears).
   const [recursiveLaunchedAt, setRecursiveLaunchedAt] = useState(0)
   const [recursiveActive, setRecursiveActive] = useState(false)
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>(() => {
@@ -944,6 +1179,9 @@ export function ChatPanel({
       return ''
     }
   })
+  const [modelParamsById, setModelParamsById] = useState<Record<string, ModelParamValue[]>>(() =>
+    readStoredModelParams(),
+  )
   const [defaultModel, setDefaultModel] = useState('auto')
   const [newOpen, setNewOpen] = useState(false)
   const [deleteId, setDeleteId] = useState<string | null>(null)
@@ -1291,19 +1529,36 @@ export function ChatPanel({
     }
   }, [activeId])
 
-  useEffect(() => {
+  const followBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     if (!stickBottom.current) return
     const el = listRef.current
     if (el) {
-      // Instant while streaming so follow feels glued; smooth when settling
-      el.scrollTo({
-        top: el.scrollHeight,
-        behavior: streaming ? 'auto' : 'smooth',
-      })
+      el.scrollTo({ top: el.scrollHeight, behavior })
     } else {
-      bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth' })
+      bottomRef.current?.scrollIntoView({ behavior })
     }
-  }, [active?.messages, streaming, activity, pendingApprovals.length, sudoOpen])
+  }, [])
+
+  useEffect(() => {
+    // Instant while streaming/recursive so follow feels glued; smooth when settling
+    followBottom(streaming || recursiveActive ? 'auto' : 'smooth')
+  }, [active?.messages, streaming, recursiveActive, activity, pendingApprovals.length, sudoOpen, followBottom])
+
+  // Keep pinned when the list grows (streaming tokens, recursive card expand) without new message refs.
+  useEffect(() => {
+    const el = listRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (!stickBottom.current) return
+      if (!(streaming || recursiveActive)) return
+      el.scrollTop = el.scrollHeight
+    })
+    ro.observe(el)
+    // Also observe the first child content wrapper if present.
+    const child = el.firstElementChild
+    if (child) ro.observe(child)
+    return () => ro.disconnect()
+  }, [streaming, recursiveActive, activeId])
 
   // Sync dock mount when parent forces open (e.g. prop flip)
   useEffect(() => {
@@ -1388,6 +1643,20 @@ export function ChatPanel({
         if (prev && !LEGACY_DEFAULT_MODELS.has(prev) && ids.has(prev)) return prev
         return ''
       })
+      // Seed missing per-model defaults from catalog variants (don't overwrite user picks).
+      setModelParamsById((prev) => {
+        let changed = false
+        const next = { ...prev }
+        for (const m of data.models || []) {
+          if (next[m.id]?.length) continue
+          const seeded = defaultParamsForModel(m)
+          if (!seeded.length) continue
+          next[m.id] = seeded
+          changed = true
+        }
+        if (changed) writeStoredModelParams(next)
+        return changed ? next : prev
+      })
       if (data.error) setError(data.error)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -1405,18 +1674,48 @@ export function ChatPanel({
     if (!pending || !chatId) return
     pendingPromptRef.current = null
     setStreaming(true)
-    setPhase('starting', 'starting…')
+    setPhase('starting', pending.recursive ? 'recursive…' : 'starting…')
+    if (pending.recursive) setRecursiveLaunchedAt(Date.now())
+    // Optimistic user bubble so the prompt stays visible while the chat hydrates.
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.id !== chatId) return t
+        const messages = t.messages.filter((m) => !String(m.id || '').startsWith('pending-'))
+        return {
+          ...t,
+          running: true,
+          messages: [
+            ...messages,
+            {
+              id: `pending-${chatId}`,
+              role: 'user' as const,
+              text: pending.prompt,
+              at: Date.now(),
+              ...(pending.images.length ? { images: pending.images } : {}),
+              ...(pending.contextPaths.length ? { contextPaths: pending.contextPaths } : {}),
+            },
+          ],
+        }
+      }),
+    )
     sendWs({
       type: 'send',
       prompt: pending.prompt,
       model: pending.model || defaultModel,
+      ...(pending.modelParams?.length ? { modelParams: pending.modelParams } : {}),
       mode: pending.mode,
       approvalPolicy: pending.approvalPolicy,
       chatId,
       cwd: cwd || undefined,
-      queueIfBusy: true,
+      queueIfBusy: !pending.recursive,
       images: pending.images,
       contextPaths: pending.contextPaths,
+      ...(pending.recursive
+        ? {
+            recursive: true,
+            requireChecklistApproval: pending.requireChecklistApproval ? true : undefined,
+          }
+        : {}),
     })
   }
 
@@ -2125,7 +2424,10 @@ export function ChatPanel({
             if (forActive) pushRunLog(`task · ${String(msg.taskName || msg.detail || 'subagent')}`)
           } else if (msg.type === 'mode') {
             const nextMode = String(msg.mode || '')
-            if (CHAT_MODES.some((m) => m.id === nextMode)) {
+            if (nextMode === 'recursive') {
+              setRecursiveOn(true)
+              setMode('agent')
+            } else if (CHAT_MODES.some((m) => m.id === nextMode)) {
               setMode(nextMode as ChatMode)
               try {
                 localStorage.setItem(MODE_STORAGE_KEY, nextMode)
@@ -2135,10 +2437,9 @@ export function ChatPanel({
             }
             const cid = chatId || (msg.chatId ? String(msg.chatId) : activeIdRef.current)
             if (cid) {
+              const uiMode = normalizeUiMode(nextMode)
               setTabs((prev) =>
-                prev.map((t) =>
-                  t.id === cid ? { ...t, mode: nextMode as ChatMode } : t,
-                ),
+                prev.map((t) => (t.id === cid ? { ...t, mode: uiMode } : t)),
               )
             }
           } else if (msg.type === 'shell-delta') {
@@ -2475,12 +2776,61 @@ export function ChatPanel({
     } catch {
       /* ignore */
     }
+    // Ensure the new model has seeded params if the catalog has a default variant.
+    setModelParamsById((prev) => {
+      if (prev[id]?.length) return prev
+      const catalog = models.find((m) => m.id === id)
+      const seeded = defaultParamsForModel(catalog)
+      if (!seeded.length) return prev
+      const next = { ...prev, [id]: seeded }
+      writeStoredModelParams(next)
+      return next
+    })
+  }
+
+  const effectiveModelId = model || defaultModel || 'auto'
+  const selectedModelMeta = useMemo(
+    () => models.find((m) => m.id === effectiveModelId),
+    [models, effectiveModelId],
+  )
+  const activeModelParams = useMemo(() => {
+    const stored = modelParamsById[effectiveModelId]
+    if (stored?.length) return stored
+    return defaultParamsForModel(selectedModelMeta)
+  }, [modelParamsById, effectiveModelId, selectedModelMeta])
+
+  function setModelParam(paramId: string, value: string) {
+    const mid = effectiveModelId
+    setModelParamsById((prev) => {
+      const catalog = models.find((m) => m.id === mid)
+      const base = [...(prev[mid] || defaultParamsForModel(catalog) || [])]
+      const idx = base.findIndex((p) => p.id === paramId)
+      if (idx >= 0) base[idx] = { id: paramId, value }
+      else base.push({ id: paramId, value })
+      // Drop empty / unknown if catalog exists
+      const allowed = new Set((catalog?.parameters || []).map((p) => p.id))
+      const cleaned = allowed.size
+        ? base.filter((p) => allowed.has(p.id) && p.value)
+        : base.filter((p) => p.value)
+      const next = { ...prev, [mid]: cleaned }
+      writeStoredModelParams(next)
+      return next
+    })
+  }
+
+  function modelParamsPayload(): ModelParamValue[] | undefined {
+    const catalog = selectedModelMeta
+    if (!catalog?.parameters?.length) return undefined
+    const allowed = new Set(catalog.parameters.map((p) => p.id))
+    const params = activeModelParams.filter((p) => allowed.has(p.id) && p.value)
+    return params.length ? params : undefined
   }
 
   function chooseMode(next: ChatMode) {
-    setMode(next)
+    const ui = normalizeUiMode(next)
+    setMode(ui)
     try {
-      localStorage.setItem(MODE_STORAGE_KEY, next)
+      localStorage.setItem(MODE_STORAGE_KEY, ui)
     } catch {
       /* ignore */
     }
@@ -2489,15 +2839,36 @@ export function ChatPanel({
       sendWs({
         type: 'set_mode',
         chatId,
-        mode: next,
+        mode: ui,
         quiet: true,
       })
     }
     if (chatId) {
       setTabs((prev) =>
-        prev.map((t) => (t.id === chatId ? { ...t, mode: next } : t)),
+        prev.map((t) => (t.id === chatId ? { ...t, mode: ui } : t)),
       )
     }
+  }
+
+  const recursiveToggleLock = useRef(0)
+  function chooseRecursive(next: boolean) {
+    const now = Date.now()
+    // Guard against touch+click double-fire (looks like on→off instantly).
+    if (now < recursiveToggleLock.current) return
+    recursiveToggleLock.current = now + 400
+    setRecursiveOn((prev) => {
+      if (prev === next) return prev
+      try {
+        localStorage.setItem(RECURSIVE_ON_KEY, next ? '1' : '0')
+        // Clear legacy mode=recursive so refresh doesn't re-enable after turn-off.
+        if (localStorage.getItem(MODE_STORAGE_KEY) === 'recursive') {
+          localStorage.setItem(MODE_STORAGE_KEY, mode)
+        }
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
   }
 
   function chooseApprovalPolicy(next: ApprovalPolicy) {
@@ -2540,6 +2911,7 @@ export function ChatPanel({
   function applyFixFromDebug(_messageId: string, text: string) {
     chooseMode('agent')
     if (!active?.id || !socketOpen() || !text.trim()) return
+    const params = modelParamsPayload()
     wsRef.current?.send(
       JSON.stringify({
         type: 'send',
@@ -2547,7 +2919,8 @@ export function ChatPanel({
         prompt:
           'Apply a fix based on this debug finding. Prefer a concrete patch over further diagnosis.\n\n' +
           text.trim(),
-        model,
+        model: model || defaultModel,
+        ...(params?.length ? { modelParams: params } : {}),
         mode: 'agent',
       }),
     )
@@ -2724,8 +3097,11 @@ export function ChatPanel({
         })),
         contextPaths,
         model: model || defaultModel,
+        modelParams: modelParamsPayload(),
         mode,
         approvalPolicy,
+        recursive: recursiveOn || undefined,
+        requireChecklistApproval: recursiveOn && reviewFirst ? true : undefined,
       }
       setError('')
       if (!opts?.prompt) setComposerText('')
@@ -2743,39 +3119,26 @@ export function ChatPanel({
       setPhase('busy', 'queued — reconnecting…')
       pushRunLog('send queued — socket reconnecting')
     }
-    if (mode === 'recursive') {
-      // Recursive: the server runs checklist -> worker -> reviewer rounds on THIS chat.
+    if (recursiveOn) {
+      // Recursive is an overlay on the current mode (Agent/Ask/Plan/Debug).
       if (images.length || contextPaths.length) {
-        setError('Recursive mode does not support attachments yet — switch to Agent for this prompt.')
+        setError('Recursive does not support attachments yet — turn it off for this prompt.')
         return
       }
       if (recursiveActive) {
         setError('A Recursive job is already running in this chat — Stop it first.')
         return
       }
-      setError('')
-      setRecursiveLaunchedAt(Date.now())
-      if (!opts?.prompt) {
-        setComposerText('')
-        if (project?.id && active.id) clearChatDraft(project.id, active.id)
-      }
-      setSettingsOpen(false)
-      sendWs({
-        type: 'send',
-        prompt,
-        model: model || defaultModel,
-        mode: 'recursive',
-        approvalPolicy,
-        chatId: active.id,
-        cwd: active.cwd || undefined,
-        requireChecklistApproval: reviewFirst ? true : undefined,
-      })
-      return
     }
     const replaceLastUser = opts?.replaceLastUser ?? editingLast
     setError('')
-    const queueing = streaming && !replaceLastUser
-    if (!queueing) {
+    const queueing = streaming && !replaceLastUser && !recursiveOn
+    if (recursiveOn) {
+      setRecursiveLaunchedAt(Date.now())
+      setStreaming(true)
+      setPhase('starting', 'recursive…')
+      setRunLog([])
+    } else if (!queueing) {
       setStreaming(true)
       setPhase('starting', 'starting…')
       setRunLog([])
@@ -2785,7 +3148,7 @@ export function ChatPanel({
       setQueuedCount((n) => Math.max(1, n + 1))
     }
     pushRunLog(
-      `${queueing ? 'interject' : 'send'} · mode=${mode} model=${model || defaultModel}${
+      `${queueing ? 'interject' : 'send'} · mode=${mode}${recursiveOn ? '+recursive' : ''} model=${model || defaultModel}${
         replaceLastUser ? ' · edit' : ''
       }${images.length ? ` · ${images.length} img` : ''}${
         contextPaths.length ? ` · ${contextPaths.length} @` : ''
@@ -2844,16 +3207,24 @@ export function ChatPanel({
         }),
       )
     }
+    const params = modelParamsPayload()
     sendWs({
       type: 'send',
       prompt,
       model: model || defaultModel,
+      ...(params?.length ? { modelParams: params } : {}),
       mode,
       approvalPolicy,
       chatId: active.id,
       cwd: active.cwd || undefined,
-      replaceLastUser,
-      queueIfBusy: true,
+      replaceLastUser: recursiveOn ? false : replaceLastUser,
+      queueIfBusy: !recursiveOn,
+      ...(recursiveOn
+        ? {
+            recursive: true,
+            requireChecklistApproval: reviewFirst ? true : undefined,
+          }
+        : {}),
       images: images.map((img) => ({
         mimeType: img.mimeType,
         data: img.data,
@@ -2959,11 +3330,13 @@ export function ChatPanel({
     setPhase('starting', 'regenerating…')
     stickBottom.current = true
     pushRunLog('regenerate')
+    const params = modelParamsPayload()
     wsRef.current?.send(
       JSON.stringify({
         type: 'regenerate',
         chatId: active.id,
         model: model || defaultModel,
+        ...(params?.length ? { modelParams: params } : {}),
         mode,
       }),
     )
@@ -3017,7 +3390,7 @@ export function ChatPanel({
     return () => document.removeEventListener('pointerdown', onPointer, true)
   }, [settingsOpen])
 
-  // Settings > Recursive: "review checklist first" default and "Recursive for new chats".
+  // Settings > Recursive: "review checklist first" default and "Recursive on for new chats".
   useEffect(() => {
     let cancelled = false
     void api
@@ -3028,8 +3401,12 @@ export function ChatPanel({
           if (localStorage.getItem(RECURSIVE_REVIEW_KEY) == null) {
             setReviewFirst(!!res.settings.requireChecklistApproval)
           }
-          if (!isAgent && res.settings.defaultForNewChats && localStorage.getItem(MODE_STORAGE_KEY) == null) {
-            setMode('recursive')
+          if (
+            !isAgent &&
+            res.settings.defaultForNewChats &&
+            localStorage.getItem(RECURSIVE_ON_KEY) == null
+          ) {
+            setRecursiveOn(true)
           }
         } catch {
           /* ignore */
@@ -3045,8 +3422,10 @@ export function ChatPanel({
   useEffect(() => {
     const tab = tabs.find((t) => t.id === activeId)
     if (!tab) return
-    if (tab.mode && CHAT_MODES.some((m) => m.id === tab.mode)) {
-      setMode(tab.mode as ChatMode)
+    if (tab.mode) {
+      const ui = normalizeUiMode(tab.mode)
+      setMode(ui)
+      if (String(tab.mode).toLowerCase() === 'recursive') setRecursiveOn(true)
     }
     if (tab.model) setModel(tab.model)
     setAgentId(tab.agentId || null)
@@ -3569,11 +3948,27 @@ export function ChatPanel({
   )
 
   const modeMeta = CHAT_MODES.find((m) => m.id === mode) || CHAT_MODES[0]
-  const modelLabel =
+  const modelBaseLabel =
     modelOptions.find((m) => m.id === (model || defaultModel))?.displayName ||
     model ||
     defaultModel ||
     'Auto'
+  const modelParamBits = (selectedModelMeta?.parameters || [])
+    .map((def) => {
+      const cur = activeModelParams.find((p) => p.id === def.id)?.value
+      if (!cur) return null
+      if (isToggleParam(def)) {
+        const on = cur.toLowerCase() === toggleOnValue(def).toLowerCase()
+        return on ? paramLabel(def) : null
+      }
+      const pretty =
+        def.values.find((v) => v.value === cur)?.displayName || cur
+      return `${paramLabel(def)} ${pretty}`
+    })
+    .filter(Boolean)
+  const modelLabel = modelParamBits.length
+    ? `${modelBaseLabel} · ${modelParamBits.slice(0, 2).join(' · ')}`
+    : modelBaseLabel
 
   const statusPhase = statusPhasePre
   const statusLive = statusLivePre
@@ -3672,7 +4067,9 @@ export function ChatPanel({
       className="relative flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 space-y-3"
       onScroll={(e) => {
         const el = e.currentTarget
-        const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 72
+        // Wider threshold while streaming/recursive so growth doesn't "run away".
+        const threshold = streaming || recursiveActive ? 140 : 72
+        const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < threshold
         stickBottom.current = nearBottom
         setShowJump(!nearBottom && el.scrollHeight > el.clientHeight + 120)
       }}
@@ -3715,44 +4112,59 @@ export function ChatPanel({
           </p>
         </div>
       )}
-      {active?.messages.map((m, i, arr) => {
-        const lastUserIdx = (() => {
-          for (let j = arr.length - 1; j >= 0; j--) if (arr[j]!.role === 'user') return j
-          return -1
-        })()
-        const lastAssistantIdx = (() => {
-          for (let j = arr.length - 1; j >= 0; j--) {
-            const r = arr[j]!.role
-            if (r === 'assistant' || r === 'ask' || r === 'debug' || r === 'plan') return j
-          }
-          return -1
-        })()
-        const lastThinkingIdx = (() => {
-          for (let j = arr.length - 1; j >= 0; j--) if (arr[j]!.role === 'thinking') return j
-          return -1
-        })()
-        // Keep the latest turn's logic open so phone view still shows progress/reasoning.
-        const preferThinkingOpen =
-          m.role === 'thinking' && i === lastThinkingIdx && lastUserIdx >= 0 && i > lastUserIdx
-        return (
-          <MessageCard
-            key={m.id}
-            m={m}
-            onPresent={onPresent ? presentFromChat : undefined}
-            onCopy={copyMessage}
-            onEdit={(text) => {
-              editLastUser(text)
-            }}
-            onRegenerate={regenerate}
-            onPlanAction={planAction}
-            onApplyFix={applyFixFromDebug}
-            canEdit={!streaming && i === lastUserIdx}
-            canRegenerate={!streaming && i === lastAssistantIdx && lastUserIdx >= 0}
-            preferThinkingOpen={preferThinkingOpen}
-            projectId={project?.id || ''}
-          />
-        )
-      })}
+      {active &&
+        (() => {
+          const arr = active.messages
+          const lastUserIdx = (() => {
+            for (let j = arr.length - 1; j >= 0; j--) if (arr[j]!.role === 'user') return j
+            return -1
+          })()
+          const lastAssistantIdx = (() => {
+            for (let j = arr.length - 1; j >= 0; j--) {
+              const r = arr[j]!.role
+              if (r === 'assistant' || r === 'ask' || r === 'debug' || r === 'plan') return j
+            }
+            return -1
+          })()
+          const lastThinkingIdx = (() => {
+            for (let j = arr.length - 1; j >= 0; j--) if (arr[j]!.role === 'thinking') return j
+            return -1
+          })()
+          return groupChatMessages(arr).map((item) => {
+            if (item.kind === 'tool_group') {
+              return (
+                <ToolActivityGroup
+                  key={`tg-${item.messages.map((m) => m.id).join('-')}`}
+                  messages={item.messages}
+                  onPresent={onPresent ? presentFromChat : undefined}
+                />
+              )
+            }
+            const m = item.message
+            const i = item.index
+            // Keep the latest turn's logic open so phone view still shows progress/reasoning.
+            const preferThinkingOpen =
+              m.role === 'thinking' && i === lastThinkingIdx && lastUserIdx >= 0 && i > lastUserIdx
+            return (
+              <MessageCard
+                key={m.id}
+                m={m}
+                onPresent={onPresent ? presentFromChat : undefined}
+                onCopy={copyMessage}
+                onEdit={(text) => {
+                  editLastUser(text)
+                }}
+                onRegenerate={regenerate}
+                onPlanAction={planAction}
+                onApplyFix={applyFixFromDebug}
+                canEdit={!streaming && i === lastUserIdx}
+                canRegenerate={!streaming && i === lastAssistantIdx && lastUserIdx >= 0}
+                preferThinkingOpen={preferThinkingOpen}
+                projectId={project?.id || ''}
+              />
+            )
+          })
+        })()}
       {showJump && (
         <div className="hb-chat-jump">
           <button type="button" onClick={jumpToBottom}>
@@ -3993,6 +4405,14 @@ export function ChatPanel({
         </form>
       )}
       {error && <p className="text-sm text-danger hb-chat-enter">{error}</p>}
+      {project && active?.id && (
+        <RecursiveChatRun
+          projectId={project.id}
+          chatId={active.id}
+          launchedAt={recursiveLaunchedAt}
+          onActiveChange={setRecursiveActive}
+        />
+      )}
       <BrowserDock />
       <div ref={bottomRef} />
     </div>
@@ -4124,30 +4544,43 @@ export function ChatPanel({
                 </button>
               ))}
             </div>
-            {mode === 'recursive' && (
-              <button
-                type="button"
-                role="switch"
-                aria-checked={reviewFirst}
-                title="Show the checklist and wait for your approval before the agent starts (stops after the timeout in Settings > Recursive)"
-                disabled={streaming}
-                onClick={() => {
-                  const next = !reviewFirst
-                  setReviewFirst(next)
-                  try {
-                    localStorage.setItem(RECURSIVE_REVIEW_KEY, next ? '1' : '0')
-                  } catch {
-                    /* ignore */
-                  }
-                }}
-                className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-[11px] font-semibold border border-line bg-panel-2 text-left disabled:opacity-40"
-              >
-                <span>Review checklist before the run</span>
-                <span className={`hb-switch shrink-0 ${reviewFirst ? 'hb-switch--on' : ''}`} aria-hidden>
-                  <span className="hb-switch-knob" />
-                </span>
-              </button>
-            )}
+            <p className="text-[10px] uppercase tracking-wider text-mute font-semibold px-0.5 pt-0.5">
+              Overlay
+            </p>
+            <IosToggle
+              checked={recursiveOn}
+              onChange={chooseRecursive}
+              disabled={streaming}
+              testId="recursive-toggle"
+              title="Recursive overlay — checklist + read-only checker on top of Agent/Ask/Plan/Debug"
+              label="Recursive"
+              hint={
+                recursiveActive
+                  ? 'On — a recursive run is in progress for this chat'
+                  : 'Cross-check the agent with a checklist (works with Agent, Ask, Plan, or Debug)'
+              }
+            />
+            {/* Always mounted so turning Recursive on doesn't shift layout under the finger (ghost off-click). */}
+            <IosToggle
+              checked={reviewFirst}
+              disabled={streaming || !recursiveOn}
+              testId="recursive-review-toggle"
+              title="Show the checklist and wait for your approval before the agent starts"
+              label="Review checklist first"
+              hint={
+                recursiveOn
+                  ? 'Pause for your OK before the worker starts (timeout in Settings → Recursive)'
+                  : 'Turn Recursive on to use checklist review'
+              }
+              onChange={(next) => {
+                setReviewFirst(next)
+                try {
+                  localStorage.setItem(RECURSIVE_REVIEW_KEY, next ? '1' : '0')
+                } catch {
+                  /* ignore */
+                }
+              }}
+            />
             <div className="flex items-center gap-2 pt-1">
               <label className="text-[10px] uppercase tracking-wider text-mute font-semibold shrink-0">
                 Model
@@ -4166,6 +4599,58 @@ export function ChatPanel({
                 ))}
               </select>
             </div>
+            {!!selectedModelMeta?.parameters?.length && (
+              <div className="space-y-1.5 pt-0.5" data-testid="model-params">
+                <p className="text-[10px] uppercase tracking-wider text-mute font-semibold px-0.5">
+                  Model options
+                </p>
+                {selectedModelMeta.parameters.map((def) => {
+                  const cur =
+                    activeModelParams.find((p) => p.id === def.id)?.value ||
+                    def.values[0]?.value ||
+                    ''
+                  if (isToggleParam(def)) {
+                    const on = cur.toLowerCase() === toggleOnValue(def).toLowerCase()
+                    return (
+                      <IosToggle
+                        key={def.id}
+                        checked={on}
+                        disabled={streaming}
+                        label={paramLabel(def)}
+                        hint={
+                          def.id.toLowerCase() === 'fast'
+                            ? 'Faster responses (higher usage rate)'
+                            : undefined
+                        }
+                        onChange={(next) =>
+                          setModelParam(def.id, next ? toggleOnValue(def) : toggleOffValue(def))
+                        }
+                      />
+                    )
+                  }
+                  return (
+                    <div key={def.id} className="flex items-center gap-2">
+                      <label className="text-[10px] uppercase tracking-wider text-mute font-semibold shrink-0 w-16">
+                        {paramLabel(def)}
+                      </label>
+                      <select
+                        value={cur}
+                        disabled={streaming}
+                        className="hb-select py-1.5 text-[11px] min-w-0 flex-1"
+                        aria-label={paramLabel(def)}
+                        onChange={(e) => setModelParam(def.id, e.target.value)}
+                      >
+                        {def.values.map((v) => (
+                          <option key={v.value} value={v.value}>
+                            {v.displayName || v.value}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
             <button
               type="button"
               title={
@@ -4259,6 +4744,18 @@ export function ChatPanel({
             <circle cx="12" cy="12" r="3" />
           </svg>
         </button>
+        {recursiveOn && (
+          <button
+            type="button"
+            className="hb-chat-recursive-chip"
+            title="Recursive is on — tap to open options"
+            aria-label="Recursive on — open options"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <span className="hb-chat-recursive-chip-dot" aria-hidden />
+            Recursive
+          </button>
+        )}
         <div className="hb-chat-compose-tools" aria-label="Compose tools">
           <button
             type="button"
@@ -4509,16 +5006,8 @@ export function ChatPanel({
           {silentSwitchHint}
         </p>
       )}
-      {project && active?.id && (
-        <RecursiveChatRun
-          projectId={project.id}
-          chatId={active.id}
-          launchedAt={recursiveLaunchedAt}
-          onActiveChange={setRecursiveActive}
-        />
-      )}
       <div
-        className={`hb-chat-compose-row${recursiveActive ? ' hidden' : ''}`}
+        className="hb-chat-compose-row"
         onDragOver={(e) => {
           if ([...e.dataTransfer.types].includes('Files')) e.preventDefault()
         }}

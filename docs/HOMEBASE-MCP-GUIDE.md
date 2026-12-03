@@ -276,6 +276,18 @@ Placeholders:
 | `homebase_presence_express` | Blob on laptop: `mood` / `form` / `color` / `energy` / `bubble` / `name` |
 | `homebase_presence_status` | Who is remoted in + guidance |
 | `homebase_presence_chat_send` / `_read` | Short questions only (not job reports) |
+| `homebase_bot_list` / `_get` | Home Base Bots roster (sections, seatmates, groups, `~/BOT_WORKSPACES`) |
+| `homebase_bot_create` / `_update` / `_delete` | Create/customize/remove a seatmate (dedicated workspace + primary chat) |
+| `homebase_bot_section_upsert` / `_section_delete` | Sidebar section headings |
+| `homebase_bot_memory_list` / `_add` / `_forget` | Durable per-bot + shared operator memory (no secrets) |
+| `homebase_bot_group_create` / `_update` / `_delete` | Multi-bot collaboration threads (2–6) |
+| `homebase_bot_chat_send` | Dispatch a prompt into a bot’s primary Cursor chat (MCP control from VPN peers) |
+
+---
+
+## Home Base Bots (seatmates)
+
+Persistent AI teammates owned by this laptop — **not** a third-party product clone. Each bot has instructions, memory, sidebar sections, optional multi-bot groups, and a folder under `~/BOT_WORKSPACES/<slug>` (registered as project `hb-bot-<slug>`). The Home UI area is **Bots** (`/bots`). Remote MCP clients (including a real Grok bot over VPN) can list/create/update bots and call `homebase_bot_chat_send` to drive them. Feature toggle: **Settings → MCP → Home Base Bots** (default On).
 
 ---
 

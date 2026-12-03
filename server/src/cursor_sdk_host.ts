@@ -246,6 +246,7 @@ export async function createOwnerSdkAgentHandle(opts: {
   cwd: string;
   apiKey: string;
   model: string;
+  modelParams?: Array<{ id: string; value: string }>;
   mode: string;
   agentId?: string | null;
   tools: Record<string, ToolDef>;
@@ -410,6 +411,7 @@ export async function createOwnerSdkAgentHandle(opts: {
     apiKey: opts.apiKey,
     cwd: opts.cwd,
     model: opts.model,
+    ...(opts.modelParams?.length ? { modelParams: opts.modelParams } : {}),
     mode: opts.mode,
     agentId: opts.agentId || null,
     tools: toolMeta,

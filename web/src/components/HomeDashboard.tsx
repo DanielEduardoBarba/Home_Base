@@ -13,6 +13,7 @@ type Props = {
   onOpenHomework: () => void
   onOpenAccess: () => void
   onOpenAgent: () => void
+  onOpenBots: () => void
   onOpenVision: () => void
   onOpenUsage: () => void
   onOpenContingency: () => void
@@ -27,7 +28,7 @@ function HomeCard({
   icon,
   onClick,
 }: {
-  tone: 'work' | 'agent' | 'vision' | 'usage' | 'settings' | 'access' | 'contingency'
+  tone: 'work' | 'agent' | 'bots' | 'vision' | 'usage' | 'settings' | 'access' | 'contingency'
   label: string
   desc: string
   badge?: string
@@ -69,6 +70,7 @@ export function HomeDashboard({
   onOpenHomework,
   onOpenAccess,
   onOpenAgent,
+  onOpenBots,
   onOpenVision,
   onOpenUsage,
   onOpenContingency,
@@ -130,6 +132,20 @@ export function HomeDashboard({
               <>
                 <path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z" />
                 <path d="M8 10h8M8 13h5" />
+              </>
+            }
+          />
+          <HomeCard
+            tone="bots"
+            label="Bots"
+            desc="Seatmates with memory, sections, and ~/BOT_WORKSPACES — MCP-controllable."
+            onClick={onOpenBots}
+            icon={
+              <>
+                <circle cx="8" cy="10" r="2.5" />
+                <circle cx="16" cy="10" r="2.5" />
+                <path d="M4.5 17.5c.8-2 2.4-3 3.5-3s2.7 1 3.5 3" />
+                <path d="M12.5 17.5c.8-2 2.4-3 3.5-3s2.7 1 3.5 3" />
               </>
             }
           />

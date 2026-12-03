@@ -88,6 +88,10 @@ const HomeAgentTab = dynamic(
   () => import('./components/HomeAgentTab').then((m) => m.HomeAgentTab),
   { ssr: false, loading: tabFallback },
 )
+const HomeBotsTab = dynamic(
+  () => import('./components/HomeBotsTab').then((m) => m.HomeBotsTab),
+  { ssr: false, loading: tabFallback },
+)
 const ContingencyTab = dynamic(
   () => import('./components/ContingencyTab').then((m) => m.ContingencyTab),
   { ssr: false, loading: tabFallback },
@@ -775,6 +779,10 @@ function AuthedApp() {
               unlockAudio()
               goArea('agent')
             }}
+            onOpenBots={() => {
+              unlockAudio()
+              goArea('bots')
+            }}
             onOpenHomework={() => {
               unlockAudio()
               goArea('homework')
@@ -866,6 +874,29 @@ function AuthedApp() {
             selectedId={selectedId}
             onSelect={selectProject}
             onHome={() => goArea('home')}
+          />
+        </main>
+        <ToastStack />
+        <NotificationCenter />
+      </div>
+    )
+  }
+
+  if (area === 'bots') {
+    return (
+      <div className="hb-app-shell h-full flex flex-col">
+        <PullToRefresh onRefresh={refresh} />
+        {refreshing && (
+          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
+            <div className="hb-spinner" />
+          </div>
+        )}
+        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
+          <HomeBotsTab
+            projects={projects}
+            onSelect={selectProject}
+            onHome={() => goArea('home')}
+            onProjectsMaybeChanged={() => void refreshProjects()}
           />
         </main>
         <ToastStack />

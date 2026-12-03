@@ -108,6 +108,16 @@ export async function runCursorSdkWorker(): Promise<number> {
           const apiKey = String(msg.apiKey || "");
           const cwd = String(msg.cwd || process.cwd());
           const model = String(msg.model || "composer-2");
+          const rawParams = Array.isArray(msg.modelParams) ? msg.modelParams : [];
+          const modelParams = rawParams
+            .map((p) => {
+              if (!p || typeof p !== "object") return null;
+              const o = p as { id?: unknown; value?: unknown };
+              const id = String(o.id || "").trim();
+              const value = String(o.value ?? "").trim();
+              return id && value ? { id, value } : null;
+            })
+            .filter((p): p is { id: string; value: string } => !!p);
           const mode = String(msg.mode || "agent");
           const agentId = msg.agentId ? String(msg.agentId) : null;
           const toolDefs = (msg.tools || {}) as Record<
@@ -123,7 +133,7 @@ export async function runCursorSdkWorker(): Promise<number> {
             );
           }
           const local = { cwd, customTools };
-          const modelSel = { id: model };
+          const modelSel = modelParams.length ? { id: model, params: modelParams } : { id: model };
           const sdkMode = mode === "plan" ? "plan" : "agent";
           const createOpts = {
             apiKey,

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import type { CursorJobRow, RecursiveInfo, RecursiveItemInfo } from '../lib/types'
 import { HoldButton } from './HoldButton'
@@ -118,14 +118,23 @@ export function RecursiveStatusStrip({
     }
   }
 
+  const crossCheck = info.roundsUsed > 1
   return (
     <div
-      className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent/40 bg-accent/10 px-3 py-2"
+      className={`flex items-center justify-between gap-2 rounded-[var(--radius-control)] border px-3 py-2 ${
+        crossCheck
+          ? 'hb-chat-recursive-strip--cross'
+          : 'border-accent/40 bg-accent/10'
+      }`}
       role="status"
       aria-live="polite"
       data-testid="recursive-status-strip"
     >
-      <span className="text-xs font-semibold text-accent min-w-0 truncate">
+      <span
+        className={`text-xs font-semibold min-w-0 truncate ${
+          crossCheck ? 'hb-chat-recursive-strip-label--cross' : 'text-accent'
+        }`}
+      >
         Recursive · {text}
       </span>
       <HoldButton
@@ -739,10 +748,27 @@ export function RecursiveChecklistPanel({
   )
 }
 
+function recursiveChipText(job: CursorJobRow): string {
+  const info = job.recursive
+  if (!info) return 'Starting…'
+  if (info.awaitingApproval && !info.locked) return 'Awaiting approval'
+  if (info.status === 'pass') return 'Done · all passed'
+  if (info.status === 'needs_you') {
+    const reason = info.reason ? info.reason.replace(/_/g, ' ') : 'needs you'
+    return `Needs you · ${reason}`
+  }
+  if (info.roundsUsed <= 0) return `Starting · ${info.items.length} checks`
+  const passed = info.items.filter((i) => i.verdict === 'pass').length
+  const total = info.items.length
+  const cross = info.roundsUsed > 1
+  return `${cross ? 'Cross-check · ' : ''}Round ${info.roundsUsed}/${info.maxRounds} · ${passed}/${total}`
+}
+
 /**
  * Chat-side wrapper: finds the newest recursive job for this chat and shows the
- * strip (and checklist while it needs attention). Reports `active` so the chat
- * can hide the text box while the job runs.
+ * status strip + checklist inline in the message scroll (not the composer).
+ * Collapses to a compact profile chip; expands for details; click-outside collapses.
+ * Stays visible after recursion finishes (does not disappear).
  */
 export function RecursiveChatRun({
   projectId,
@@ -757,6 +783,9 @@ export function RecursiveChatRun({
 }) {
   const [job, setJob] = useState<CursorJobRow | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  const [expanded, setExpanded] = useState(true)
+  const rootRef = useRef<HTMLElement | null>(null)
+  const userToggled = useRef(false)
 
   const load = useCallback(async () => {
     if (!projectId || !chatId) return
@@ -773,9 +802,24 @@ export function RecursiveChatRun({
 
   const launching = launchedAt > 0 && now - launchedAt < 15_000 && !(job && job.startedAt >= launchedAt - 2000)
   const active = isRecursiveActive(job) || launching
+  const awaiting = !!job?.recursive?.awaitingApproval && !job.recursive.locked && job.recursive.status === 'running'
+  const crossCheck =
+    !!job?.recursive && (job.recursive.roundsUsed > 1 || (job.recursive.roundsUsed === 1 && job.recursive.status === 'running' && job.recursive.items.some((i) => i.verdict === 'fail')))
+
   useEffect(() => {
     onActiveChange?.(active)
   }, [active, onActiveChange])
+
+  // Auto-expand while running/awaiting; collapse when finished — unless the user toggled manually.
+  useEffect(() => {
+    if (userToggled.current) return
+    setExpanded(active || awaiting)
+  }, [active, awaiting, job?.id])
+
+  useEffect(() => {
+    userToggled.current = false
+    setExpanded(true)
+  }, [launchedAt, chatId])
 
   useEffect(() => {
     void load()
@@ -797,7 +841,21 @@ export function RecursiveChatRun({
     return () => clearInterval(t)
   }, [recentlyFinished, load])
 
-  // Only show a finished job that was started by this page session (or is awaiting nothing): keep it to the latest one.
+  // Click outside → collapse (keep approval / form focus inside).
+  useEffect(() => {
+    if (!expanded || !job) return
+    const onPointer = (ev: PointerEvent) => {
+      const el = rootRef.current
+      const t = ev.target
+      if (!(t instanceof Node)) return
+      if (el?.contains(t)) return
+      userToggled.current = true
+      setExpanded(false)
+    }
+    document.addEventListener('pointerdown', onPointer, true)
+    return () => document.removeEventListener('pointerdown', onPointer, true)
+  }, [expanded, job])
+
   if (!job && !launching) return null
   if (!job) {
     return (
@@ -806,14 +864,67 @@ export function RecursiveChatRun({
       </div>
     )
   }
-  const finished = !isRecursiveActive(job)
-  // Old finished jobs are only shown briefly after they end, via the jobs panel; here: only if it just finished.
-  if (finished && (!launchedAt || (job.finishedAt ?? 0) < launchedAt) && !job.recursive?.offers?.length) return null
+
+  const info = job.recursive!
+  const chip = recursiveChipText(job)
+  const toneClass = crossCheck
+    ? 'hb-chat-recursive-inline--cross'
+    : info.status === 'pass'
+      ? 'hb-chat-recursive-inline--pass'
+      : info.status === 'needs_you'
+        ? 'hb-chat-recursive-inline--needs'
+        : ''
+
+  if (!expanded) {
+    return (
+      <div ref={(n) => { rootRef.current = n }} className="mt-1">
+        <button
+          type="button"
+          className={`hb-chat-recursive-profile ${crossCheck ? 'hb-chat-recursive-profile--cross' : ''}`}
+          data-testid="recursive-chat-run"
+          aria-expanded={false}
+          title="Expand recursive run details"
+          onClick={() => {
+            userToggled.current = true
+            setExpanded(true)
+          }}
+        >
+          <span className={`hb-chat-recursive-chip-dot ${active ? 'is-live' : ''}`} aria-hidden />
+          <span className="hb-chat-recursive-profile-label">Recursive</span>
+          <span className="hb-chat-recursive-profile-meta truncate">{chip}</span>
+          <span className="hb-chat-recursive-profile-chevron" aria-hidden>
+            ▸
+          </span>
+        </button>
+      </div>
+    )
+  }
+
   return (
     <section
-      className="hb-surface p-2.5 space-y-2 mb-2 shrink-0 max-h-[55vh] overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]"
+      ref={(n) => { rootRef.current = n }}
+      className={`hb-chat-recursive-inline hb-surface p-2.5 space-y-2 mt-1 ${toneClass}`}
       data-testid="recursive-chat-run"
     >
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          className="hb-chat-recursive-profile hb-chat-recursive-profile--embedded min-w-0"
+          aria-expanded={true}
+          title="Collapse recursive run details"
+          onClick={() => {
+            userToggled.current = true
+            setExpanded(false)
+          }}
+        >
+          <span className={`hb-chat-recursive-chip-dot ${active ? 'is-live' : ''}`} aria-hidden />
+          <span className="hb-chat-recursive-profile-label">Recursive</span>
+          <span className="hb-chat-recursive-profile-meta truncate">{chip}</span>
+          <span className="hb-chat-recursive-profile-chevron open" aria-hidden>
+            ▾
+          </span>
+        </button>
+      </div>
       {isRecursiveActive(job) && <RecursiveStatusStrip projectId={projectId} job={job} onChanged={() => void load()} />}
       <RecursiveChecklistPanel projectId={projectId} job={job} onChanged={() => void load()} />
     </section>

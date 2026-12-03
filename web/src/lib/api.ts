@@ -1,6 +1,11 @@
 import { clearSession, getCsrfToken, type AuthLostReason } from './auth'
 import type {
   AccessWidget,
+  BotGroup,
+  BotMemoryItem,
+  BotProfile,
+  BotSection,
+  BotSkills,
   CursorJobRow,
   FsEntry,
   NotificationItem,
@@ -1642,7 +1647,7 @@ export const api = {
     request<{
       configured: boolean
       default: string
-      models: { id: string; displayName: string; description: string }[]
+      models: import('./types').CursorModel[]
       error?: string
     }>('/api/cursor/models'),
   cursorWorkspace: (projectId: string) =>
@@ -2002,6 +2007,99 @@ export const api = {
         body: JSON.stringify(value === undefined ? {} : { value }),
       },
     ),
+  botsRoster: (includeHidden = false) =>
+    request<{
+      sections: BotSection[]
+      bots: BotProfile[]
+      groups: BotGroup[]
+      root: string
+    }>(`/api/bots${includeHidden ? '?includeHidden=1' : ''}`),
+  botGet: (botId: string) =>
+    request<{ bot: BotProfile; memory: { bot: BotMemoryItem[]; shared: BotMemoryItem[] } }>(
+      `/api/bots/${encodeURIComponent(botId)}`,
+    ),
+  botCreate: (body: {
+    name: string
+    slug?: string
+    label?: string
+    color?: string
+    avatar?: string
+    instructions?: string
+    sectionId?: string
+    model?: string
+  }) =>
+    request<{ bot: BotProfile }>('/api/bots', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  botUpdate: (
+    botId: string,
+    body: Partial<{
+      name: string
+      label: string | null
+      color: string
+      avatar: string
+      instructions: string
+      sectionId: string | null
+      pinned: boolean
+      hidden: boolean
+      model: string | null
+      skills: BotSkills
+    }>,
+  ) =>
+    request<{ bot: BotProfile }>(`/api/bots/${encodeURIComponent(botId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  botDelete: (botId: string) =>
+    request<{ ok: boolean; projectId: string }>(`/api/bots/${encodeURIComponent(botId)}`, {
+      method: 'DELETE',
+    }),
+  botSectionUpsert: (body: { id?: string; name: string; order?: number }) =>
+    request<{ section: BotSection }>('/api/bots/sections', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  botSectionDelete: (sectionId: string) =>
+    request<{ ok: boolean }>(`/api/bots/sections/${encodeURIComponent(sectionId)}`, {
+      method: 'DELETE',
+    }),
+  botMemoryList: (botId: string) =>
+    request<{ bot: BotMemoryItem[]; shared: BotMemoryItem[] }>(
+      `/api/bots/${encodeURIComponent(botId)}/memory`,
+    ),
+  botMemoryAdd: (
+    botId: string,
+    body: { text: string; kind?: string; shared?: boolean },
+  ) =>
+    request<{ item: BotMemoryItem }>(`/api/bots/${encodeURIComponent(botId)}/memory`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  botMemoryForget: (memoryId: string, botId?: string) =>
+    request<{ ok: boolean; removed: boolean }>(
+      `/api/bots/memory/${encodeURIComponent(memoryId)}${
+        botId ? `?botId=${encodeURIComponent(botId)}` : ''
+      }`,
+      { method: 'DELETE' },
+    ),
+  botGroupCreate: (body: { name?: string; botIds: string[]; sectionId?: string }) =>
+    request<{ group: BotGroup }>('/api/bots/groups', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  botGroupUpdate: (
+    groupId: string,
+    body: Partial<{ name: string; botIds: string[]; sectionId: string | null }>,
+  ) =>
+    request<{ group: BotGroup }>(`/api/bots/groups/${encodeURIComponent(groupId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  botGroupDelete: (groupId: string) =>
+    request<{ ok: boolean }>(`/api/bots/groups/${encodeURIComponent(groupId)}`, {
+      method: 'DELETE',
+    }),
   contingency: () =>
     request<{
       script: string

@@ -5,7 +5,9 @@ import {
   buildChecklist,
   buildReviewerPrompt,
   editChecklist,
+  extractPlanChecklistItems,
   lockChecklist,
+  mergeSeedItemsIntoChecklist,
   parseChecklistWriterText,
   parseReviewerVerdicts,
 } from "../../src/recursive/checklist";
@@ -610,6 +612,20 @@ describe("checklist (AC2, AC16 server side)", () => {
     expect(() => editChecklist(locked, { items: [{ text: "n" }] })).toThrow(/locked/);
     const stripped = lockChecklist({ ...edited, items: edited.items.filter((i) => !i.scopeGuard) });
     expect(stripped.items.filter((i) => i.scopeGuard).length).toBe(1);
+  });
+
+  test("plan text extracts into checklist seeds; merge keeps scope-guard", () => {
+    const seeds = extractPlanChecklistItems(
+      "## Plan\n\n1. Fix chatToolGroup\n2. Add recursive toggle\n- Keep user messages visible\n\nOverview\n",
+    );
+    expect(seeds.length).toBeGreaterThanOrEqual(3);
+    expect(seeds.some((s) => /chatToolGroup/i.test(s))).toBe(true);
+    const base = buildChecklist({ items: [{ text: "Existing check", kind: "RUNNABLE" }] });
+    const locked = lockChecklist(base);
+    const merged = mergeSeedItemsIntoChecklist(locked, seeds);
+    expect(merged.locked).toBe(true);
+    expect(merged.items.some((i) => i.scopeGuard || i.id === SCOPE_ITEM_ID)).toBe(true);
+    expect(merged.items.some((i) => /chatToolGroup/i.test(i.text))).toBe(true);
   });
 
   test("profile items appear in the checklist; project profile overrides default (AC16)", () => {

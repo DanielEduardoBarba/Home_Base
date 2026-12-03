@@ -14,6 +14,7 @@ import {
   buildWorkerFollowUpPrompt,
   initialResults,
   lockChecklist,
+  mergeSeedItemsIntoChecklist,
   parseReviewerVerdicts,
 } from "./checklist";
 import { runGuardedReview, type GuardOptions, type ReviewerAgent } from "./guard";
@@ -84,6 +85,11 @@ export type EngineDeps = {
   extraIgnore?: string[];
   /** TEST SEAM (not reachable from MCP/UI/job payloads): guard options, e.g. a fake bwrap path. */
   guard?: GuardOptions;
+  /**
+   * After a successful worker round: return extra checklist lines to merge in
+   * (e.g. Plan-mode plan steps). Applied before scope/review.
+   */
+  afterWorkerSeeds?: () => Promise<string[] | void> | string[] | void;
 };
 
 const REASON_TEXT: Record<ExitReason, string> = {
@@ -383,6 +389,31 @@ export async function runRecursive(input: {
       if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
       if (!wr.ok) return finish({ status: "needs_you", reason: "worker_error" }, wr.error ? `Worker error: ${wr.error}` : undefined);
       if (overBudget()) return finish({ status: "needs_you", reason: "budget_exceeded" });
+      // Plan overlay: fold new plan steps into the checklist before review.
+      if (deps.afterWorkerSeeds) {
+        try {
+          const seeds = (await deps.afterWorkerSeeds()) || [];
+          if (seeds.length) {
+            const before = new Set(checklist.items.map((i) => i.id));
+            checklist = mergeSeedItemsIntoChecklist(checklist, seeds);
+            report.checklist = checklist;
+            for (const it of checklist.items) {
+              if (!before.has(it.id) && !results.has(it.id)) {
+                results.set(it.id, {
+                  id: it.id,
+                  verdict: "unverified",
+                  evidence: "Added from plan; pending review.",
+                  round,
+                });
+              }
+            }
+            syncResults();
+            touch();
+          }
+        } catch {
+          /* plan merge is best-effort */
+        }
+      }
     }
 
     // scope check (git only, no agent)

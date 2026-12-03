@@ -141,8 +141,9 @@ export function RecursiveSettings() {
   return (
     <div className="space-y-4" data-testid="recursive-settings">
       <p className="text-xs text-mute leading-relaxed">
-        Recursive mode = Agent + a checklist + a read-only checker + fix rounds. Changes here apply to the{' '}
-        <b>next</b> job; a job started over MCP can still override most of them. The checker’s read-only guard is always on.
+        Recursive is a toggle on top of Agent / Ask / Plan / Debug: checklist + read-only checker + fix rounds.
+        Changes here apply to the <b>next</b> job; a job started over MCP can still override most of them. The
+        checker’s read-only guard is always on.
       </p>
 
       <section className="hb-surface p-3.5 space-y-3">
@@ -237,8 +238,8 @@ export function RecursiveSettings() {
         <Switch
           checked={s.defaultForNewChats}
           onChange={(v) => patch({ defaultForNewChats: v })}
-          title="Start new chats in Recursive mode"
-          hint="Only changes the mode picker’s starting choice on a fresh browser; you can still pick any mode per chat."
+          title="Turn Recursive on for new chats"
+          hint="Enables the Recursive cross-check toggle by default on a fresh browser; Agent/Ask/Plan/Debug stay selectable underneath."
         />
       </section>
 

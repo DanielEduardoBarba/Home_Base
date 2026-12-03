@@ -140,6 +140,58 @@ export function buildChecklistWriterPrompt(opts: {
   );
 }
 
+/**
+ * Turn a Plan-mode plan bubble into checklist seed lines (headings / bullets).
+ * Used so Recursive + Plan adds the agent's plan into the checklist at the start.
+ */
+export function extractPlanChecklistItems(planText: string, max = 8): string[] {
+  const lines = String(planText || "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    let t = line
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^[-*•]\s+/, "")
+      .replace(/^\d+[.)]\s+/, "")
+      .replace(/^\[[ xX]\]\s+/, "")
+      .trim();
+    if (!t || t.length < 4) continue;
+    if (/^(overview|summary|goal|context|notes?)\b/i.test(t) && t.length < 24) continue;
+    t = cleanText(t);
+    const key = t.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Merge extra seed lines into an existing (possibly locked) checklist without dropping scope-guard. */
+export function mergeSeedItemsIntoChecklist(
+  c: Checklist,
+  seeds: string[],
+  note = "Plan steps added to the checklist.",
+): Checklist {
+  if (!seeds.length) return c;
+  const existing = c.items
+    .filter((i) => !i.scopeGuard && i.id !== SCOPE_ITEM_ID)
+    .map((i) => ({ text: i.text, kind: i.kind }));
+  const built = buildChecklist(
+    { items: [...existing, ...seeds.map((text) => ({ text, kind: "RUNNABLE" as const }))], allowedPaths: c.allowedPaths },
+    { writerModel: c.writerModel },
+  );
+  const next = {
+    ...built,
+    notes: [...(c.notes || []), note],
+  };
+  return c.locked ? lockChecklist(next) : next;
+}
+
 function extractJson(text: string): unknown | null {
   const t = String(text || "").trim();
   if (!t) return null;

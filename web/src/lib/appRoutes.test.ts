@@ -7,6 +7,7 @@ describe('parseAppPath / serializeAppPath', () => {
     ['/home', { area: 'home', tab: 'work', workItem: 'apps' }],
     ['/access', { area: 'access', tab: 'work', workItem: 'apps' }],
     ['/agent', { area: 'agent', tab: 'work', workItem: 'apps' }],
+    ['/bots', { area: 'bots', tab: 'work', workItem: 'apps' }],
     ['/vision', { area: 'vision', tab: 'work', workItem: 'apps' }],
     ['/doodle', { area: 'home', tab: 'work', workItem: 'apps' }],
     ['/usage', { area: 'usage', tab: 'work', workItem: 'apps' }],

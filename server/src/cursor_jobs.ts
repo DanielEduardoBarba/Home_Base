@@ -118,6 +118,8 @@ export type CursorJob = {
   status: CursorJobStatus;
   prompt: string;
   model: string;
+  /** Cursor SDK model params (effort/fast/context) when the catalog exposes them. */
+  modelParams?: Array<{ id: string; value: string }>;
   mode: string;
   cwd: string;
   branch: string;
@@ -154,6 +156,7 @@ export type CursorJobRunOpts = {
   chatId: string;
   prompt: string;
   model: string;
+  modelParams?: Array<{ id: string; value: string }>;
   mode: string;
   cwd?: string;
   queueIfBusy?: boolean;
@@ -162,6 +165,10 @@ export type CursorJobRunOpts = {
   jobId?: string;
   /** Recursive worker runs keep the chat's picked mode instead of resetting it to "agent". */
   keepTabMode?: boolean;
+  /** Skip posting another user bubble when the kickoff already did. */
+  skipUserMessage?: boolean;
+  /** Recursive follow-up after reviewer fail — highlight as cross-check. */
+  recursivePhase?: "cross_check";
   onStarted?: () => void;
 };
 
@@ -330,6 +337,16 @@ function hydrateJobsFromDisk(): void {
       const id = String(raw.id || "").trim();
       if (!id || jobs.has(id)) continue;
       const status = String(raw.status || "error") as CursorJobStatus;
+      const rawParams = Array.isArray(raw.modelParams) ? raw.modelParams : [];
+      const modelParams = rawParams
+        .map((p) => {
+          if (!p || typeof p !== "object") return null;
+          const o = p as { id?: unknown; value?: unknown };
+          const pid = String(o.id || "").trim();
+          const value = String(o.value ?? "").trim();
+          return pid && value ? { id: pid, value } : null;
+        })
+        .filter((p): p is { id: string; value: string } => !!p);
       const job: CursorJob = {
         id,
         projectId: String(raw.projectId || ""),
@@ -337,6 +354,7 @@ function hydrateJobsFromDisk(): void {
         status,
         prompt: String(raw.prompt || ""),
         model: String(raw.model || ""),
+        ...(modelParams.length ? { modelParams } : {}),
         mode: String(raw.mode || ""),
         cwd: String(raw.cwd || ""),
         branch: String(raw.branch || ""),
@@ -978,6 +996,7 @@ export async function startCursorJob(opts: {
   projectId: string;
   prompt: string;
   model?: string;
+  modelParams?: Array<{ id: string; value: string }>;
   mode?: string;
   cwd?: string;
   title?: string;
@@ -999,8 +1018,13 @@ export async function startCursorJob(opts: {
    */
   recursive?: RecursiveMcpParams;
   /**
+   * Base chat mode the worker should use (agent|ask|plan|debug). Recursive is an
+   * overlay — not a replacement for these modes. Defaults to agent.
+   */
+  workerMode?: string;
+  /**
    * Web chat only: run Recursive mode on this EXISTING chat tab (the worker is
-   * a plain Agent-mode run of `prompt` in that chat). Only meaningful with
+   * a plain run of `prompt` in that chat under workerMode). Only meaningful with
    * mode "recursive"; other modes ignore it.
    */
   chatId?: string;
@@ -1041,6 +1065,12 @@ export async function startCursorJob(opts: {
 
   hydrateJobsFromDisk();
 
+  const workerModeRaw = String(opts.workerMode || "").toLowerCase();
+  const workerMode =
+    workerModeRaw === "ask" || workerModeRaw === "plan" || workerModeRaw === "debug" || workerModeRaw === "agent"
+      ? workerModeRaw
+      : "agent";
+
   let recursiveOptions: RecursiveOptions | null = null;
   if (mode === "recursive") {
     const settings = (recursiveSettingsOverride || loadRecursiveSettings)();
@@ -1065,6 +1095,38 @@ export async function startCursorJob(opts: {
     }
   }
   const tab = reuseChatId ? { id: reuseChatId } : deps.createChat(projectId, { title, cwd, origin: "work" });
+
+  // Plan mode + Recursive: seed the checklist with steps from the open plan in this chat.
+  if (recursiveOptions && reuseChatId && workerMode === "plan") {
+    try {
+      const { extractPlanChecklistItems } = await import("./recursive/checklist");
+      const wsTab = deps.workspace(projectId).tabs.find((t) => t.id === reuseChatId);
+      const planMsg = [...(wsTab?.messages || [])]
+        .reverse()
+        .find((m) => m.role === "plan" && m.planState !== "cancelled" && String(m.text || "").trim());
+      if (planMsg?.text) {
+        const seeds = extractPlanChecklistItems(String(planMsg.text));
+        if (seeds.length) {
+          recursiveOptions = {
+            ...recursiveOptions,
+            profileChecks: [...seeds, ...(recursiveOptions.profileChecks || [])].slice(0, 20),
+          };
+        }
+      }
+    } catch {
+      /* plan seeding is best-effort */
+    }
+  }
+
+  const modelParams = Array.isArray(opts.modelParams)
+    ? opts.modelParams
+        .map((p) => ({
+          id: String(p?.id || "").trim(),
+          value: String(p?.value ?? "").trim(),
+        }))
+        .filter((p) => p.id && p.value)
+        .slice(0, 16)
+    : undefined;
   const job: CursorJob = {
     id: randomBytes(6).toString("hex"),
     projectId,
@@ -1072,6 +1134,7 @@ export async function startCursorJob(opts: {
     status: "queued",
     prompt,
     model,
+    ...(modelParams?.length ? { modelParams } : {}),
     mode,
     cwd,
     branch,
@@ -1109,6 +1172,7 @@ export async function startCursorJob(opts: {
       sourceLabel,
       waitMs: Math.min(45 * 60_000, Math.max(0, Number(opts.waitMs) || 0)),
       plainWorker: Boolean(reuseChatId),
+      workerMode,
     });
   }
 
@@ -1118,6 +1182,7 @@ export async function startCursorJob(opts: {
         chatId: tab.id,
         prompt: handoffPrompt(prompt, branch),
         model,
+        ...(job.modelParams?.length ? { modelParams: job.modelParams } : {}),
         mode,
         cwd,
         queueIfBusy: true,
@@ -1615,12 +1680,19 @@ function launchRecursiveJob(a: {
   sourceLabel: string;
   waitMs: number;
   /**
-   * Web chat: the worker is a plain Agent-mode run of the user's prompt in the
+   * Web chat: the worker is a plain run of the user's prompt in the
    * existing chat (no handoff pull/commit/push wrapper, chat mode preserved).
    */
   plainWorker?: boolean;
+  /** Base mode for the worker (agent|ask|plan|debug). */
+  workerMode?: string;
 }): Promise<CursorJob> | CursorJob {
   const { job, options } = a;
+  const workerMode =
+    a.workerMode === "ask" || a.workerMode === "plan" || a.workerMode === "debug" || a.workerMode === "agent"
+      ? a.workerMode
+      : "agent";
+  let firstWorker = true;
   const ac = new AbortController();
   const emptyReport: RecursiveReport = {
     state: "running",
@@ -1662,20 +1734,25 @@ function launchRecursiveJob(a: {
     } else {
       roles = {
         writeChecklist: makeRealChecklistWriter(job.cwd),
-        runWorker: async ({ prompt }) => {
+        runWorker: async ({ prompt, kind }) => {
           try {
+            const skipUser = a.plainWorker && firstWorker && prompt.trim() === String(job.prompt || "").trim();
+            firstWorker = false;
             await deps.runner(job.projectId, {
               chatId: job.chatId,
               prompt: a.plainWorker ? prompt : handoffPrompt(prompt, job.branch),
               model: job.model,
-              // Worker runs exactly like Agent mode (SDK mode "agent").
-              mode: "agent",
-              keepTabMode: a.plainWorker ? true : undefined,
+              ...(job.modelParams?.length ? { modelParams: job.modelParams } : {}),
+              // Recursive overlays the selected base mode (plan/ask/debug/agent).
+              mode: workerMode,
+              keepTabMode: true,
+              skipUserMessage: skipUser || undefined,
               cwd: job.cwd,
               queueIfBusy: true,
               source: a.source,
               sourceLabel: a.sourceLabel || undefined,
               jobId: job.id,
+              ...(kind === "failed_items" ? { recursivePhase: "cross_check" as const } : {}),
             });
           } catch (e) {
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -1731,6 +1808,17 @@ function launchRecursiveJob(a: {
             new Promise<Checklist>((resolve, reject) => {
               rs.pendingApproval = { checklist: c, resolve, reject };
             }),
+          afterWorkerSeeds:
+            workerMode === "plan" && a.plainWorker
+              ? async () => {
+                  const { extractPlanChecklistItems } = await import("./recursive/checklist");
+                  const wsTab = deps.workspace(job.projectId).tabs.find((t) => t.id === job.chatId);
+                  const planMsg = [...(wsTab?.messages || [])]
+                    .reverse()
+                    .find((m) => m.role === "plan" && m.planState !== "cancelled" && String(m.text || "").trim());
+                  return planMsg?.text ? extractPlanChecklistItems(String(planMsg.text)) : [];
+                }
+              : undefined,
         },
       });
       rs.report = report;
