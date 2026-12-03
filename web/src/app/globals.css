@@ -5779,7 +5779,8 @@ html.hb-view-max .hb-topbar {
   padding: 10px;
   background: #fff;
   border-radius: 8px;
-  overflow-x: auto;
+  overflow: auto;
+  max-height: 70vh;
 }
 .hb-md-mermaid-loading {
   color: #666;

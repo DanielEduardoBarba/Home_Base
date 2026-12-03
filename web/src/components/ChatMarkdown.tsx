@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
-import ReactMarkdown from 'react-markdown'
-import { isMermaidLang, renderMermaidToDataUri } from '../lib/mermaidSafe'
+import { memo, useEffect, useState, type ReactNode } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
+import { getCachedMermaid, isMermaidLang, renderMermaid, type MermaidResult } from '../lib/mermaidSafe'
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -54,14 +54,21 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   )
 }
 
-function MermaidBlock({ className, children }: { className?: string; children?: ReactNode }) {
+const MermaidBlock = memo(function MermaidBlock({ className, children }: { className?: string; children?: ReactNode }) {
   const code = String(children ?? '').replace(/\n$/, '')
-  const [state, setState] = useState<{ uri?: string; failed?: boolean }>({})
+  const [state, setState] = useState<{ res?: MermaidResult; failed?: boolean }>(() => {
+    const res = getCachedMermaid(code)
+    return res ? { res } : {}
+  })
   useEffect(() => {
     let alive = true
-    setState({})
-    renderMermaidToDataUri(code)
-      .then((uri) => alive && setState({ uri }))
+    const cached = getCachedMermaid(code)
+    if (cached) {
+      setState({ res: cached })
+      return
+    }
+    renderMermaid(code)
+      .then((res) => alive && setState({ res }))
       .catch(() => alive && setState({ failed: true }))
     return () => {
       alive = false
@@ -69,40 +76,39 @@ function MermaidBlock({ className, children }: { className?: string; children?: 
   }, [code])
   // Invalid, oversized or still-streaming diagrams show as a plain code block.
   if (state.failed) return <CodeBlock className={className}>{code}</CodeBlock>
-  if (!state.uri) return <div className="hb-md-mermaid hb-md-mermaid-loading">Rendering diagram…</div>
+  if (!state.res) return <div className="hb-md-mermaid hb-md-mermaid-loading">Rendering diagram…</div>
+  const { uri, width, height } = state.res
   return (
     <div className="hb-md-mermaid">
-      <img src={state.uri} alt="Mermaid diagram" style={{ maxWidth: '100%', height: 'auto' }} />
+      <img src={uri} alt="Mermaid diagram" width={width} height={height} style={{ maxWidth: 'none' }} />
     </div>
   )
+})
+
+const markdownComponents: Components = {
+  pre({ children }) {
+    return <>{children}</>
+  },
+  code({ className, children, ...rest }) {
+    const inline = !className && !String(children).includes('\n')
+    if (inline) {
+      return (
+        <code className={className} {...rest}>
+          {children}
+        </code>
+      )
+    }
+    if (isMermaidLang(className)) return <MermaidBlock className={className}>{children}</MermaidBlock>
+    return <CodeBlock className={className}>{children}</CodeBlock>
+  },
 }
 
-export function ChatMarkdown({ text }: { text: string }) {
+export const ChatMarkdown = memo(function ChatMarkdown({ text }: { text: string }) {
   return (
     <div className="markdown-body">
-      <ReactMarkdown
-        components={{
-          pre({ children }) {
-            return <>{children}</>
-          },
-          code({ className, children, ...rest }) {
-            const inline = !className && !String(children).includes('\n')
-            if (inline) {
-              return (
-                <code className={className} {...rest}>
-                  {children}
-                </code>
-              )
-            }
-            if (isMermaidLang(className)) return <MermaidBlock className={className}>{children}</MermaidBlock>
-            return <CodeBlock className={className}>{children}</CodeBlock>
-          },
-        }}
-      >
-        {text}
-      </ReactMarkdown>
+      <ReactMarkdown components={markdownComponents}>{text}</ReactMarkdown>
     </div>
   )
-}
+})
 
 export { copyText }
