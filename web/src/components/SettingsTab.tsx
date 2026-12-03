@@ -480,6 +480,16 @@ export function SettingsTab({
         rows: [{ id: 'appearance', title: 'Appearance', hint: appearanceHint }],
       },
       {
+        label: '3D viewer',
+        rows: [
+          {
+            id: 'forma',
+            title: 'Install Forma 3D viewer',
+            hint: 'Optional · off until you press Install · confirms the exact commit',
+          },
+        ],
+      },
+      {
         label: 'This server',
         rows: [
           { id: 'server', title: 'Server name', hint: identity.displayName },
@@ -615,16 +625,6 @@ export function SettingsTab({
             id: 'voice',
             title: 'Voice check',
             hint: 'Mic · speech · iPhone/iPad HTTPS',
-          },
-        ],
-      },
-      {
-        label: '3D viewer',
-        rows: [
-          {
-            id: 'forma',
-            title: 'Forma 3D viewer',
-            hint: 'Optional · off by default · click-to-install',
           },
         ],
       },

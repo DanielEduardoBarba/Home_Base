@@ -45,7 +45,8 @@ describe('install is click-only (source guard)', () => {
     const body = src.slice(src.indexOf('async function install()'))
     expect(body.indexOf('installForma(')).toBeGreaterThan(-1)
     expect(src).toContain('onClick={() => void install()}')
-    expect(src.split('void install()').length - 1).toBe(1) // never from an effect
+    // every call site is a button onClick (the disabled and enabled panels each have a confirm button), never an effect
+    expect(src.split('void install()').length - 1).toBe(src.split('onClick={() => void install()}').length - 1)
     const effects = src.match(/useEffect\([\s\S]*?\n {2}\}, \[[^\]]*\]\)/g) || []
     for (const e of effects) expect(e).not.toMatch(/install(Forma)?\(/)
   })

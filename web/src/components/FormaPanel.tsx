@@ -60,6 +60,8 @@ export function FormaPanel() {
     if (!s) return
     setBusy(true)
     try {
+      // Pressing Install on a disabled panel turns Forma on first; this click is still the only trigger.
+      if (!s.enabled) await setFormaEnabled(true)
       // The pinned SHA shown on screen is echoed back; the server refuses any other value.
       setS(await installForma(s.pinned.commit))
       resetFormaCache()
@@ -123,6 +125,30 @@ export function FormaPanel() {
       )}
 
       {s && !enabled && <p className="text-xs text-mute">{s.note}</p>}
+
+      {s && !enabled && !armed && (
+        <button type="button" className="hb-btn hb-btn-primary text-sm !min-h-10 w-full" disabled={busy} onClick={() => setArmed(true)}>
+          Install Forma…
+        </button>
+      )}
+      {s && !enabled && armed && (
+        <div className="rounded-lg border border-line p-3 space-y-2">
+          <p className="text-xs leading-snug">
+            This turns Forma on, downloads commit <span className="font-mono">{shortSha(s.pinned.commit)}</span> of the
+            repo above and compiles it on this machine (<span className="font-mono">cargo build --release</span>, falling
+            back to <span className="font-mono">forma-3d@{s.pinned.npmVersion}</span> from npm). Only continue if that is
+            the repo you expect.
+          </p>
+          <div className="flex gap-2">
+            <button type="button" className="hb-btn hb-btn-ghost flex-1 !min-h-10 text-sm" onClick={() => setArmed(false)}>
+              Cancel
+            </button>
+            <button type="button" className="hb-btn hb-btn-primary flex-1 !min-h-10 text-sm" disabled={busy} onClick={() => void install()}>
+              Install now
+            </button>
+          </div>
+        </div>
+      )}
 
       {enabled && s && (
         <div className="space-y-2">
