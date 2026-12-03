@@ -2733,7 +2733,7 @@ export function ChatPanel({
       setPhase('busy', 'queued — reconnecting…')
       pushRunLog('send queued — socket reconnecting')
     }
-    if (mode === 'recursive' && !isAgent) {
+    if (mode === 'recursive') {
       // Recursive: the server runs checklist -> worker -> reviewer rounds on THIS chat.
       if (images.length || contextPaths.length) {
         setError('Recursive mode does not support attachments yet — switch to Agent for this prompt.')
@@ -3009,7 +3009,6 @@ export function ChatPanel({
 
   // Settings > Recursive: "review checklist first" default and "Recursive for new chats".
   useEffect(() => {
-    if (isAgent) return
     let cancelled = false
     void api
       .recursiveSettings()
@@ -3019,7 +3018,7 @@ export function ChatPanel({
           if (localStorage.getItem(RECURSIVE_REVIEW_KEY) == null) {
             setReviewFirst(!!res.settings.requireChecklistApproval)
           }
-          if (res.settings.defaultForNewChats && localStorage.getItem(MODE_STORAGE_KEY) == null) {
+          if (!isAgent && res.settings.defaultForNewChats && localStorage.getItem(MODE_STORAGE_KEY) == null) {
             setMode('recursive')
           }
         } catch {
@@ -4097,7 +4096,7 @@ export function ChatPanel({
               Mode
             </p>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Mode">
-              {CHAT_MODES.filter((m) => m.id !== 'recursive' || !isAgent).map((m) => (
+              {CHAT_MODES.map((m) => (
                 <button
                   key={m.id}
                   type="button"
@@ -4114,7 +4113,7 @@ export function ChatPanel({
                 </button>
               ))}
             </div>
-            {mode === 'recursive' && !isAgent && (
+            {mode === 'recursive' && (
               <button
                 type="button"
                 role="switch"
@@ -4499,7 +4498,7 @@ export function ChatPanel({
           {silentSwitchHint}
         </p>
       )}
-      {project && active?.id && !isAgent && (
+      {project && active?.id && (
         <RecursiveChatRun
           projectId={project.id}
           chatId={active.id}
@@ -4508,7 +4507,7 @@ export function ChatPanel({
         />
       )}
       <div
-        className={`hb-chat-compose-row${recursiveActive && !isAgent ? ' hidden' : ''}`}
+        className={`hb-chat-compose-row${recursiveActive ? ' hidden' : ''}`}
         onDragOver={(e) => {
           if ([...e.dataTransfer.types].includes('Files')) e.preventDefault()
         }}
