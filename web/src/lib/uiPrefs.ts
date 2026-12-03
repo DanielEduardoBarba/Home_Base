@@ -295,6 +295,32 @@ export function writeAgentScene(scene: AgentScenePref): void {
   }
 }
 
+const WORK_OPEN_CHAT_KEY = 'hb-work-open-chat'
+
+/** The Work / project chat last selected in this browser (survives leaving for Settings). */
+export function readOpenWorkChat(): { projectId: string; chatId: string } | null {
+  try {
+    const raw = localStorage.getItem(WORK_OPEN_CHAT_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw) as { projectId?: unknown; chatId?: unknown }
+    if (!v || typeof v.projectId !== 'string' || typeof v.chatId !== 'string') return null
+    if (!v.projectId || !v.chatId) return null
+    return { projectId: v.projectId, chatId: v.chatId }
+  } catch {
+    return null
+  }
+}
+
+export function writeOpenWorkChat(projectId: string, chatId: string): void {
+  try {
+    if (projectId && chatId) {
+      localStorage.setItem(WORK_OPEN_CHAT_KEY, JSON.stringify({ projectId, chatId }))
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 export function readAgentLastChat(
   projectId: string,
   cwd: string,

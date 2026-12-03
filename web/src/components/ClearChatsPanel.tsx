@@ -5,6 +5,7 @@ import { api } from '../lib/api'
 import {
   CLEAR_ALL_WORD,
   canClear,
+  keepChatIdsFromUi,
   legacyHint,
   confirmTypedOk,
   plural,
@@ -12,7 +13,7 @@ import {
   resultMessage,
   runClearChats,
   scopeLabel,
-  skipSummary,
+  skippedSentence,
   unregisteredNote,
   type ClearPreview,
   type ClearScope,
@@ -107,7 +108,7 @@ export function ClearChatsPanel() {
     setLoading(true)
     setPreviewErr('')
     try {
-      const p = await previewClearChats(clearScope)
+      const p = await previewClearChats({ ...clearScope, keepChatIds: keepChatIdsFromUi() })
       if (mine === seq.current) setPreview(p)
     } catch (e) {
       if (mine === seq.current) {
@@ -126,7 +127,7 @@ export function ClearChatsPanel() {
 
   const projectName = projects.find((p) => p.id === projectId)?.name
   const count = preview?.willClear ?? 0
-  const skipText = preview ? skipSummary(preview.skippedByReason) : ''
+  const skipText = preview ? skippedSentence(preview.willSkip, preview.skippedByReason) : ''
   const label = scopeLabel(clearScope, projectName)
 
   function closeConfirm() {
@@ -142,7 +143,11 @@ export function ClearChatsPanel() {
     setResult('')
     setResultErr(false)
     try {
-      const r = await runClearChats(clearScope, preview.willClear, typed.trim())
+      const r = await runClearChats(
+        { ...clearScope, keepChatIds: keepChatIdsFromUi() },
+        preview.willClear,
+        typed.trim(),
+      )
       setResult(resultMessage(r))
       setConfirmOpen(false)
       setTyped('')
@@ -160,11 +165,15 @@ export function ClearChatsPanel() {
   return (
     <div className="hb-clear space-y-3.5">
       <section className="hb-clear-card space-y-3">
-        <div className="hb-clear-banner" role="note">
-          <strong>Permanent.</strong> Cleared chats cannot be restored — there is no undo or export.
-          Only chats are removed; files, projects, settings and jobs are never touched. Chats that are
-          running, or tied to a running job or a Recursive job, are skipped.
-        </div>
+        <details className="hb-clear-banner">
+          <summary className="text-sm font-semibold cursor-pointer">Permanent — no undo</summary>
+          <p className="text-xs mt-1.5 leading-snug" role="note">
+            Cleared chats cannot be restored — there is no undo or export. Only chats are removed; files,
+            projects, settings and jobs are never touched. The chat open in this window, chats active in
+            the last 15 minutes, and chats that are running or tied to a running or Recursive job are
+            skipped.
+          </p>
+        </details>
 
         <fieldset className="space-y-2">
           <legend className="hb-clear-legend">What to clear</legend>
@@ -240,9 +249,7 @@ export function ClearChatsPanel() {
                 <span className="text-sm">{preview.willClear === 1 ? 'chat' : 'chats'} will be cleared</span>
               </div>
               <p className="text-xs text-mute leading-snug">
-                {preview.willSkip > 0
-                  ? `${preview.willSkip} will be skipped (${skipText}). `
-                  : 'Nothing will be skipped. '}
+                {preview.willSkip > 0 ? `${skipText}. ` : 'Nothing will be skipped. '}
                 {preview.untouched > 0
                   ? `${plural(preview.untouched, 'chat')} outside this selection stay as they are. `
                   : ''}
@@ -301,9 +308,7 @@ export function ClearChatsPanel() {
             {label}.
           </p>
           {preview.willSkip > 0 && (
-            <p className="text-xs text-mute leading-snug">
-              {preview.willSkip} more will be skipped ({skipText}).
-            </p>
+            <p className="text-xs text-mute leading-snug">{skipText}.</p>
           )}
           {unregisteredNote(preview) && (
             <p className="text-xs text-mute leading-snug">{unregisteredNote(preview)}</p>

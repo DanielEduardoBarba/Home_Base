@@ -726,9 +726,10 @@ export function SettingsTab({
           title={softStep === 1 ? 'Reset data?' : 'Are you sure?'}
         >
             <p className="text-sm text-mute">
-              This stops any live agent runs and permanently deletes all chats in every workspace. It
-              also clears Home Access widgets and notifications. Keeps password, PIN, Cursor key, and
-              remote access.
+              This stops any live agent runs and permanently deletes all chats in every workspace.
+              Unlike Clear chats, this does not spare the chat that is open or one that was active in
+              the last 15 minutes — every chat is deleted. It also clears Home Access widgets and
+              notifications. Keeps password, PIN, Cursor key, and remote access.
             </p>
             <div className="flex gap-2">
               <button

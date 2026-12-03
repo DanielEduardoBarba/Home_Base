@@ -79,4 +79,15 @@ describeIso("POST /api/chats/clear(/preview) guards", () => {
     expect(j.willClear).toBe(0);
     expect(j.confirmWord).toBe("CLEAR ALL");
   });
+
+  test("invalid keepChatIds is 400; a valid empty or short list is accepted", async () => {
+    for (const keep of ["nope", [""], ["x".repeat(81)], Array.from({ length: 51 }, (_, i) => `id${i}`)]) {
+      expect((await post("/api/chats/clear/preview", { scope: "all", keepChatIds: keep }, token)).status).toBe(400);
+      expect(
+        (await post("/api/chats/clear", { scope: "all", expectedCount: 0, confirm: "CLEAR ALL", keepChatIds: keep }, token)).status,
+      ).toBe(400);
+    }
+    expect((await post("/api/chats/clear/preview", { scope: "all", keepChatIds: [] }, token)).status).toBe(200);
+    expect((await post("/api/chats/clear/preview", { scope: "all", keepChatIds: ["abc"] }, token)).status).toBe(200);
+  });
 });

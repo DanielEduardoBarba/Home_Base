@@ -36,6 +36,7 @@ import {
   takePendingCompose,
   writeChatDraft,
   writeChatDraftScratch,
+  writeOpenWorkChat,
 } from '../lib/uiPrefs'
 import { useVoiceSession } from '../lib/useVoiceSession'
 import {
@@ -1049,6 +1050,12 @@ export function ChatPanel({
   /** Outbound WS frames queued while the VPN/socket is reconnecting. */
   const outboxRef = useRef<string[]>([])
   activeIdRef.current = activeId
+
+  // Remember the Work / project chat so Settings → Clear chats can spare it after this panel unmounts.
+  useEffect(() => {
+    if (isAgent || !project?.id || !activeId) return
+    writeOpenWorkChat(project.id, activeId)
+  }, [isAgent, project?.id, activeId])
   tabsRef.current = tabs
   streamingRef.current = streaming
   phaseRef.current = agentPhase

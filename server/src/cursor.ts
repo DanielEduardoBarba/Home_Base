@@ -733,6 +733,10 @@ export type ChatClearRow = {
   origin: "agent" | "work" | "legacy";
   /** A Cursor run is live for this chat right now. */
   running: boolean;
+  /** Last message or tab update, epoch ms. 0 if unknown. */
+  updatedAt: number;
+  /** This workspace's selected tab (`activeId`). */
+  open: boolean;
 };
 
 /**
@@ -762,6 +766,8 @@ export function listChatsForClear(projectId: string): ChatClearRow[] {
     title: t.title || "Chat",
     origin: t.origin === "agent" || t.origin === "work" ? t.origin : "legacy",
     running: running.has(sessionKey(projectId, t.id)),
+    updatedAt: t.updatedAt || 0,
+    open: !!ws.activeId && t.id === ws.activeId,
   }));
 }
 

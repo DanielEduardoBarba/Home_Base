@@ -60,6 +60,15 @@ afterAll(() => {
   }
 });
 
+const STALE = 20 * 60 * 1000;
+
+/** Default seed is stale and has no selected tab, so existing tests are not affected by the open / 15-minute skips. */
+function ageAndDeselect(projectId: string, updatedAt = Date.now() - STALE) {
+  const ws = getWorkspace(projectId);
+  ws.activeId = null;
+  for (const t of ws.tabs) t.updatedAt = updatedAt;
+}
+
 function seed() {
   createChat(A, { title: "a-agent-1", origin: "agent" });
   createChat(A, { title: "a-agent-2", origin: "agent" });
@@ -68,6 +77,8 @@ function seed() {
   createChat(B, { title: "b-agent", origin: "agent" });
   createChat(B, { title: "b-work", origin: "work" });
   createChat(B, { title: "b-legacy" });
+  ageAndDeselect(A);
+  ageAndDeselect(B);
 }
 
 describe("clear chats: scope", () => {
@@ -285,6 +296,8 @@ describe("root cause regression: wiping the chat files alone leaves chats listed
     const { existsSync, readFileSync } = await import("node:fs");
     for (let i = 0; i < 3; i++) createChat(A, { title: `a${i}`, origin: "agent" });
     for (let i = 0; i < 2; i++) createChat(B, { title: `b${i}`, origin: "agent" });
+    ageAndDeselect(A);
+    ageAndDeselect(B);
     expect(listChatSummaries(A).chats).toHaveLength(3);
     const pv = previewClearChats({ scope: "all" }, deps());
     clearChats({ scope: "all", expectedCount: pv.willClear, confirm: CLEAR_ALL_WORD }, deps());
@@ -335,6 +348,8 @@ describe("clear chats: legacy count + unregistered workspaces", () => {
     createChat(O, { title: "o-legacy" });
     createChat(O, { title: "o-work", origin: "work" });
     createChat(O2, { title: "o2-agent", origin: "agent" });
+    ageAndDeselect(O);
+    ageAndDeselect(O2);
     const p = previewClearChats({ scope: "all" }, withOrphans());
     expect(p.unregistered).toEqual({ workspaces: 2, clear: 3, skipped: 0, untouched: 1 });
     expect(p.willClear).toBe(8); // 5 registered + 3 unregistered
@@ -343,6 +358,8 @@ describe("clear chats: legacy count + unregistered workspaces", () => {
   test("workspace scope never reaches unregistered workspaces", () => {
     createChat(O, { title: "o-agent", origin: "agent" });
     createChat(A, { title: "a-agent", origin: "agent" });
+    ageAndDeselect(O);
+    ageAndDeselect(A);
     const p = previewClearChats({ scope: "workspace", projectId: A }, withOrphans());
     expect(p.willClear).toBe(1);
     expect(p.unregistered.workspaces).toBe(0);
@@ -356,6 +373,8 @@ describe("clear chats: legacy count + unregistered workspaces", () => {
     createChat(O, { title: "o-legacy" });
     createChat(O, { title: "o-work", origin: "work" });
     createChat(O2, { title: "o2-agent", origin: "agent" });
+    ageAndDeselect(O);
+    ageAndDeselect(O2);
     const d = withOrphans();
     const p = previewClearChats({ scope: "all", includeLegacy: false }, d);
     expect(p.willClear).toBe(5 - 2 + 2); // registered agent x3, orphan agent x2
@@ -374,6 +393,7 @@ describe("clear chats: legacy count + unregistered workspaces", () => {
   test("protected chats in unregistered workspaces are skipped and counted", () => {
     createChat(O, { title: "o-busy", origin: "agent" });
     createChat(O, { title: "o-free", origin: "agent" });
+    ageAndDeselect(O);
     const busy = getWorkspace(O).tabs.find((t) => t.title === "o-busy")!.id;
     const d = deps({
       chatWorkspaceIds: () => [A, B, O],
@@ -388,10 +408,82 @@ describe("clear chats: legacy count + unregistered workspaces", () => {
   test("real listChatWorkspaceIds finds an unregistered workspace from memory and disk", async () => {
     const { listChatWorkspaceIds, flushAllChatWorkspaces } = await import("../../src/cursor");
     createChat(O, { title: "o-agent", origin: "agent" });
+    ageAndDeselect(O);
     flushAllChatWorkspaces();
     expect(listChatWorkspaceIds()).toContain(O);
     const p = previewClearChats({ scope: "all" }, deps({ chatWorkspaceIds: listChatWorkspaceIds }));
     expect(p.unregistered.workspaces).toBeGreaterThanOrEqual(1);
     expect(p.unregistered.clear).toBe(1);
+  });
+});
+
+describe("clear chats: open and recently active are skipped", () => {
+  test("keepChatIds is never deleted, even with scope all", () => {
+    seed();
+    const keep = getWorkspace(A).tabs.find((t) => t.title === "a-agent-1")!.id;
+    const d = deps();
+    const pv = previewClearChats({ scope: "all", keepChatIds: [keep] }, d);
+    expect(pv.willSkip).toBe(1);
+    expect(pv.skippedByReason).toEqual({ open_in_ui: 1 });
+    expect(pv.willClear).toBe(4); // 5 agent+legacy minus the kept one
+    const r = clearChats({ scope: "all", keepChatIds: [keep], expectedCount: pv.willClear, confirm: CLEAR_ALL_WORD }, d);
+    expect(r.cleared).toBe(pv.willClear);
+    expect(r.skipped).toBe(1);
+    expect(titles(A)).toEqual(["a-agent-1", "a-work"]);
+    expect(titles(B)).toEqual(["b-work"]);
+  });
+
+  test("workspace activeId is skipped as open_in_ui even without keepChatIds", () => {
+    seed();
+    const open = getWorkspace(A).tabs.find((t) => t.title === "a-agent-2")!;
+    getWorkspace(A).activeId = open.id;
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, deps());
+    expect(pv.willClear).toBe(2);
+    expect(pv.skippedByReason).toEqual({ open_in_ui: 1 });
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: pv.willClear }, deps());
+    expect(r.cleared).toBe(2);
+    expect(titles(A)).toEqual(["a-agent-2", "a-work"]);
+  });
+
+  test("recently_active chats are skipped; stale chats are still cleared", () => {
+    seed();
+    const recent = getWorkspace(A).tabs.find((t) => t.title === "a-agent-1")!;
+    const now = Date.now();
+    recent.updatedAt = now - 5 * 60 * 1000;
+    const d = deps({ now: () => now });
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, d);
+    expect(pv.willClear).toBe(2);
+    expect(pv.skippedByReason).toEqual({ recently_active: 1 });
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: pv.willClear }, d);
+    expect(r.cleared).toBe(pv.willClear);
+    expect(r.skipped).toBe(1);
+    expect(titles(A)).toEqual(["a-agent-1", "a-work"]);
+  });
+
+  test("preview count equals clear count when open and recent skips apply", () => {
+    seed();
+    const keep = getWorkspace(A).tabs.find((t) => t.title === "a-agent-1")!.id;
+    const recent = getWorkspace(A).tabs.find((t) => t.title === "a-agent-2")!;
+    const now = Date.now();
+    recent.updatedAt = now - 60 * 1000;
+    const d = deps({ now: () => now });
+    const sc = { scope: "workspace" as const, projectId: A, keepChatIds: [keep] };
+    const pv = previewClearChats(sc, d);
+    expect(pv.willClear).toBe(1);
+    expect(pv.skippedByReason).toEqual({ open_in_ui: 1, recently_active: 1 });
+    const r = clearChats({ ...sc, expectedCount: pv.willClear }, d);
+    expect(r.cleared).toBe(pv.willClear);
+    expect(r.skipped).toBe(2);
+  });
+
+  test("invalid keepChatIds is refused", () => {
+    seed();
+    expect(() => previewClearChats({ scope: "all", keepChatIds: "x" as never }, deps())).toThrow(ClearScopeError);
+    expect(() => previewClearChats({ scope: "all", keepChatIds: [""] }, deps())).toThrow(ClearScopeError);
+    expect(() => previewClearChats({ scope: "all", keepChatIds: ["x".repeat(81)] }, deps())).toThrow(ClearScopeError);
+    expect(() => previewClearChats({ scope: "all", keepChatIds: Array.from({ length: 51 }, (_, i) => `id${i}`) }, deps())).toThrow(
+      ClearScopeError,
+    );
+    expect(titles(A)).toHaveLength(4);
   });
 });

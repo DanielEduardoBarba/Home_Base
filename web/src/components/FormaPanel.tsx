@@ -80,9 +80,8 @@ export function FormaPanel() {
       <div>
         <h2 className="hb-label mb-0">Forma 3D viewer</h2>
         <p className="text-[11px] text-mute mt-1 leading-relaxed">
-          Optional. Renders .glb / .obj / .stl models from your projects as images, using the open-source{' '}
-          <span className="font-mono">wrong-nebula/forma</span> engine. It is third-party code, so it is off until
-          you turn it on, and nothing is downloaded or built until you press Install.
+          Optional third-party viewer for .glb / .obj / .stl models from your projects. Off until you turn it on;
+          nothing is downloaded until you press Install.
         </p>
       </div>
 
@@ -106,25 +105,27 @@ export function FormaPanel() {
       </button>
 
       {s && (
-        <div className="text-xs space-y-1 leading-snug">
-          <div>
-            <span className="text-mute">Source: </span>
-            <span className="font-mono break-all">{s.pinned.repo}</span>
+        <details className="text-xs leading-snug">
+          <summary className="text-mute cursor-pointer">Details</summary>
+          <div className="mt-1.5 space-y-1">
+            <div>
+              <span className="text-mute">Source: </span>
+              <span className="font-mono break-all">{s.pinned.repo}</span>
+            </div>
+            <div>
+              <span className="text-mute">Pinned commit: </span>
+              <span className="font-mono break-all" title={s.pinned.commit}>
+                {s.pinned.commit}
+              </span>
+            </div>
+            <div className="text-mute">
+              Tools on this machine: git {s.tools.git ? '✓' : '✗'} · cargo {s.tools.cargo ? '✓' : '✗'} · npm{' '}
+              {s.tools.npm ? '✓' : '✗'}
+            </div>
+            {!enabled && s.note ? <p className="text-mute">{s.note}</p> : null}
           </div>
-          <div>
-            <span className="text-mute">Pinned commit: </span>
-            <span className="font-mono break-all" title={s.pinned.commit}>
-              {s.pinned.commit}
-            </span>
-          </div>
-          <div className="text-mute">
-            Tools on this machine: git {s.tools.git ? '✓' : '✗'} · cargo {s.tools.cargo ? '✓' : '✗'} · npm{' '}
-            {s.tools.npm ? '✓' : '✗'}
-          </div>
-        </div>
+        </details>
       )}
-
-      {s && !enabled && <p className="text-xs text-mute">{s.note}</p>}
 
       {s && !enabled && !armed && (
         <button type="button" className="hb-btn hb-btn-primary text-sm !min-h-10 w-full" disabled={busy} onClick={() => setArmed(true)}>

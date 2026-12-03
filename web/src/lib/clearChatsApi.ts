@@ -3,6 +3,7 @@
  * helpers the panel (and its tests) share. Kept out of api.ts like webhookHealthApi.
  */
 import { getCsrfToken } from './auth'
+import { readAgentScene, readOpenWorkChat } from './uiPrefs'
 
 export const CLEAR_ALL_WORD = 'CLEAR ALL'
 
@@ -13,9 +14,13 @@ export type ClearScope = {
   projectId?: string
   includeWork: boolean
   includeLegacy: boolean
+  /** Chat ids currently open in this window (Home Agent + Work/project chat). */
+  keepChatIds?: string[]
 }
 
 export type ClearSkipReason =
+  | 'open_in_ui'
+  | 'recently_active'
   | 'running'
   | 'job_running'
   | 'recursive_active'
@@ -78,6 +83,26 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return (await res.json()) as T
 }
 
+/**
+ * Chat ids currently open in the UI: the Home Agent chat (if a chat is open)
+ * and the Work / project chat last selected in this browser.
+ */
+export function keepChatIdsFromUi(): string[] {
+  const ids: string[] = []
+  const seen = new Set<string>()
+  const add = (id: string | undefined | null) => {
+    const v = (id || '').trim()
+    if (!v || seen.has(v) || ids.length >= 50) return
+    seen.add(v)
+    ids.push(v)
+  }
+  const scene = readAgentScene()
+  if (scene?.kind === 'chat') add(scene.chatId)
+  const work = readOpenWorkChat()
+  if (work) add(work.chatId)
+  return ids
+}
+
 /** Body shared by preview and clear: scope is always explicit (never defaulted). */
 export function scopeBody(s: ClearScope): Record<string, unknown> {
   const body: Record<string, unknown> = {
@@ -86,6 +111,7 @@ export function scopeBody(s: ClearScope): Record<string, unknown> {
     includeLegacy: s.includeLegacy,
   }
   if (s.scope === 'workspace') body.projectId = s.projectId
+  if (s.keepChatIds && s.keepChatIds.length > 0) body.keepChatIds = s.keepChatIds
   return body
 }
 
@@ -141,6 +167,8 @@ export function scopeLabel(s: ClearScope, projectName?: string): string {
 }
 
 const SKIP_TEXT: Record<ClearSkipReason, string> = {
+  open_in_ui: 'open in this window',
+  recently_active: 'active in the last 15 minutes',
   running: 'running now',
   job_running: 'has a running job',
   recursive_active: 'has an active Recursive job',
@@ -151,11 +179,18 @@ export function skipSummary(by: Partial<Record<ClearSkipReason, number>>): strin
   return (Object.keys(SKIP_TEXT) as ClearSkipReason[])
     .filter((k) => (by[k] || 0) > 0)
     .map((k) => `${by[k]} ${SKIP_TEXT[k]}`)
-    .join(' · ')
+    .join(', ')
+}
+
+/** Plain-language skip line, e.g. "Skipped 2: 1 open in this window, 1 active in the last 15 minutes". */
+export function skippedSentence(count: number, by: Partial<Record<ClearSkipReason, number>>): string {
+  if (count <= 0) return ''
+  const why = skipSummary(by)
+  return why ? `Skipped ${count}: ${why}` : `Skipped ${count}`
 }
 
 export function resultMessage(r: ClearResult): string {
-  const base = `Cleared ${plural(r.cleared, 'chat')}, skipped ${r.skipped}.`
-  const why = skipSummary(r.skippedByReason)
-  return r.skipped > 0 && why ? `${base} Skipped: ${why}.` : base
+  const base = `Cleared ${plural(r.cleared, 'chat')}`
+  const skip = skippedSentence(r.skipped, r.skippedByReason)
+  return skip ? `${base}. ${skip}.` : `${base}, skipped 0.`
 }

@@ -1959,6 +1959,7 @@ const clearChatsScopeSchema = z
     projectId: z.string().max(200).optional(),
     includeWork: z.boolean().optional(),
     includeLegacy: z.boolean().optional(),
+    keepChatIds: z.array(z.string().min(1).max(80)).max(50).optional(),
   })
   .strict();
 
