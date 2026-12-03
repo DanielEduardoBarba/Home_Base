@@ -555,8 +555,18 @@ reclaim_web_build_dirs() {
 # Always rebuild SPA (deploy / --bin must ship current UI, not a stale web/dist).
 build_web_dist() {
   echo "==> Building web UI"
-  if [[ ! -d web/node_modules ]]; then
-    (cd web && npm install)
+  # Reinstall when node_modules is missing OR package.json / bun.lock changed since the
+  # last install (a new dependency such as mermaid must not be skipped on an old checkout).
+  local web_stamp="web/node_modules/.hb-install-stamp"
+  if [[ ! -d web/node_modules || ! -f "$web_stamp" \
+        || web/package.json -nt "$web_stamp" || web/bun.lock -nt "$web_stamp" ]]; then
+    echo "==> Installing web dependencies"
+    if command -v bun >/dev/null 2>&1 && [[ -f web/bun.lock ]]; then
+      (cd web && { bun install --frozen-lockfile || bun install; })
+    else
+      (cd web && npm install)
+    fi
+    touch "$web_stamp"
   fi
   reclaim_web_build_dirs
   # Cap worker threads under memory pressure so deploy still works on a busy laptop.
