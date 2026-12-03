@@ -20,7 +20,8 @@ describe("systemStatus version + commit", () => {
       .trim()
       .split("\n")[0]
       ?.trim();
-    expect(readVersion()).toBe(fromFile);
+    expect(fromFile).toBeTruthy();
+    expect(readVersion()).toBe(fromFile!);
   });
 
   test("systemStatus includes version and short commit", () => {

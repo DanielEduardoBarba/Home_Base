@@ -182,6 +182,7 @@ function persistSelfQaPending(input: {
     startedAt: Number(input.startedAt) || Date.now(),
     hasAuth: Boolean(auth),
     authEnc: auth ? encryptSecret(auth) : undefined,
+    attempts: 0,
   };
   const rest = loadSelfQaPending().filter((r) => r.jobId !== rec.jobId);
   rest.push(rec);

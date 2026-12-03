@@ -168,10 +168,19 @@ import * as net from "node:net";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 const out: Record<string, string> = {};
 const conn = (p: string) => new Promise<string>((res) => {
-  const c = net.createConnection(p);
-  const t = setTimeout(() => { c.destroy(); res("FAIL timeout"); }, 4000);
-  c.on("connect", () => { clearTimeout(t); c.destroy(); res("OK connected"); });
-  c.on("error", (e: Error) => { clearTimeout(t); res("FAIL " + e.message.slice(0, 60)); });
+  let settled = false;
+  const done = (s: string) => { if (!settled) { settled = true; res(s); } };
+  const c = new net.Socket();
+  const t = setTimeout(() => { c.destroy(); done("FAIL timeout"); }, 4000);
+  // Attach listeners BEFORE connect — Bun can emit ENOENT in the same tick as connect().
+  c.on("error", (e: Error) => { clearTimeout(t); done("FAIL " + e.message.slice(0, 60)); });
+  c.on("connect", () => { clearTimeout(t); c.destroy(); done("OK connected"); });
+  try {
+    c.connect(p);
+  } catch (e) {
+    clearTimeout(t);
+    done("FAIL " + String((e as Error).message || e).slice(0, 60));
+  }
 });
 test("n1", async () => {
   ${JSON.stringify(files)}.forEach((f: string, i: number) => { try { out["read" + i] = "OK " + readFileSync(f, "utf8").trim(); } catch (e) { out["read" + i] = "FAIL " + String((e as Error).message).slice(0, 50); } });
