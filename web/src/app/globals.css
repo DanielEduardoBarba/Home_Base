@@ -5773,3 +5773,15 @@ html.hb-view-max .hb-topbar {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--hb-accent) 25%, transparent);
 }
 
+
+.hb-md-mermaid {
+  margin: 8px 0;
+  padding: 10px;
+  background: #fff;
+  border-radius: 8px;
+  overflow-x: auto;
+}
+.hb-md-mermaid-loading {
+  color: #666;
+  font-size: 12px;
+}
