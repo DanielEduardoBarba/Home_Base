@@ -810,7 +810,10 @@ export function RecursiveChatRun({
   // Old finished jobs are only shown briefly after they end, via the jobs panel; here: only if it just finished.
   if (finished && (!launchedAt || (job.finishedAt ?? 0) < launchedAt) && !job.recursive?.offers?.length) return null
   return (
-    <section className="hb-surface p-2.5 space-y-2 mb-2" data-testid="recursive-chat-run">
+    <section
+      className="hb-surface p-2.5 space-y-2 mb-2 shrink-0 max-h-[55vh] overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]"
+      data-testid="recursive-chat-run"
+    >
       {isRecursiveActive(job) && <RecursiveStatusStrip projectId={projectId} job={job} onChanged={() => void load()} />}
       <RecursiveChecklistPanel projectId={projectId} job={job} onChanged={() => void load()} />
     </section>
