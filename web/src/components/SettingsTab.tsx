@@ -38,6 +38,7 @@ import { UnityPanel } from './UnityPanel'
 import { VoiceCheck } from './VoiceCheck'
 import { RecursiveSettings } from './RecursiveSettings'
 import { ClearChatsPanel } from './ClearChatsPanel'
+import { FormaPanel } from './FormaPanel'
 import { WebhookHealthPanel } from './WebhookHealthPanel'
 import type { PresentRequest } from '../lib/chatTypes'
 import { fetchWebhookHealth } from '../lib/webhookHealthApi'
@@ -69,6 +70,7 @@ type SettingsScene =
   | 'voice'
   | 'recursive'
   | 'clearChats'
+  | 'forma'
   | 'about'
 
 type HubRow = {
@@ -617,6 +619,16 @@ export function SettingsTab({
         ],
       },
       {
+        label: '3D viewer',
+        rows: [
+          {
+            id: 'forma',
+            title: 'Forma 3D viewer',
+            hint: 'Optional · off by default · click-to-install',
+          },
+        ],
+      },
+      {
         label: 'Data',
         rows: [
           {
@@ -714,8 +726,9 @@ export function SettingsTab({
           title={softStep === 1 ? 'Reset data?' : 'Are you sure?'}
         >
             <p className="text-sm text-mute">
-              Clears chats, Home Access widgets, and notifications. Keeps password, PIN, Cursor key,
-              and remote access.
+              This stops any live agent runs and permanently deletes all chats in every workspace. It
+              also clears Home Access widgets and notifications. Keeps password, PIN, Cursor key, and
+              remote access.
             </p>
             <div className="flex gap-2">
               <button
@@ -1873,6 +1886,21 @@ export function SettingsTab({
           onBack={goHub}
         >
           <RecursiveSettings />
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
+  if (scene === 'forma') {
+    return (
+      <>
+        <SceneShell
+          title="Forma 3D viewer"
+          hint="Render .glb / .obj / .stl models. Third-party code, off until you turn it on."
+          onBack={goHub}
+        >
+          <FormaPanel />
         </SceneShell>
         {modals}
       </>

@@ -33,6 +33,10 @@ export type ClearPreview = {
   skippedByReason: Partial<Record<ClearSkipReason, number>>
   untouched: number
   projects: Array<{ projectId: string; clear: number; skipped: number; untouched: number }>
+  /** Older chats without an origin marker, across the workspaces this scope covers. */
+  legacyCount?: number
+  /** Scope "all": chats in workspaces that are no longer registered. Cleared with "all". */
+  unregistered?: { workspaces: number; clear: number; skipped: number; untouched: number }
 }
 
 export type ClearResult = {
@@ -97,6 +101,19 @@ export function runClearChats(
   const body: Record<string, unknown> = { ...scopeBody(s), expectedCount }
   if (s.scope === 'all') body.confirm = confirm ?? ''
   return post<ClearResult>('/api/chats/clear', body)
+}
+
+/** Hint text for the "older chats" switch, with the live count of such chats. */
+export function legacyHint(count: number | undefined): string {
+  const n = typeof count === 'number' ? ` — ${plural(count, 'older chat')} found` : ''
+  return `Chats made before Home Base tagged where they started. Home Agent lists them, so they are on by default${n}.`
+}
+
+/** Extra line for the unregistered-workspace chats that "all" also clears, or ''. */
+export function unregisteredNote(p: ClearPreview | null): string {
+  const u = p?.unregistered
+  if (!u || u.workspaces <= 0) return ''
+  return `Includes ${plural(u.clear, 'chat')} in ${plural(u.workspaces, 'unregistered workspace')} (removed or unknown workspaces).`
 }
 
 export function plural(n: number, one: string, many = `${one}s`): string {

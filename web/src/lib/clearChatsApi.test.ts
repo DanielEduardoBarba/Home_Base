@@ -2,12 +2,14 @@ import { describe, expect, test } from 'bun:test'
 import {
   CLEAR_ALL_WORD,
   canClear,
+  legacyHint,
   confirmTypedOk,
   plural,
   resultMessage,
   scopeBody,
   scopeLabel,
   skipSummary,
+  unregisteredNote,
   type ClearPreview,
   type ClearScope,
 } from './clearChatsApi'
@@ -73,5 +75,18 @@ describe('clear chats helpers', () => {
     expect(
       resultMessage({ ok: true, cleared: 1, skipped: 0, skippedByReason: {}, untouched: 0, permanent: true }),
     ).toBe('Cleared 1 chat, skipped 0.')
+  })
+})
+
+describe('legacy count + unregistered note', () => {
+  test('legacyHint shows the count when known', () => {
+    expect(legacyHint(3)).toContain('3 older chats found')
+    expect(legacyHint(1)).toContain('1 older chat found')
+    expect(legacyHint(undefined)).not.toContain('found')
+  })
+  test('unregisteredNote only appears when there are unregistered workspaces', () => {
+    expect(unregisteredNote(pv(2))).toBe('')
+    const p = { ...pv(5), unregistered: { workspaces: 2, clear: 3, skipped: 0, untouched: 0 } }
+    expect(unregisteredNote(p)).toContain('3 chats in 2 unregistered workspaces')
   })
 })

@@ -7,6 +7,7 @@
  */
 import {
   deleteChat,
+  listChatWorkspaceIds,
   listChatsForClear,
   type ChatClearRow,
 } from "./cursor";
@@ -49,11 +50,20 @@ export type ClearPlan = {
   skippedByReason: Partial<Record<SkipReason, number>>;
   untouched: number;
   projects: ClearPlanProject[];
+  /** Older chats that predate the origin marker, in every workspace this scope covers. */
+  legacyCount: number;
+  /**
+   * Scope "all" only: chat files whose workspace id is not a registered project (removed or
+   * renamed workspaces). They are cleared too, and reported separately.
+   */
+  unregistered: { workspaces: number; clear: number; skipped: number; untouched: number };
 };
 
 export type ClearDeps = {
   /** Known workspace ids (registered projects). */
   projectIds: () => string[];
+  /** Every workspace id that has chats (disk + memory). Optional; used to find unregistered ones. */
+  chatWorkspaceIds?: () => string[];
   listChats: (projectId: string) => ChatClearRow[];
   blocker: (projectId: string, chatId: string) => string | null;
   del: (projectId: string, chatId: string) => { ok: boolean; deleted: boolean };
@@ -62,6 +72,7 @@ export type ClearDeps = {
 export function defaultClearDeps(projectIds: () => string[]): ClearDeps {
   return {
     projectIds,
+    chatWorkspaceIds: listChatWorkspaceIds,
     listChats: listChatsForClear,
     blocker: chatClearBlocker,
     del: (p, c) => deleteChat(p, c),
@@ -72,6 +83,18 @@ export class ClearScopeError extends Error {
   constructor(message: string, readonly status = 400) {
     super(message);
   }
+}
+
+/** Workspace ids with chats that are not registered projects (only relevant for scope "all"). */
+function orphanIds(deps: ClearDeps): string[] {
+  if (!deps.chatWorkspaceIds) return [];
+  const known = new Set(deps.projectIds());
+  const out = new Set<string>();
+  for (const id of deps.chatWorkspaceIds()) {
+    const v = String(id || "").trim();
+    if (v && !known.has(v) && !v.includes(".") && !v.includes("/") && !v.includes("\\")) out.add(v);
+  }
+  return [...out].sort();
 }
 
 function resolveTargets(input: ClearScopeInput, deps: ClearDeps): string[] {
@@ -95,10 +118,17 @@ function plan(input: ClearScopeInput, deps: ClearDeps): { summary: ClearPlan; to
   const toClear: Entry[] = [];
   const skippedByReason: Partial<Record<SkipReason, number>> = {};
   const projects: ClearPlanProject[] = [];
+  const unregistered = { workspaces: 0, clear: 0, skipped: 0, untouched: 0 };
   let untouched = 0;
-  for (const projectId of targets) {
+  let legacyCount = 0;
+  const orphans = input.scope === "all" ? orphanIds(deps) : [];
+  for (const projectId of [...targets, ...orphans]) {
+    const isOrphan = orphans.includes(projectId);
     const row: ClearPlanProject = { projectId, clear: 0, skipped: 0, untouched: 0 };
-    for (const chat of deps.listChats(projectId)) {
+    const chats = deps.listChats(projectId);
+    if (isOrphan && chats.length === 0) continue;
+    for (const chat of chats) {
+      if (chat.origin === "legacy") legacyCount++;
       const inScope =
         chat.origin === "agent" ||
         (chat.origin === "legacy" && includeLegacy) ||
@@ -119,6 +149,12 @@ function plan(input: ClearScopeInput, deps: ClearDeps): { summary: ClearPlan; to
       toClear.push({ projectId, chat });
     }
     untouched += row.untouched;
+    if (isOrphan) {
+      unregistered.workspaces++;
+      unregistered.clear += row.clear;
+      unregistered.skipped += row.skipped;
+      unregistered.untouched += row.untouched;
+    }
     projects.push(row);
   }
   return {
@@ -132,6 +168,8 @@ function plan(input: ClearScopeInput, deps: ClearDeps): { summary: ClearPlan; to
       skippedByReason,
       untouched,
       projects,
+      legacyCount,
+      unregistered,
     },
     toClear,
   };

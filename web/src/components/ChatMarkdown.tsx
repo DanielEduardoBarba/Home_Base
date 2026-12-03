@@ -1,7 +1,9 @@
 'use client'
 
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
+import { modelPathFromText } from '../lib/formaApi'
+import { FormaChatButton } from './FormaChatButton'
 import { getCachedMermaid, isMermaidLang, renderMermaid, type MermaidResult } from '../lib/mermaidSafe'
 
 async function copyText(text: string): Promise<boolean> {
@@ -85,6 +87,22 @@ const MermaidBlock = memo(function MermaidBlock({ className, children }: { class
   )
 })
 
+/** Project the chat belongs to, so a model path in a message can be handed to Forma. */
+const ProjectCtx = createContext('')
+
+function InlineCode({ className, children, ...rest }: { className?: string; children?: ReactNode }) {
+  const projectId = useContext(ProjectCtx)
+  const modelPath = projectId ? modelPathFromText(String(children ?? '')) : null
+  return (
+    <>
+      <code className={className} {...rest}>
+        {children}
+      </code>
+      {modelPath && <FormaChatButton projectId={projectId} path={modelPath} />}
+    </>
+  )
+}
+
 const markdownComponents: Components = {
   pre({ children }) {
     return <>{children}</>
@@ -93,9 +111,9 @@ const markdownComponents: Components = {
     const inline = !className && !String(children).includes('\n')
     if (inline) {
       return (
-        <code className={className} {...rest}>
+        <InlineCode className={className} {...rest}>
           {children}
-        </code>
+        </InlineCode>
       )
     }
     if (isMermaidLang(className)) return <MermaidBlock className={className}>{children}</MermaidBlock>
@@ -103,11 +121,13 @@ const markdownComponents: Components = {
   },
 }
 
-export const ChatMarkdown = memo(function ChatMarkdown({ text }: { text: string }) {
+export const ChatMarkdown = memo(function ChatMarkdown({ text, projectId = '' }: { text: string; projectId?: string }) {
   return (
-    <div className="markdown-body">
-      <ReactMarkdown components={markdownComponents}>{text}</ReactMarkdown>
-    </div>
+    <ProjectCtx.Provider value={projectId}>
+      <div className="markdown-body">
+        <ReactMarkdown components={markdownComponents}>{text}</ReactMarkdown>
+      </div>
+    </ProjectCtx.Provider>
   )
 })
 

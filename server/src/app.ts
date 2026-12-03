@@ -101,6 +101,14 @@ import {
   defaultClearDeps,
   previewClearChats,
 } from "./chat_clear";
+import {
+  FormaError,
+  formaStatus,
+  previewPngPath,
+  renderFormaPreview,
+  setFormaEnabled,
+  startFormaInstall,
+} from "./forma";
 import { listDir, readFile, writeFile } from "./files";
 import { logInfo } from "./console_log";
 import { formatGeo, geoCached, normalizeIp, warmGeo } from "./geo";
@@ -1987,6 +1995,85 @@ app.post("/api/chats/clear", async (c) => {
     return c.json(clearChats(body, defaultClearDeps(() => [...loadProjects().keys()])));
   } catch (e) {
     clearChatsErr(e);
+  }
+});
+
+function formaErr(e: unknown): never {
+  if (e instanceof FormaError) throw new HttpError(e.status, e.message);
+  throw e;
+}
+
+/** Forma 3D viewer (opt-in, third-party): status, pinned SHA, install log. Read-only. */
+app.get("/api/forma/status", async (c) => {
+  await requireAuth(c);
+  try {
+    return c.json({ ok: true, ...formaStatus() });
+  } catch (e) {
+    formaErr(e);
+  }
+});
+
+app.post("/api/forma/enabled", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({ enabled: z.boolean() })
+    .strict()
+    .parse(await readJson(c).catch(() => ({})));
+  try {
+    setFormaEnabled(body.enabled);
+    return c.json({ ok: true, ...formaStatus() });
+  } catch (e) {
+    formaErr(e);
+  }
+});
+
+/** Runs ONLY on Dan's click: the body must echo the pinned commit SHA he saw. */
+app.post("/api/forma/install", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({ confirmCommit: z.string().max(80) })
+    .strict()
+    .parse(await readJson(c).catch(() => ({})));
+  try {
+    startFormaInstall({ confirmCommit: body.confirmCommit });
+    return c.json({ ok: true, ...formaStatus() });
+  } catch (e) {
+    formaErr(e);
+  }
+});
+
+/** Chat hand-off: render a project .glb/.obj/.stl with Forma. */
+app.post("/api/forma/preview", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      projectId: z.string().min(1).max(200),
+      path: z.string().min(1).max(1000),
+      view: z.enum(["iso", "quad", "front", "back", "right", "left", "top"]).optional(),
+      size: z.number().int().min(128).max(2048).optional(),
+    })
+    .strict()
+    .parse(await readJson(c).catch(() => ({})));
+  const project = loadProjects().get(body.projectId);
+  if (!project) throw new HttpError(404, "Project not found");
+  try {
+    return c.json(await renderFormaPreview(project, body));
+  } catch (e) {
+    formaErr(e);
+  }
+});
+
+app.get("/api/forma/preview/:file", async (c) => {
+  await requireAuth(c);
+  const m = /^([a-f0-9]{16})\.png$/.exec(c.req.param("file"));
+  if (!m) throw new HttpError(400, "bad preview id");
+  try {
+    const bytes = await Bun.file(previewPngPath(m[1]!)).arrayBuffer();
+    return new Response(bytes, {
+      headers: { "content-type": "image/png", "cache-control": "private, max-age=300", "x-content-type-options": "nosniff" },
+    });
+  } catch (e) {
+    formaErr(e);
   }
 });
 

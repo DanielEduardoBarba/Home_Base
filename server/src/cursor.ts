@@ -735,6 +735,25 @@ export type ChatClearRow = {
   running: boolean;
 };
 
+/**
+ * Every workspace id that holds chats: in-memory plus `chats/<id>.json` on disk. Includes ids that
+ * are no longer registered projects, so bulk clear can reach chats of removed workspaces.
+ */
+export function listChatWorkspaceIds(): string[] {
+  const ids = new Set<string>(workspaces.keys());
+  const dir = join(RUNTIME_DIR, "chats");
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".json")) continue;
+      const id = name.slice(0, -".json".length);
+      if (id && !id.includes(".")) ids.add(id);
+    }
+  } catch {
+    /* no chats dir yet */
+  }
+  return [...ids];
+}
+
 /** Minimal per-chat facts for bulk clear (no message bodies). */
 export function listChatsForClear(projectId: string): ChatClearRow[] {
   const ws = loadWorkspace(projectId);

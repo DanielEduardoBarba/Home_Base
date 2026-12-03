@@ -5,6 +5,7 @@ import { api } from '../lib/api'
 import {
   CLEAR_ALL_WORD,
   canClear,
+  legacyHint,
   confirmTypedOk,
   plural,
   previewClearChats,
@@ -12,6 +13,7 @@ import {
   runClearChats,
   scopeLabel,
   skipSummary,
+  unregisteredNote,
   type ClearPreview,
   type ClearScope,
 } from '../lib/clearChatsApi'
@@ -215,8 +217,8 @@ export function ClearChatsPanel() {
           <Toggle
             checked={includeLegacy}
             onChange={setIncludeLegacy}
-            title="Older Home Agent chats"
-            hint="Chats made before Home Base tagged where they started. Home Agent lists them, so they are on by default."
+            title="Include older chats"
+            hint={legacyHint(preview?.legacyCount)}
           />
           <Toggle
             checked={includeWork}
@@ -242,8 +244,9 @@ export function ClearChatsPanel() {
                   ? `${preview.willSkip} will be skipped (${skipText}). `
                   : 'Nothing will be skipped. '}
                 {preview.untouched > 0
-                  ? `${plural(preview.untouched, 'chat')} outside this selection stay as they are.`
+                  ? `${plural(preview.untouched, 'chat')} outside this selection stay as they are. `
                   : ''}
+                {unregisteredNote(preview)}
               </p>
             </>
           ) : (
@@ -301,6 +304,9 @@ export function ClearChatsPanel() {
             <p className="text-xs text-mute leading-snug">
               {preview.willSkip} more will be skipped ({skipText}).
             </p>
+          )}
+          {unregisteredNote(preview) && (
+            <p className="text-xs text-mute leading-snug">{unregisteredNote(preview)}</p>
           )}
           <p className="text-xs text-danger leading-snug">There is no undo.</p>
           {scope === 'all' && (

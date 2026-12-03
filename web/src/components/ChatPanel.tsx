@@ -317,8 +317,11 @@ function MessageCard({
   canEdit,
   canRegenerate,
   preferThinkingOpen = false,
+  projectId = '',
 }: {
   m: ChatMsg
+  /** Project this chat belongs to (lets a model path in the message open in Forma). */
+  projectId?: string
   onPresent?: (req: PresentRequest) => void
   onCopy?: (text: string) => void
   onEdit?: (text: string, contextPaths?: string[]) => void
@@ -653,7 +656,7 @@ function MessageCard({
               </span>
             </div>
           ) : (
-            <ChatMarkdown text={m.text || ''} />
+            <ChatMarkdown text={m.text || ''} projectId={projectId} />
           )}
           {!m.streaming && open && onPlanAction && (
             <div className="hb-chat-plan-actions mt-3 flex gap-2">
@@ -766,7 +769,7 @@ function MessageCard({
             </span>
           </div>
         ) : (
-          <ChatMarkdown text={m.text || ''} />
+          <ChatMarkdown text={m.text || ''} projectId={projectId} />
         )}
         {!m.streaming && m.role === 'debug' && onApplyFix && m.text && (
           <div className="hb-chat-plan-actions mt-3 flex gap-2">
@@ -3739,6 +3742,7 @@ export function ChatPanel({
             canEdit={!streaming && i === lastUserIdx}
             canRegenerate={!streaming && i === lastAssistantIdx && lastUserIdx >= 0}
             preferThinkingOpen={preferThinkingOpen}
+            projectId={project?.id || ''}
           />
         )
       })}

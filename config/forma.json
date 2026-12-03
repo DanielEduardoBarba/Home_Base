@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "repo": "https://github.com/wrong-nebula/forma.git",
+  "commit": "f5cb42d815fbd62818d0bb5935a55d00fd4b772e",
+  "npmPackage": "forma-3d",
+  "npmVersion": "0.4.4",
+  "reviewed": {
+    "date": "2026-12-03",
+    "by": "DevCon1 Developer",
+    "notes": "No build.rs, no npm lifecycle scripts, no curl|sh. Default workspace members use only serde, serde_json, thiserror, smallvec (crates.io, Cargo.lock checksums). The only child process is optional Blender (BLENDER_BIN). No network calls in forma-cli, forma-mcp or forma-core."
+  }
+}

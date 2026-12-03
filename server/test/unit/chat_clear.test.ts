@@ -310,3 +310,88 @@ describe("root cause regression: wiping the chat files alone leaves chats listed
     if (existsSync(f)) expect(JSON.parse(readFileSync(f, "utf8")).tabs).toHaveLength(0);
   });
 });
+
+describe("clear chats: legacy count + unregistered workspaces", () => {
+  const O = "clr-orphan";
+  const O2 = "clr-orphan-2";
+  const wipeOrphans = () => {
+    for (const p of [O, O2]) for (const t of [...getWorkspace(p).tabs]) deleteChat(p, t.id);
+  };
+  beforeEach(wipeOrphans);
+  afterEach(wipeOrphans);
+  const withOrphans = (ids = [A, B, O, O2]) => deps({ chatWorkspaceIds: () => ids });
+
+  test("preview reports the legacy count for the covered workspaces", () => {
+    seed();
+    expect(previewClearChats({ scope: "workspace", projectId: A }, deps()).legacyCount).toBe(1);
+    expect(previewClearChats({ scope: "all" }, deps()).legacyCount).toBe(2);
+    // count is reported even when the toggle is off
+    expect(previewClearChats({ scope: "all", includeLegacy: false }, deps()).legacyCount).toBe(2);
+  });
+
+  test("'all' includes chats of unregistered workspaces and reports them separately", () => {
+    seed();
+    createChat(O, { title: "o-agent", origin: "agent" });
+    createChat(O, { title: "o-legacy" });
+    createChat(O, { title: "o-work", origin: "work" });
+    createChat(O2, { title: "o2-agent", origin: "agent" });
+    const p = previewClearChats({ scope: "all" }, withOrphans());
+    expect(p.unregistered).toEqual({ workspaces: 2, clear: 3, skipped: 0, untouched: 1 });
+    expect(p.willClear).toBe(8); // 5 registered + 3 unregistered
+  });
+
+  test("workspace scope never reaches unregistered workspaces", () => {
+    createChat(O, { title: "o-agent", origin: "agent" });
+    createChat(A, { title: "a-agent", origin: "agent" });
+    const p = previewClearChats({ scope: "workspace", projectId: A }, withOrphans());
+    expect(p.willClear).toBe(1);
+    expect(p.unregistered.workspaces).toBe(0);
+    clearChats({ scope: "workspace", projectId: A, expectedCount: 1 }, withOrphans());
+    expect(titles(O)).toEqual(["o-agent"]);
+  });
+
+  test("clear 'all' leaves no chats behind in unregistered workspaces (and respects the toggles)", () => {
+    seed();
+    createChat(O, { title: "o-agent", origin: "agent" });
+    createChat(O, { title: "o-legacy" });
+    createChat(O, { title: "o-work", origin: "work" });
+    createChat(O2, { title: "o2-agent", origin: "agent" });
+    const d = withOrphans();
+    const p = previewClearChats({ scope: "all", includeLegacy: false }, d);
+    expect(p.willClear).toBe(5 - 2 + 2); // registered agent x3, orphan agent x2
+    const r = clearChats({ scope: "all", includeLegacy: false, expectedCount: p.willClear, confirm: CLEAR_ALL_WORD }, d);
+    expect(r.cleared).toBe(p.willClear);
+    expect(titles(O)).toEqual(["o-legacy", "o-work"]);
+    expect(titles(O2)).toEqual([]);
+    // second pass with legacy on: orphan legacy goes too; work chat stays (separate scope)
+    const p2 = previewClearChats({ scope: "all" }, d);
+    clearChats({ scope: "all", expectedCount: p2.willClear, confirm: CLEAR_ALL_WORD }, d);
+    expect(titles(O)).toEqual(["o-work"]);
+    expect(titles(A)).toEqual(["a-work"]);
+    expect(previewClearChats({ scope: "all" }, d).willClear).toBe(0);
+  });
+
+  test("protected chats in unregistered workspaces are skipped and counted", () => {
+    createChat(O, { title: "o-busy", origin: "agent" });
+    createChat(O, { title: "o-free", origin: "agent" });
+    const busy = getWorkspace(O).tabs.find((t) => t.title === "o-busy")!.id;
+    const d = deps({
+      chatWorkspaceIds: () => [A, B, O],
+      blocker: (_p, c) => (c === busy ? "job_running" : null),
+    });
+    const p = previewClearChats({ scope: "all" }, d);
+    expect(p.unregistered).toEqual({ workspaces: 1, clear: 1, skipped: 1, untouched: 0 });
+    clearChats({ scope: "all", expectedCount: 1, confirm: CLEAR_ALL_WORD }, d);
+    expect(titles(O)).toEqual(["o-busy"]);
+  });
+
+  test("real listChatWorkspaceIds finds an unregistered workspace from memory and disk", async () => {
+    const { listChatWorkspaceIds, flushAllChatWorkspaces } = await import("../../src/cursor");
+    createChat(O, { title: "o-agent", origin: "agent" });
+    flushAllChatWorkspaces();
+    expect(listChatWorkspaceIds()).toContain(O);
+    const p = previewClearChats({ scope: "all" }, deps({ chatWorkspaceIds: listChatWorkspaceIds }));
+    expect(p.unregistered.workspaces).toBeGreaterThanOrEqual(1);
+    expect(p.unregistered.clear).toBe(1);
+  });
+});
