@@ -37,6 +37,7 @@ import { GitGithubPanel } from './GitGithubPanel'
 import { UnityPanel } from './UnityPanel'
 import { VoiceCheck } from './VoiceCheck'
 import { RecursiveSettings } from './RecursiveSettings'
+import { ClearChatsPanel } from './ClearChatsPanel'
 import { WebhookHealthPanel } from './WebhookHealthPanel'
 import type { PresentRequest } from '../lib/chatTypes'
 import { fetchWebhookHealth } from '../lib/webhookHealthApi'
@@ -67,6 +68,7 @@ type SettingsScene =
   | 'share'
   | 'voice'
   | 'recursive'
+  | 'clearChats'
   | 'about'
 
 type HubRow = {
@@ -75,6 +77,8 @@ type HubRow = {
   hint: string
   mobileOnly?: boolean
   localOnly?: boolean
+  /** Distinct rose "danger zone" styling (destructive section). */
+  clear?: boolean
 }
 
 type HubGroup = { label: string; rows: HubRow[] }
@@ -83,13 +87,19 @@ function SettingsRow({
   title,
   hint,
   onClick,
+  clear,
 }: {
   title: string
   hint: string
   onClick: () => void
+  clear?: boolean
 }) {
   return (
-    <button type="button" className="hb-settings-row" onClick={onClick}>
+    <button
+      type="button"
+      className={`hb-settings-row${clear ? ' hb-settings-row--clear' : ''}`}
+      onClick={onClick}
+    >
       <span className="min-w-0 flex-1 text-left">
         <span className="block text-sm font-semibold text-text">{title}</span>
         {hint ? (
@@ -622,6 +632,17 @@ export function SettingsTab({
         ],
       },
       {
+        label: 'Danger zone',
+        rows: [
+          {
+            id: 'clearChats',
+            title: 'Clear chats',
+            hint: 'Bulk delete Home Agent chats · permanent · counted first',
+            clear: true,
+          },
+        ],
+      },
+      {
         label: 'About',
         rows: [{ id: 'about', title: 'About & legal', hint: 'MIT · Terms · Privacy' }],
       },
@@ -660,7 +681,10 @@ export function SettingsTab({
     <>
       {confirmCache && (
         <AccessibleDialog open onClose={() => setConfirmCache(false)} confirm title="Clear cache?">
-            <p className="text-sm text-mute">Removes local chats and prefs. Login stays.</p>
+            <p className="text-sm text-mute">
+              Clears only this browser&apos;s cached copies and saved view settings. It does not delete
+              any chats on the server — use Settings → Clear chats for that. Login stays.
+            </p>
             <div className="flex gap-2">
               <button
                 type="button"
@@ -1747,6 +1771,17 @@ export function SettingsTab({
               </button>
               <span className="text-xs text-mute">{cacheCount} items</span>
             </div>
+            <p className="text-xs text-mute leading-snug">
+              Browser cache only — chats on the server stay. To delete chats, use{' '}
+              <button
+                type="button"
+                className="underline text-sky"
+                onClick={() => setScene('clearChats')}
+              >
+                Clear chats
+              </button>
+              .
+            </p>
             {cacheMsg && <p className="text-xs text-sky">{cacheMsg}</p>}
             <div className="border-t border-line pt-2.5 space-y-2">
               <p className="text-xs text-mute">
@@ -1844,6 +1879,21 @@ export function SettingsTab({
     )
   }
 
+  if (scene === 'clearChats') {
+    return (
+      <>
+        <SceneShell
+          title="Clear chats"
+          hint="Bulk delete chats by workspace. Permanent — see the count before you confirm."
+          onBack={goHub}
+        >
+          <ClearChatsPanel />
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
   if (scene === 'voice') {
     return (
       <>
@@ -1899,6 +1949,7 @@ export function SettingsTab({
                       key={row.id}
                       title={row.title}
                       hint={row.hint}
+                      clear={row.clear}
                       onClick={() => {
                         if (row.id === 'usage' && onOpenUsage) {
                           onOpenUsage()

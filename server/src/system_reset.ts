@@ -20,6 +20,7 @@ import {
   RUNTIME_DIR,
   ensureRuntimeDirs,
 } from "./config";
+import { dropAllChatState } from "./cursor";
 import { clearLegal } from "./legal_state";
 import { clearOnboarding } from "./onboarding_state";
 import { clearCursorApiKey } from "./secrets_vault";
@@ -72,6 +73,12 @@ export function softReset(): { ok: boolean; removed: number } {
   let removed = 0;
   // Chats
   removed += wipeDirContents(join(RUNTIME_DIR, "chats"));
+  // …and the in-memory copy, or the chats stay listed and get re-saved.
+  try {
+    dropAllChatState();
+  } catch {
+    /* ignore */
+  }
   // Home Access widgets
   for (const name of ["home_access.json"]) {
     const p = join(RUNTIME_DIR, name);

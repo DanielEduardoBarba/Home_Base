@@ -1,0 +1,82 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "hb-chat-clear-http-"));
+const runtime = join(root, ".runtime");
+mkdirSync(runtime, { recursive: true });
+process.env.HOMEBASE_HOME = root;
+process.env.HOMEBASE_RUNTIME = runtime;
+
+const { RUNTIME_DIR } = await import("../../src/config");
+const auth = await import("../../src/auth");
+const { app } = await import("../../src/app");
+
+const describeIso = RUNTIME_DIR.startsWith(root) ? describe : describe.skip;
+const PASSWORD = "Chat-clear-test-pass-ok-1!";
+
+afterAll(() => {
+  try {
+    rmSync(root, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+});
+
+const post = (path: string, body: unknown, token?: string) =>
+  app.fetch(
+    new Request(`http://127.0.0.1${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    }),
+  );
+
+describeIso("POST /api/chats/clear(/preview) guards", () => {
+  let token = "";
+  test("setup + login", async () => {
+    auth.bootstrapPassword(PASSWORD);
+    const res = await app.fetch(
+      new Request("http://127.0.0.1/api/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: PASSWORD }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    token = ((await res.json()) as { token: string }).token;
+    expect(token.length).toBeGreaterThan(16);
+  });
+
+  test("requires auth", async () => {
+    for (const p of ["/api/chats/clear", "/api/chats/clear/preview"]) {
+      const r = await post(p, { scope: "all", expectedCount: 0, confirm: "CLEAR ALL" });
+      expect([401, 403]).toContain(r.status);
+    }
+  });
+
+  test("explicit scope required; unknown scope and extra keys rejected", async () => {
+    for (const body of [{}, { scope: "everything" }, { scope: "all", extra: 1 }]) {
+      expect((await post("/api/chats/clear/preview", body, token)).status).toBe(400);
+      expect((await post("/api/chats/clear", { ...body, expectedCount: 0 }, token)).status).toBe(400);
+    }
+  });
+
+  test("scope all without the typed word is refused; workspace needs a known projectId", async () => {
+    expect((await post("/api/chats/clear", { scope: "all", expectedCount: 0 }, token)).status).toBe(400);
+    expect((await post("/api/chats/clear", { scope: "all", expectedCount: 0, confirm: "yes" }, token)).status).toBe(400);
+    expect((await post("/api/chats/clear", { scope: "workspace", expectedCount: 0 }, token)).status).toBe(400);
+    expect((await post("/api/chats/clear", { scope: "workspace", projectId: "nope", expectedCount: 0 }, token)).status).toBe(400);
+    expect((await post("/api/chats/clear", { scope: "workspace", projectId: "nope" }, token)).status).toBe(400);
+  });
+
+  test("preview for all works with no workspaces", async () => {
+    const r = await post("/api/chats/clear/preview", { scope: "all" }, token);
+    expect(r.status).toBe(200);
+    const j = (await r.json()) as { ok: boolean; willClear: number; confirmWord: string };
+    expect(j.ok).toBe(true);
+    expect(j.willClear).toBe(0);
+    expect(j.confirmWord).toBe("CLEAR ALL");
+  });
+});

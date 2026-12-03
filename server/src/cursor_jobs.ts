@@ -1064,7 +1064,7 @@ export async function startCursorJob(opts: {
       throw new Error("This chat is already running — wait or press Stop, then retry.");
     }
   }
-  const tab = reuseChatId ? { id: reuseChatId } : deps.createChat(projectId, { title, cwd });
+  const tab = reuseChatId ? { id: reuseChatId } : deps.createChat(projectId, { title, cwd, origin: "work" });
   const job: CursorJob = {
     id: randomBytes(6).toString("hex"),
     projectId,
@@ -1757,6 +1757,30 @@ function launchRecursiveJob(a: {
     await Promise.race([rs.done, Bun.sleep(a.waitMs)]);
     return publicJob(job);
   })();
+}
+
+/**
+ * Bulk-clear guard: why a chat must NOT be deleted right now, or null when it is safe.
+ * Covers a queued/running Cursor job on the chat and any Recursive job on it that is
+ * active, awaiting checklist approval, or mid post-exit action.
+ */
+export function chatClearBlocker(
+  projectId: string,
+  chatId: string,
+): "job_running" | "recursive_active" | "recursive_awaiting_approval" | null {
+  hydrateJobsFromDisk();
+  const pid = String(projectId || "").trim();
+  const cid = String(chatId || "").trim();
+  for (const j of jobs.values()) {
+    if (j.projectId !== pid || j.chatId !== cid) continue;
+    const rs = recursiveByJob.get(j.id);
+    if (rs?.pendingApproval || rs?.report.awaitingApproval) return "recursive_awaiting_approval";
+    if (j.status === "queued" || j.status === "running") {
+      return rs ? "recursive_active" : "job_running";
+    }
+    if (rs?.busy) return "recursive_active";
+  }
+  return null;
 }
 
 /** Checklist waiting for approval (requireChecklistApproval), or null. */

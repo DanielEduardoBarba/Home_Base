@@ -94,6 +94,13 @@ import {
   listModels,
   subscribeCursor,
 } from "./cursor";
+import {
+  CLEAR_ALL_WORD,
+  ClearScopeError,
+  clearChats,
+  defaultClearDeps,
+  previewClearChats,
+} from "./chat_clear";
 import { listDir, readFile, writeFile } from "./files";
 import { logInfo } from "./console_log";
 import { formatGeo, geoCached, normalizeIp, warmGeo } from "./geo";
@@ -1933,8 +1940,54 @@ app.post("/api/cursor/:projectId/chats", async (c) => {
   const tab = createChat(projectId, {
     title: body.title,
     cwd: body.cwd,
+    origin: "agent",
   });
   return c.json({ ok: true, chat: tab });
+});
+
+const clearChatsScopeSchema = z
+  .object({
+    scope: z.enum(["workspace", "all"]),
+    projectId: z.string().max(200).optional(),
+    includeWork: z.boolean().optional(),
+    includeLegacy: z.boolean().optional(),
+  })
+  .strict();
+
+function clearChatsErr(e: unknown): never {
+  if (e instanceof ClearScopeError) throw new HttpError(e.status, e.message);
+  throw e;
+}
+
+/** Settings → Clear chats: dry-run count for a scope. Deletes nothing. */
+app.post("/api/chats/clear/preview", async (c) => {
+  await requireAuth(c);
+  const body = clearChatsScopeSchema.parse(await readJson(c).catch(() => ({})));
+  try {
+    return c.json({
+      ok: true,
+      confirmWord: CLEAR_ALL_WORD,
+      ...previewClearChats(body, defaultClearDeps(() => [...loadProjects().keys()])),
+    });
+  } catch (e) {
+    clearChatsErr(e);
+  }
+});
+
+/** Settings → Clear chats: permanent scoped delete of chat tabs only. */
+app.post("/api/chats/clear", async (c) => {
+  await requireAuth(c);
+  const body = clearChatsScopeSchema
+    .extend({
+      expectedCount: z.number().int().min(0),
+      confirm: z.string().max(40).optional(),
+    })
+    .parse(await readJson(c).catch(() => ({})));
+  try {
+    return c.json(clearChats(body, defaultClearDeps(() => [...loadProjects().keys()])));
+  } catch (e) {
+    clearChatsErr(e);
+  }
 });
 
 app.delete("/api/cursor/:projectId/chats/:chatId", async (c) => {

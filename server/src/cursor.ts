@@ -133,6 +133,11 @@ export type ChatTab = {
   agentId?: string | null;
   running?: boolean;
   updatedAt?: number;
+  /**
+   * Where the chat was created: "agent" = Home Agent, "work" = Work/Chat dock or an MCP job.
+   * Missing on chats that predate the marker (treated as "legacy" by bulk clear).
+   */
+  origin?: "agent" | "work";
   /** Full transcript length. Set only on the copy sent to the client. */
   historyTotal?: number;
   /** Index of the first message included in this copy. */
@@ -443,6 +448,43 @@ function scheduleSaveWorkspace(projectId: string): void {
   );
 }
 
+/**
+ * Forget every in-memory chat workspace (used after the chat files on disk are wiped, e.g.
+ * Settings → Reset data). Without this the cached tabs keep being listed and the next debounced
+ * or shutdown save writes them straight back to disk. Live runs are aborted first.
+ */
+export function dropAllChatState(): { dropped: number } {
+  let dropped = 0;
+  for (const [projectId, ws] of workspaces) {
+    for (const tab of ws.tabs) {
+      const ac = running.get(sessionKey(projectId, tab.id));
+      if (ac) {
+        try {
+          ac.abort();
+        } catch {
+          /* ignore */
+        }
+      }
+      promptQueues.delete(sessionKey(projectId, tab.id));
+      dropped += 1;
+    }
+  }
+  for (const [projectId, timer] of saveTimers) {
+    clearTimeout(timer);
+    saveTimers.delete(projectId);
+  }
+  const ids = [...workspaces.keys()];
+  workspaces.clear();
+  for (const projectId of ids) {
+    try {
+      broadcast(projectId, workspacePayload(projectId, loadWorkspace(projectId)));
+    } catch {
+      /* ignore */
+    }
+  }
+  return { dropped };
+}
+
 /** Flush every in-memory chat workspace — call on SIGTERM/SIGINT before exit. */
 export function flushAllChatWorkspaces(): void {
   for (const [projectId, timer] of saveTimers) {
@@ -664,7 +706,7 @@ export function listChatSummaries(projectId: string): {
 
 export function createChat(
   projectId: string,
-  opts: { title?: string; cwd?: string } = {},
+  opts: { title?: string; cwd?: string; origin?: "agent" | "work" } = {},
 ): ChatTab {
   const ws = loadWorkspace(projectId);
   const tab: ChatTab = {
@@ -676,12 +718,32 @@ export function createChat(
     running: false,
     updatedAt: Date.now(),
   };
+  if (opts.origin === "agent" || opts.origin === "work") tab.origin = opts.origin;
   ws.tabs.push(tab);
   ws.activeId = tab.id;
   saveWorkspace(projectId);
   broadcast(projectId, { type: "tab", tab });
   broadcast(projectId, workspacePayload(projectId, ws));
   return tab;
+}
+
+export type ChatClearRow = {
+  id: string;
+  title: string;
+  origin: "agent" | "work" | "legacy";
+  /** A Cursor run is live for this chat right now. */
+  running: boolean;
+};
+
+/** Minimal per-chat facts for bulk clear (no message bodies). */
+export function listChatsForClear(projectId: string): ChatClearRow[] {
+  const ws = loadWorkspace(projectId);
+  return ws.tabs.map((t) => ({
+    id: t.id,
+    title: t.title || "Chat",
+    origin: t.origin === "agent" || t.origin === "work" ? t.origin : "legacy",
+    running: running.has(sessionKey(projectId, t.id)),
+  }));
 }
 
 /**
@@ -2246,6 +2308,7 @@ export async function handleCursorMessage(
     const tab = createChat(projectId, {
       title: String(msg.title || "New chat"),
       cwd: String(msg.cwd || ""),
+      origin: "work",
     });
     send({ type: "tab", tab });
     return;

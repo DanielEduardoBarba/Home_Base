@@ -1,0 +1,312 @@
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const runtime = mkdtempSync(join(tmpdir(), "hb-chat-clear-"));
+process.env.HOMEBASE_RUNTIME = runtime;
+
+const { createChat, deleteChat, getWorkspace, listChatsForClear } = await import("../../src/cursor");
+const {
+  CLEAR_ALL_WORD,
+  ClearScopeError,
+  clearChats,
+  previewClearChats,
+} = await import("../../src/chat_clear");
+const {
+  _resetCursorJobsForTests,
+  _setCursorJobDepsForTests,
+  _setRecursiveReportDirForTests,
+  _setRecursiveRolesForTests,
+  _setRecursiveSettingsForTests,
+  _setRecursiveWorkRootForTests,
+  _setRecursiveMinBudgetForTests,
+  approveRecursiveChecklist,
+  cancelCursorJob,
+  chatClearBlocker,
+  getCursorJob,
+  startCursorJob,
+} = await import("../../src/cursor_jobs");
+const { createStubRoles } = await import("../../src/recursive/stub");
+const { DEFAULT_SETTINGS } = await import("../../src/recursive/settings");
+const { makeFixture } = await import("./_recursive_fixture");
+type ClearDeps = import("../../src/chat_clear").ClearDeps;
+
+const A = "clr-a";
+const B = "clr-b";
+const PROJECTS = [A, B];
+
+function deps(over: Partial<ClearDeps> = {}): ClearDeps {
+  return {
+    projectIds: () => PROJECTS,
+    listChats: listChatsForClear,
+    blocker: () => null,
+    del: (p, c) => deleteChat(p, c),
+    ...over,
+  };
+}
+const titles = (p: string) => getWorkspace(p).tabs.map((t) => t.title).sort();
+
+function wipe() {
+  for (const p of PROJECTS) for (const t of [...getWorkspace(p).tabs]) deleteChat(p, t.id);
+}
+beforeEach(wipe);
+afterEach(wipe);
+afterAll(() => {
+  try {
+    rmSync(runtime, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+});
+
+function seed() {
+  createChat(A, { title: "a-agent-1", origin: "agent" });
+  createChat(A, { title: "a-agent-2", origin: "agent" });
+  createChat(A, { title: "a-work", origin: "work" });
+  createChat(A, { title: "a-legacy" });
+  createChat(B, { title: "b-agent", origin: "agent" });
+  createChat(B, { title: "b-work", origin: "work" });
+  createChat(B, { title: "b-legacy" });
+}
+
+describe("clear chats: scope", () => {
+  test("origin marker: agent/work stored, none -> legacy", () => {
+    seed();
+    const o = Object.fromEntries(listChatsForClear(A).map((c) => [c.title, c.origin]));
+    expect(o).toEqual({ "a-agent-1": "agent", "a-agent-2": "agent", "a-work": "work", "a-legacy": "legacy" });
+  });
+
+  test("workspace A clears A's agent + legacy chats only; B and A's work chat untouched", () => {
+    seed();
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, deps());
+    expect(pv.willClear).toBe(3);
+    expect(pv.untouched).toBe(1);
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: 3 }, deps());
+    expect(r.cleared).toBe(3);
+    expect(r.skipped).toBe(0);
+    expect(titles(A)).toEqual(["a-work"]);
+    expect(titles(B)).toEqual(["b-agent", "b-legacy", "b-work"]);
+  });
+
+  test("includeLegacy=false keeps legacy chats; includeWork=true adds work chats (separate, default off)", () => {
+    seed();
+    expect(previewClearChats({ scope: "workspace", projectId: A, includeLegacy: false }, deps()).willClear).toBe(2);
+    expect(previewClearChats({ scope: "workspace", projectId: A, includeWork: true }, deps()).willClear).toBe(4);
+    clearChats({ scope: "workspace", projectId: A, includeLegacy: false, expectedCount: 2 }, deps());
+    expect(titles(A)).toEqual(["a-legacy", "a-work"]);
+  });
+
+  test("scope 'all' needs the typed word, then clears every workspace's agent chats, not work chats", () => {
+    seed();
+    expect(() => clearChats({ scope: "all", expectedCount: 5 }, deps())).toThrow(ClearScopeError);
+    expect(() => clearChats({ scope: "all", expectedCount: 5, confirm: "clear all" }, deps())).toThrow(ClearScopeError);
+    expect(titles(A)).toHaveLength(4);
+    const r = clearChats({ scope: "all", expectedCount: 5, confirm: CLEAR_ALL_WORD }, deps());
+    expect(r.cleared).toBe(5);
+    expect(titles(A)).toEqual(["a-work"]);
+    expect(titles(B)).toEqual(["b-work"]);
+  });
+
+  test("rejects unknown scope, missing/unknown workspace", () => {
+    seed();
+    expect(() => previewClearChats({ scope: "everything" as never }, deps())).toThrow("unknown scope");
+    expect(() => previewClearChats({ scope: "workspace" }, deps())).toThrow("projectId is required");
+    expect(() => previewClearChats({ scope: "workspace", projectId: "nope" }, deps())).toThrow("unknown workspace");
+    expect(titles(A)).toHaveLength(4);
+  });
+
+  test("preview deletes nothing", () => {
+    seed();
+    previewClearChats({ scope: "all" }, deps());
+    expect(titles(A)).toHaveLength(4);
+    expect(titles(B)).toHaveLength(3);
+  });
+});
+
+describe("clear chats: preview == actual, stale count refused", () => {
+  test("preview count equals cleared count", () => {
+    seed();
+    for (const sc of [
+      { scope: "workspace" as const, projectId: B },
+      { scope: "workspace" as const, projectId: A, includeWork: true },
+    ]) {
+      const pv = previewClearChats(sc, deps());
+      const r = clearChats({ ...sc, expectedCount: pv.willClear }, deps());
+      expect(r.cleared).toBe(pv.willClear);
+    }
+  });
+
+  test("a changed count is refused (409) and deletes nothing", () => {
+    seed();
+    let status = 0;
+    try {
+      clearChats({ scope: "workspace", projectId: A, expectedCount: 99 }, deps());
+    } catch (e) {
+      status = (e as InstanceType<typeof ClearScopeError>).status;
+    }
+    expect(status).toBe(409);
+    expect(titles(A)).toHaveLength(4);
+  });
+});
+
+describe("clear chats: protected chats are skipped", () => {
+  test("running chat and job-blocked chats are skipped and reported", () => {
+    seed();
+    const tabs = getWorkspace(A).tabs;
+    const idOf = (t: string) => tabs.find((x) => x.title === t)!.id;
+    const d = deps({
+      listChats: (p) => listChatsForClear(p).map((c) => (c.title === "a-agent-1" ? { ...c, running: true } : c)),
+      blocker: (_p, id) => (id === idOf("a-agent-2") ? "recursive_awaiting_approval" : id === idOf("a-legacy") ? "job_running" : null),
+    });
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, d);
+    expect(pv.willClear).toBe(0);
+    expect(pv.willSkip).toBe(3);
+    expect(pv.skippedByReason).toEqual({ running: 1, recursive_awaiting_approval: 1, job_running: 1 });
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: 0 }, d);
+    expect(r.cleared).toBe(0);
+    expect(r.skipped).toBe(3);
+    expect(titles(A)).toHaveLength(4);
+  });
+
+  test("a chat that becomes protected between preview and delete survives", () => {
+    seed();
+    let calls = 0;
+    const d = deps({ blocker: () => (++calls > 3 ? "job_running" : null) });
+    // 3 chats planned (3 blocker calls), re-check at delete time now blocks the rest.
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: 3 }, d);
+    expect(r.cleared).toBe(0);
+    expect(r.skipped).toBe(3);
+    expect(titles(A)).toHaveLength(4);
+  });
+});
+
+describe("chatClearBlocker with real jobs", () => {
+  let fx: ReturnType<typeof makeFixture>;
+  let tabs: Array<{ id: string; running: boolean; messages: unknown[]; title: string; cwd: string }> = [];
+  let reportDir: string;
+  let baseDeps: Parameters<typeof _setCursorJobDepsForTests>[0] = null;
+  beforeEach(() => {
+    fx = makeFixture();
+    reportDir = mkdtempSync(join(tmpdir(), "hb-clr-rep-"));
+    let seq = 0;
+    tabs = [];
+    baseDeps = {
+      configured: () => true,
+      getProject: (id) => (id === "demo" ? { path: fx.repo } : undefined),
+      createChat: ((_p: string, o: { title?: string; cwd?: string }) => {
+        const t = { id: `jchat-${++seq}`, running: false, messages: [], title: o.title || "", cwd: o.cwd || "" };
+        tabs.push(t);
+        return t;
+      }) as never,
+      workspace: (() => ({ tabs })) as never,
+      runner: async () => {},
+      validateModel: async () => {},
+      lastRunError: () => undefined,
+      modelIds: async () => ["auto"],
+    };
+    _setCursorJobDepsForTests(baseDeps);
+    _setRecursiveRolesForTests(
+      (ctx) =>
+        createStubRoles(
+          {
+            checklist: { items: [{ text: "a" }, { text: "b" }, { text: "c" }], allowedPaths: ["src/a.ts"] },
+            worker: [{ writes: { "src/a.ts": "export const a = 2;\n" } }],
+            reviewer: [{}],
+          },
+          { repoCwd: ctx.cwd },
+        ).roles,
+    );
+    _setRecursiveWorkRootForTests(fx.workRoot);
+    _setRecursiveMinBudgetForTests(3_600_000);
+    _setRecursiveReportDirForTests(reportDir);
+    _setRecursiveSettingsForTests(() => structuredClone(DEFAULT_SETTINGS));
+    _resetCursorJobsForTests();
+  });
+  afterEach(() => {
+    _setCursorJobDepsForTests(null);
+    _setRecursiveRolesForTests(null);
+    _setRecursiveWorkRootForTests(undefined);
+    _setRecursiveMinBudgetForTests(undefined);
+    _setRecursiveReportDirForTests(null);
+    _setRecursiveSettingsForTests(null);
+    _resetCursorJobsForTests();
+    fx.cleanup();
+  });
+
+  test("unknown chat: no blocker", () => {
+    expect(chatClearBlocker("demo", "nope")).toBeNull();
+  });
+
+  test("Recursive job awaiting approval blocks until approved/cancelled", async () => {
+    const j = await startCursorJob({
+      projectId: "demo",
+      prompt: "p",
+      mode: "recursive",
+      waitMs: 0,
+      recursive: { requireChecklistApproval: true },
+    });
+    await Bun.sleep(150);
+    expect(getCursorJob(j.id)!.recursive!.awaitingApproval).toBeDefined();
+    expect(chatClearBlocker("demo", j.chatId)).toBe("recursive_awaiting_approval");
+    expect(chatClearBlocker("demo", "some-other-chat")).toBeNull();
+    expect(chatClearBlocker("other-project", j.chatId)).toBeNull();
+    approveRecursiveChecklist(j.id);
+    await cancelCursorJob({ projectId: "demo", jobId: j.id });
+    for (let i = 0; i < 200 && chatClearBlocker("demo", j.chatId); i++) await Bun.sleep(25);
+    expect(chatClearBlocker("demo", j.chatId)).toBeNull();
+  });
+
+  test("a running plain job blocks its chat until it ends", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    _setCursorJobDepsForTests({
+      ...baseDeps,
+      runner: async (_p, o) => {
+        const t = tabs.find((x) => x.id === o.chatId);
+        if (t) t.running = true;
+        await gate;
+        if (t) t.running = false;
+      },
+    });
+    const j = await startCursorJob({ projectId: "demo", prompt: "p", waitMs: 0 });
+    for (let i = 0; i < 100 && !tabs.some((t) => t.running); i++) await Bun.sleep(10);
+    expect(chatClearBlocker("demo", j.chatId)).toBe("job_running");
+    release();
+    await cancelCursorJob({ projectId: "demo", jobId: j.id }).catch(() => {});
+    for (let i = 0; i < 100 && chatClearBlocker("demo", j.chatId); i++) await Bun.sleep(20);
+    expect(chatClearBlocker("demo", j.chatId)).toBeNull();
+  });
+});
+
+describe("root cause regression: wiping the chat files alone leaves chats listed", () => {
+  test("create → clear (scoped, via real delete path) → re-list finds none, in memory and on disk", async () => {
+    const { listChatSummaries } = await import("../../src/cursor");
+    const { existsSync, readFileSync } = await import("node:fs");
+    for (let i = 0; i < 3; i++) createChat(A, { title: `a${i}`, origin: "agent" });
+    for (let i = 0; i < 2; i++) createChat(B, { title: `b${i}`, origin: "agent" });
+    expect(listChatSummaries(A).chats).toHaveLength(3);
+    const pv = previewClearChats({ scope: "all" }, deps());
+    clearChats({ scope: "all", expectedCount: pv.willClear, confirm: CLEAR_ALL_WORD }, deps());
+    expect(listChatSummaries(A).chats).toHaveLength(0);
+    expect(listChatSummaries(B).chats).toHaveLength(0);
+    const f = join(runtime, "chats", `${A}.json`);
+    if (existsSync(f)) expect(JSON.parse(readFileSync(f, "utf8")).tabs).toHaveLength(0);
+  });
+
+  const isolated = async () => (await import("../../src/config")).RUNTIME_DIR.startsWith(runtime);
+  test("Reset data (softReset) drops the in-memory chats too, so they are not listed or re-saved", async () => {
+    // softReset deletes files under RUNTIME_DIR: only run when it is this test's temp dir.
+    if (!(await isolated())) return;
+    const { listChatSummaries, flushAllChatWorkspaces } = await import("../../src/cursor");
+    const { softReset } = await import("../../src/system_reset");
+    const { existsSync, readFileSync } = await import("node:fs");
+    createChat(A, { title: "keep-me-not", origin: "agent" });
+    expect(listChatSummaries(A).chats).toHaveLength(1);
+    softReset();
+    expect(listChatSummaries(A).chats).toHaveLength(0);
+    flushAllChatWorkspaces();
+    const f = join(runtime, "chats", `${A}.json`);
+    if (existsSync(f)) expect(JSON.parse(readFileSync(f, "utf8")).tabs).toHaveLength(0);
+  });
+});
