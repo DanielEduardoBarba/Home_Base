@@ -3633,6 +3633,15 @@ export function ChatPanel({
     }
   }, [isAgent, agentChatId, tabs, activeId])
 
+  // Tell the server which tab is open so Clear chats can skip the workspace activeId.
+  const lastSelectSent = useRef('')
+  useEffect(() => {
+    if (!activeId || !socketOpen()) return
+    if (lastSelectSent.current === activeId) return
+    lastSelectSent.current = activeId
+    wsRef.current?.send(JSON.stringify({ type: 'select', chatId: activeId }))
+  }, [activeId, connState])
+
   if (!project) {
     // Work already applies .hb-with-nav — don't double-pad when embedded.
     const emptyNav = !isDock && !isAgent && !embedded
@@ -4405,14 +4414,6 @@ export function ChatPanel({
         </form>
       )}
       {error && <p className="text-sm text-danger hb-chat-enter">{error}</p>}
-      {project && active?.id && (
-        <RecursiveChatRun
-          projectId={project.id}
-          chatId={active.id}
-          launchedAt={recursiveLaunchedAt}
-          onActiveChange={setRecursiveActive}
-        />
-      )}
       <BrowserDock />
       <div ref={bottomRef} />
     </div>
@@ -5006,8 +5007,16 @@ export function ChatPanel({
           {silentSwitchHint}
         </p>
       )}
+      {project && active?.id && (
+        <RecursiveChatRun
+          projectId={project.id}
+          chatId={active.id}
+          launchedAt={recursiveLaunchedAt}
+          onActiveChange={setRecursiveActive}
+        />
+      )}
       <div
-        className="hb-chat-compose-row"
+        className={`hb-chat-compose-row${recursiveActive ? ' hidden' : ''}`}
         onDragOver={(e) => {
           if ([...e.dataTransfer.types].includes('Files')) e.preventDefault()
         }}

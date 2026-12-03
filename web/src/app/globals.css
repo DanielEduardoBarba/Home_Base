@@ -6539,3 +6539,11 @@ html.hb-view-max .hb-topbar {
     position: relative;
   }
 }
+
+/* Recursive approval: cap to the visible app height so the sticky Approve footer
+   stays above a mobile keyboard (dvh, with vh fallback). */
+.hb-recursive-run {
+  max-height: 55vh;
+  max-height: 55dvh;
+  max-height: calc(var(--hb-app-height, 100dvh) * 0.55);
+}

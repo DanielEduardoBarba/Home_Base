@@ -39,6 +39,7 @@ import { VoiceCheck } from './VoiceCheck'
 import { RecursiveSettings } from './RecursiveSettings'
 import { ClearChatsPanel } from './ClearChatsPanel'
 import { FormaPanel } from './FormaPanel'
+import { fetchFormaStatus, hubRowCopy, type FormaStatus } from '../lib/formaApi'
 import { WebhookHealthPanel } from './WebhookHealthPanel'
 import type { PresentRequest } from '../lib/chatTypes'
 import { fetchWebhookHealth } from '../lib/webhookHealthApi'
@@ -210,6 +211,7 @@ export function SettingsTab({
   const [sudoMsg, setSudoMsg] = useState('')
   const [sudoBusy, setSudoBusy] = useState(false)
   const identity = useServerIdentity()
+  const [forma, setForma] = useState<FormaStatus | null>(null)
   const [nameDraft, setNameDraft] = useState('')
   const [nameMsg, setNameMsg] = useState('')
   const [nameBusy, setNameBusy] = useState(false)
@@ -272,7 +274,17 @@ export function SettingsTab({
         setEmailOn(!!s.enabled)
       })
       .catch(() => undefined)
+    void fetchFormaStatus()
+      .then(setForma)
+      .catch(() => undefined)
   }, [refreshSudo])
+
+  useEffect(() => {
+    if (scene !== 'hub' && scene !== 'forma') return
+    void fetchFormaStatus()
+      .then(setForma)
+      .catch(() => undefined)
+  }, [scene])
 
   useEffect(() => {
     if (!sudoSession) return
@@ -484,8 +496,7 @@ export function SettingsTab({
         rows: [
           {
             id: 'forma',
-            title: 'Install Forma 3D viewer',
-            hint: 'Optional · off until you press Install · confirms the exact commit',
+            ...hubRowCopy(forma),
           },
         ],
       },
@@ -687,6 +698,7 @@ export function SettingsTab({
     sessionHint,
     vpnUrl,
     lanUrl,
+    forma,
   ])
 
   const modals = (
@@ -726,10 +738,11 @@ export function SettingsTab({
           title={softStep === 1 ? 'Reset data?' : 'Are you sure?'}
         >
             <p className="text-sm text-mute">
-              This stops any live agent runs and permanently deletes all chats in every workspace.
-              Unlike Clear chats, this does not spare the chat that is open or one that was active in
-              the last 15 minutes — every chat is deleted. It also clears Home Access widgets and
-              notifications. Keeps password, PIN, Cursor key, and remote access.
+              This permanently deletes all chats in every workspace and stops any in-progress chat
+              runs. It does not stop Recursive jobs or other queued jobs. Unlike Clear chats, this
+              does not spare the chat that is open or one that was active in the last 15 minutes —
+              every chat is deleted. It also clears Home Access widgets and notifications. Keeps
+              password, PIN, Cursor key, and remote access.
             </p>
             <div className="flex gap-2">
               <button

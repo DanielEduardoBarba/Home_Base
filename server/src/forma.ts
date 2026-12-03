@@ -291,16 +291,19 @@ export type FormaStatus = {
 export function formaStatus(): FormaStatus {
   const cfg = formaPinned();
   const enabled = formaEnabled();
+  const install = readInstallState();
   return {
     enabled,
     pinned: { repo: cfg.repo, commit: cfg.commit, npmVersion: cfg.npmVersion },
-    install: readInstallState(),
+    install,
     installing,
     log: readInstallLog(),
     tools: { git: whichFn("git"), cargo: whichFn("cargo"), npm: whichFn("npm") },
     note: enabled
-      ? "Third-party code. Install runs only when you press Install."
-      : "Off. Turn Forma on to see the Install button. Nothing is downloaded or built until you press Install.",
+      ? install.status === "ready"
+        ? "Installed. In a chat, a model path gets a View in Forma button."
+        : "Third-party code. Install runs only when you press Install."
+      : "Off. Nothing is downloaded or built until you press Install.",
   };
 }
 

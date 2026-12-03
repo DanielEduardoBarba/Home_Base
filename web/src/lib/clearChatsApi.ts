@@ -20,6 +20,7 @@ export type ClearScope = {
 
 export type ClearSkipReason =
   | 'open_in_ui'
+  | 'open_elsewhere'
   | 'recently_active'
   | 'running'
   | 'job_running'
@@ -168,6 +169,7 @@ export function scopeLabel(s: ClearScope, projectName?: string): string {
 
 const SKIP_TEXT: Record<ClearSkipReason, string> = {
   open_in_ui: 'open in this window',
+  open_elsewhere: 'open in another window',
   recently_active: 'active in the last 15 minutes',
   running: 'running now',
   job_running: 'has a running job',

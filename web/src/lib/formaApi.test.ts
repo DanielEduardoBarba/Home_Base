@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { modelPathFromText, panelMode, shortSha } from './formaApi'
+import { hubRowCopy, modelPathFromText, panelMode, shortSha, type FormaStatus } from './formaApi'
 
 const st = (enabled: boolean, status: 'none' | 'installing' | 'ready' | 'failed', installing = false) => ({
   enabled,
@@ -23,6 +23,22 @@ describe('forma panel mode', () => {
     expect(panelMode(st(true, 'failed'))).toBe('failed')
   })
   test('shortSha', () => expect(shortSha('f5cb42d815fbd62818d0bb5935a55d00fd4b772e')).toBe('f5cb42d815fb'))
+  test('hub row copy updates after install', () => {
+    expect(hubRowCopy(null).title).toBe('Install Forma 3D viewer')
+    expect(hubRowCopy(null).hint).toContain('off until you press Install')
+    const ready = {
+      ok: true,
+      enabled: true,
+      pinned: { repo: 'r', commit: 'c', npmVersion: '0' },
+      install: { status: 'ready' as const, version: 'forma 0.4.4' },
+      installing: false,
+      log: '',
+      tools: { git: true, cargo: true, npm: true },
+      note: '',
+    } satisfies FormaStatus
+    expect(hubRowCopy(ready)).toEqual({ title: 'Forma 3D viewer', hint: 'Installed · forma 0.4.4' })
+    expect(hubRowCopy({ ...ready, enabled: false }).title).toBe('Install Forma 3D viewer')
+  })
 })
 
 describe('chat hand-off path detection', () => {

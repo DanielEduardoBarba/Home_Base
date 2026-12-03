@@ -903,7 +903,7 @@ export function RecursiveChatRun({
   return (
     <section
       ref={(n) => { rootRef.current = n }}
-      className={`hb-chat-recursive-inline hb-surface p-2.5 space-y-2 mt-1 ${toneClass}`}
+      className={`hb-chat-recursive-inline hb-recursive-run hb-surface p-2.5 space-y-2 mb-2 shrink-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] ${toneClass}`}
       data-testid="recursive-chat-run"
     >
       <div className="flex items-center justify-between gap-2">

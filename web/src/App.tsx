@@ -10,6 +10,7 @@ import { HomeGlyph } from './components/HomeGlyph'
 import { HomeVisionTab } from './components/HomeVisionTab'
 import { IconBtn } from './components/IconBtn'
 import { LegalConnectionError, LegalGate } from './components/LegalGate'
+import { startOpenChatsHeartbeat } from './lib/openChatsHeartbeat'
 import { Login } from './components/Login'
 import { NotificationCenter } from './components/NotificationCenter'
 import { ProjectSelect } from './components/ProjectSelect'
@@ -1209,6 +1210,11 @@ export default function App() {
   useEffect(() => {
     if (!authed) return
     return watchSessionExpiry()
+  }, [authed])
+
+  useEffect(() => {
+    if (!authed) return
+    return startOpenChatsHeartbeat()
   }, [authed])
 
   if (!authReady) {

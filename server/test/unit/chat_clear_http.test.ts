@@ -91,3 +91,49 @@ describeIso("POST /api/chats/clear(/preview) guards", () => {
     expect((await post("/api/chats/clear/preview", { scope: "all", keepChatIds: ["abc"] }, token)).status).toBe(200);
   });
 });
+
+describeIso("POST /api/chats/open", () => {
+  let token = "";
+  test("setup + login", async () => {
+    // reuse the already-bootstrapped password from the previous describe when it ran
+    const res = await app.fetch(
+      new Request("http://127.0.0.1/api/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: PASSWORD }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    token = ((await res.json()) as { token: string }).token;
+  });
+
+  test("requires auth", async () => {
+    const r = await post("/api/chats/open", { clientId: "c1", chatIds: ["x"] });
+    expect([401, 403]).toContain(r.status);
+  });
+
+  test("accepts a short clientId and capped chat ids; rejects bad input", async () => {
+    const ok = await post("/api/chats/open", { clientId: "tab-1", chatIds: ["chat-a", "chat-b"] }, token);
+    expect(ok.status).toBe(200);
+    const j = (await ok.json()) as { ok: boolean; chatIds: string[]; ttlMs: number };
+    expect(j.ok).toBe(true);
+    expect(j.chatIds).toEqual(["chat-a", "chat-b"]);
+    expect(j.ttlMs).toBe(3 * 60 * 1000);
+
+    for (const body of [
+      {},
+      { clientId: "", chatIds: [] },
+      { clientId: "bad id", chatIds: ["x"] },
+      { clientId: "c1", chatIds: [""] },
+      { clientId: "c1", chatIds: ["x".repeat(81)] },
+      { clientId: "c1", chatIds: Array.from({ length: 51 }, (_, i) => `id${i}`) },
+      { clientId: "c1", chatIds: ["x"], extra: 1 },
+    ]) {
+      expect((await post("/api/chats/open", body, token)).status).toBe(400);
+    }
+
+    const cleared = await post("/api/chats/open", { clientId: "tab-1", chatIds: [] }, token);
+    expect(cleared.status).toBe(200);
+    expect(((await cleared.json()) as { chatIds: string[] }).chatIds).toEqual([]);
+  });
+});

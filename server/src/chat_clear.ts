@@ -2,9 +2,9 @@
  * Settings → Clear chats: scoped bulk delete of chat tabs.
  *
  * Only chat tabs are removed (through the existing `deleteChat` path). Files, projects,
- * settings and Cursor jobs are never touched. Chats that are open in the UI, recently
- * active, have a live Cursor run, a queued or running job, or a Recursive job that is
- * active / awaiting checklist approval are skipped.
+ * settings and Cursor jobs are never touched. Chats that are open in this window,
+ * open in another window, recently active, have a live Cursor run, a queued or
+ * running job, or a Recursive job that is active / awaiting checklist approval are skipped.
  */
 import {
   deleteChat,
@@ -13,6 +13,7 @@ import {
   type ChatClearRow,
 } from "./cursor";
 import { chatClearBlocker } from "./cursor_jobs";
+import { openChatIds } from "./open_chats";
 
 export const CLEAR_ALL_WORD = "CLEAR ALL";
 
@@ -40,6 +41,7 @@ export type ClearScopeInput = {
 
 export type SkipReason =
   | "open_in_ui"
+  | "open_elsewhere"
   | "recently_active"
   | "running"
   | "job_running"
@@ -83,6 +85,8 @@ export type ClearDeps = {
   del: (projectId: string, chatId: string) => { ok: boolean; deleted: boolean };
   /** Clock for the recently-active window. Defaults to Date.now. */
   now?: () => number;
+  /** Chat ids reported open by any connected client (within the presence TTL). */
+  openElsewhereIds?: (now: number) => Set<string>;
 };
 
 export function defaultClearDeps(projectIds: () => string[]): ClearDeps {
@@ -92,6 +96,7 @@ export function defaultClearDeps(projectIds: () => string[]): ClearDeps {
     listChats: listChatsForClear,
     blocker: chatClearBlocker,
     del: (p, c) => deleteChat(p, c),
+    openElsewhereIds: (now) => openChatIds(now),
   };
 }
 
@@ -148,21 +153,39 @@ function resolveTargets(input: ClearScopeInput, deps: ClearDeps): string[] {
 
 type Entry = { projectId: string; chat: ChatClearRow };
 
+/** Fail-safe: missing, unparseable, or future timestamps count as recently_active. */
+export function isRecentlyActive(updatedAt: unknown, now: number): boolean {
+  const n =
+    typeof updatedAt === "number"
+      ? updatedAt
+      : typeof updatedAt === "string"
+        ? Date.parse(updatedAt)
+        : Number(updatedAt);
+  if (!Number.isFinite(n) || n <= 0 || n > now) return true;
+  return now - n <= RECENT_ACTIVE_MS;
+}
+
 function skipReason(
   projectId: string,
   chat: ChatClearRow,
   keep: Set<string>,
+  elsewhere: Set<string>,
   deps: ClearDeps,
   now: number,
 ): SkipReason | null {
-  // Open in the UI: client-supplied ids, or this workspace's selected tab.
+  // Open in this window: client-supplied keepChatIds, or this workspace's selected tab.
   if (keep.has(chat.id) || chat.open) return "open_in_ui";
+  // Open in another window or device (any client's recent heartbeat).
+  if (elsewhere.has(chat.id)) return "open_elsewhere";
   if (chat.running) return "running";
   const blocked = deps.blocker(projectId, chat.id) as SkipReason | null;
   if (blocked) return blocked;
-  const updated = chat.updatedAt || 0;
-  if (updated > 0 && now - updated < RECENT_ACTIVE_MS && now >= updated) return "recently_active";
+  if (isRecentlyActive(chat.updatedAt, now)) return "recently_active";
   return null;
+}
+
+function elsewhereIds(deps: ClearDeps, now: number): Set<string> {
+  return deps.openElsewhereIds ? deps.openElsewhereIds(now) : new Set();
 }
 
 function plan(input: ClearScopeInput, deps: ClearDeps): { summary: ClearPlan; toClear: Entry[] } {
@@ -171,6 +194,7 @@ function plan(input: ClearScopeInput, deps: ClearDeps): { summary: ClearPlan; to
   const includeLegacy = input.includeLegacy !== false;
   const keep = new Set(parseKeepChatIds(input.keepChatIds));
   const now = deps.now ? deps.now() : Date.now();
+  const elsewhere = elsewhereIds(deps, now);
   const toClear: Entry[] = [];
   const skippedByReason: Partial<Record<SkipReason, number>> = {};
   const projects: ClearPlanProject[] = [];
@@ -193,7 +217,7 @@ function plan(input: ClearScopeInput, deps: ClearDeps): { summary: ClearPlan; to
         row.untouched++;
         continue;
       }
-      const reason = skipReason(projectId, chat, keep, deps, now);
+      const reason = skipReason(projectId, chat, keep, elsewhere, deps, now);
       if (reason) {
         row.skipped++;
         skippedByReason[reason] = (skippedByReason[reason] || 0) + 1;
@@ -246,8 +270,8 @@ export type ClearResult = {
 /**
  * Delete the chats a fresh preview selects. `expectedCount` must equal the preview count
  * (409-style refusal when the numbers moved); scope "all" also needs the typed word.
- * keepChatIds, the workspace active tab, and the 15-minute window are re-checked
- * immediately before each delete.
+ * keepChatIds, chats open elsewhere, the workspace active tab, and the 15-minute
+ * window are re-checked immediately before each delete.
  */
 export function clearChats(
   input: ClearScopeInput & { expectedCount: number; confirm?: string },
@@ -273,7 +297,7 @@ export function clearChats(
     const live = deps.listChats(projectId).find((c) => c.id === chat.id);
     if (!live) continue;
     const now = deps.now ? deps.now() : Date.now();
-    const reason = skipReason(projectId, live, keep, deps, now);
+    const reason = skipReason(projectId, live, keep, elsewhereIds(deps, now), deps, now);
     if (reason) {
       late[reason] = (late[reason] || 0) + 1;
       lateCount++;

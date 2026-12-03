@@ -102,6 +102,11 @@ import {
   previewClearChats,
 } from "./chat_clear";
 import {
+  OPEN_CHAT_TTL_MS,
+  OpenChatsError,
+  reportOpenChats,
+} from "./open_chats";
+import {
   FormaError,
   formaStatus,
   previewPngPath,
@@ -2013,6 +2018,25 @@ app.post("/api/chats/clear", async (c) => {
     return c.json(clearChats(body, defaultClearDeps(() => [...loadProjects().keys()])));
   } catch (e) {
     clearChatsErr(e);
+  }
+});
+
+/** Connected clients report the chat ids they have open (heartbeat / on change). */
+app.post("/api/chats/open", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      clientId: z.string().min(1).max(80),
+      chatIds: z.array(z.string().min(1).max(80)).max(50),
+    })
+    .strict()
+    .parse(await readJson(c).catch(() => ({})));
+  try {
+    const chatIds = reportOpenChats(body.clientId, body.chatIds);
+    return c.json({ ok: true, chatIds, ttlMs: OPEN_CHAT_TTL_MS });
+  } catch (e) {
+    if (e instanceof OpenChatsError) throw new HttpError(e.status, e.message);
+    throw e;
   }
 });
 

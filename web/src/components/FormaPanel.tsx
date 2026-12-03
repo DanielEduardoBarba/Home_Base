@@ -96,7 +96,11 @@ export function FormaPanel() {
         <span className="min-w-0 flex-1 text-left">
           <span className="block text-sm font-semibold">Enable Forma</span>
           <span className="block text-xs text-mute mt-0.5 leading-snug">
-            {enabled ? 'On — the Install button and chat “View in Forma” buttons are available.' : 'Off (default).'}
+            {enabled
+              ? mode === 'ready'
+                ? 'On — chat “View in Forma” buttons are available.'
+                : 'On — the Install button and chat “View in Forma” buttons are available.'
+              : 'Off (default).'}
           </span>
         </span>
         <span className={`hb-switch shrink-0 ${enabled ? 'hb-switch--on' : ''}`} aria-hidden>
