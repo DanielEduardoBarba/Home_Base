@@ -11,6 +11,8 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { useBotChat } from '../../hooks/useBotChat'
+import { useBotVoice } from '../../hooks/useBotVoice'
+import { appendTranscript } from '../../lib/botVoice'
 import type { SharedBrowser } from '../../hooks/useSharedBrowser'
 import type {
   BotChatMode,
@@ -251,6 +253,10 @@ export function BotChatPanel({
     retryHistory,
   } = useBotChat({ projectId, chatId, cwd, participants, group, model, chatMode })
 
+  const voice = useBotVoice({
+    utterances,
+    onTranscript: (text) => setDraft((d) => appendTranscript(d, text)),
+  })
   const listRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -1128,6 +1134,18 @@ export function BotChatPanel({
           >
             +
           </button>
+          {voice.micSupported ? (
+            <button
+              type="button"
+              className={`hb-botchat-attach-btn hb-botchat-mic${voice.listening ? ' is-listening' : ''}`}
+              aria-pressed={voice.listening}
+              title={voice.listening ? 'Stop dictation' : 'Dictate (speech to text)'}
+              aria-label={voice.listening ? 'Stop dictation' : 'Dictate message'}
+              onClick={voice.toggleMic}
+            >
+              {voice.listening ? '■' : '🎤'}
+            </button>
+          ) : null}
           <textarea
             ref={inputRef}
             className="hb-botchat-input"
@@ -1176,6 +1194,18 @@ export function BotChatPanel({
           </button>
         </div>
         <p className={`hb-botchat-composer-hint${offline ? ' is-offline' : ''}`}>
+          {voice.ttsSupported ? (
+            <button
+              type="button"
+              className={`hb-botchat-readaloud${voice.readAloud ? ' is-on' : ''}`}
+              aria-pressed={voice.readAloud}
+              title={voice.readAloud ? 'Stop reading replies aloud' : 'Read new replies aloud'}
+              onClick={voice.toggleReadAloud}
+            >
+              {voice.readAloud ? '🔊 Read aloud on' : '🔈 Read aloud'}
+            </button>
+          ) : null}
+          {voice.listening ? 'Listening… ' : voice.micError ? `${voice.micError} ` : ''}
           {offline
             ? connState === 'auth'
               ? 'Signed out — sign in again to continue'

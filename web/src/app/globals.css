@@ -9063,3 +9063,21 @@ html.hb-view-max .hb-topbar {
 .hb-bots-side { display: flex; gap: 6px; align-items: center; }
 .hb-bots-side select { max-width: 100%; min-height: 36px; }
 .hb-bots-cross-side-warn { margin-left: 4px; font-size: 0.75rem; color: var(--hb-warn, #b45309); }
+
+/* 1.26 (20) — in-app voice: mic dictation + read-aloud toggle */
+.hb-botchat-mic { font-size: 1.05rem; }
+.hb-botchat-mic.is-listening { color: #dc2626; background: color-mix(in srgb, #dc2626 12%, transparent); }
+.hb-botchat-readaloud {
+  margin-right: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--hb-mute);
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.hb-botchat-readaloud.is-on { color: var(--hb-fg); }
+@media (max-width: 480px) {
+  .hb-botchat-mic { width: 44px; height: 44px; }
+  .hb-botchat-readaloud { min-height: 44px; }
+}
