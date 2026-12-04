@@ -145,7 +145,8 @@ describeIso("spending cap through the real run path", () => {
           mode: "agent",
           cwd: bot.workspacePath,
         });
-      const tab = () => cursor.clientWorkspace(bot.projectId).tabs.find((t) => t.id === bot.primaryChatId)!;
+      const tab = () =>
+        (cursor.clientWorkspace(bot.projectId) as unknown as { tabs: Array<{ id: string; running?: boolean; messages: Array<{ id: string; role: string; text: string; note?: string }> }> }).tabs.find((t) => t.id === bot.primaryChatId)!;
 
       await run("one");
       await Bun.sleep(20);
