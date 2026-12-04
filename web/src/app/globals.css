@@ -6719,16 +6719,49 @@ html.hb-view-max .hb-topbar {
 }
 
 @media (max-width: 900px) {
-  .hb-bots-body {
-    flex-direction: column;
-  }
-  .hb-bots-sidebar {
-    width: 100% !important;
-    max-height: 36vh;
-    border-bottom: 1px solid var(--hb-line);
-  }
+  /* Grok-style: one scene at a time — roster OR full-screen chat. */
   .hb-bots-resizer {
     display: none;
+  }
+
+  .hb-bots.is-mobile-roster .hb-bots-body {
+    flex-direction: column;
+  }
+
+  .hb-bots.is-mobile-roster .hb-bots-sidebar {
+    width: 100% !important;
+    max-width: none;
+    flex: 1 1 auto;
+    max-height: none;
+    border-bottom: 0;
+  }
+
+  .hb-bots.is-mobile-roster .hb-bots-main {
+    display: none;
+  }
+
+  .hb-bots.is-mobile-chat .hb-bots-topbar {
+    display: none;
+  }
+
+  .hb-bots.is-mobile-chat .hb-bots-sidebar,
+  .hb-bots.is-mobile-chat .hb-bots-resizer {
+    display: none;
+  }
+
+  .hb-bots.is-mobile-chat .hb-bots-body {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .hb-bots.is-mobile-chat .hb-bots-main {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+  }
+
+  .hb-bots.is-mobile-chat .hb-bots-chat-panel {
+    height: 100%;
   }
 }
 
@@ -6756,6 +6789,44 @@ html.hb-view-max .hb-topbar {
   padding: 0.65rem 0.85rem;
   border-bottom: 1px solid var(--hb-line);
   flex-shrink: 0;
+}
+
+.hb-botchat-back {
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  margin: 0 0 0 -0.2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: var(--hb-fg);
+  font-size: 1.55rem;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hb-botchat-back:hover {
+  background: color-mix(in srgb, var(--hb-fg) 8%, transparent);
+}
+
+.hb-botchat-thinking-cast {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem 0.85rem;
+  margin-bottom: 0.35rem;
+}
+
+.hb-botchat-thinking-cast-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.68rem;
+  font-weight: 650;
 }
 
 .hb-botchat-head-text {

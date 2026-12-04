@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef } from 'react'
+import { Fragment, useEffect, useMemo, useRef } from 'react'
 import { useBotChat } from '../../hooks/useBotChat'
 import type { BotChatMode, BotChatParticipant, BotPresenceForm } from '../../lib/botChatTypes'
 import { ChatMarkdown } from '../ChatMarkdown'
@@ -25,6 +25,8 @@ export type BotChatPanelProps = {
   title?: string
   subtitle?: string
   headActions?: React.ReactNode
+  /** Mobile master/detail: back to roster. */
+  onBack?: () => void
 }
 
 function participantFor(
@@ -59,6 +61,7 @@ export function BotChatPanel({
   title,
   subtitle,
   headActions,
+  onBack,
 }: BotChatPanelProps) {
   const {
     utterances,
@@ -155,6 +158,17 @@ export function BotChatPanel({
   return (
     <div className="hb-botchat">
       <div className="hb-botchat-head">
+        {onBack ? (
+          <button
+            type="button"
+            className="hb-botchat-back"
+            aria-label="Back to bots"
+            title="Back"
+            onClick={onBack}
+          >
+            ‹
+          </button>
+        ) : null}
         {blob ? (
           <BotPresenceBlob
             id={blob.id}
@@ -162,7 +176,7 @@ export function BotChatPanel({
             form={blob.form}
             streaming={streaming}
             phase={phase}
-            size={48}
+            size={onBack ? 36 : 48}
           />
         ) : (
           <span className="hb-bots-avatar hb-bots-avatar--group" aria-hidden>
@@ -239,36 +253,55 @@ export function BotChatPanel({
           })
         )}
 
-        {showThinkingCards
-          ? thinkingList.map((who) => (
-              <div
-                key={`thinking:${who.id}`}
-                className="hb-botchat-card hb-botchat-card--bot is-streaming is-thinking"
-              >
-                <div className="hb-botchat-card-meta">
-                  <BotPresenceBlob
-                    id={who.id}
-                    color={who.color}
-                    form={who.form}
-                    size={22}
-                    streaming
-                    phase="thinking"
-                  />
-                  <span style={{ color: who.color }}>{who.name}</span>
-                </div>
-                <div className="hb-botchat-card-body">
-                  <p className="hb-botchat-thinking" aria-live="polite">
-                    <span className="hb-botchat-thinking-label">thinking</span>
-                    <span className="hb-botchat-thinking-dots" aria-hidden>
-                      <i />
-                      <i />
-                      <i />
-                    </span>
-                  </p>
-                </div>
-              </div>
-            ))
-          : null}
+        {showThinkingCards ? (
+          <div className="hb-botchat-card hb-botchat-card--bot is-streaming is-thinking">
+            <div
+              className={
+                thinkingList.length > 1
+                  ? 'hb-botchat-thinking-cast'
+                  : 'hb-botchat-card-meta'
+              }
+            >
+              {thinkingList.map((who) =>
+                thinkingList.length > 1 ? (
+                  <div key={who.id} className="hb-botchat-thinking-cast-item">
+                    <BotPresenceBlob
+                      id={who.id}
+                      color={who.color}
+                      form={who.form}
+                      size={26}
+                      streaming
+                      phase="thinking"
+                    />
+                    <span style={{ color: who.color }}>{who.name}</span>
+                  </div>
+                ) : (
+                  <Fragment key={who.id}>
+                    <BotPresenceBlob
+                      id={who.id}
+                      color={who.color}
+                      form={who.form}
+                      size={22}
+                      streaming
+                      phase="thinking"
+                    />
+                    <span style={{ color: who.color }}>{who.name}</span>
+                  </Fragment>
+                ),
+              )}
+            </div>
+            <div className="hb-botchat-card-body">
+              <p className="hb-botchat-thinking" aria-live="polite">
+                <span className="hb-botchat-thinking-label">thinking</span>
+                <span className="hb-botchat-thinking-dots" aria-hidden>
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              </p>
+            </div>
+          </div>
+        ) : null}
 
         {pendingApprovals.map((ap) => {
           const isPrefs = ap.kind === 'bot_run_prefs'

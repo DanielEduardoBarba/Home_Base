@@ -22,6 +22,8 @@ const BotChatPanel = dynamic(
 
 const SIDEBAR_WIDTH_KEY = 'hb-bots-sidebar-width'
 const SELECTION_KEY = 'hb-bots-selection'
+/** Match .hb-bots mobile breakpoint — roster OR full-screen chat (Grok-style). */
+const BOTS_NARROW_MQ = '(max-width: 900px)'
 const SIDEBAR_MIN = 180
 const SIDEBAR_MAX = 480
 const SIDEBAR_DEFAULT = 260
@@ -117,6 +119,9 @@ export function HomeBotsTab({
   const [sessionModel, setSessionModel] = useState('auto')
   const [sessionMode, setSessionMode] = useState<BotChatMode>('agent')
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT)
+  const [narrow, setNarrow] = useState(false)
+  /** Phone/tablet: list scene vs pushed chat scene (desktop ignores). */
+  const [mobileScene, setMobileScene] = useState<'roster' | 'chat'>('roster')
   const [createMenuOpen, setCreateMenuOpen] = useState(false)
   const [botMenuOpen, setBotMenuOpen] = useState(false)
   const [groupMenuOpen, setGroupMenuOpen] = useState(false)
@@ -125,6 +130,15 @@ export function HomeBotsTab({
 
   useEffect(() => {
     setSidebarWidth(readSidebarWidth())
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const mq = window.matchMedia(BOTS_NARROW_MQ)
+    const sync = () => setNarrow(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
   }, [])
 
   useEffect(() => {
@@ -225,9 +239,37 @@ export function HomeBotsTab({
       setSelection(next)
       writeStoredSelection(next)
       if (projectId) onSelect(projectId)
+      if (next.kind === 'bot' || next.kind === 'group') setMobileScene('chat')
+      else setMobileScene('roster')
     },
     [onSelect],
   )
+
+  const backToRoster = useCallback(() => {
+    setMobileScene('roster')
+    setBotMenuOpen(false)
+    setGroupMenuOpen(false)
+  }, [])
+
+  useEffect(() => {
+    if (!(narrow && mobileScene === 'chat')) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (drawer !== 'none' || createMenuOpen || botMenuOpen || groupMenuOpen) return
+      e.preventDefault()
+      backToRoster()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [
+    narrow,
+    mobileScene,
+    drawer,
+    createMenuOpen,
+    botMenuOpen,
+    groupMenuOpen,
+    backToRoster,
+  ])
 
   const refresh = useCallback(async () => {
     try {
@@ -612,8 +654,20 @@ export function HomeBotsTab({
               ? 'New section'
               : ''
 
+  const mobileChat = narrow && mobileScene === 'chat' && (selectedBot || selectedGroup)
+  const rootClass = [
+    'hb-bots',
+    'h-full',
+    'flex',
+    'flex-col',
+    'min-h-0',
+    narrow ? (mobileChat ? 'is-mobile-chat' : 'is-mobile-roster') : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
   return (
-    <div className="hb-bots h-full flex flex-col min-h-0">
+    <div className={rootClass}>
       <header className="hb-bots-topbar">
         <HomeIconButton onClick={onHome} />
         <div className="hb-bots-topbar-title">
@@ -780,6 +834,7 @@ export function HomeBotsTab({
                 }}
                 title={selectedBot.name}
                 subtitle={selectedBot.label || undefined}
+                onBack={narrow ? backToRoster : undefined}
                 headActions={
                   <div className={`hb-bots-menu hb-bots-menu--end${botMenuOpen ? ' is-open' : ''}`}>
                     <button
@@ -882,6 +937,7 @@ export function HomeBotsTab({
                 subtitle={selectedGroup.botIds
                   .map((id) => bots.find((b) => b.id === id)?.name || id.slice(0, 6))
                   .join(' · ')}
+                onBack={narrow ? backToRoster : undefined}
                 headActions={
                   <div
                     className={`hb-bots-menu hb-bots-menu--end${groupMenuOpen ? ' is-open' : ''}`}
