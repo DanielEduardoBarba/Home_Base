@@ -17,6 +17,7 @@
  * leave a chat "working" forever: every turn is bounded, failures are posted
  * as visible notes, and room state is rebuilt idle after a restart.
  */
+import { saveBotAttachments, type ChatFileRef } from "./bot_attachments";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -2265,14 +2266,32 @@ export async function handleBotChatMessage(
 
   const images = normalizeChatImages(msg.images);
   let prompt = String(msg.prompt || "").trim();
+  const clientId = msg.clientId ? String(msg.clientId).slice(0, 64) : undefined;
+  const replyTo = msg.replyTo ? String(msg.replyTo).slice(0, 64) : undefined;
+  // 1.26: non-image files are saved into the bot's workspace (DMs only).
+  let files: ChatFileRef[] = [];
+  if (Array.isArray(msg.files) && msg.files.length) {
+    const dmBot = group ? null : findBotByProjectId(projectId);
+    if (!dmBot) {
+      send({ type: "error", error: "Files can be attached in a bot's own chat.", chatId, clientId, recoverable: true });
+      return true;
+    }
+    try {
+      files = saveBotAttachments(dmBot.workspacePath, msg.files);
+    } catch (e) {
+      send({ type: "error", error: e instanceof Error ? e.message : String(e), chatId, clientId, recoverable: true });
+      return true;
+    }
+  }
   if (!prompt && images.length) {
     prompt =
       images.length === 1
         ? "Please look at the attached image."
         : `Please look at the ${images.length} attached images.`;
   }
-  const clientId = msg.clientId ? String(msg.clientId).slice(0, 64) : undefined;
-  const replyTo = msg.replyTo ? String(msg.replyTo).slice(0, 64) : undefined;
+  if (!prompt && files.length) {
+    prompt = files.length === 1 ? "Please look at the attached file." : `Please look at the ${files.length} attached files.`;
+  }
   if (!prompt) {
     send({ type: "error", error: "Nothing to send.", chatId, clientId, recoverable: true });
     return true;
@@ -2321,7 +2340,7 @@ export async function handleBotChatMessage(
     images,
     queueIfBusy: msg.queueIfBusy !== false,
     source: "web",
-    userMeta: { clientId, replyTo },
+    userMeta: { clientId, replyTo, ...(files.length ? { files } : {}) },
     onStarted: ack,
   }).catch((e) => {
     send({

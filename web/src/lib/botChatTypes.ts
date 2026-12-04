@@ -92,6 +92,8 @@ export type BotChatUtterance = {
   botId?: string
   color?: string
   images?: ChatImage[]
+  /** 1.26: non-image files attached to a human message (name/size only on the wire). */
+  files?: Array<{ name: string; path?: string; size: number; mimeType?: string }>
   /** What the bot did to get here. */
   steps?: BotStep[]
   status?: BotTurnStatus

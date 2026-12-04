@@ -323,12 +323,18 @@ export function projectBotChatMessages(
         continue
       }
       const text = raw.trim()
-      if (!text && !msg.images?.length) continue
+      const files = msg.files?.length
+        ? msg.files
+        : msg.uploadFiles?.length
+          ? msg.uploadFiles.map((f) => ({ name: f.name, size: f.size, mimeType: f.mimeType }))
+          : undefined
+      if (!text && !msg.images?.length && !files?.length) continue
       turnStart = out.length + 1
       out.push({
         id: msg.id,
         kind: 'human',
-        text: text || (msg.images?.length ? '(image)' : ''),
+        text: text || (msg.images?.length ? '(image)' : files?.length ? '(file)' : ''),
+        ...(files?.length ? { files } : {}),
         at: msg.at,
         sourceLabel: msg.source === 'mcp' ? msg.sourceLabel || 'MCP' : msg.sourceLabel || undefined,
         images: msg.images?.length ? msg.images : undefined,

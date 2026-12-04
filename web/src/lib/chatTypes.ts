@@ -48,6 +48,10 @@ export type ChatMsg = {
   /** Thinking duration from the model (ms), when known. */
   durationMs?: number
   images?: ChatImage[]
+  /** 1.26 Bots: files saved into the bot workspace for this message (refs only). */
+  files?: Array<{ name: string; path: string; size: number; mimeType: string }>
+  /** Client only: file bytes kept on an unconfirmed bubble so Retry can resend. */
+  uploadFiles?: Array<{ name: string; size: number; mimeType: string; data: string }>
   /** Project-relative paths attached via @ picker. */
   contextPaths?: string[]
   /**

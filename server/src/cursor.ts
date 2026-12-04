@@ -16,6 +16,7 @@ import {
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import * as botSecretsStatic from "./bot_secrets";
+import { attachmentPromptAppendix, normalizeFileRefs } from "./bot_attachments";
 import { AGENTS_PATH, RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "./config";
 import {
   getPolicy,
@@ -86,6 +87,8 @@ export type ChatMsg = {
   streaming?: boolean;
   durationMs?: number;
   images?: ChatImage[];
+  /** 1.26 Bots: files saved into the bot workspace for this message (refs only). */
+  files?: Array<{ name: string; path: string; size: number; mimeType: string }>;
   /** Project-relative (or absolute host) paths from the @ context picker. */
   contextPaths?: string[];
   /**
@@ -170,7 +173,7 @@ export type ChatMsg = {
 export type ChatStep = BotStep;
 
 /** Extra fields a caller may stamp on the user bubble a run posts. */
-export type ChatUserMeta = Pick<ChatMsg, "fromBot" | "replyTo" | "mentions" | "clientId" | "note">;
+export type ChatUserMeta = Pick<ChatMsg, "fromBot" | "replyTo" | "mentions" | "clientId" | "note" | "files">;
 
 export type ChatTab = {
   id: string;
@@ -3229,6 +3232,7 @@ export async function handleCursorMessage(
     const prompt = lastUser.text || "";
     const images = lastUser.images ? [...lastUser.images] : [];
     const contextPaths = lastUser.contextPaths ? [...lastUser.contextPaths] : [];
+    const retryFiles = lastUser.files?.length ? normalizeFileRefs(lastUser.files) : undefined;
     tab.messages = tab.messages.slice(0, lastUserIdx);
     saveWorkspace(projectId);
     broadcast(projectId, { type: "tab", tab });
@@ -3242,6 +3246,7 @@ export async function handleCursorMessage(
       images,
       contextPaths,
       queueIfBusy: false,
+      ...(retryFiles ? { userMeta: { files: retryFiles } } : {}),
     });
     return;
   }
@@ -3630,6 +3635,7 @@ function userMetaFields(meta: ChatUserMeta | undefined): ChatUserMeta {
   }
   if (meta.clientId) out.clientId = String(meta.clientId).slice(0, 64);
   if (meta.note) out.note = String(meta.note).slice(0, 32);
+  if (Array.isArray(meta.files) && meta.files.length) out.files = normalizeFileRefs(meta.files);
   return out;
 }
 
@@ -3875,7 +3881,8 @@ async function startRun(
 
   const project = loadProjects().get(projectId);
   const cwd = tab.cwd || project?.path || process.cwd();
-  const withContext = prompt + buildContextAppendix(projectId, contextPaths);
+  const withContext =
+    prompt + buildContextAppendix(projectId, contextPaths) + attachmentPromptAppendix(opts.userMeta?.files);
   const wrapped = wrapPrompt(withContext, projectId, {
     chatId: opts.chatId,
     cwd,

@@ -24,6 +24,7 @@ import { applyMention, mentionOptions, mentionQueryAt } from '../../lib/botMenti
 import { fileToCompressedChatImage, formatMb } from '../../lib/chatImageCompress'
 import { renderableImages } from '../../lib/chatMerge'
 import { chatImageSrc, type ChatImage } from '../../lib/chatTypes'
+import { ATTACH_ACCEPT, fileSizeLabel, isAllowedAttachment, planDraftFiles, type DraftFile } from '../../lib/botChatFiles'
 import { ChatMarkdown } from '../ChatMarkdown'
 import { BotBrowserViewer, browserStateLabel } from './BotBrowserPanel'
 import { BotPresenceBlob } from './BotPresenceBlob'
@@ -254,6 +255,7 @@ export function BotChatPanel({
   const fileRef = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [draftImages, setDraftImages] = useState<ChatImage[]>([])
+  const [draftFiles, setDraftFiles] = useState<DraftFile[]>([])
   const [attachBusy, setAttachBusy] = useState(false)
   const [replyTo, setReplyTo] = useState<{ id: string; who: string; text: string } | null>(null)
   const [caret, setCaret] = useState(0)
@@ -362,9 +364,10 @@ export function BotChatPanel({
 
   const doSend = () => {
     if (attachBusy) return
-    if (!draft.trim() && !draftImages.length) return
-    if (send(undefined, draftImages, replyTo?.id)) {
+    if (!draft.trim() && !draftImages.length && !draftFiles.length) return
+    if (send(undefined, draftImages, replyTo?.id, draftFiles)) {
       setDraftImages([])
+      setDraftFiles([])
       setReplyTo(null)
       setCaret(0)
       stickRef.current = true
@@ -420,7 +423,47 @@ export function BotChatPanel({
     inputRef.current?.focus()
   }
 
-  const attach = (files: File[]) => {
+  const attachDocs = (files: File[]) => {
+    if (!files.length) return
+    if (group) {
+      setError("Files can be attached in a bot's own chat.")
+      return
+    }
+    const plan = planDraftFiles(draftFiles, files)
+    if (plan.errors.length) setError(plan.errors.join(' '))
+    const picked = plan.accept.map((i) => files[i]!)
+    if (!picked.length) return
+    void (async () => {
+      setAttachBusy(true)
+      try {
+        const read = await Promise.all(
+          picked.map(
+            (file) =>
+              new Promise<DraftFile | null>((resolve) => {
+                const r = new FileReader()
+                r.onload = () => {
+                  const url = String(r.result || '')
+                  const i = url.indexOf('base64,')
+                  resolve(i >= 0 ? { name: file.name, size: file.size, mimeType: file.type, data: url.slice(i + 7) } : null)
+                }
+                r.onerror = () => resolve(null)
+                r.readAsDataURL(file)
+              }),
+          ),
+        )
+        const ok = read.filter((f): f is DraftFile => !!f)
+        if (ok.length < picked.length) setError('Could not read one of the files.')
+        setDraftFiles((prev) => [...prev, ...ok])
+      } finally {
+        setAttachBusy(false)
+      }
+    })()
+  }
+
+  const attach = (all: File[]) => {
+    const docs = all.filter((f) => !f.type.startsWith('image/') && isAllowedAttachment(f.name))
+    const files = all.filter((f) => !docs.includes(f))
+    attachDocs(docs)
     if (!files.length) return
     void (async () => {
       setAttachBusy(true)
@@ -432,7 +475,11 @@ export function BotChatPanel({
             break
           }
           if (!/^image\/(png|jpe?g|gif|webp)$/i.test(file.type)) {
-            setError('Only PNG, JPEG, GIF, or WebP images are supported.')
+            setError(
+              group
+                ? 'Only PNG, JPEG, GIF, or WebP images are supported here.'
+                : 'Supported: PNG, JPEG, GIF, WebP images, plus PDF, text, CSV, JSON and Office files.',
+            )
             continue
           }
           const result = await fileToCompressedChatImage(file, MAX_DRAFT_IMAGE_BYTES)
@@ -505,7 +552,7 @@ export function BotChatPanel({
   }
 
   const offline = connState !== 'live'
-  const canSend = !attachBusy && (!!draft.trim() || draftImages.length > 0)
+  const canSend = !attachBusy && (!!draft.trim() || draftImages.length > 0 || draftFiles.length > 0)
 
   return (
     <div className={`hb-botchat${group ? ' is-group' : ''}`}>
@@ -684,7 +731,19 @@ export function BotChatPanel({
                       ))}
                     </div>
                   ) : null}
-                  {u.text ? <p className="hb-botchat-human-text">{u.text}</p> : null}
+                  {u.files?.length ? (
+                    <ul className="hb-botchat-files">
+                      {u.files.map((f, i) => (
+                        <li key={`${u.id}-file-${i}`} title={f.path || f.name}>
+                          <span className="hb-botchat-file-name">{f.name}</span>
+                          <span className="hb-botchat-file-size">{fileSizeLabel(f.size)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {u.text && !(u.files?.length && u.text === '(file)') ? (
+                    <p className="hb-botchat-human-text">{u.text}</p>
+                  ) : null}
                 </div>
                 {u.delivery === 'sending' ? (
                   <div className="hb-botmsg-delivery">Sending…</div>
@@ -1028,11 +1087,29 @@ export function BotChatPanel({
           </div>
         ) : null}
 
+        {draftFiles.length ? (
+          <ul className="hb-botchat-files hb-botchat-files--draft">
+            {draftFiles.map((f, i) => (
+              <li key={`draft-file-${i}`}>
+                <span className="hb-botchat-file-name">{f.name}</span>
+                <span className="hb-botchat-file-size">{fileSizeLabel(f.size)}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${f.name}`}
+                  onClick={() => setDraftFiles((prev) => prev.filter((_, j) => j !== i))}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
         <div className="hb-botchat-input-row">
           <input
             ref={fileRef}
             type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp,image/*"
+            accept={group ? 'image/png,image/jpeg,image/gif,image/webp,image/*' : `image/png,image/jpeg,image/gif,image/webp,image/*,${ATTACH_ACCEPT}`}
             multiple
             hidden
             onChange={(e) => {
@@ -1045,8 +1122,8 @@ export function BotChatPanel({
             type="button"
             className="hb-botchat-attach-btn"
             disabled={attachBusy || draftImages.length >= MAX_DRAFT_IMAGES}
-            title="Attach image"
-            aria-label="Attach image"
+            title={group ? 'Attach image' : 'Attach image or file'}
+            aria-label={group ? 'Attach image' : 'Attach image or file'}
             onClick={() => fileRef.current?.click()}
           >
             +
@@ -1069,8 +1146,8 @@ export function BotChatPanel({
             onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
             onKeyDown={onKeyDown}
             onPaste={(e) => {
-              const files = Array.from(e.clipboardData?.files || []).filter((f) =>
-                f.type.startsWith('image/'),
+              const files = Array.from(e.clipboardData?.files || []).filter(
+                (f) => f.type.startsWith('image/') || (!group && isAllowedAttachment(f.name)),
               )
               if (files.length) {
                 e.preventDefault()

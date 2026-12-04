@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, wsUrl } from '../lib/api'
 import type { ChatImage, ChatTab, PendingApproval } from '../lib/chatTypes'
+import { filesPrompt, type DraftFile } from '../lib/botChatFiles'
 import type {
   BotChatMode,
   BotChatParticipant,
@@ -720,7 +721,7 @@ export function useBotChat(opts: UseBotChatOpts) {
   ])
 
   const transmit = useCallback(
-    (row: { clientId: string; text: string; images?: ChatImage[]; replyTo?: string }) => {
+    (row: { clientId: string; text: string; images?: ChatImage[]; replyTo?: string; files?: DraftFile[] }) => {
       const ok = sendWs({
         type: 'send',
         prompt: row.text,
@@ -732,6 +733,7 @@ export function useBotChat(opts: UseBotChatOpts) {
         clientId: row.clientId,
         ...(row.replyTo ? { replyTo: row.replyTo } : {}),
         ...(row.images?.length ? { images: row.images } : {}),
+        ...(row.files?.length ? { files: row.files.map((f) => ({ name: f.name, data: f.data })) } : {}),
       })
       if (ok) armAckTimer(row.clientId)
       return ok
@@ -740,8 +742,9 @@ export function useBotChat(opts: UseBotChatOpts) {
   )
 
   const send = useCallback(
-    (text?: string, images?: ChatImage[], replyTo?: string) => {
+    (text?: string, images?: ChatImage[], replyTo?: string, files?: DraftFile[]) => {
       const imgs = Array.isArray(images) ? images.filter((i) => i?.data) : []
+      const docs = Array.isArray(files) ? files.filter((f) => f?.data) : []
       let prompt = String(text ?? draftRef.current).trim()
       if (!prompt && imgs.length) {
         prompt =
@@ -749,9 +752,10 @@ export function useBotChat(opts: UseBotChatOpts) {
             ? 'Please look at the attached image.'
             : `Please look at the ${imgs.length} attached images.`
       }
+      if (!prompt && docs.length) prompt = filesPrompt(docs.length)
       if (!prompt) return false
       const clientId = newClientId()
-      if (!transmit({ clientId, text: prompt, images: imgs, replyTo })) {
+      if (!transmit({ clientId, text: prompt, images: imgs, replyTo, files: docs })) {
         setError('Not connected — your message is still in the box. Try again in a moment.')
         return false
       }
@@ -770,6 +774,7 @@ export function useBotChat(opts: UseBotChatOpts) {
           pending: true,
           ...(replyTo ? { replyTo } : {}),
           ...(imgs.length ? { images: imgs } : {}),
+          ...(docs.length ? { uploadFiles: docs } : {}),
         },
       ])
       // Optimistic only until the server answers; it confirms or corrects.
@@ -784,7 +789,15 @@ export function useBotChat(opts: UseBotChatOpts) {
     (clientId: string) => {
       const row = messagesRef.current.find((m) => m.pending && m.clientId === clientId)
       if (!row) return
-      if (!transmit({ clientId, text: String(row.text || ''), images: row.images, replyTo: row.replyTo })) {
+      if (
+        !transmit({
+          clientId,
+          text: String(row.text || ''),
+          images: row.images,
+          replyTo: row.replyTo,
+          files: row.uploadFiles,
+        })
+      ) {
         setError('Still not connected — try again in a moment.')
         return
       }

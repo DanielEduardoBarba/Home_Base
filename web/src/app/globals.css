@@ -9035,3 +9035,11 @@ html.hb-view-max .hb-topbar {
 /* 1.26 — duplicate notice */
 .hb-bots-notice { display: flex; gap: 8px; align-items: center; padding: 6px 12px; font-size: 0.85rem; background: var(--hb-surface-2, rgba(127,127,127,0.12)); }
 .hb-bots-notice button { margin-left: auto; }
+
+/* 1.26 — file attachments in bot chats */
+.hb-botchat-files { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.hb-botchat-files li { display: inline-flex; gap: 6px; align-items: center; padding: 2px 8px; border-radius: 6px; font-size: 0.8rem; background: rgba(127,127,127,0.14); max-width: 100%; }
+.hb-botchat-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22ch; }
+.hb-botchat-file-size { opacity: 0.7; }
+.hb-botchat-files li button { border: 0; background: none; cursor: pointer; padding: 0 2px; }
+.hb-botchat-files--draft { padding: 0 8px; }
