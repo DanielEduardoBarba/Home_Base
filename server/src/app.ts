@@ -3629,20 +3629,22 @@ app.delete("/api/bots/:botId/transcript-grants/:targetId", async (c) => {
   return c.json(revokeTranscriptRead(bot.id, target.id));
 });
 
-// 1.26 — per-bot spending cap (operator only).
+// 1.26 — per-bot spending cap (operator only). Checked before each pass:
+// a turn cap is exact; a token cap can be exceeded by up to one pass already
+// running. GET/PUT responses carry that as `note`.
 app.get("/api/bots/:botId/spend", async (c) => {
   await requireAuth(c);
   const bot = requireBotForConnectors(c.req.param("botId"));
-  const { getBotSpend } = await import("./bot_spend");
-  return c.json(getBotSpend(bot.id));
+  const { getBotSpend, SPEND_CAP_BOUNDARY_NOTE } = await import("./bot_spend");
+  return c.json({ ...getBotSpend(bot.id), note: SPEND_CAP_BOUNDARY_NOTE });
 });
 
 app.put("/api/bots/:botId/spend", async (c) => {
   await requireAuth(c);
   const bot = requireBotForConnectors(c.req.param("botId"));
-  const { setBotSpendCap, getBotSpend } = await import("./bot_spend");
+  const { setBotSpendCap, getBotSpend, SPEND_CAP_BOUNDARY_NOTE } = await import("./bot_spend");
   setBotSpendCap(bot.id, await readJson<Record<string, unknown>>(c));
-  return c.json(getBotSpend(bot.id));
+  return c.json({ ...getBotSpend(bot.id), note: SPEND_CAP_BOUNDARY_NOTE });
 });
 
 app.post("/api/bots/:botId/spend/resume", async (c) => {

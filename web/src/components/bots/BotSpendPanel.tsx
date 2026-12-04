@@ -11,6 +11,7 @@ import {
   draftFromCap,
   spendBodyFromDraft,
   spendSummary,
+  SPEND_CAP_BOUNDARY_NOTE,
   type BotSpendState,
   type SpendDraft,
   type SpendPeriod,
@@ -75,6 +76,7 @@ export function BotSpendPanel({ botId }: { botId: string }) {
         Tokens are counted when the model reports them; turns (one per run) are always counted. At the cap, new
         work for this bot doesn&apos;t start and its chat shows a notice. Leave both blank for no cap.
       </p>
+      <p className="hb-bots-empty-hint hb-bots-spend-boundary">{SPEND_CAP_BOUNDARY_NOTE}</p>
       {state ? <p className={state.over ? 'hb-bots-spend-over' : ''}>{spendSummary(state)}</p> : null}
       <div className="hb-bots-spend-row">
         <label>

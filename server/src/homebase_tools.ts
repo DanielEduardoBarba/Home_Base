@@ -44,6 +44,7 @@ import {
   visionType,
 } from "./vision";
 import { wireguardStatus } from "./wireguard";
+import { SPEND_CAP_BOUNDARY_NOTE as SPEND_CAP_NOTE } from "./bot_spend";
 
 const CONTEXT_MARKER = "[Home Base context]";
 
@@ -3391,7 +3392,7 @@ export function buildHomebaseTools(
       };
       // 1.26 — per-bot spending cap (operator only; seatmates denied).
       tools.homebase_bot_spend_get = {
-        description: "A Bot's spending cap and usage this window (tokens when the SDK reports them, turns always).",
+        description: `A Bot's spending cap and usage this window (tokens when the SDK reports them, turns always). ${SPEND_CAP_NOTE}`,
         parameters: { type: "object", properties: { botId: { type: "string" } }, required: ["botId"] },
         execute: async (args) => {
           const { getBotSpend } = await import("./bot_spend");
@@ -3400,7 +3401,7 @@ export function buildHomebaseTools(
       };
       tools.homebase_bot_spend_set = {
         description:
-          "Set a Bot's spending cap: period day|week|month and maxTokens and/or maxTurns (omit both to remove). resume=true clears this window's usage so a paused bot can work again.",
+          `Set a Bot's spending cap: period day|week|month and maxTokens and/or maxTurns (omit both to remove). resume=true clears this window's usage so a paused bot can work again. ${SPEND_CAP_NOTE}`,
         parameters: {
           type: "object",
           properties: {

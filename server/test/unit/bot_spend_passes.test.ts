@@ -152,3 +152,18 @@ describe("recursive job checks the cap before every pass", () => {
     expect(report.notes.join(" ")).toContain("Stopped before the reviewer pass");
   });
 });
+
+describe("cap boundary is stated plainly", () => {
+  test("note wording, MCP descriptions, and the web copy all say the same", async () => {
+    const { readFileSync } = await import("node:fs");
+    expect(spend.SPEND_CAP_BOUNDARY_NOTE).toContain("checked before each pass");
+    expect(spend.SPEND_CAP_BOUNDARY_NOTE).toContain("A turn cap is exact.");
+    expect(spend.SPEND_CAP_BOUNDARY_NOTE).toContain("A token cap can be exceeded by up to one pass that is already running");
+    const src = readFileSync(join(import.meta.dir, "../../src/homebase_tools.ts"), "utf8");
+    expect(src.match(/\$\{SPEND_CAP_NOTE\}/g)?.length).toBe(2); // spend_get + spend_set descriptions
+    const app = readFileSync(join(import.meta.dir, "../../src/app.ts"), "utf8");
+    expect(app.match(/note: SPEND_CAP_BOUNDARY_NOTE/g)?.length).toBe(2); // GET + PUT /spend
+    const web = readFileSync(join(import.meta.dir, "../../../web/src/lib/botSpendForm.ts"), "utf8");
+    expect(web).toContain(spend.SPEND_CAP_BOUNDARY_NOTE);
+  });
+});

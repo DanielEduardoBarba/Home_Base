@@ -16,6 +16,10 @@ import { HttpError } from "./auth";
 
 const STORE_PATH = join(RUNTIME_DIR, "bot_spend.json");
 
+/** Plain statement of how exact the cap is (UI, API and MCP say the same). */
+export const SPEND_CAP_BOUNDARY_NOTE =
+  "The cap is checked before each pass (each run, double-check, worker, reviewer). A turn cap is exact. A token cap can be exceeded by up to one pass that is already running, because a running pass is not cut off.";
+
 export type SpendPeriod = "day" | "week" | "month";
 export type BotSpendCap = { period: SpendPeriod; maxTokens?: number; maxTurns?: number; updatedAt: number };
 export type BotSpendUsage = { window: string; tokens: number; turns: number; noticeChats?: string[] };

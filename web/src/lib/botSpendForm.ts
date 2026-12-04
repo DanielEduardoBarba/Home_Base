@@ -39,3 +39,7 @@ export function spendSummary(s: BotSpendState | null): string {
   if (!s.cap) return `${used} No cap set.`
   return s.over ? `${used} Paused at its cap (${s.reason}).` : used
 }
+
+/** Same wording as the server's SPEND_CAP_BOUNDARY_NOTE. */
+export const SPEND_CAP_BOUNDARY_NOTE =
+  'The cap is checked before each pass (each run, double-check, worker, reviewer). A turn cap is exact. A token cap can be exceeded by up to one pass that is already running, because a running pass is not cut off.'
