@@ -25,6 +25,16 @@ import {
 import { HttpError } from "./auth";
 import { detectSeatUser } from "./shell_env";
 import { chownSeatUser, ensureSeatOwnedDir, validateWorkspaceName } from "./workspace";
+import {
+  BOT_LEVEL_MAX,
+  COLLAB_LEVEL_META,
+  DEPTH_LEVEL_META,
+  collabPolicy,
+  collabSoloLines,
+  depthPolicy,
+  depthProtocolLines,
+  normalizeBotLevel,
+} from "./bot_levels";
 
 export const BOT_WORKSPACE_MARKER = ".homebase-bot-workspace";
 export const BOT_WORKSPACE_TOMBSTONE = ".homebase-bot-removed";
@@ -127,23 +137,42 @@ export type BotProfile = {
   updatedAt: number;
 };
 
-/** Multi-bot collaboration thread (2–6 bots). */
+/** Multi-bot team room (2–6 bots). Each member runs as its own agent. */
 export type BotGroup = {
   id: string;
   name: string;
   botIds: string[];
-  /** Host project for the shared Cursor chat (first bot's workspace by default). */
+  /** Host project for the shared room transcript (first bot's workspace by default). */
   projectId: string;
   chatId: string;
   sectionId?: string | null;
+  /** Member who triages unaddressed messages and wraps up. Defaults to primary bot, else first member. */
+  leadBotId?: string | null;
+  /**
+   * Per-member private agent session for this room: botId → chat id inside that
+   * bot's own project. Created on the member's first turn.
+   */
+  seats?: Record<string, string>;
   createdAt: number;
   updatedAt: number;
+};
+
+export type BotsSettings = {
+  defaultModel: string;
+  /** 1..5 — how much bots work with each other. Default 5 (max). */
+  collabLevel: number;
+  /** 1..5 — how hard each bot thinks and verifies. Default 5 (max). */
+  reasoningDepth: number;
 };
 
 type Store = {
   version: 1;
   /** Master default model for bots without a per-bot override (default "auto"). */
   defaultModel?: string;
+  collabLevel?: number;
+  reasoningDepth?: number;
+  /** The operator's main point of contact; coordinates the other bots. */
+  primaryBotId?: string | null;
   sections: BotSection[];
   bots: BotProfile[];
   groups: BotGroup[];
@@ -168,6 +197,9 @@ function emptyStore(): Store {
   return {
     version: 1,
     defaultModel: "auto",
+    collabLevel: BOT_LEVEL_MAX,
+    reasoningDepth: BOT_LEVEL_MAX,
+    primaryBotId: null,
     sections: [],
     bots: [],
     groups: [],
@@ -191,6 +223,11 @@ function readStore(): Store {
     return {
       version: 1,
       defaultModel: normalizeDefaultModel(raw.defaultModel),
+      // Missing (older stores) → max, the product default.
+      collabLevel: normalizeBotLevel(raw.collabLevel),
+      reasoningDepth: normalizeBotLevel(raw.reasoningDepth),
+      primaryBotId:
+        typeof raw.primaryBotId === "string" && raw.primaryBotId ? raw.primaryBotId : null,
       sections: Array.isArray(raw.sections) ? raw.sections : [],
       bots: raw.bots.map((b) => ({
         ...b,
@@ -219,6 +256,59 @@ export function setBotsDefaultModel(model: string): string {
   store.defaultModel = normalizeDefaultModel(model);
   writeStore(store);
   return store.defaultModel;
+}
+
+/** Settings → Bots: default model + the two behavior dials (both default max). */
+export function getBotsSettings(): BotsSettings {
+  const store = readStore();
+  return {
+    defaultModel: normalizeDefaultModel(store.defaultModel),
+    collabLevel: normalizeBotLevel(store.collabLevel),
+    reasoningDepth: normalizeBotLevel(store.reasoningDepth),
+  };
+}
+
+export function setBotsSettings(patch: {
+  defaultModel?: unknown;
+  collabLevel?: unknown;
+  reasoningDepth?: unknown;
+}): BotsSettings {
+  const store = readStore();
+  if (patch.defaultModel !== undefined) {
+    store.defaultModel = normalizeDefaultModel(patch.defaultModel);
+  }
+  if (patch.collabLevel !== undefined) {
+    store.collabLevel = normalizeBotLevel(patch.collabLevel, store.collabLevel);
+  }
+  if (patch.reasoningDepth !== undefined) {
+    store.reasoningDepth = normalizeBotLevel(patch.reasoningDepth, store.reasoningDepth);
+  }
+  writeStore(store);
+  return getBotsSettings();
+}
+
+export function getBotsLevelMeta() {
+  return { collab: COLLAB_LEVEL_META, depth: DEPTH_LEVEL_META, max: BOT_LEVEL_MAX };
+}
+
+export function getPrimaryBotId(): string | null {
+  const store = readStore();
+  const id = store.primaryBotId || null;
+  return id && store.bots.some((b) => b.id === id) ? id : null;
+}
+
+/** Choose (or clear with null) the operator's primary bot. */
+export function setPrimaryBot(botId: string | null): { primaryBotId: string | null } {
+  const store = readStore();
+  if (botId == null || !String(botId).trim()) {
+    store.primaryBotId = null;
+  } else {
+    const bot = store.bots.find((b) => b.id === botId || b.slug === botId);
+    if (!bot) throw new HttpError(404, "bot not found");
+    store.primaryBotId = bot.id;
+  }
+  writeStore(store);
+  return { primaryBotId: store.primaryBotId || null };
 }
 
 /**
@@ -340,13 +430,24 @@ export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
   groups: BotGroup[];
   root: string;
   defaultModel: string;
+  primaryBotId: string | null;
+  collabLevel: number;
+  reasoningDepth: number;
+  /** Count of bots hidden from the sidebar (so the UI can offer "Hidden bots"). */
+  hiddenCount: number;
 } {
   ensureSharedBrowserTestingMemory();
   const store = readStore();
   const bots = opts.includeHidden
     ? store.bots
     : store.bots.filter((b) => !b.hidden);
+  const primaryId =
+    store.primaryBotId && store.bots.some((b) => b.id === store.primaryBotId)
+      ? store.primaryBotId
+      : null;
   const sorted = [...bots].sort((a, b) => {
+    // Primary bot first, then pinned, then by name.
+    if ((a.id === primaryId) !== (b.id === primaryId)) return a.id === primaryId ? -1 : 1;
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
@@ -357,6 +458,10 @@ export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
     groups: [...store.groups],
     root: botWorkspacesRoot(),
     defaultModel: normalizeDefaultModel(store.defaultModel),
+    primaryBotId: primaryId,
+    collabLevel: normalizeBotLevel(store.collabLevel),
+    reasoningDepth: normalizeBotLevel(store.reasoningDepth),
+    hiddenCount: store.bots.filter((b) => b.hidden).length,
   };
 }
 
@@ -531,11 +636,18 @@ export function deleteBot(botId: string): { ok: true; projectId: string } {
   const bot = store.bots[idx]!;
   store.bots.splice(idx, 1);
   delete store.memoryByBotId[bot.id];
+  if (store.primaryBotId === bot.id) store.primaryBotId = null;
   store.groups = store.groups
-    .map((g) => ({
-      ...g,
-      botIds: g.botIds.filter((id) => id !== bot.id),
-    }))
+    .map((g) => {
+      const seats = { ...(g.seats || {}) };
+      delete seats[bot.id];
+      return {
+        ...g,
+        botIds: g.botIds.filter((id) => id !== bot.id),
+        seats,
+        leadBotId: g.leadBotId === bot.id ? null : g.leadBotId,
+      };
+    })
     .filter((g) => g.botIds.length >= 2);
   writeStore(store);
 
@@ -643,9 +755,141 @@ export function addBotMemory(input: {
     if (!bot) throw new HttpError(404, "bot not found");
     const list = store.memoryByBotId[bot.id] || [];
     list.push(item);
-    // Cap per-bot memory to keep prompts lean.
-    store.memoryByBotId[bot.id] = list.slice(-80);
+    store.memoryByBotId[bot.id] = capBotMemory(list);
   }
+  writeStore(store);
+  return item;
+}
+
+const MAX_BOT_LASTING_MEMORY = 80;
+const MAX_BOT_WORK_LOG = 40;
+
+/**
+ * Cap per-bot memory to keep prompts lean. Work-log entries are capped on
+ * their own so a busy bot's log can never push out its rules and preferences.
+ */
+function capBotMemory(list: BotMemoryItem[]): BotMemoryItem[] {
+  const lasting = list.filter((m) => m.kind !== "work_log").slice(-MAX_BOT_LASTING_MEMORY);
+  const logs = list.filter((m) => m.kind === "work_log").slice(-MAX_BOT_WORK_LOG);
+  const keep = new Set([...lasting, ...logs]);
+  return list.filter((m) => keep.has(m));
+}
+
+function localDateStamp(at = Date.now()): string {
+  const d = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Secrets never belong in memory — reject the obvious shapes before storing. */
+export function looksLikeSecret(text: string): boolean {
+  const t = String(text || "");
+  return (
+    // "password is hunter2" / "api key: abc123…" — the value must look like a
+    // credential (has a digit or symbol), so "the token is rotated nightly" passes.
+    /\b(pass(word|code|phrase)?|secret|api[_ -]?key|token|private key)\b\s*(is|=|:)\s*["']?(?=\S*[\d!@#$%^&*])\S{6,}/i.test(
+      t,
+    ) ||
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(t) ||
+    /\b(sk|pk|rk)_(live|test)_[A-Za-z0-9]{12,}/.test(t) ||
+    /\b(ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}/.test(t) ||
+    /\bhb_mcp_[A-Za-z0-9_-]{12,}/.test(t) ||
+    /\b\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}\b/.test(t)
+  );
+}
+
+/**
+ * A bot saving to its own memory (or to the shared "about the operator"
+ * facts). Seatmates get this instead of the roster-wide memory tools.
+ */
+export function rememberForBot(input: {
+  botId: string;
+  text: string;
+  kind?: BotMemoryKind;
+  shared?: boolean;
+}): BotMemoryItem {
+  const text = String(input.text || "").trim();
+  if (looksLikeSecret(text)) {
+    throw new HttpError(
+      400,
+      "That looks like a secret. Passwords, keys, and card numbers are never stored in memory.",
+    );
+  }
+  const kind: BotMemoryKind = input.kind === "work_log" ? "fact" : input.kind || "fact";
+  if (!input.shared) {
+    // Same lasting fact twice adds nothing — refresh instead of duplicating.
+    const store = readStore();
+    const bot = store.bots.find((b) => b.id === input.botId || b.slug === input.botId);
+    if (!bot) throw new HttpError(404, "bot not found");
+    const dup = (store.memoryByBotId[bot.id] || []).find(
+      (m) => m.kind === kind && m.text.trim().toLowerCase() === text.toLowerCase(),
+    );
+    if (dup) {
+      dup.updatedAt = Date.now();
+      writeStore(store);
+      return dup;
+    }
+  } else {
+    const store = readStore();
+    const dup = store.sharedMemory.find(
+      (m) => m.text.trim().toLowerCase() === text.toLowerCase(),
+    );
+    if (dup) return dup;
+  }
+  return addBotMemory({
+    botId: input.botId,
+    text,
+    kind,
+    shared: !!input.shared,
+    source: "chat",
+  });
+}
+
+/** A bot forgetting one of its own memories (never another bot's). */
+export function forgetForBot(input: { botId: string; memoryId: string }): {
+  ok: true;
+  removed: boolean;
+} {
+  const store = readStore();
+  const bot = store.bots.find((b) => b.id === input.botId || b.slug === input.botId);
+  if (!bot) throw new HttpError(404, "bot not found");
+  const memoryId = String(input.memoryId || "").trim();
+  if (!memoryId) throw new HttpError(400, "memoryId required");
+  const list = store.memoryByBotId[bot.id] || [];
+  const next = list.filter((m) => m.id !== memoryId);
+  const removed = next.length !== list.length;
+  if (removed) {
+    store.memoryByBotId[bot.id] = next;
+    writeStore(store);
+  }
+  return { ok: true, removed };
+}
+
+/** Dated work-log line (what the bot did), kept separately capped from lasting memory. */
+export function appendBotWorkLog(botId: string, summary: string): BotMemoryItem | null {
+  const line = String(summary || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!line || looksLikeSecret(line)) return null;
+  const store = readStore();
+  const bot = store.bots.find((b) => b.id === botId || b.slug === botId);
+  if (!bot) return null;
+  const now = Date.now();
+  const text = `${localDateStamp(now)}: ${line.slice(0, 240)}`;
+  const list = store.memoryByBotId[bot.id] || [];
+  const last = list[list.length - 1];
+  if (last && last.kind === "work_log" && last.text === text) return last;
+  const item: BotMemoryItem = {
+    id: newId(6),
+    kind: "work_log",
+    text,
+    shared: false,
+    createdAt: now,
+    updatedAt: now,
+    source: "system",
+  };
+  list.push(item);
+  store.memoryByBotId[bot.id] = capBotMemory(list);
   writeStore(store);
   return item;
 }
@@ -694,8 +938,12 @@ export const BOT_SHARED_BROWSER_TESTING_NOTE =
   `(not only from Agent chat), use homebase_browser_* tools. There is ONE shared Chrome profile ` +
   `under .runtime/browser/profile for this Home Base — not a per-bot browser and not the operator's ` +
   `personal Chrome. Loop: homebase_browser_open → homebase_browser_observe → click/fill by ref → ` +
-  `observe again. Prefer observe over screenshots. Humans can Take control in the Chat Browser dock. ` +
-  `For passwords use homebase_browser_ask_secret (never paste secrets into chat).`;
+  `observe again. Prefer observe over screenshots. Because every bot shares this one browser and its ` +
+  `sign-ins, you take it in turns: if a teammate is using it you are told who — coordinate with them ` +
+  `rather than retrying blindly, and call homebase_browser_release when you are done. The operator can ` +
+  `watch it live and Take control from the Browser panel in Bots. When a step needs a human (SSO, ` +
+  `passkey, CAPTCHA, 2FA) use homebase_browser_ask_human; for passwords use homebase_browser_ask_secret ` +
+  `(never paste secrets into chat).`;
 
 const SHARED_BROWSER_MEMORY_TEXT =
   `Isolated Chrome for Bot QA is shared (one .runtime/browser/profile). Seatmates test Home Base and ` +
@@ -719,35 +967,114 @@ export function ensureSharedBrowserTestingMemory(): void {
   writeStore(store);
 }
 
-/** Build prompt context for a bot (persona + memory). */
+function oneLine(text: string, max: number): string {
+  const t = String(text || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+/**
+ * Persona + memory + how-you-work protocol for one bot. Injected on every run
+ * in that bot's workspace (one-to-one chat, team-room turns, routines, DMs).
+ * Behavior scales with the two operator dials (collaboration / reasoning depth).
+ */
 export function buildBotPromptContext(botId: string): string {
   ensureSharedBrowserTestingMemory();
   const bot = getBot(botId);
   if (!bot) return "";
+  const store = readStore();
+  const settings = getBotsSettings();
+  const collab = collabPolicy(settings.collabLevel);
+  const depth = depthPolicy(settings.reasoningDepth);
+  const primaryId = getPrimaryBotId();
+  const isPrimary = primaryId === bot.id;
   const mem = listBotMemory(bot.id);
+
   const lines: string[] = [
-    `[Home Base Bot seatmate]`,
-    `You are "${bot.name}"${bot.label ? ` (${bot.label})` : ""}, a persistent Home Base Bot.`,
-    `Stay in character. Your dedicated workspace is ${bot.workspacePath} (project ${bot.projectId}).`,
-    BOT_SHARED_BROWSER_TESTING_NOTE,
-    `Bot routines (cron): use homebase_bot_routine_list/create/update/delete/run. ` +
-      `Schedules run on the server without waking a model; optional http/shell preflight decides wakeWhen. ` +
-      `You may manage routines for yourself or other seatmates.`,
+    `[Home Base Bot]`,
+    `You are "${bot.name}"${bot.label ? ` (${bot.label})` : ""}, a persistent AI teammate in Home Base Bots. ` +
+      `You are one of several bots who work for the operator like a small team of colleagues. ` +
+      `Speak and act as ${bot.name}, in the first person — not as a generic assistant.`,
+    `Your workspace is ${bot.workspacePath} (project ${bot.projectId}). Files you leave there persist between tasks.`,
   ];
+  if (isPrimary) {
+    lines.push(
+      `You are the operator's primary bot: their main point of contact. Coordinate the other bots — ` +
+        `route work to the right specialist, keep track of what is outstanding, and give the operator ` +
+        `one clear picture instead of making them chase each bot.`,
+    );
+  }
   if (bot.instructions.trim()) {
-    lines.push(`Standing instructions:\n${bot.instructions.trim()}`);
+    lines.push(`Your job (standing instructions):\n${bot.instructions.trim()}`);
   }
+
   const shared = mem.shared.map((m) => `- [${m.kind}] ${m.text}`);
-  const own = mem.bot.map((m) => `- [${m.kind}] ${m.text}`);
   if (shared.length) {
-    lines.push(`Shared operator facts:\n${shared.join("\n")}`);
+    lines.push(`About the operator (shared by all bots):\n${shared.join("\n")}`);
   }
-  if (own.length) {
-    lines.push(`Your memory:\n${own.join("\n")}`);
+  const lasting = mem.bot.filter((m) => m.kind !== "work_log");
+  if (lasting.length) {
+    lines.push(
+      `Your memory (rules, preferences, facts):\n${lasting
+        .map((m) => `- [${m.kind}] ${m.text} (id ${m.id})`)
+        .join("\n")}`,
+    );
   }
+  const logs = mem.bot.filter((m) => m.kind === "work_log").slice(-12);
+  if (logs.length) {
+    lines.push(`Your recent work log:\n${logs.map((m) => `- ${m.text}`).join("\n")}`);
+  }
+
+  const mates = store.bots.filter((b) => b.id !== bot.id && !b.hidden);
+  if (mates.length) {
+    lines.push(
+      `Your teammates:\n${mates
+        .map((b) => {
+          const role = b.label || oneLine(b.instructions, 90) || "teammate";
+          return `- ${b.name}${b.id === primaryId ? " [primary]" : ""} — ${role}`;
+        })
+        .join("\n")}`,
+    );
+  }
+  const rooms = store.groups.filter((g) => g.botIds.includes(bot.id));
+  if (rooms.length) {
+    lines.push(
+      `Team rooms you are in:\n${rooms
+        .map((g) => {
+          const names = g.botIds
+            .filter((id) => id !== bot.id)
+            .map((id) => store.bots.find((b) => b.id === id)?.name)
+            .filter(Boolean);
+          return `- "${g.name}" with ${names.join(", ")}`;
+        })
+        .join("\n")}`,
+    );
+  }
+
   lines.push(
-    `When the operator asks you to remember something lasting, treat it as durable memory ` +
-      `(preferences, rules, facts). Do not store secrets, passwords, or payment details in memory.`,
+    `=== HOW YOU WORK (reasoning depth ${depth.level}/${BOT_LEVEL_MAX}: ${depth.name}) ===`,
+    ...depthProtocolLines(depth.level).map((l) => `- ${l}`),
+    `- Do the work with your tools rather than describing what could be done. ` +
+      `Say plainly what you did, what you found, and what is still open.`,
+    `=== TEAMWORK (collaboration ${collab.level}/${BOT_LEVEL_MAX}: ${collab.name}) ===`,
+    ...collabSoloLines(collab.level).map((l) => `- ${l}`),
+    `=== MEMORY ===`,
+    `- You decide what is worth remembering. Save lasting rules, preferences, and facts with ` +
+      `homebase_bot_remember (kind: rule | preference | fact; shared:true only for facts about ` +
+      `the operator that every bot should know, like their name or time zone).`,
+    `- When the operator corrects you or states a standing preference, remember it without being asked. ` +
+      `Fix or drop outdated memories with homebase_bot_forget. Your work log is kept for you automatically.`,
+    `- Never store secrets, passwords, keys, or payment details. For numbers that change, look them up again.`,
+    `=== SHARED BROWSER ===`,
+    BOT_SHARED_BROWSER_TESTING_NOTE,
+    `=== ROUTINES ===`,
+    `Recurring or scheduled work: homebase_bot_routine_list/create/update/delete/run. ` +
+      `Schedules run on the server without waking a model; an optional http/shell preflight decides wakeWhen. ` +
+      `You may manage routines for yourself or teammates.` +
+      (collab.selfFollowUps
+        ? ` For a one-off check-in later, use homebase_bot_followup.`
+        : ``),
   );
   return lines.join("\n");
 }
@@ -791,6 +1118,8 @@ export async function createBotGroup(input: {
     projectId: host.projectId,
     chatId: chat.id,
     sectionId: input.sectionId ?? null,
+    leadBotId: null,
+    seats: {},
     createdAt: now,
     updatedAt: now,
   };
@@ -801,7 +1130,12 @@ export async function createBotGroup(input: {
 
 export function updateBotGroup(
   groupId: string,
-  patch: Partial<{ name: string; botIds: string[]; sectionId: string | null }>,
+  patch: Partial<{
+    name: string;
+    botIds: string[];
+    sectionId: string | null;
+    leadBotId: string | null;
+  }>,
 ): BotGroup {
   const store = readStore();
   const idx = store.groups.findIndex((g) => g.id === groupId);
@@ -825,12 +1159,19 @@ export function updateBotGroup(
       }
     }
     g.botIds = ids;
+    if (g.leadBotId && !ids.includes(g.leadBotId)) g.leadBotId = null;
   }
   if (patch.sectionId !== undefined) {
     if (patch.sectionId && !store.sections.some((s) => s.id === patch.sectionId)) {
       throw new HttpError(400, "section not found");
     }
     g.sectionId = patch.sectionId;
+  }
+  if (patch.leadBotId !== undefined) {
+    if (patch.leadBotId && !g.botIds.includes(patch.leadBotId)) {
+      throw new HttpError(400, "lead must be a member of the group");
+    }
+    g.leadBotId = patch.leadBotId || null;
   }
   g.updatedAt = Date.now();
   store.groups[idx] = g;
@@ -851,65 +1192,109 @@ export function getBotGroup(groupId: string): BotGroup | null {
   return readStore().groups.find((g) => g.id === groupId) || null;
 }
 
-export function buildGroupPromptContext(groupId: string): string {
+/** Members of a room in roster order (skips bots that no longer exist). */
+export function groupMembers(group: BotGroup): BotProfile[] {
+  const store = readStore();
+  return group.botIds
+    .map((id) => store.bots.find((b) => b.id === id))
+    .filter(Boolean)
+    .map((b) => publicBot(b as BotProfile));
+}
+
+/**
+ * Who triages unaddressed messages and wraps up: the room's chosen lead, else
+ * the operator's primary bot when it is a member, else the first member.
+ */
+export function resolveGroupLead(group: BotGroup): BotProfile | null {
+  const members = groupMembers(group);
+  if (!members.length) return null;
+  const chosen = group.leadBotId && members.find((b) => b.id === group.leadBotId);
+  if (chosen) return chosen;
+  const primaryId = getPrimaryBotId();
+  const primary = primaryId && members.find((b) => b.id === primaryId);
+  return primary || members[0]!;
+}
+
+/**
+ * The member's private agent session for this room (a chat in that bot's own
+ * project, so it runs in its own workspace with its own memory). Created once.
+ */
+export async function ensureGroupSeat(groupId: string, botId: string): Promise<string> {
+  const store = readStore();
+  const g = store.groups.find((x) => x.id === groupId);
+  if (!g) throw new HttpError(404, "group not found");
+  const bot = store.bots.find((b) => b.id === botId);
+  if (!bot || !g.botIds.includes(bot.id)) throw new HttpError(404, "bot is not in this group");
+  const { createChat, getWorkspace, markSeatChat } = await loadCursor();
+  const existing = g.seats?.[bot.id];
+  if (existing && getWorkspace(bot.projectId).tabs.some((t) => t.id === existing)) {
+    markSeatChat(bot.projectId, existing);
+    return existing;
+  }
+  const chat = createChat(bot.projectId, {
+    title: `Room: ${g.name}`.slice(0, 64),
+    cwd: bot.workspacePath,
+    origin: "agent",
+    seat: true,
+  });
+  // Re-read: createChat may have touched other state while we were here.
+  const fresh = readStore();
+  const fg = fresh.groups.find((x) => x.id === groupId);
+  if (fg) {
+    fg.seats = { ...(fg.seats || {}), [bot.id]: chat.id };
+    writeStore(fresh);
+  }
+  return chat.id;
+}
+
+/** Every seat chat id that lives in this bot project (across all rooms). */
+export function listSeatChatIds(projectId: string): string[] {
+  const store = readStore();
+  const bot = store.bots.find((b) => b.projectId === projectId);
+  if (!bot) return [];
+  const out: string[] = [];
+  for (const g of store.groups) {
+    const id = g.seats?.[bot.id];
+    if (id) out.push(id);
+  }
+  return out;
+}
+
+/** Room whose member seat is this chat (bot project + chat id), if any. */
+export function findBotGroupBySeat(
+  projectId: string,
+  chatId: string,
+): { group: BotGroup; botId: string } | null {
+  const store = readStore();
+  const bot = store.bots.find((b) => b.projectId === projectId);
+  if (!bot) return null;
+  for (const g of store.groups) {
+    if (g.seats?.[bot.id] === chatId) return { group: g, botId: bot.id };
+  }
+  return null;
+}
+
+/**
+ * Who is in a team room, for the turn prompt of one member. Each member is a
+ * separate agent — nobody voices anyone else.
+ */
+export function buildGroupPromptContext(groupId: string, forBotId?: string): string {
   const g = getBotGroup(groupId);
   if (!g) return "";
-  const store = readStore();
-  const bots = g.botIds
-    .map((id) => store.bots.find((b) => b.id === id))
-    .filter(Boolean) as BotProfile[];
-  const names = bots.map((b) => b.name);
-  const lines: string[] = [
-    `[Home Base Bot group]`,
-    `This is a multi-seatmate collaboration thread: "${g.name}".`,
-    `Participants:`,
-  ];
-  for (const b of bots) {
-    lines.push(
-      `- ${b.name}${b.label ? ` (${b.label})` : ""} [id=${b.id}] workspace=${b.workspacePath}`,
-    );
-    if (b.instructions.trim()) {
-      lines.push(`  Instructions: ${b.instructions.trim().slice(0, 1200)}`);
-    }
+  const members = groupMembers(g);
+  const lead = resolveGroupLead(g);
+  const primaryId = getPrimaryBotId();
+  const lines: string[] = [`[Team room: "${g.name}"]`, `Members (each is a separate bot with its own workspace and memory):`];
+  for (const b of members) {
+    const tags = [
+      b.id === forBotId ? "you" : "",
+      lead && b.id === lead.id ? "lead" : "",
+      b.id === primaryId ? "primary" : "",
+    ].filter(Boolean);
+    const role = b.label || oneLine(b.instructions, 140) || "teammate";
+    lines.push(`- ${b.name}${tags.length ? ` [${tags.join(", ")}]` : ""} — ${role}`);
   }
-  const lead = bots[0]?.name || "the first seatmate";
-  const nameList = names.map((n) => `**${n}:**`).join(" ");
-  lines.push(
-    `=== SPEAKING FORMAT (required) ===`,
-    `Every message you send — replies AND short progress updates during long work — ` +
-      `starts with **ExactBotName:** followed by the text on the same line ` +
-      `(exact names: ${nameList}).`,
-    `Never send a bare header or a message without one. One bot per block — do not mix seatmates in a block.`,
-    `=== END FORMAT ===`,
-    `=== COLLABORATION (hard — Grok Bot multi-voice) ===`,
-    `Match the Grok Bot group UX: the operator must see distinct seatmate cards every turn ` +
-      `(each **Name:** becomes its own bubble). You voice every seatmate; never one assistant.`,
-    `- ${lead} leads by default: one-line ack + hand off by name ` +
-      `(e.g. "**${lead}:** Over to you, <Name> — …").`,
-    `- If the operator @mentions or names a seatmate, that seatmate owns the task.`,
-    `- CRITICAL: Never leave the operator with only **${lead}:** for a whole turn. ` +
-      `Lead-only replies are a bug. After the handoff, the owner MUST speak under their own ` +
-      `header in the SAME assistant reply (or the very next progress line).`,
-    `- During tool work, the owner posts at least one progress line under their own ` +
-      `**Name:** every few steps — not silent, not narrated only by ${lead}.`,
-    `- When the task involves build/test/deploy/review/confirm/"where's the team", ` +
-      `every named peer who matches those roles MUST speak at least once before done.`,
-    `- Prefer ONE assistant blob with multiple **Name:** blocks (Grok-style cast) so a slim ` +
-      `history window cannot hide teammates behind tool noise.`,
-    `- Before reporting done: peer sign-off by name, then one owner summary for the operator.`,
-    `- Keep spoken blocks short; no tool/file chatter beyond a brief "what I'm doing".`,
-    `Example shape (adapt names to this group):`,
-    `**${lead}:** Ack — over to you, Owner.`,
-    `**Owner:** Doing X.`,
-    `**Peer:** Checked Y — looks good / concern.`,
-    `**Owner:** Summary for the operator.`,
-    `=== END COLLABORATION ===`,
-    `=== UI TESTING (shared Isolated Chrome) ===`,
-    BOT_SHARED_BROWSER_TESTING_NOTE,
-    `QA / testing seatmates: when verifying Home Base or web UIs, drive the shared browser ` +
-      `(homebase_browser_*) — do not only claim results from code reading.`,
-    `=== END UI TESTING ===`,
-  );
+  lines.push(`The operator is the human you all work for.`);
   return lines.join("\n");
 }
 
@@ -941,8 +1326,6 @@ export async function botChatSend(input: {
   const prompt = String(input.prompt || "").trim();
   if (!prompt) throw new HttpError(400, "prompt required");
 
-  const ctx = buildBotPromptContext(bot.id);
-  const wrapped = `${ctx}\n\n---\nOperator / controller message:\n${prompt}`;
   const { createChat, getWorkspace, startCursorRun } = await loadCursor();
   const oneshotModel = String(input.model || "").trim();
   const model =
@@ -973,16 +1356,25 @@ export async function botChatSend(input: {
   }
 
   try {
-    await startCursorRun(bot.projectId, {
+    // The bot's persona/memory is injected by the run itself (wrapPrompt), so
+    // only the controller's words land in the transcript. Queue behind any
+    // in-flight work instead of cancelling it — a routine or remote controller
+    // must not wipe out what the bot is doing for the operator.
+    const { resolveBotModelParams } = await import("./bot_team");
+    const started = startCursorRun(bot.projectId, {
       chatId,
-      prompt: wrapped,
+      prompt,
       model,
+      modelParams: await resolveBotModelParams(model),
       mode,
       cwd: bot.workspacePath,
       source: "mcp",
       sourceLabel: input.sourceLabel || "MCP",
       queueIfBusy: true,
+      interject: false,
     });
+    // Detached: the caller gets "started" right away; failures surface in the chat.
+    void started.catch(() => undefined);
   } catch (e) {
     return {
       ok: false,

@@ -270,6 +270,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_browser_ask_human: "browser",
   homebase_browser_ask_secret: "browser",
   homebase_browser_propose_email: "browser",
+  homebase_browser_release: "browser",
   homebase_presence_status: "presence",
   homebase_presence_express: "presence",
   homebase_presence_chat_send: "presence",
@@ -3066,6 +3067,294 @@ export function buildHomebaseTools(
               source: "mcp",
             }),
           );
+        },
+      };
+    }
+  }
+
+  // Seatmate-only teamwork + own-memory tools. A bot is identified by its
+  // workspace (hb-bot-* project), so every call is scoped to the calling bot.
+  if (surface === "cursor" && isSeatmateProjectId(projectId)) {
+    const chatId = String(ctx.chatId || "");
+    const self = async () => {
+      const { findBotByProjectId } = await import("./bots");
+      return findBotByProjectId(projectId);
+    };
+
+    tools.homebase_team_roster = {
+      description:
+        "See your team: every teammate bot with their role and whether they are busy right now, the team " +
+        "rooms you are in, your pending follow-ups, and the current collaboration / reasoning settings. " +
+        "Check this before handing work off so you pick the right teammate.",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        const me = await self();
+        if (!me) return json({ ok: false, error: "bot not found" });
+        const { listBotRoster, getBotsSettings, getPrimaryBotId } = await import("./bots");
+        const { getBotsActivity, listFollowUps } = await import("./bot_team");
+        const { collabPolicy, depthPolicy } = await import("./bot_levels");
+        const roster = listBotRoster({ includeHidden: true });
+        const activity = getBotsActivity();
+        const settings = getBotsSettings();
+        const primaryId = getPrimaryBotId();
+        return json({
+          ok: true,
+          you: { name: me.name, label: me.label || null, primary: me.id === primaryId },
+          teammates: roster.bots
+            .filter((b) => b.id !== me.id)
+            .map((b) => ({
+              name: b.name,
+              role: b.label || null,
+              job: String(b.instructions || "").replace(/\s+/g, " ").trim().slice(0, 240) || null,
+              primary: b.id === primaryId,
+              busy: Boolean(activity.bots[b.id]?.working),
+              busyIn: activity.bots[b.id]?.where || null,
+            })),
+          rooms: roster.groups
+            .filter((g) => g.botIds.includes(me.id))
+            .map((g) => ({
+              name: g.name,
+              members: g.botIds
+                .map((id) => roster.bots.find((b) => b.id === id)?.name)
+                .filter(Boolean),
+            })),
+          followUps: listFollowUps(me.id).map((f) => ({
+            id: f.id,
+            note: f.note,
+            dueAt: new Date(f.dueAt).toISOString(),
+          })),
+          collaboration: collabPolicy(settings.collabLevel).name,
+          reasoningDepth: depthPolicy(settings.reasoningDepth).name,
+        });
+      },
+    };
+
+    tools.homebase_bot_remember = {
+      description:
+        "Save something to your own lasting memory so you never need to be told twice. " +
+        "kind: rule (how the operator wants things done), preference, or fact. " +
+        "Set shared:true only for facts about the operator that every bot should know (name, time zone). " +
+        "Never store passwords, keys, card numbers, or other secrets — those are refused.",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "One clear, self-contained statement" },
+          kind: { type: "string", description: "rule | preference | fact (default fact)" },
+          shared: {
+            type: "boolean",
+            description: "Share with every bot (operator facts only). Default false.",
+          },
+        },
+        required: ["text"],
+      },
+      execute: async (args) => {
+        const me = await self();
+        if (!me) return json({ ok: false, error: "bot not found" });
+        const { rememberForBot } = await import("./bots");
+        const kind = String(args.kind || "fact").toLowerCase();
+        try {
+          const item = rememberForBot({
+            botId: me.id,
+            text: String(args.text || ""),
+            kind: kind === "rule" || kind === "preference" ? kind : "fact",
+            shared: args.shared === true,
+          });
+          return json({ ok: true, memoryId: item.id, kind: item.kind, shared: !!item.shared });
+        } catch (e) {
+          return json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+      },
+    };
+
+    tools.homebase_bot_forget = {
+      description:
+        "Remove one of your own memories that is wrong or out of date (memory ids are listed in your context). " +
+        "To correct a memory, forget it and remember the right version.",
+      parameters: {
+        type: "object",
+        properties: { memoryId: { type: "string" } },
+        required: ["memoryId"],
+      },
+      execute: async (args) => {
+        const me = await self();
+        if (!me) return json({ ok: false, error: "bot not found" });
+        const { forgetForBot } = await import("./bots");
+        try {
+          return json(forgetForBot({ botId: me.id, memoryId: String(args.memoryId || "") }));
+        } catch (e) {
+          return json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+      },
+    };
+
+    if (!readonly) {
+      tools.homebase_team_message = {
+        description:
+          "Message a teammate bot directly — to hand off work that belongs to their role, or to ask for " +
+          "something you need. The message appears in their own chat, where the operator can see it. " +
+          "Write a complete, self-contained ask: they cannot see your conversation. " +
+          "wait:true blocks until they answer (use when you need the answer to continue); otherwise their " +
+          "reply arrives later as a message from them. In a team room, prefer @mentioning them in the room " +
+          "so the handoff is visible to everyone.",
+        parameters: {
+          type: "object",
+          properties: {
+            to: { type: "string", description: "Teammate's name" },
+            text: { type: "string", description: "What you need, with the context required to do it" },
+            wait: {
+              type: "boolean",
+              description: "Wait for their answer before continuing (default false)",
+            },
+          },
+          required: ["to", "text"],
+        },
+        execute: async (args) => {
+          const { sendTeamMessage } = await import("./bot_team");
+          try {
+            return json(
+              await sendTeamMessage({
+                projectId,
+                chatId,
+                to: String(args.to || ""),
+                text: String(args.text || ""),
+                wait: args.wait === true,
+              }),
+            );
+          } catch (e) {
+            return json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+
+      tools.homebase_team_post = {
+        description:
+          "Post a short progress update into the team room you are working in, without ending your turn — " +
+          "for long work, so the team is not left guessing. @mention a teammate in it to wake them. " +
+          "Only works while you are taking a turn in a team room.",
+        parameters: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+        },
+        execute: async (args) => {
+          const { postTeamUpdate } = await import("./bot_team");
+          try {
+            return json(postTeamUpdate({ projectId, chatId, text: String(args.text || "") }));
+          } catch (e) {
+            return json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+
+      tools.homebase_bot_followup = {
+        description:
+          "Schedule a one-off check-in for yourself, so something you promised for later is not dropped " +
+          "(\"check the deploy in 20 minutes\", \"ask again tomorrow\"). When it is due you are woken in this " +
+          "same conversation with your note. For recurring work use a routine instead.",
+        parameters: {
+          type: "object",
+          properties: {
+            inMinutes: { type: "number", description: "Minutes from now (1 to 10080)" },
+            note: { type: "string", description: "What to check and why — written for your future self" },
+          },
+          required: ["inMinutes", "note"],
+        },
+        execute: async (args) => {
+          const { scheduleFollowUp } = await import("./bot_team");
+          return json(
+            scheduleFollowUp({
+              projectId,
+              chatId,
+              inMinutes: Number(args.inMinutes),
+              note: String(args.note || ""),
+            }),
+          );
+        },
+      };
+
+      tools.homebase_bot_followup_cancel = {
+        description: "Cancel one of your pending follow-ups by id (see homebase_team_roster).",
+        parameters: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+        execute: async (args) => {
+          const me = await self();
+          if (!me) return json({ ok: false, error: "bot not found" });
+          const { cancelFollowUp } = await import("./bot_team");
+          return json(cancelFollowUp(String(args.id || ""), me.id));
+        },
+      };
+    }
+  }
+
+  // Shared browser: everyone (bots, Agent chat, MCP clients) drives the same
+  // Chrome and the same tab, so they take it in turns instead of clicking over
+  // each other. Status stays free; everything that reads refs or acts is leased.
+  {
+    const browserActor = async (): Promise<{ key: string; name: string }> => {
+      if (surface === "mcp") {
+        try {
+          const { getMcpRequestContext } = await import("./mcp_context");
+          const label = getMcpRequestContext()?.actorLabel || "MCP client";
+          return { key: `mcp:${label}`, name: label };
+        } catch {
+          return { key: "mcp:client", name: "MCP client" };
+        }
+      }
+      if (isSeatmateProjectId(projectId)) {
+        try {
+          const { findBotByProjectId } = await import("./bots");
+          const bot = findBotByProjectId(projectId);
+          if (bot) return { key: `bot:${bot.id}`, name: bot.name };
+        } catch {
+          /* fall through */
+        }
+      }
+      return { key: `agent:${projectId || "chat"}`, name: "Agent chat" };
+    };
+    const leased = [
+      "homebase_browser_open",
+      "homebase_browser_close",
+      "homebase_browser_navigate",
+      "homebase_browser_observe",
+      "homebase_browser_screenshot",
+      "homebase_browser_click",
+      "homebase_browser_fill",
+      "homebase_browser_type",
+      "homebase_browser_key",
+      "homebase_browser_hotkey",
+      "homebase_browser_scroll",
+      "homebase_browser_wait",
+      "homebase_browser_ask_human",
+      "homebase_browser_ask_secret",
+      "homebase_browser_propose_email",
+    ];
+    for (const name of leased) {
+      const def = tools[name];
+      if (!def) continue;
+      const inner = def.execute;
+      def.execute = async (args) => {
+        const { browserWithDriver } = await import("./browser_session");
+        let out = "";
+        const lease = await browserWithDriver(await browserActor(), async () => {
+          out = String(await inner(args));
+          return { ok: true };
+        });
+        return lease.busy ? json(lease) : out;
+      };
+    }
+    if (tools.homebase_browser_status) {
+      tools.homebase_browser_release = {
+        description:
+          "Hand the shared browser back when you are done with it, so a waiting teammate can use it " +
+          "right away. (It is also released automatically when your turn ends or after a minute idle.)",
+        parameters: { type: "object", properties: {} },
+        execute: async () => {
+          const { browserReleaseDriver } = await import("./browser_session");
+          const actor = await browserActor();
+          return json({ ok: true, released: browserReleaseDriver(actor.key) });
         },
       };
     }

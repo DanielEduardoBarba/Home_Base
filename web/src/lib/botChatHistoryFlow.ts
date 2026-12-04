@@ -3,14 +3,6 @@
  * so bot chats can show the same progress UX without importing Agent chrome.
  */
 
-export function isBotHistoryStub(id: string): boolean {
-  return id === 'hb-wire-trim' || id === 'hb-history-trim' || /-r\d+$/.test(id)
-}
-
-export function countableBotMessages<T extends { id?: string }>(messages: T[]): T[] {
-  return messages.filter((m) => m.id && !isBotHistoryStub(m.id))
-}
-
 export function botHistoryLoadState(opts: {
   workspaceReady: boolean
   connState: string

@@ -148,10 +148,12 @@ import {
   forgetBotMemory,
   getBot,
   getBotGroup,
-  getBotsDefaultModel,
+  getBotsLevelMeta,
+  getBotsSettings,
   listBotMemory,
   listBotRoster,
-  setBotsDefaultModel,
+  setBotsSettings,
+  setPrimaryBot,
   updateBot,
   updateBotGroup,
   upsertBotSection,
@@ -2466,6 +2468,30 @@ app.get("/api/browser/status", async (c) => {
   return c.json(browserStatus());
 });
 
+/**
+ * Human opens the shared virtual browser from the Web GUI (Bots → Browser) to
+ * sign in ahead of time or just watch. Same isolated Chrome the bots drive —
+ * never the operator's own desktop browser.
+ */
+app.post("/api/browser/open", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c).catch(() => ({}))) as Record<string, unknown>;
+  const { browserOpen, browserStatus } = await import("./browser_session");
+  try {
+    await browserOpen({ url: body.url != null ? String(body.url) : undefined });
+    return c.json(browserStatus());
+  } catch (e) {
+    throw new HttpError(400, e instanceof Error ? e.message : String(e));
+  }
+});
+
+app.post("/api/browser/close", async (c) => {
+  await requireAuth(c);
+  const { browserClose, browserStatus } = await import("./browser_session");
+  await browserClose();
+  return c.json(browserStatus());
+});
+
 app.post("/api/browser/take-control", async (c) => {
   await requireAuth(c);
   const { browserTakeControl } = await import("./browser_session");
@@ -3063,17 +3089,53 @@ app.get("/api/bots", async (c) => {
   return c.json(listBotRoster({ includeHidden }));
 });
 
+/**
+ * Bots behavior settings: default model plus the two independent dials
+ * (collaboration, reasoning depth — both 1..5, default 5). Human Web GUI only:
+ * a bot can never raise or lower its own budget.
+ */
 app.get("/api/bots/settings", async (c) => {
   await requireAuth(c);
-  return c.json({ defaultModel: getBotsDefaultModel() });
+  return c.json({ ...getBotsSettings(), levels: getBotsLevelMeta() });
 });
 
 app.patch("/api/bots/settings", async (c) => {
   await requireAuth(c);
   const body = (await readJson(c)) as Record<string, unknown>;
-  const defaultModel =
-    body.defaultModel != null ? String(body.defaultModel) : "auto";
-  return c.json({ defaultModel: setBotsDefaultModel(defaultModel) });
+  const settings = setBotsSettings({
+    defaultModel: body.defaultModel != null ? String(body.defaultModel) : undefined,
+    collabLevel: body.collabLevel != null ? body.collabLevel : undefined,
+    reasoningDepth: body.reasoningDepth != null ? body.reasoningDepth : undefined,
+  });
+  return c.json({ ...settings, levels: getBotsLevelMeta() });
+});
+
+/** Who is working right now + last-message previews (roster status). */
+app.get("/api/bots/activity", async (c) => {
+  await requireAuth(c);
+  const { getBotsActivity } = await import("./bot_team");
+  return c.json(getBotsActivity());
+});
+
+/** Choose (or clear with botId:null) the operator's primary bot. */
+app.put("/api/bots/primary", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  return c.json(setPrimaryBot(body.botId == null ? null : String(body.botId)));
+});
+
+/** Check-ins bots scheduled for themselves (optionally one bot's). */
+app.get("/api/bots/followups", async (c) => {
+  await requireAuth(c);
+  const { listFollowUps } = await import("./bot_team");
+  const botId = c.req.query("botId") || undefined;
+  return c.json({ followUps: listFollowUps(botId || undefined) });
+});
+
+app.delete("/api/bots/followups/:followUpId", async (c) => {
+  await requireAuth(c);
+  const { cancelFollowUp } = await import("./bot_team");
+  return c.json(cancelFollowUp(c.req.param("followUpId")));
 });
 
 app.post("/api/bots", async (c) => {
@@ -3155,6 +3217,12 @@ app.patch("/api/bots/groups/:groupId", async (c) => {
         ? body.sectionId == null || body.sectionId === ""
           ? null
           : String(body.sectionId)
+        : undefined,
+    leadBotId:
+      body.leadBotId !== undefined
+        ? body.leadBotId == null || body.leadBotId === ""
+          ? null
+          : String(body.leadBotId)
         : undefined,
   });
   return c.json({ group });

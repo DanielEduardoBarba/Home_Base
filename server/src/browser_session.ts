@@ -199,6 +199,18 @@ type SessionState = {
 let session: SessionState | null = null;
 let starting: Promise<SessionState> | null = null;
 let controller: BrowserController = "agent";
+
+/**
+ * Who is driving the shared browser. All bots (and Agent chat / MCP) share one
+ * Chrome and one tab, so they take it in turns: a driver holds the browser
+ * while it keeps using it, and others wait instead of clicking over each other.
+ */
+type BrowserDriver = { key: string; name: string; since: number; lastAt: number };
+let driver: BrowserDriver | null = null;
+/** A driver that stops using the browser for this long gives it up. */
+const DRIVER_IDLE_MS = 60_000;
+/** How long another actor waits for the browser before being told it is busy. */
+const DRIVER_WAIT_MS = 90_000;
 let askHuman: {
   id: string;
   prompt: string;
@@ -598,6 +610,7 @@ function statusPayload(): Record<string, unknown> {
     displayMode: running ? session!.displayMode : null,
     display: running ? session!.display : null,
     controller,
+    driver: currentDriver(),
     askPending: askHuman
       ? { id: askHuman.id, prompt: askHuman.prompt, createdAt: askHuman.createdAt }
       : null,
@@ -626,6 +639,83 @@ function statusPayload(): Record<string, unknown> {
 
 function emitStatus(): void {
   broadcastBrowser({ type: "status", ...statusPayload() });
+}
+
+/** The active driver, or null once it has gone idle. Never emits. */
+function currentDriver(): { key: string; name: string; since: number } | null {
+  if (driver && Date.now() - driver.lastAt > DRIVER_IDLE_MS) driver = null;
+  return driver ? { key: driver.key, name: driver.name, since: driver.since } : null;
+}
+
+/**
+ * Take (or keep) the shared browser for one actor. Waits a while for the
+ * current driver to finish; resolves ok:false with the driver's name when it
+ * is still busy so the caller can coordinate instead of fighting over the tab.
+ */
+export async function browserAcquireDriver(
+  actor: { key: string; name: string },
+  opts: { waitMs?: number } = {},
+): Promise<{ ok: true } | { ok: false; driver: string; waitedMs: number }> {
+  const startedAt = Date.now();
+  const waitMs = Math.max(0, opts.waitMs ?? DRIVER_WAIT_MS);
+  for (;;) {
+    const cur = currentDriver();
+    if (!cur || cur.key === actor.key) {
+      const now = Date.now();
+      driver = {
+        key: actor.key,
+        name: String(actor.name || actor.key).slice(0, 64),
+        since: cur?.since ?? now,
+        lastAt: now,
+      };
+      if (!cur) emitStatus();
+      return { ok: true };
+    }
+    const waitedMs = Date.now() - startedAt;
+    if (waitedMs >= waitMs) return { ok: false, driver: cur.name, waitedMs };
+    await sleep(Math.min(500, Math.max(20, waitMs - waitedMs)));
+  }
+}
+
+/**
+ * Run one browser action as `actor`, holding the browser for as long as the
+ * action takes (a login hand-off can block for minutes). When someone else is
+ * driving, returns a plain "busy" result naming them instead of acting.
+ */
+export async function browserWithDriver(
+  actor: { key: string; name: string },
+  fn: () => Promise<Record<string, unknown>> | Record<string, unknown>,
+  opts: { waitMs?: number } = {},
+): Promise<Record<string, unknown>> {
+  const lease = await browserAcquireDriver(actor, opts);
+  if (!lease.ok) {
+    return {
+      ok: false,
+      busy: true,
+      driver: lease.driver,
+      error:
+        `${lease.driver} is using the shared browser right now. Everyone shares one browser, ` +
+        `so wait for them to finish (or ask them to hand it over), then try again.`,
+    };
+  }
+  const keepAlive = setInterval(() => {
+    if (driver?.key === actor.key) driver.lastAt = Date.now();
+  }, 15_000);
+  try {
+    return await fn();
+  } finally {
+    clearInterval(keepAlive);
+    if (driver?.key === actor.key) driver.lastAt = Date.now();
+  }
+}
+
+/** Give the browser up. With a key, only releases when that actor holds it. */
+export function browserReleaseDriver(key?: string): boolean {
+  if (!driver) return false;
+  if (key && driver.key !== key) return false;
+  driver = null;
+  emitStatus();
+  return true;
 }
 
 function assertAgentControl(): void {
@@ -751,6 +841,7 @@ async function stopSession(reason: string): Promise<void> {
   }
   clearObserveRefs();
   controller = "agent";
+  driver = null;
   if (!cur) {
     emitStatus();
     return;

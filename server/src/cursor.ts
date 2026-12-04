@@ -52,6 +52,8 @@ import {
   historySliceForBots,
   isBotProjectId,
   slimBotTabsForClient,
+  stepFromTool,
+  type BotStep,
 } from "./bot_chat_wire";
 
 export type ChatImage = {
@@ -132,7 +134,41 @@ export type ChatMsg = {
     status?: string;
     name?: string;
   };
+  /** Bots: which seatmate authored this message (team rooms: one agent per bot). */
+  bot?: { id: string; name: string };
+  /** Bots: a teammate (not the operator) wrote this user-role message — a handoff or DM. */
+  fromBot?: { id: string; name: string };
+  /** Bots: compact activity trail for this bot turn (commands, edits, browsing…). */
+  steps?: ChatStep[];
+  /** Bots: lifecycle of the turn that produced this message. */
+  turn?: {
+    status: "working" | "done" | "error" | "interrupted";
+    reason?: string;
+    startedAt?: number;
+    endedAt?: number;
+    /** Short live status while working ("thinking", "double-checking"). */
+    phase?: string;
+    /** The bot re-checked this work in a separate pass and it held up. */
+    verified?: boolean;
+  };
+  /** Bots: id of the message this one replies to. */
+  replyTo?: string;
+  /** Bots: bot ids the author addressed with @mentions. */
+  mentions?: string[];
+  /** Client-generated id echoed back so an optimistic bubble can be matched exactly. */
+  clientId?: string;
+  /**
+   * Bots: system-authored marker rather than a typed message
+   * ("verify" = double-check pass, "followup", "handoff", "error", "info").
+   */
+  note?: string;
 };
+
+/** One line of a bot's activity trail. */
+export type ChatStep = BotStep;
+
+/** Extra fields a caller may stamp on the user bubble a run posts. */
+export type ChatUserMeta = Pick<ChatMsg, "fromBot" | "replyTo" | "mentions" | "clientId" | "note">;
 
 export type ChatTab = {
   id: string;
@@ -179,6 +215,14 @@ type AgentRun = {
 const workspaces = new Map<string, Workspace>();
 const subscribers = new Map<string, Set<SendFn>>();
 const running = new Map<string, AbortController>();
+/**
+ * Chats kept "running" by an orchestrator outside startRun — Bots team rooms,
+ * where each member's agent runs in its own seat chat and the room transcript
+ * itself never hosts a run.
+ */
+const externalRunning = new Set<string>();
+/** Last stream activity per live run (bot stall watchdog). */
+const runActivityAt = new Map<string, number>();
 /** Live SDK Run handles — cancel must hit these even when AbortController races. */
 const liveRuns = new Map<string, AgentRun>();
 /** Last terminal run failure per chat (in-memory; for MCP job settle). */
@@ -192,6 +236,84 @@ const MAX_AGENT_ERROR_CHARS = 800;
 
 function sessionKey(projectId: string, chatId: string): string {
   return `${projectId}::${chatId}`;
+}
+
+/** Live for the UI: an agent run on this chat, or an orchestrator holding it busy. */
+function chatBusy(key: string): boolean {
+  return running.has(key) || externalRunning.has(key);
+}
+
+/** True while an agent run is live on this exact chat (not orchestrator-held). */
+export function isCursorChatRunning(projectId: string, chatId: string): boolean {
+  return running.has(sessionKey(projectId, chatId));
+}
+
+/**
+ * Mark a chat busy/idle on behalf of an orchestrator (Bots team rooms). Keeps
+ * `tab.running` truthful across snapshots and reconnects; cleared on restart
+ * because the set is in-memory only.
+ */
+export function setChatExternallyRunning(
+  projectId: string,
+  chatId: string,
+  on: boolean,
+): void {
+  const key = sessionKey(projectId, chatId);
+  if (on) externalRunning.add(key);
+  else externalRunning.delete(key);
+  const tab = loadWorkspace(projectId).tabs.find((t) => t.id === chatId);
+  if (tab) tab.running = chatBusy(key);
+}
+
+/** Tools that legitimately block for a while call this so the stall watchdog stays quiet. */
+export function touchCursorRunActivity(projectId: string, chatId: string): void {
+  const key = sessionKey(projectId, chatId);
+  if (running.has(key)) runActivityAt.set(key, Date.now());
+}
+
+export type CursorRunSettled = {
+  projectId: string;
+  chatId: string;
+  outcome: "done" | "error" | "cancelled";
+  error?: string;
+  /** A queued follow-up prompt is about to start on this chat. */
+  hasQueued: boolean;
+};
+
+const runSettledListeners = new Set<(info: CursorRunSettled) => void>();
+
+/** Observe every finished chat run (Bots uses this for double-check passes and DM replies). */
+export function onCursorRunSettled(cb: (info: CursorRunSettled) => void): () => void {
+  runSettledListeners.add(cb);
+  return () => {
+    runSettledListeners.delete(cb);
+  };
+}
+
+function emitRunSettled(info: CursorRunSettled): void {
+  for (const cb of runSettledListeners) {
+    try {
+      cb(info);
+    } catch (e) {
+      appendTrace(
+        "warn",
+        `run-settled listener failed: ${e instanceof Error ? e.message : String(e)}`,
+        "cursor",
+      );
+    }
+  }
+}
+
+/**
+ * How long a bot run may go without any stream activity before it is stopped,
+ * so a wedged agent can never leave a bot chat "working" forever. Bot
+ * workspaces only — a human-driven Agent chat keeps its existing behavior.
+ */
+function botStallMs(projectId: string): number {
+  if (!isBotProjectId(projectId)) return 0;
+  const raw = Number(process.env.HOMEBASE_BOT_STALL_MS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  return 20 * 60_000;
 }
 
 /** Trim agent/CLI error text for job status + webhooks (no secrets). */
@@ -347,7 +469,7 @@ function chatPath(projectId: string): string {
 function reconcileTabRunning(projectId: string, ws: Workspace): boolean {
   let changed = false;
   for (const tab of ws.tabs) {
-    const live = running.has(sessionKey(projectId, tab.id));
+    const live = chatBusy(sessionKey(projectId, tab.id));
     if (!!tab.running !== live) {
       tab.running = live;
       changed = true;
@@ -727,7 +849,7 @@ export function listChatSummaries(projectId: string): {
       title: tab.title || "Chat",
       cwd: tab.cwd || "",
       updatedAt: tab.updatedAt || 0,
-      running: running.has(sessionKey(projectId, tab.id)),
+      running: chatBusy(sessionKey(projectId, tab.id)),
       messageCount: tab.messages?.length || 0,
       recent: slimRecentMessages(tab.messages),
     })),
@@ -736,7 +858,13 @@ export function listChatSummaries(projectId: string): {
 
 export function createChat(
   projectId: string,
-  opts: { title?: string; cwd?: string; origin?: "agent" | "work" } = {},
+  opts: {
+    title?: string;
+    cwd?: string;
+    origin?: "agent" | "work";
+    /** A bot's private team-room session: hidden from clients from the first event. */
+    seat?: boolean;
+  } = {},
 ): ChatTab {
   const ws = loadWorkspace(projectId);
   const tab: ChatTab = {
@@ -750,7 +878,12 @@ export function createChat(
   };
   if (opts.origin === "agent" || opts.origin === "work") tab.origin = opts.origin;
   ws.tabs.push(tab);
-  ws.activeId = tab.id;
+  if (opts.seat) {
+    markSeatChat(projectId, tab.id);
+  } else {
+    // A seat never becomes the project's selected chat.
+    ws.activeId = tab.id;
+  }
   saveWorkspace(projectId);
   broadcast(projectId, { type: "tab", tab });
   broadcast(projectId, workspacePayload(projectId, ws));
@@ -795,7 +928,7 @@ export function listChatsForClear(projectId: string): ChatClearRow[] {
     id: t.id,
     title: t.title || "Chat",
     origin: t.origin === "agent" || t.origin === "work" ? t.origin : "legacy",
-    running: running.has(sessionKey(projectId, t.id)),
+    running: chatBusy(sessionKey(projectId, t.id)),
     updatedAt: t.updatedAt || 0,
     open: !!ws.activeId && t.id === ws.activeId,
   }));
@@ -991,6 +1124,29 @@ type ListedModel = {
   }>;
 };
 
+/**
+ * The SDK's model catalog only — ids with their tunable parameters (effort,
+ * context…). Unlike listModels() this never shells out to the CLI, so it is
+ * safe on a hot path: it cannot block the event loop.
+ */
+export async function listSdkModelCatalog(): Promise<
+  Array<Pick<ListedModel, "id" | "parameters">>
+> {
+  if (!cursorConfigured()) return [];
+  const { Cursor } = await import("@cursor/sdk");
+  const apiKey = loadCursorApiKey() || (process.env.CURSOR_API_KEY || "").trim();
+  const listed = await Cursor.models.list(apiKey ? { apiKey } : undefined);
+  if (!Array.isArray(listed)) return [];
+  const out: Array<Pick<ListedModel, "id" | "parameters">> = [];
+  for (const m of listed) {
+    if (!m || typeof m !== "object") continue;
+    const item = m as ListedModel;
+    if (!item.id) continue;
+    out.push({ id: String(item.id), parameters: item.parameters });
+  }
+  return out;
+}
+
 export async function listModels(): Promise<Record<string, unknown>> {
   const configured = cursorConfigured();
   if (!configured) {
@@ -1113,16 +1269,52 @@ export async function listModels(): Promise<Record<string, unknown>> {
   };
 }
 
-export function subscribeCursor(projectId: string, send: SendFn): () => void {
+/**
+ * Subscribe to a project's chat events. `internal` subscribers (the Bots team
+ * engine) also receive events from team-room seat chats; browser clients never
+ * do — a seat is a bot's private agent session, shown only through its room.
+ */
+export function subscribeCursor(
+  projectId: string,
+  send: SendFn,
+  opts: { internal?: boolean } = {},
+): () => void {
   let set = subscribers.get(projectId);
   if (!set) {
     set = new Set();
     subscribers.set(projectId, set);
   }
   set.add(send);
+  if (opts.internal) internalSubscribers.add(send);
   return () => {
     set!.delete(send);
   };
+}
+
+const internalSubscribers = new WeakSet<SendFn>();
+/** Known team-room seat chats (`project::chat`). */
+const seatChats = new Set<string>();
+/** Bot projects whose seats have been loaded from the roster since boot. */
+const seatProjectsLoaded = new Set<string>();
+
+/** A bot's private session for a team room was created. */
+export function markSeatChat(projectId: string, chatId: string): void {
+  if (projectId && chatId) seatChats.add(sessionKey(projectId, chatId));
+}
+
+function isSeatChat(projectId: string, chatId: string): boolean {
+  if (!chatId || !isBotProjectId(projectId)) return false;
+  if (!seatProjectsLoaded.has(projectId)) {
+    // Once per project per boot: seats recorded before this process started.
+    seatProjectsLoaded.add(projectId);
+    try {
+      const { listSeatChatIds } = require("./bots") as typeof import("./bots");
+      for (const id of listSeatChatIds(projectId)) seatChats.add(sessionKey(projectId, id));
+    } catch {
+      /* bots module optional at boot */
+    }
+  }
+  return seatChats.has(sessionKey(projectId, chatId));
 }
 
 export function cursorSubscriberCount(projectId?: string): number {
@@ -1151,22 +1343,55 @@ function outbound(projectId: string, payload: unknown): unknown {
     ...msg,
     tab: {
       ...tab,
+      // startRun flags the tab just before it registers the live run, and
+      // orchestrated rooms are only in the external set — honour either.
+      running: !!tab.running || chatBusy(sessionKey(projectId, tab.id)),
       messages: tab.messages.filter((m) => m.id !== "hb-wire-trim"),
     },
   };
 }
 
+/** Which chat an event is about (tab snapshots carry it on the tab). */
+function payloadChatId(payload: unknown): string {
+  if (!payload || typeof payload !== "object") return "";
+  const p = payload as { type?: string; chatId?: unknown; tab?: { id?: unknown } };
+  if (p.type === "tab") return p.tab?.id ? String(p.tab.id) : "";
+  return p.chatId ? String(p.chatId) : "";
+}
+
 function broadcast(projectId: string, payload: unknown): void {
   const set = subscribers.get(projectId);
   if (!set) return;
-  const wire = outbound(projectId, payload);
+  // Team-room seat chats are private agent sessions: only the engine hears them.
+  const seatOnly = isSeatChat(projectId, payloadChatId(payload));
+  let wire: unknown;
+  let wired = false;
   for (const send of set) {
+    if (seatOnly && !internalSubscribers.has(send)) continue;
+    if (!wired) {
+      wire = outbound(projectId, payload);
+      wired = true;
+    }
     try {
       send(wire);
     } catch {
       /* ignore */
     }
   }
+}
+
+/** Push an event to every client watching a project's chats (Bots team engine). */
+export function broadcastCursor(projectId: string, payload: unknown): void {
+  broadcast(projectId, payload);
+}
+
+/**
+ * Persist a workspace an orchestrator mutated through getWorkspace().
+ * Debounced by default (streaming); pass now:true at message boundaries.
+ */
+export function saveChatWorkspace(projectId: string, opts: { now?: boolean } = {}): void {
+  if (opts.now) saveWorkspace(projectId);
+  else scheduleSaveWorkspace(projectId);
 }
 
 export type ModelParamValue = { id: string; value: string };
@@ -1185,6 +1410,8 @@ type QueuedPrompt = {
   keepTabMode?: boolean;
   /** When true, do not append another user bubble (already posted). */
   skipUserMessage?: boolean;
+  userMeta?: ChatUserMeta;
+  quiet?: boolean;
 };
 
 function parseModelParams(raw: unknown): ModelParamValue[] | undefined {
@@ -1287,7 +1514,7 @@ const ALLOWED_IMAGE_MIME = new Set([
   "image/webp",
 ]);
 
-function normalizeChatImages(raw: unknown): ChatImage[] {
+export function normalizeChatImages(raw: unknown): ChatImage[] {
   if (!Array.isArray(raw)) return [];
   const out: ChatImage[] = [];
   for (const item of raw) {
@@ -1656,11 +1883,12 @@ function workspacePayload(projectId: string, ws: Workspace): Record<string, unkn
     }
   }
   const slim = isBotProjectId(projectId)
-    ? (slimBotTabsForClient(ws.tabs) as ChatTab[])
+    ? // Seat chats (a bot's private session for a team room) never reach a client.
+      (slimBotTabsForClient(ws.tabs.filter((t) => !isSeatChat(projectId, t.id))) as ChatTab[])
     : slimTabsForClient(ws.tabs);
   const tabs = slim.map((t) => ({
     ...t,
-    running: running.has(sessionKey(projectId, t.id)),
+    running: chatBusy(sessionKey(projectId, t.id)),
   }));
   return {
     type: "workspace",
@@ -2571,6 +2799,25 @@ export async function handleCursorMessage(
   const ws = loadWorkspace(projectId);
   const type = String(msg.type || "");
 
+  // Bots: sends and stops go through the team engine. Group rooms run one
+  // agent per member; one-to-one chats get delivery acks and depth-based effort.
+  if (isBotProjectId(projectId) && (type === "send" || type === "cancel")) {
+    try {
+      const { handleBotChatMessage } = await import("./bot_team");
+      if (await handleBotChatMessage(projectId, msg, send)) return;
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      appendTrace("error", `bot chat ${type} failed: ${detail}`, "bots");
+      send({
+        type: "error",
+        error: detail,
+        chatId: String(msg.chatId || ""),
+        recoverable: true,
+      });
+      return;
+    }
+  }
+
   if (type === "history") {
     const chatId = String(msg.chatId || ws.activeId || "");
     const tab = ws.tabs.find((t) => t.id === chatId);
@@ -3145,9 +3392,38 @@ export async function startCursorRun(
     recursivePhase?: "cross_check";
     /** Fired once the user message is posted and the chat is marked running. */
     onStarted?: () => void;
+    /**
+     * When the chat is busy: true (default) stops the current turn so this
+     * prompt runs next (operator steering); false just waits its turn
+     * (teammate DMs, routines, follow-ups must not cancel live work).
+     */
+    interject?: boolean;
+    /** Extra fields stamped on the user bubble this run posts. */
+    userMeta?: ChatUserMeta;
+    /** Skip the done/error inbox notification (orchestrated turns report once, as a team). */
+    quiet?: boolean;
   },
 ): Promise<void> {
   return startRun(projectId, opts);
+}
+
+/** Whitelisted, size-capped copy of caller-supplied user-bubble metadata. */
+function userMetaFields(meta: ChatUserMeta | undefined): ChatUserMeta {
+  if (!meta) return {};
+  const out: ChatUserMeta = {};
+  if (meta.fromBot?.id) {
+    out.fromBot = {
+      id: String(meta.fromBot.id).slice(0, 64),
+      name: String(meta.fromBot.name || "").slice(0, 64),
+    };
+  }
+  if (meta.replyTo) out.replyTo = String(meta.replyTo).slice(0, 64);
+  if (Array.isArray(meta.mentions) && meta.mentions.length) {
+    out.mentions = meta.mentions.map((m) => String(m).slice(0, 64)).slice(0, 12);
+  }
+  if (meta.clientId) out.clientId = String(meta.clientId).slice(0, 64);
+  if (meta.note) out.note = String(meta.note).slice(0, 32);
+  return out;
 }
 
 async function startRun(
@@ -3170,6 +3446,9 @@ async function startRun(
     skipUserMessage?: boolean;
     recursivePhase?: "cross_check";
     onStarted?: () => void;
+    interject?: boolean;
+    userMeta?: ChatUserMeta;
+    quiet?: boolean;
   },
 ): Promise<void> {
   const images = opts.images || [];
@@ -3228,6 +3507,8 @@ async function startRun(
         jobId: opts.jobId,
         keepTabMode: opts.keepTabMode,
         skipUserMessage: opts.skipUserMessage,
+        userMeta: opts.userMeta,
+        quiet: opts.quiet,
       });
       promptQueues.set(key, q);
       broadcast(projectId, {
@@ -3236,14 +3517,16 @@ async function startRun(
         position: q.length,
         prompt: prompt.slice(0, 120),
       });
-      // Cursor-like interject: stop the current turn so the follow-up runs next
-      // instead of waiting on a hung Task/plan for tens of minutes.
-      broadcast(projectId, {
-        type: "status-delta",
-        chatId: opts.chatId,
-        status: "steering…",
-      });
-      void cancelRun(projectId, opts.chatId, false);
+      if (opts.interject !== false) {
+        // Cursor-like interject: stop the current turn so the follow-up runs next
+        // instead of waiting on a hung Task/plan for tens of minutes.
+        broadcast(projectId, {
+          type: "status-delta",
+          chatId: opts.chatId,
+          status: "steering…",
+        });
+        void cancelRun(projectId, opts.chatId, false);
+      }
       try {
         opts.onStarted?.();
       } catch {
@@ -3297,6 +3580,7 @@ async function startRun(
       ...(opts.recursivePhase ? { recursivePhase: opts.recursivePhase } : {}),
       ...(images.length ? { images } : {}),
       ...(contextPaths.length ? { contextPaths } : {}),
+      ...userMetaFields(opts.userMeta),
     });
   } else if (duplicateUser && opts.jobId && lastMsg) {
     // Attach job meta onto the already-posted user bubble.
@@ -3304,6 +3588,9 @@ async function startRun(
     if (opts.sourceLabel) lastMsg.sourceLabel = opts.sourceLabel.slice(0, 64);
     lastMsg.source = msgSource;
     if (opts.recursivePhase) lastMsg.recursivePhase = opts.recursivePhase;
+  } else if (duplicateUser && lastMsg && opts.userMeta) {
+    // Same text resent (retry): keep one bubble, adopt the newest client id.
+    Object.assign(lastMsg, userMetaFields(opts.userMeta));
   }
   if (opts.recursivePhase === "cross_check") runRecursivePhase.set(key, "cross_check");
   else runRecursivePhase.delete(key);
@@ -3320,6 +3607,34 @@ async function startRun(
     opts.onStarted?.();
   } catch {
     /* kickoff waiters must not break the run */
+  }
+
+  // Bot workspaces: stop a run that has gone silent so a wedged agent can never
+  // leave the chat (or a whole team room waiting on it) "working" forever.
+  let outcome: CursorRunSettled["outcome"] = "done";
+  let outcomeError = "";
+  let stalled = false;
+  runActivityAt.set(key, Date.now());
+  const stallMs = botStallMs(projectId);
+  const stallTimer =
+    stallMs > 0
+      ? setInterval(
+          () => {
+            if (stalled || ac.signal.aborted) return;
+            if (Date.now() - (runActivityAt.get(key) || 0) < stallMs) return;
+            stalled = true;
+            appendTrace(
+              "warn",
+              `bot run ${key} had no activity for ${Math.round(stallMs / 1000)}s — stopping`,
+              "cursor",
+            );
+            ac.abort();
+          },
+          Math.min(15_000, Math.max(200, Math.floor(stallMs / 4))),
+        )
+      : null;
+  if (stallTimer && typeof stallTimer === "object" && "unref" in stallTimer) {
+    stallTimer.unref();
   }
 
   const project = loadProjects().get(projectId);
@@ -3389,6 +3704,7 @@ async function startRun(
     const sendOpts = {
       mode: opts.mode === "plan" ? "plan" : "agent",
       onDelta: async ({ update }: { update: Record<string, unknown> }) => {
+        runActivityAt.set(key, Date.now());
         if (ac.signal.aborted) return;
         try {
           recordUsageFromUpdate(update, {
@@ -3405,8 +3721,17 @@ async function startRun(
 
         if (mapped.type === "text-delta" || mapped.type === "text-snapshot") {
           const how = mapped.type === "text-snapshot" ? "replace" : "append";
-          upsertStreamingBubble(tab, textRole, String(mapped.text || ""), how, phase());
+          const bubble = upsertStreamingBubble(
+            tab,
+            textRole,
+            String(mapped.text || ""),
+            how,
+            phase(),
+          );
           mapped.role = textRole;
+          // The server's bubble id lets clients upsert by id instead of guessing
+          // which local bubble a delta belongs to (no duplicates after resync).
+          mapped.msgId = bubble.id;
           scheduleSaveWorkspace(projectId);
           broadcast(projectId, mapped);
           return;
@@ -3461,12 +3786,29 @@ async function startRun(
         }
         if (mapped.type === "task-delta") {
           sealStreamingAnswers(tab);
-          upsertTaskBubble(tab, {
+          const taskBubble = upsertTaskBubble(tab, {
             status: String(mapped.status || "running"),
             detail: String(mapped.detail || mapped.taskName || "Task"),
             name: mapped.taskName ? String(mapped.taskName) : undefined,
             callId: mapped.callId ? String(mapped.callId) : undefined,
           });
+          mapped.msgId = taskBubble.id;
+          if (isBotProjectId(projectId)) {
+            const st = String(mapped.status || "running").toLowerCase();
+            mapped.step = {
+              id: taskBubble.id,
+              kind: "tool",
+              label: `Subtask: ${String(mapped.taskName || mapped.detail || "work")}`.slice(0, 160),
+              status:
+                st === "running" || st === "pending"
+                  ? "running"
+                  : st === "error" || st === "failed"
+                    ? "error"
+                    : st === "cancelled"
+                      ? "stopped"
+                      : "done",
+            } satisfies BotStep;
+          }
           scheduleSaveWorkspace(projectId);
           broadcast(projectId, mapped);
           return;
@@ -3611,6 +3953,11 @@ async function startRun(
           mapped.output = toolFields.output;
           mapped.before = toolFields.before;
           mapped.after = toolFields.after;
+          mapped.msgId = toolMsg.id;
+          // Bots show a one-line activity trail, never tool payloads.
+          if (isBotProjectId(projectId)) {
+            mapped.step = stepFromTool(toolFields, toolMsg.id);
+          }
           scheduleSaveWorkspace(projectId);
           broadcast(projectId, mapped);
           return;
@@ -3753,10 +4100,35 @@ async function startRun(
     finalizeInterruptedTools(tab, "cancelled");
 
     const runStatus = String(result?.status || "").toLowerCase();
-    if (runStatus === "error" || runStatus === "failed") {
+    if (stalled) {
+      const mins = Math.max(1, Math.round(stallMs / 60_000));
+      const detail =
+        `Stopped after ${mins} min with no activity so this chat does not hang. ` +
+        `Send a message to pick it back up.`;
+      outcome = "error";
+      outcomeError = detail;
+      setLastCursorRunError(key, detail);
+      broadcast(projectId, {
+        type: "error",
+        error: detail,
+        chatId: opts.chatId,
+        recoverable: true,
+        stalled: true,
+      });
+      if (!opts.quiet) {
+        pushNotification("Bot stalled", detail.slice(0, 120), {
+          level: "error",
+          category: "cursor",
+          meta: { projectId, chatId: opts.chatId },
+        });
+      }
+      jobRunFailure = new Error(detail);
+    } else if (runStatus === "error" || runStatus === "failed") {
       const detail =
         trimAgentError(result.error?.message) ||
         `cursor-agent run ended with status ${runStatus}`;
+      outcome = "error";
+      outcomeError = detail;
       setLastCursorRunError(key, detail);
       broadcast(projectId, {
         type: "error",
@@ -3764,23 +4136,28 @@ async function startRun(
         chatId: opts.chatId,
         recoverable: true,
       });
-      pushNotification("Cursor error", detail.slice(0, 120), {
-        level: "error",
-        category: "cursor",
-        meta: { projectId, chatId: opts.chatId },
-      });
+      if (!opts.quiet) {
+        pushNotification("Cursor error", detail.slice(0, 120), {
+          level: "error",
+          category: "cursor",
+          meta: { projectId, chatId: opts.chatId },
+        });
+      }
       jobRunFailure = new Error(detail);
     } else {
+      if (raced.kind === "abort" || runStatus === "cancelled") outcome = "cancelled";
       broadcast(projectId, {
         type: "done",
         chatId: opts.chatId,
         status: result?.status || "ok",
       });
-      pushNotification("Cursor done", tab.title || "Chat finished", {
-        level: "success",
-        category: "cursor",
-        meta: { projectId, chatId: opts.chatId },
-      });
+      if (!opts.quiet) {
+        pushNotification("Cursor done", tab.title || "Chat finished", {
+          level: "success",
+          category: "cursor",
+          meta: { projectId, chatId: opts.chatId },
+        });
+      }
     }
     // HB-OWN-02 backstop: SDK jobs prefer a setpriv owner child, but still
     // repair any root-owned leftovers so the checkout owner can commit.
@@ -3795,6 +4172,8 @@ async function startRun(
     const publicErr = busy
       ? "Agent had a stuck run — cleared locks; press Stop if it persists, then send again."
       : trimAgentError(err) || err;
+    outcome = "error";
+    outcomeError = publicErr;
     setLastCursorRunError(key, publicErr);
     finalizeInterruptedTools(tab, "error");
     appendTrace("error", `cursor run ${key}: ${publicErr}`, "cursor");
@@ -3819,6 +4198,8 @@ async function startRun(
     }
     jobRunFailure = e instanceof Error ? e : new Error(publicErr);
   } finally {
+    if (stallTimer) clearInterval(stallTimer);
+    runActivityAt.delete(key);
     liveRuns.delete(key);
     running.delete(key);
     runRecursivePhase.delete(key);
@@ -3835,6 +4216,15 @@ async function startRun(
       chatId: opts.chatId,
       position: remaining,
     });
+    // Listeners run before the queued prompt starts so they see a settled chat
+    // and can tell (hasQueued) that the operator already has a follow-up waiting.
+    emitRunSettled({
+      projectId,
+      chatId: opts.chatId,
+      outcome,
+      ...(outcomeError ? { error: outcomeError } : {}),
+      hasQueued: Boolean(next),
+    });
     if (next) {
       void startRun(projectId, {
         chatId: opts.chatId,
@@ -3850,6 +4240,8 @@ async function startRun(
         jobId: next.jobId,
         keepTabMode: next.keepTabMode,
         skipUserMessage: next.skipUserMessage,
+        userMeta: next.userMeta,
+        quiet: next.quiet,
         queueIfBusy: false,
       });
     }

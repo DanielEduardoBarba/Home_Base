@@ -2,21 +2,31 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, wsUrl } from '../lib/api'
-import { mergeChatMessages } from '../lib/chatMerge'
-import type { ChatMsg, ChatTab, PendingApproval } from '../lib/chatTypes'
-import type { BotChatMode, BotChatParticipant } from '../lib/botChatTypes'
+import type { ChatImage, ChatTab, PendingApproval } from '../lib/chatTypes'
+import type {
+  BotChatMode,
+  BotChatParticipant,
+  BotStep,
+  BotWireMsg,
+} from '../lib/botChatTypes'
 import { normalizeBotChatMode } from '../lib/botChatTypes'
+import {
+  ackPendingMessage,
+  applyBotStepRow,
+  applyBotText,
+  applyRoomStep,
+  countBotConvo,
+  dropPendingMessage,
+  failPendingMessage,
+  mergeBotWindow,
+  prependBotHistory,
+  removeBotMessage,
+  settleBotMessages,
+  upsertBotMessage,
+} from '../lib/botChatStore'
 import { projectBotChatMessages } from '../lib/projectBotChatMessages'
-import {
-  connectWithReconnect,
-  type WsConnState,
-} from '../lib/wsReconnect'
-import {
-  clearChatDraft,
-  readChatDraft,
-  writeChatDraft,
-} from '../lib/uiPrefs'
-import { countableBotMessages } from '../lib/botChatHistoryFlow'
+import { connectWithReconnect, type WsConnState } from '../lib/wsReconnect'
+import { clearChatDraft, readChatDraft, writeChatDraft } from '../lib/uiPrefs'
 
 export type UseBotChatOpts = {
   projectId: string
@@ -29,59 +39,74 @@ export type UseBotChatOpts = {
   chatMode: BotChatMode
 }
 
-export function useBotChat(opts: UseBotChatOpts) {
-  const {
-    projectId,
-    chatId,
-    cwd,
-    participants,
-    group,
-    model,
-    chatMode,
-  } = opts
+/** A bot that is working right now in this chat. */
+export type BotWorker = { botId: string; msgId?: string; phase: string; since: number }
 
-  const [messages, setMessages] = useState<ChatMsg[]>([])
-  const [streaming, setStreaming] = useState(false)
-  const [phase, setPhase] = useState<'idle' | 'thinking' | 'streaming' | 'busy' | 'error'>(
-    'idle',
-  )
+export type BotSudoPrompt = { id: string; command: string; prompt: string; hasVault: boolean }
+export type BotSecretPrompt = { id: string; label: string; prompt: string; kind: 'password' | 'text' }
+export type BotEmailPrompt = { id: string; to: string; subject: string; body: string }
+
+/** How long an optimistic bubble may wait for the server before it is flagged. */
+const SEND_ACK_MS = 12_000
+/** Brief hold before showing idle, so a queued or double-check run does not flicker. */
+const IDLE_SETTLE_MS = 450
+/** While a run is live, this long without any event triggers a resync. */
+const STALE_RESYNC_MS = 45_000
+
+function newClientId(): string {
+  return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+/**
+ * Bots chat connection. The server is the source of truth: stream events name
+ * the server message they belong to, snapshots are authoritative, and "is the
+ * bot working" always comes from the server — so the view can lag, but it can
+ * never get stuck thinking, double a reply, or lose a message silently.
+ */
+export function useBotChat(opts: UseBotChatOpts) {
+  const { projectId, chatId, cwd, participants, group, model, chatMode } = opts
+
+  const [messages, setMessages] = useState<BotWireMsg[]>([])
+  const [running, setRunning] = useState(false)
+  const [workers, setWorkers] = useState<BotWorker[]>([])
+  const [queued, setQueued] = useState(0)
   const [error, setError] = useState('')
   const [connState, setConnState] = useState<WsConnState>('connecting')
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
   const [draft, setDraft] = useState('')
-  const [sudoPrompt, setSudoPrompt] = useState<{
-    id: string
-    command: string
-    prompt: string
-    hasVault: boolean
-  } | null>(null)
+  const [sudoPrompt, setSudoPrompt] = useState<BotSudoPrompt | null>(null)
   const [sudoBusy, setSudoBusy] = useState(false)
   const [sudoNote, setSudoNote] = useState('')
-
-  const wsRef = useRef<WebSocket | null>(null)
-  const chatIdRef = useRef(chatId)
-  const projectIdRef = useRef(projectId)
-  const messagesRef = useRef<ChatMsg[]>([])
-  const streamingRef = useRef(false)
-  const draftRef = useRef(draft)
-  const draftChatRef = useRef({ projectId: '', chatId: '' })
-  /** Ignore tab.running=false briefly after send — snapshot can race before the server marks running. */
-  const ignoreIdleUntilRef = useRef(0)
-  /** Ignore stale done/cancelled from the previous turn that land right after a new send. */
-  const ignoreDoneUntilRef = useRef(0)
-  const historyFromRef = useRef(0)
-  const historyFlightRef = useRef(false)
-  const historyKeyRef = useRef('')
+  const [secretPrompt, setSecretPrompt] = useState<BotSecretPrompt | null>(null)
+  const [secretBusy, setSecretBusy] = useState(false)
+  const [emailPrompt, setEmailPrompt] = useState<BotEmailPrompt | null>(null)
+  const [emailBusy, setEmailBusy] = useState(false)
   const [historyFrom, setHistoryFrom] = useState(0)
   const [historyTotal, setHistoryTotal] = useState<number | null>(null)
   const [workspaceReady, setWorkspaceReady] = useState(false)
 
+  const wsRef = useRef<WebSocket | null>(null)
+  const chatIdRef = useRef(chatId)
+  const projectIdRef = useRef(projectId)
+  const messagesRef = useRef<BotWireMsg[]>([])
+  const runningRef = useRef(false)
+  const draftRef = useRef(draft)
+  const draftChatRef = useRef({ projectId: '', chatId: '' })
+  const idleTimerRef = useRef<number | null>(null)
+  const ackTimersRef = useRef(new Map<string, number>())
+  /** Sends the server has not confirmed yet (clientId → sent at). */
+  const unackedRef = useRef(new Map<string, number>())
+  const lastEventAtRef = useRef(Date.now())
+  const historyFlightRef = useRef(false)
+  const historyKeyRef = useRef('')
+  const queuedRef = useRef(0)
+
   chatIdRef.current = chatId
   projectIdRef.current = projectId
   messagesRef.current = messages
-  streamingRef.current = streaming
+  runningRef.current = running
   draftRef.current = draft
-  historyFromRef.current = historyFrom
+  queuedRef.current = queued
 
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current
@@ -94,54 +119,105 @@ export function useBotChat(opts: UseBotChatOpts) {
     }
   }, [])
 
-  const applyTabMessages = useCallback((tab: ChatTab) => {
-    if (tab.id !== chatIdRef.current) return
-    setMessages((prev) => {
-      const merged = mergeChatMessages(prev, tab.messages || [])
-      const loaded = countableBotMessages(merged).length
-      if (typeof tab.historyTotal === 'number' && Number.isFinite(tab.historyTotal)) {
-        const total = Math.max(0, tab.historyTotal)
-        setHistoryTotal(total)
-        if (loaded >= total) setHistoryFrom(0)
-        else if (typeof tab.historyFrom === 'number' && Number.isFinite(tab.historyFrom)) {
-          setHistoryFrom(Math.max(0, tab.historyFrom))
-        }
-      } else if (typeof tab.historyFrom === 'number' && Number.isFinite(tab.historyFrom)) {
-        setHistoryFrom(Math.max(0, tab.historyFrom))
-      }
-      return merged
-    })
-    setWorkspaceReady(true)
-    const running = !!tab.running
-    if (running) {
-      setStreaming(true)
-      setPhase((p) => (p === 'idle' || p === 'error' ? 'busy' : p))
-      return
+  const markRunning = useCallback(() => {
+    if (idleTimerRef.current != null) {
+      window.clearTimeout(idleTimerRef.current)
+      idleTimerRef.current = null
     }
-    // Keep optimistic busy after send until done/cancel or grace expires.
-    if (streamingRef.current && Date.now() < ignoreIdleUntilRef.current) {
-      return
+    if (!runningRef.current) {
+      runningRef.current = true
+      setRunning(true)
     }
-    setStreaming(false)
-    setPhase((p) => (p === 'error' ? p : 'idle'))
   }, [])
 
-  // Persist / restore composer drafts per bot or group chat (same store as Agent).
+  /** Go idle after a short hold — a follow-on run cancels it by calling markRunning. */
+  const markIdleSoon = useCallback(() => {
+    if (idleTimerRef.current != null) window.clearTimeout(idleTimerRef.current)
+    idleTimerRef.current = window.setTimeout(() => {
+      idleTimerRef.current = null
+      // A message queued behind the turn that just ended is about to start.
+      if (queuedRef.current > 0) return
+      runningRef.current = false
+      setRunning(false)
+      setWorkers([])
+      setMessages((prev) => settleBotMessages(prev))
+    }, IDLE_SETTLE_MS)
+  }, [])
+
+  const clearAckTimer = useCallback((clientId: string) => {
+    const t = ackTimersRef.current.get(clientId)
+    if (t != null) window.clearTimeout(t)
+    ackTimersRef.current.delete(clientId)
+    unackedRef.current.delete(clientId)
+  }, [])
+
+  const armAckTimer = useCallback(
+    (clientId: string) => {
+      const prev = ackTimersRef.current.get(clientId)
+      if (prev != null) window.clearTimeout(prev)
+      unackedRef.current.set(clientId, Date.now())
+      ackTimersRef.current.set(
+        clientId,
+        window.setTimeout(() => {
+          ackTimersRef.current.delete(clientId)
+          unackedRef.current.delete(clientId)
+          // Never confirmed: say so on the bubble instead of pretending it went,
+          // and ask the server what is really going on (clears a false "working").
+          setMessages((prev) => failPendingMessage(prev, clientId))
+          sendWs({ type: 'workspace' })
+        }, SEND_ACK_MS),
+      )
+    },
+    [sendWs],
+  )
+
+  const applyTab = useCallback(
+    (tab: ChatTab) => {
+      if (tab.id !== chatIdRef.current) return
+      const incoming = (tab.messages || []) as unknown as BotWireMsg[]
+      setMessages((prev) => {
+        const merged = mergeBotWindow(prev, incoming)
+        // Anything the snapshot confirmed no longer needs its ack timer.
+        for (const m of incoming) if (m.clientId) clearAckTimer(m.clientId)
+        const loaded = countBotConvo(merged)
+        if (typeof tab.historyTotal === 'number' && Number.isFinite(tab.historyTotal)) {
+          const total = Math.max(0, tab.historyTotal)
+          setHistoryTotal(total)
+          setHistoryFrom(loaded >= total ? 0 : Math.max(0, total - loaded))
+        }
+        return merged
+      })
+      setWorkspaceReady(true)
+      if (tab.running) {
+        markRunning()
+        return
+      }
+      // A snapshot taken just before the server registered our send must not
+      // flip the view to idle; once the send is confirmed, snapshots rule.
+      if (unackedRef.current.size > 0) return
+      if (runningRef.current) markIdleSoon()
+    },
+    [clearAckTimer, markIdleSoon, markRunning],
+  )
+
+  // Chat switch: reset everything that belongs to the previous chat.
   useEffect(() => {
     const prev = draftChatRef.current
-    if (
-      prev.projectId &&
-      prev.chatId &&
-      (prev.projectId !== projectId || prev.chatId !== chatId)
-    ) {
+    if (prev.projectId && prev.chatId && (prev.projectId !== projectId || prev.chatId !== chatId)) {
       writeChatDraft(prev.projectId, prev.chatId, draftRef.current)
     }
     draftChatRef.current = { projectId, chatId }
+    for (const t of ackTimersRef.current.values()) window.clearTimeout(t)
+    ackTimersRef.current.clear()
+    unackedRef.current.clear()
+    if (idleTimerRef.current != null) window.clearTimeout(idleTimerRef.current)
+    idleTimerRef.current = null
+    runningRef.current = false
+    queuedRef.current = 0
     setMessages([])
-    setStreaming(false)
-    setPhase('idle')
-    ignoreIdleUntilRef.current = 0
-    ignoreDoneUntilRef.current = 0
+    setRunning(false)
+    setWorkers([])
+    setQueued(0)
     historyFlightRef.current = false
     historyKeyRef.current = ''
     setHistoryFrom(0)
@@ -153,7 +229,19 @@ export function useBotChat(opts: UseBotChatOpts) {
     setSudoPrompt(null)
     setSudoBusy(false)
     setSudoNote('')
+    setSecretPrompt(null)
+    setSecretBusy(false)
+    setEmailPrompt(null)
+    setEmailBusy(false)
   }, [projectId, chatId])
+
+  useEffect(
+    () => () => {
+      for (const t of ackTimersRef.current.values()) window.clearTimeout(t)
+      if (idleTimerRef.current != null) window.clearTimeout(idleTimerRef.current)
+    },
+    [],
+  )
 
   // Keep localStorage in sync while typing (survives scene switches / remounts).
   useEffect(() => {
@@ -178,8 +266,8 @@ export function useBotChat(opts: UseBotChatOpts) {
     }
   }, [])
 
-  // Askpass can land a pending file before the WS frame — poll fast so Bots
-  // composer sudo appears even when GlobalSudoGate is suppressed or delayed.
+  // Askpass can land a pending file before the WS frame — poll so the sudo
+  // card appears even when the global gate is suppressed or delayed.
   useEffect(() => {
     const pull = () => {
       void api
@@ -211,278 +299,261 @@ export function useBotChat(opts: UseBotChatOpts) {
       onState: setConnState,
       onOpen: (ws) => {
         wsRef.current = ws
+        lastEventAtRef.current = Date.now()
         try {
           ws.send(JSON.stringify({ type: 'select', chatId }))
+          // Every (re)connect starts from the server's own picture of the chat.
           ws.send(JSON.stringify({ type: 'workspace' }))
         } catch {
           /* ignore */
         }
       },
       onMessage: (ev) => {
+        let msg: Record<string, unknown>
         try {
-          const msg = JSON.parse(ev.data as string)
-          if (msg.type === 'pong') return
-          const msgChat = String(msg.chatId || '')
-          const forUs = !msgChat || msgChat === chatIdRef.current
-
-          if (msg.type === 'workspace') {
-            const tabs = (Array.isArray(msg.tabs) ? msg.tabs : []) as ChatTab[]
-            const tab = tabs.find((t) => t.id === chatIdRef.current)
-            if (tab) applyTabMessages(tab)
-            if (Array.isArray(msg.pendingApprovals)) {
-              setPendingApprovals(msg.pendingApprovals as PendingApproval[])
-            }
-            if (msg.configured === false) {
-              setError('Cursor key missing on this server.')
-            }
-            return
-          }
-
-          if (msg.type === 'tab' && msg.tab?.id) {
-            applyTabMessages(msg.tab as ChatTab)
-            return
-          }
-
-          if (msg.type === 'history' && forUs) {
-            historyFlightRef.current = false
-            historyKeyRef.current = ''
-            const batch = (Array.isArray(msg.messages) ? msg.messages : []) as ChatMsg[]
-            const total = Number(msg.total)
-            // Match Agent ChatPanel: empty/dup batches must clear historyFrom or
-            // remote phones stick on "Earlier messages · N of M" forever.
-            setMessages((prev) => {
-              const have = new Set(prev.map((m) => m.id))
-              const older = batch.filter((m) => m.id && !have.has(m.id))
-              if (!older.length) {
-                const loaded = countableBotMessages(prev).length
-                setHistoryTotal(
-                  Number.isFinite(total)
-                    ? Math.max(0, total)
-                    : loaded,
-                )
-                setHistoryFrom(0)
-                return prev
-              }
-              const next = [...older, ...prev]
-              const loaded = countableBotMessages(next).length
-              const resolvedTotal = Number.isFinite(total)
-                ? Math.max(0, total)
-                : loaded
-              setHistoryTotal(resolvedTotal)
-              setHistoryFrom(
-                msg.done || loaded >= resolvedTotal
-                  ? 0
-                  : Math.max(0, resolvedTotal - loaded),
-              )
-              return next
-            })
-            return
-          }
-
-          if (msg.type === 'approval') {
-            const ap: PendingApproval = {
-              id: String(msg.id || ''),
-              kind: String(msg.kind || 'tool'),
-              tool: String(msg.tool || 'tool'),
-              detail: String(msg.detail || ''),
-              command: msg.command ? String(msg.command) : undefined,
-              cwd: msg.cwd ? String(msg.cwd) : undefined,
-              chatId: msg.chatId ? String(msg.chatId) : undefined,
-              createdAt:
-                typeof msg.createdAt === 'number' ? msg.createdAt : Date.now() / 1000,
-            }
-            if (ap.id) {
-              setPendingApprovals((prev) =>
-                prev.some((p) => p.id === ap.id) ? prev : [...prev, ap],
-              )
-            }
-            return
-          }
-
-          if (msg.type === 'approval-resolved' || msg.type === 'approval-ack') {
-            const id = String(msg.id || '')
-            if (id) setPendingApprovals((prev) => prev.filter((p) => p.id !== id))
-            return
-          }
-
-          if (msg.type === 'sudo-request') {
-            setSudoPrompt({
-              id: String(msg.id || ''),
-              command: String(msg.command || msg.detail || '').trim(),
-              prompt: String(msg.prompt || '[sudo] password required'),
-              hasVault: Boolean(msg.hasPersistent || msg.hasSession || msg.cached),
-            })
-            setSudoBusy(false)
-            setSudoNote('')
-            return
-          }
-
-          if (msg.type === 'sudo-ack') {
-            setSudoBusy(false)
-            if (msg.ok) {
-              setSudoPrompt(null)
-              setSudoNote(
-                msg.cleared
-                  ? 'sudo vault cleared'
-                  : msg.denied
-                    ? 'sudo denied'
-                    : msg.allowed
-                      ? `sudo allowed · askpass=${msg.fedAskpass ? 'armed' : 'idle'}`
-                      : `sudo vaulted · ttl=${msg.ttlSec || '?'}s pty=${!!msg.fedSession} askpass=${msg.fedAskpass ? 'armed' : 'idle'}`,
-              )
-            } else {
-              setError(String(msg.error || 'sudo failed'))
-            }
-            return
-          }
-
-          if (!forUs) return
-
-          if (msg.type === 'run') {
-            setStreaming(true)
-            setPhase('busy')
-            return
-          }
-
-          if (
-            msg.type === 'text-delta' ||
-            msg.type === 'text' ||
-            msg.type === 'text-snapshot'
-          ) {
-            const chunk = String(msg.text || '')
-            if (!chunk) return
-            setStreaming(true)
-            setPhase('streaming')
-            const replace = msg.type === 'text-snapshot'
-            const textRole = (['ask', 'debug', 'plan', 'assistant'].includes(
-              String(msg.role || ''),
-            )
-              ? String(msg.role)
-              : 'assistant') as ChatMsg['role']
-            setMessages((prev) => {
-              const messages = prev.slice()
-              for (let i = messages.length - 1; i >= 0; i--) {
-                if (messages[i]!.role === 'thinking' && messages[i]!.streaming) {
-                  messages[i] = { ...messages[i]!, streaming: false }
-                  break
-                }
-              }
-              const last = messages[messages.length - 1]
-              const canContinue = !!last && last.role === textRole && !!last.streaming
-              if (canContinue && last) {
-                messages[messages.length - 1] = {
-                  ...last,
-                  text: replace ? chunk : `${last.text || ''}${chunk}`,
-                  streaming: true,
-                  at: Date.now(),
-                }
-              } else {
-                for (let i = 0; i < messages.length; i++) {
-                  const m = messages[i]!
-                  if (
-                    (m.role === 'assistant' ||
-                      m.role === 'ask' ||
-                      m.role === 'debug' ||
-                      m.role === 'plan') &&
-                    m.streaming
-                  ) {
-                    messages[i] = { ...m, streaming: false }
-                  }
-                }
-                messages.push({
-                  id: `a-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-                  role: textRole,
-                  text: chunk,
-                  streaming: true,
-                  at: Date.now(),
-                })
-              }
-              return messages
-            })
-            return
-          }
-
-          if (
-            msg.type === 'thinking-delta' ||
-            msg.type === 'thinking-snapshot' ||
-            msg.type === 'thinking-completed'
-          ) {
-            setStreaming(true)
-            setPhase('thinking')
-            // Keep thinking in raw transcript for merge, but projection hides it.
-            if (msg.type !== 'thinking-completed') {
-              const chunk = String(msg.text || '')
-              if (!chunk) return
-              const replace = msg.type === 'thinking-snapshot'
-              setMessages((prev) => {
-                const messages = prev.slice()
-                let idx = -1
-                for (let i = messages.length - 1; i >= 0; i--) {
-                  if (messages[i]!.role === 'thinking' && messages[i]!.streaming) {
-                    idx = i
-                    break
-                  }
-                }
-                if (idx < 0) {
-                  messages.push({
-                    id: `th-${Date.now().toString(36)}`,
-                    role: 'thinking',
-                    text: chunk,
-                    streaming: true,
-                    at: Date.now(),
-                  })
-                } else {
-                  const cur = messages[idx]!
-                  messages[idx] = {
-                    ...cur,
-                    text: replace ? chunk : `${cur.text || ''}${chunk}`,
-                    streaming: true,
-                    at: Date.now(),
-                  }
-                }
-                return messages
-              })
-            }
-            return
-          }
-
-          if (
-            msg.type === 'tool-delta' ||
-            msg.type === 'todo-delta' ||
-            msg.type === 'plan-delta' ||
-            msg.type === 'task-delta' ||
-            msg.type === 'status-delta' ||
-            msg.type === 'file'
-          ) {
-            setStreaming(true)
-            setPhase('busy')
-            return
-          }
-
-          if (msg.type === 'done' || msg.type === 'cancelled') {
-            // Stale completion from the previous turn can land right after a new send.
-            if (Date.now() < ignoreDoneUntilRef.current) return
-            ignoreIdleUntilRef.current = 0
-            setStreaming(false)
-            setPhase('idle')
-            setMessages((prev) =>
-              prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
-            )
-            return
-          }
-
-          if (msg.type === 'error') {
-            if (Date.now() < ignoreDoneUntilRef.current) return
-            ignoreIdleUntilRef.current = 0
-            setStreaming(false)
-            setPhase('error')
-            setError(String(msg.error || msg.message || 'Run failed'))
-            setMessages((prev) =>
-              prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
-            )
-          }
+          msg = JSON.parse(ev.data as string) as Record<string, unknown>
         } catch {
-          /* ignore bad frames */
+          return
+        }
+        const type = String(msg.type || '')
+        if (type === 'pong') return
+        lastEventAtRef.current = Date.now()
+        const msgChat = String(msg.chatId || '')
+        const forUs = !msgChat || msgChat === chatIdRef.current
+
+        if (type === 'workspace') {
+          const tabs = (Array.isArray(msg.tabs) ? msg.tabs : []) as ChatTab[]
+          const tab = tabs.find((t) => t.id === chatIdRef.current)
+          if (tab) applyTab(tab)
+          else setWorkspaceReady(true)
+          if (Array.isArray(msg.pendingApprovals)) {
+            setPendingApprovals(msg.pendingApprovals as PendingApproval[])
+          }
+          if (msg.configured === false) setError('Cursor key missing on this server.')
+          return
+        }
+
+        if (type === 'tab') {
+          const tab = msg.tab as ChatTab | undefined
+          if (tab?.id) applyTab(tab)
+          return
+        }
+
+        if (type === 'history' && forUs) {
+          historyFlightRef.current = false
+          historyKeyRef.current = ''
+          const batch = (Array.isArray(msg.messages) ? msg.messages : []) as BotWireMsg[]
+          const total = Number(msg.total)
+          setMessages((prev) => {
+            const next = prependBotHistory(prev, batch)
+            const loaded = countBotConvo(next)
+            const resolved = Number.isFinite(total) ? Math.max(0, total) : loaded
+            setHistoryTotal(resolved)
+            // An empty or repeated page means there is nothing older to fetch.
+            setHistoryFrom(
+              next === prev || msg.done || loaded >= resolved ? 0 : Math.max(0, resolved - loaded),
+            )
+            return next
+          })
+          return
+        }
+
+        if (type === 'approval') {
+          const ap: PendingApproval = {
+            id: String(msg.id || ''),
+            kind: String(msg.kind || 'tool'),
+            tool: String(msg.tool || 'tool'),
+            detail: String(msg.detail || ''),
+            command: msg.command ? String(msg.command) : undefined,
+            cwd: msg.cwd ? String(msg.cwd) : undefined,
+            chatId: msg.chatId ? String(msg.chatId) : undefined,
+            createdAt: typeof msg.createdAt === 'number' ? msg.createdAt : Date.now() / 1000,
+          }
+          if (ap.id) {
+            setPendingApprovals((prev) => (prev.some((p) => p.id === ap.id) ? prev : [...prev, ap]))
+          }
+          return
+        }
+        if (type === 'approval-resolved' || type === 'approval-ack') {
+          const id = String(msg.id || '')
+          if (id) setPendingApprovals((prev) => prev.filter((p) => p.id !== id))
+          return
+        }
+
+        if (type === 'sudo-request') {
+          setSudoPrompt({
+            id: String(msg.id || ''),
+            command: String(msg.command || msg.detail || '').trim(),
+            prompt: String(msg.prompt || '[sudo] password required'),
+            hasVault: Boolean(msg.hasPersistent || msg.hasSession || msg.cached),
+          })
+          setSudoBusy(false)
+          setSudoNote('')
+          return
+        }
+        if (type === 'sudo-ack') {
+          setSudoBusy(false)
+          if (msg.ok) {
+            setSudoPrompt(null)
+            setSudoNote(
+              msg.cleared
+                ? 'sudo vault cleared'
+                : msg.denied
+                  ? 'sudo denied'
+                  : msg.allowed
+                    ? 'sudo allowed'
+                    : 'sudo password accepted',
+            )
+          } else {
+            setError(String(msg.error || 'sudo failed'))
+          }
+          return
+        }
+
+        // Secure value for the shared browser — typed here, never stored in chat.
+        if (type === 'browser-secret-request') {
+          setSecretPrompt({
+            id: String(msg.id || ''),
+            label: String(msg.label || 'Secret'),
+            prompt: String(msg.prompt || ''),
+            kind: String(msg.kind || 'password') === 'text' ? 'text' : 'password',
+          })
+          setSecretBusy(false)
+          return
+        }
+        if (type === 'browser-secret-ack') {
+          setSecretBusy(false)
+          if (msg.ok || msg.denied || msg.timedOut) setSecretPrompt(null)
+          else setError(String(msg.error || 'Could not fill the secure value'))
+          return
+        }
+        if (type === 'browser-email-request') {
+          setEmailPrompt({
+            id: String(msg.id || ''),
+            to: String(msg.to || ''),
+            subject: String(msg.subject || ''),
+            body: String(msg.body || ''),
+          })
+          setEmailBusy(false)
+          return
+        }
+        if (type === 'browser-email-ack') {
+          setEmailBusy(false)
+          if (msg.ok || msg.denied || msg.timedOut) setEmailPrompt(null)
+          else setError(String(msg.error || 'Email was not sent'))
+          return
+        }
+
+        if (!forUs) return
+
+        if (type === 'send-ack') {
+          const clientId = String(msg.clientId || '')
+          if (clientId) {
+            clearAckTimer(clientId)
+            setMessages((prev) => ackPendingMessage(prev, clientId, msg.msgId ? String(msg.msgId) : undefined))
+          }
+          return
+        }
+
+        // ---- Team rooms: every bot owns its own server message ----
+        if (type === 'room-msg') {
+          const row = msg.msg as BotWireMsg | undefined
+          if (!row?.id) return
+          if (row.clientId) clearAckTimer(row.clientId)
+          setMessages((prev) => upsertBotMessage(prev, row, msg.before ? String(msg.before) : undefined))
+          return
+        }
+        if (type === 'room-delta') {
+          const msgId = String(msg.msgId || '')
+          if (!msgId) return
+          const replace = msg.replace === true
+          const text = String(replace ? msg.text ?? '' : msg.append ?? '')
+          setMessages((prev) =>
+            prev.some((m) => m.id === msgId) ? applyBotText(prev, { msgId, text, replace }) : prev,
+          )
+          return
+        }
+        if (type === 'room-step') {
+          const step = msg.step as BotStep | undefined
+          if (step?.id) setMessages((prev) => applyRoomStep(prev, String(msg.msgId || ''), step))
+          return
+        }
+        if (type === 'room-remove') {
+          setMessages((prev) => removeBotMessage(prev, String(msg.msgId || '')))
+          return
+        }
+        if (type === 'room-state') {
+          const list = (Array.isArray(msg.working) ? msg.working : []) as BotWorker[]
+          setWorkers(list)
+          if (msg.busy) markRunning()
+          else if (runningRef.current && unackedRef.current.size === 0) markIdleSoon()
+          return
+        }
+
+        // ---- One-to-one chats ----
+        if (type === 'run') {
+          markRunning()
+          return
+        }
+        if (type === 'queued') {
+          const waiting = Math.max(0, Number(msg.position) || 0)
+          queuedRef.current = waiting
+          setQueued(waiting)
+          // Something is waiting for its turn, so the chat is still busy.
+          if (waiting > 0) markRunning()
+          return
+        }
+        if (type === 'text-delta' || type === 'text' || type === 'text-snapshot') {
+          const msgId = String(msg.msgId || '')
+          const text = String(msg.text || '')
+          if (!msgId || !text) return
+          markRunning()
+          setMessages((prev) =>
+            applyBotText(prev, {
+              msgId,
+              role: msg.role ? String(msg.role) : undefined,
+              text,
+              replace: type === 'text-snapshot',
+            }),
+          )
+          return
+        }
+        if (type === 'tool-delta' || type === 'task-delta') {
+          markRunning()
+          const step = msg.step as BotStep | undefined
+          const msgId = String(msg.msgId || '')
+          if (step?.id && msgId) setMessages((prev) => applyBotStepRow(prev, msgId, step))
+          return
+        }
+        if (
+          type === 'thinking-delta' ||
+          type === 'thinking-snapshot' ||
+          type === 'thinking-completed' ||
+          type === 'todo-delta' ||
+          type === 'plan-delta' ||
+          type === 'status-delta' ||
+          type === 'shell-delta' ||
+          type === 'file'
+        ) {
+          markRunning()
+          return
+        }
+
+        if (type === 'done' || type === 'cancelled') {
+          // The authoritative snapshot follows; hold briefly in case a queued
+          // message or the double-check pass starts right behind this run.
+          if (unackedRef.current.size === 0) markIdleSoon()
+          return
+        }
+
+        if (type === 'error') {
+          const clientId = String(msg.clientId || '')
+          if (clientId) {
+            clearAckTimer(clientId)
+            setMessages((prev) => failPendingMessage(prev, clientId))
+          }
+          setError(String(msg.error || msg.message || 'Run failed'))
+          if (unackedRef.current.size === 0) markIdleSoon()
         }
       },
     })
@@ -491,29 +562,38 @@ export function useBotChat(opts: UseBotChatOpts) {
       handle.dispose()
       wsRef.current = null
     }
-  }, [projectId, chatId, applyTabMessages])
+  }, [projectId, chatId, applyTab, clearAckTimer, markIdleSoon, markRunning])
+
+  // A live run that goes quiet gets a resync instead of an endless spinner.
+  useEffect(() => {
+    if (!running) return
+    const t = window.setInterval(() => {
+      if (connState !== 'live') return
+      if (Date.now() - lastEventAtRef.current < STALE_RESYNC_MS) return
+      lastEventAtRef.current = Date.now()
+      // Whatever we believed was queued is stale by now; the snapshot decides.
+      queuedRef.current = 0
+      setQueued(0)
+      sendWs({ type: 'workspace' })
+    }, 10_000)
+    return () => window.clearInterval(t)
+  }, [running, connState, sendWs])
 
   const utterances = useMemo(
-    () =>
-      projectBotChatMessages(messages, {
-        participants,
-        group,
-      }),
-    [messages, participants, group],
+    () => projectBotChatMessages(messages, { participants, group, running }),
+    [messages, participants, group, running],
   )
 
-  // Agent-style progressive backfill (flight keyed by oldest id — no unbounded hammering).
+  // Progressive backfill of older history (keyed by the oldest row we hold).
   useEffect(() => {
     if (!workspaceReady || connState !== 'live') return
     if (historyFrom <= 0) return
-    const loaded = countableBotMessages(messagesRef.current).length
+    const loaded = countBotConvo(messagesRef.current)
     if (typeof historyTotal === 'number' && loaded >= historyTotal) {
       setHistoryFrom(0)
       return
     }
-    const oldest = messagesRef.current.find(
-      (m) => m.id && m.id !== 'hb-history-trim' && m.id !== 'hb-wire-trim' && !/-r\d+$/.test(m.id),
-    )
+    const oldest = messagesRef.current.find((m) => m.id && !m.pending)
     if (!oldest?.id) {
       setHistoryFrom(0)
       return
@@ -522,12 +602,7 @@ export function useBotChat(opts: UseBotChatOpts) {
     if (historyKeyRef.current === key || historyFlightRef.current) return
     historyKeyRef.current = key
     historyFlightRef.current = true
-    const ok = sendWs({
-      type: 'history',
-      chatId: chatIdRef.current,
-      beforeId: oldest.id,
-      limit: 40,
-    })
+    const ok = sendWs({ type: 'history', chatId: chatIdRef.current, beforeId: oldest.id, limit: 40 })
     if (!ok) {
       historyFlightRef.current = false
       historyKeyRef.current = ''
@@ -542,58 +617,90 @@ export function useBotChat(opts: UseBotChatOpts) {
     return () => window.clearTimeout(timer)
   }, [workspaceReady, connState, historyFrom, historyTotal, messages, sendWs])
 
+  const transmit = useCallback(
+    (row: { clientId: string; text: string; images?: ChatImage[]; replyTo?: string }) => {
+      const ok = sendWs({
+        type: 'send',
+        prompt: row.text,
+        model: String(model || 'auto').trim() || 'auto',
+        mode: normalizeBotChatMode(chatMode),
+        chatId: chatIdRef.current,
+        cwd: cwd || undefined,
+        queueIfBusy: true,
+        clientId: row.clientId,
+        ...(row.replyTo ? { replyTo: row.replyTo } : {}),
+        ...(row.images?.length ? { images: row.images } : {}),
+      })
+      if (ok) armAckTimer(row.clientId)
+      return ok
+    },
+    [armAckTimer, chatMode, cwd, model, sendWs],
+  )
+
   const send = useCallback(
-    (
-      text?: string,
-      images?: Array<{ mimeType: string; data: string; name?: string }>,
-    ) => {
+    (text?: string, images?: ChatImage[], replyTo?: string) => {
       const imgs = Array.isArray(images) ? images.filter((i) => i?.data) : []
-      let prompt = String(text ?? draft).trim()
+      let prompt = String(text ?? draftRef.current).trim()
       if (!prompt && imgs.length) {
         prompt =
           imgs.length === 1
             ? 'Please look at the attached image.'
             : `Please look at the ${imgs.length} attached images.`
       }
-      if (!prompt && !imgs.length) return false
-      const mode = normalizeBotChatMode(chatMode)
-      const modelId = String(model || 'auto').trim() || 'auto'
-      const ok = sendWs({
-        type: 'send',
-        prompt,
-        model: modelId,
-        mode,
-        chatId: chatIdRef.current,
-        cwd: cwd || undefined,
-        queueIfBusy: true,
-        ...(imgs.length ? { images: imgs } : {}),
-      })
-      if (ok) {
-        setDraft('')
-        clearChatDraft(projectIdRef.current, chatIdRef.current)
-        // Keep thinking cast up: ignore stale done + tab.running=false races.
-        ignoreDoneUntilRef.current = Date.now() + 2000
-        ignoreIdleUntilRef.current = Date.now() + 25_000
-        setStreaming(true)
-        setPhase('busy')
-        setError('')
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `pending-${Date.now().toString(36)}`,
-            role: 'user',
-            text: prompt,
-            at: Date.now(),
-            source: 'web',
-            ...(imgs.length ? { images: imgs } : {}),
-          },
-        ])
-      } else {
-        setError('Not connected — try again in a moment')
+      if (!prompt) return false
+      const clientId = newClientId()
+      if (!transmit({ clientId, text: prompt, images: imgs, replyTo })) {
+        setError('Not connected — your message is still in the box. Try again in a moment.')
+        return false
       }
-      return ok
+      setDraft('')
+      clearChatDraft(projectIdRef.current, chatIdRef.current)
+      setError('')
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `pending-${clientId}`,
+          role: 'user',
+          text: prompt,
+          at: Date.now(),
+          source: 'web',
+          clientId,
+          pending: true,
+          ...(replyTo ? { replyTo } : {}),
+          ...(imgs.length ? { images: imgs } : {}),
+        },
+      ])
+      // Optimistic only until the server answers; it confirms or corrects.
+      markRunning()
+      return true
     },
-    [draft, chatMode, model, cwd, sendWs],
+    [markRunning, transmit],
+  )
+
+  /** Resend a bubble the server never confirmed (same id, so it cannot double). */
+  const retrySend = useCallback(
+    (clientId: string) => {
+      const row = messagesRef.current.find((m) => m.pending && m.clientId === clientId)
+      if (!row) return
+      if (!transmit({ clientId, text: String(row.text || ''), images: row.images, replyTo: row.replyTo })) {
+        setError('Still not connected — try again in a moment.')
+        return
+      }
+      setError('')
+      setMessages((prev) =>
+        prev.map((m) => (m.pending && m.clientId === clientId ? { ...m, failed: false } : m)),
+      )
+      markRunning()
+    },
+    [markRunning, transmit],
+  )
+
+  const discardSend = useCallback(
+    (clientId: string) => {
+      clearAckTimer(clientId)
+      setMessages((prev) => dropPendingMessage(prev, clientId))
+    },
+    [clearAckTimer],
   )
 
   const cancel = useCallback(() => {
@@ -627,7 +734,7 @@ export function useBotChat(opts: UseBotChatOpts) {
         .then(() => {
           setSudoBusy(false)
           setSudoPrompt(null)
-          setSudoNote('sudo vaulted via API')
+          setSudoNote('sudo password accepted')
         })
         .catch((e) => {
           setSudoBusy(false)
@@ -661,13 +768,53 @@ export function useBotChat(opts: UseBotChatOpts) {
     setSudoBusy(false)
   }, [sendWs, sudoPrompt?.id])
 
-  const historyLoaded = countableBotMessages(messages).length
+  const submitSecret = useCallback(
+    (value: string) => {
+      if (!secretPrompt || !value) return
+      setSecretBusy(true)
+      if (!sendWs({ type: 'browser_secret', id: secretPrompt.id, secret: value })) {
+        setSecretBusy(false)
+        setError('Not connected — the value was not sent. Try again.')
+      }
+    },
+    [secretPrompt, sendWs],
+  )
+
+  const denySecret = useCallback(() => {
+    sendWs({ type: 'browser_secret_deny', id: secretPrompt?.id || undefined })
+    setSecretPrompt(null)
+    setSecretBusy(false)
+  }, [secretPrompt?.id, sendWs])
+
+  const approveEmail = useCallback(
+    (edit: { to: string; subject: string; body: string }) => {
+      if (!emailPrompt) return
+      setEmailBusy(true)
+      if (!sendWs({ type: 'browser_email_approve', id: emailPrompt.id, ...edit })) {
+        setEmailBusy(false)
+        setError('Not connected — the email was not sent. Try again.')
+      }
+    },
+    [emailPrompt, sendWs],
+  )
+
+  const denyEmail = useCallback(() => {
+    sendWs({ type: 'browser_email_deny', id: emailPrompt?.id || undefined })
+    setEmailPrompt(null)
+    setEmailBusy(false)
+  }, [emailPrompt?.id, sendWs])
+
+  const historyLoaded = countBotConvo(messages)
 
   return {
     utterances,
     rawMessages: messages,
-    streaming,
-    phase,
+    /** The server says a bot is working in this chat. */
+    running,
+    /** Team rooms: which bots are working, and on what. */
+    workers,
+    /** Operator messages waiting behind the current turn. */
+    queued,
     error,
     setError,
     connState,
@@ -675,6 +822,8 @@ export function useBotChat(opts: UseBotChatOpts) {
     draft,
     setDraft,
     send,
+    retrySend,
+    discardSend,
     cancel,
     resolveApproval,
     sudoPrompt,
@@ -683,6 +832,14 @@ export function useBotChat(opts: UseBotChatOpts) {
     submitSudo,
     allowSavedSudo,
     denySudo,
+    secretPrompt,
+    secretBusy,
+    submitSecret,
+    denySecret,
+    emailPrompt,
+    emailBusy,
+    approveEmail,
+    denyEmail,
     workspaceReady,
     historyTotal,
     historyLoaded,

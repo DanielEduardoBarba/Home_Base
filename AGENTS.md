@@ -4,6 +4,10 @@ Generic control plane. **Production** port from `HOMEBASE_PORT` in `.env` (defau
 
 **Backend is Bun** (`server/`). **Frontend is Next.js** static export (`web/` → `web/dist`).
 
+## Tests
+
+`cd server && bun test test/unit` · `cd web && bun test`. Run server tests from `server/`: its `bunfig.toml` preloads `test/preload.ts`, which points `HOMEBASE_RUNTIME` / `HOMEBASE_PROJECTS` / `HOMEBASE_BOT_WORKSPACES_ROOT` at a throwaway dir. Without it, suites that upsert projects or reset stores write into this checkout's `config/projects.json` and `.runtime/` — and `--deploy` merges `config/projects.json` into production. In a test file, set env **before** a dynamic `await import("../../src/…")`; static imports are hoisted above the assignments.
+
 ## Self-QA
 
 `./build.sh --selfqa` · MCP `homebase_selfqa` · UI Self-QA sprint panel. Prompts in `scripts/selfqa/prompts/`. Docs: `docs/SELFQA.md`.
@@ -51,6 +55,17 @@ Minimal Work+Chat: pick project → folder (app / recent / browse) → chat list
 ### Home Access
 
 Panel of **button / toggle / slider / gauge** widgets backed by `/api/home-access*` and `homebase_access_*` tools. Hooks: `script` · `http` · `websocket` · `static`. State in `.runtime/home_access.json`. Floating Chat dock helps wire IoT/scripts. Prefer adding widgets over rewriting the framework (see `.cursor/rules/home-access.mdc`).
+
+### Bots
+
+Home area **Bots** (`/bots`): persistent seatmates, each with its own workspace (`~/BOT_WORKSPACES/<slug>`, project `hb-bot-<slug>`), instructions, model, and memory. Driven by the local Cursor SDK — every bot turn is a real agent run.
+
+- **One-to-one chat:** one message per bot turn with a folded activity trail (labels only — never tool payloads). Sends are confirmed (`clientId` → `send-ack`); typing while a bot works queues or redirects it; **Stop** cancels.
+- **Team rooms (2–6 bots):** `server/src/bot_team.ts`. Each member is its own agent in a private *seat* chat inside its own project; the room transcript lives in the host tab. `@Name` / `@everyone` / Reply address bots; an unaddressed message goes to the lead (room lead → primary bot → first member). Bots hand off with `@mentions`, answer `[[pass]]` when they have nothing to add, review each other's finished work, and the lead wraps up. Seat chats are never sent to clients.
+- **Two dials** (Settings → Bots, 1–5, both default **5**): **Collaboration** (who may wake whom, turn budget per operator message, peer review, wrap-up, follow-ups) and **Reasoning depth** (work protocol in the prompt, model effort, and at 5 a separate double-check pass). Policy lives in `server/src/bot_levels.ts`. Settings stay human-only — no tool changes them.
+- **Seatmate tools** (only inside a bot's own run): `homebase_team_roster` · `homebase_team_message` (private, wait or async) · `homebase_team_post` · `homebase_bot_remember` / `_forget` (own memory + work log) · `homebase_bot_followup` / `_cancel` (state in `.runtime/bot_team.json`).
+- **Shared browser:** all bots use the one Isolated Chrome below, one driver at a time (lease, released when the run ends or via `homebase_browser_release`). The Bots chat has a live viewer: Watching by default → **Take control** → **I'm done, continue**. Secrets go through `ask_secret` cards, never chat.
+- A bot run that goes silent for `HOMEBASE_BOT_STALL_MS` (default 20 min) is stopped and reported instead of hanging the chat.
 
 ### Vision
 

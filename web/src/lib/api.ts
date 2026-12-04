@@ -1,6 +1,7 @@
 import { clearSession, getCsrfToken, type AuthLostReason } from './auth'
 import type {
   AccessWidget,
+  BotBrowserStatus,
   BotChatMode,
   BotGroup,
   BotMemoryItem,
@@ -9,6 +10,8 @@ import type {
   BotRoutine,
   BotSection,
   BotSkills,
+  BotsActivity,
+  BotsSettings,
   CursorJobRow,
   FsEntry,
   NotificationItem,
@@ -1905,6 +1908,14 @@ export const api = {
       viewers?: number
       guidance?: string
     }>('/api/browser/status'),
+  /** Start the shared virtual browser (Bots → Browser). Never the operator's own browser. */
+  browserOpen: (url?: string) =>
+    request<BotBrowserStatus>('/api/browser/open', {
+      method: 'POST',
+      body: JSON.stringify(url ? { url } : {}),
+    }),
+  browserClose: () =>
+    request<BotBrowserStatus>('/api/browser/close', { method: 'POST', body: '{}' }),
   browserTakeControl: () =>
     request<{
       ok: boolean
@@ -2017,13 +2028,43 @@ export const api = {
       groups: BotGroup[]
       root: string
       defaultModel: string
+      primaryBotId?: string | null
+      collabLevel?: number
+      reasoningDepth?: number
+      hiddenCount?: number
     }>(`/api/bots${includeHidden ? '?includeHidden=1' : ''}`),
-  botsSettings: () => request<{ defaultModel: string }>('/api/bots/settings'),
-  botsSettingsPatch: (body: { defaultModel: string }) =>
-    request<{ defaultModel: string }>('/api/bots/settings', {
+  botsSettings: () => request<BotsSettings>('/api/bots/settings'),
+  botsSettingsPatch: (
+    body: Partial<{ defaultModel: string; collabLevel: number; reasoningDepth: number }>,
+  ) =>
+    request<BotsSettings>('/api/bots/settings', {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  /** Who is working right now + last-message previews (roster status). */
+  botsActivity: () => request<BotsActivity>('/api/bots/activity'),
+  /** Choose (or clear with null) the operator's primary bot. */
+  botSetPrimary: (botId: string | null) =>
+    request<{ primaryBotId: string | null }>('/api/bots/primary', {
+      method: 'PUT',
+      body: JSON.stringify({ botId }),
+    }),
+  botFollowUps: (botId?: string) =>
+    request<{
+      followUps: Array<{
+        id: string
+        botId: string
+        groupId?: string
+        note: string
+        dueAt: number
+        createdAt: number
+      }>
+    }>(`/api/bots/followups${botId ? `?botId=${encodeURIComponent(botId)}` : ''}`),
+  botFollowUpCancel: (id: string) =>
+    request<{ ok: boolean; removed: boolean }>(
+      `/api/bots/followups/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
   botGet: (botId: string) =>
     request<{ bot: BotProfile; memory: { bot: BotMemoryItem[]; shared: BotMemoryItem[] } }>(
       `/api/bots/${encodeURIComponent(botId)}`,
@@ -2104,7 +2145,12 @@ export const api = {
     }),
   botGroupUpdate: (
     groupId: string,
-    body: Partial<{ name: string; botIds: string[]; sectionId: string | null }>,
+    body: Partial<{
+      name: string
+      botIds: string[]
+      sectionId: string | null
+      leadBotId: string | null
+    }>,
   ) =>
     request<{ group: BotGroup }>(`/api/bots/groups/${encodeURIComponent(groupId)}`, {
       method: 'PATCH',

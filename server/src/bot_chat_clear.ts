@@ -122,6 +122,11 @@ export function clearBotMessages(input: {
   let messagesCleared = 0;
   let skipped = 0;
   for (const t of plan.targets) {
+    if (t.kind === "group") {
+      // A room that is mid-conversation must stop before its history goes,
+      // or its bots would keep posting into the emptied room.
+      void import("./bot_team").then((m) => m.stopRoom(t.id)).catch(() => undefined);
+    }
     const r = clearChatHistory(t.projectId, t.chatId);
     if (r.found) {
       cleared += 1;

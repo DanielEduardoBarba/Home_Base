@@ -198,6 +198,19 @@ try {
 }
 
 try {
+  // Team engine: follow-up scheduler + run hooks (double-check passes, teammate
+  // replies). Armed at boot so follow-ups due after a restart still fire.
+  const { startBotTeam } = await import("./bot_team");
+  startBotTeam();
+  logInfo("bot team engine armed", "boot");
+} catch (e) {
+  logWarn(
+    `bot team engine failed: ${e instanceof Error ? e.message : String(e)}`,
+    "boot",
+  );
+}
+
+try {
   const { reconcileMcpWorkspaces } = await import("./workspace");
   const rec = reconcileMcpWorkspaces();
   if (rec.registered.length > 0) {

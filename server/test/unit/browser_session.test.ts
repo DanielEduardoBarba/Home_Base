@@ -42,6 +42,55 @@ describe("browser_session status (no Chrome required)", () => {
     expect(browser.browserViewerCount()).toBe(0);
   });
 
+  test("shared browser: one driver at a time, others are told who has it", async () => {
+    const nova = { key: "bot:nova", name: "Nova" };
+    const vera = { key: "bot:vera", name: "Vera" };
+    expect(browser.browserStatus().driver).toBe(null);
+
+    expect(await browser.browserAcquireDriver(nova)).toEqual({ ok: true });
+    expect(browser.browserStatus().driver).toMatchObject({ key: "bot:nova", name: "Nova" });
+    // The same actor keeps the browser across its calls.
+    expect(await browser.browserAcquireDriver(nova)).toEqual({ ok: true });
+
+    // Someone else waits briefly, then is told who is driving — no clicking over each other.
+    let ran = false;
+    const busy = await browser.browserWithDriver(
+      vera,
+      () => {
+        ran = true;
+        return { ok: true };
+      },
+      { waitMs: 60 },
+    );
+    expect(ran).toBe(false);
+    expect(busy).toMatchObject({ ok: false, busy: true, driver: "Nova" });
+    expect(String(busy.error)).toContain("Nova is using the shared browser");
+
+    // Only the holder can release with its own key.
+    expect(browser.browserReleaseDriver(vera.key)).toBe(false);
+    expect(browser.browserStatus().driver).toMatchObject({ name: "Nova" });
+    expect(browser.browserReleaseDriver(nova.key)).toBe(true);
+    expect(browser.browserStatus().driver).toBe(null);
+
+    // Once free, the waiting actor gets it and its action runs.
+    const ok = await browser.browserWithDriver(vera, () => ({ ok: true, did: "click" }));
+    expect(ok).toEqual({ ok: true, did: "click" });
+    expect(browser.browserStatus().driver).toMatchObject({ name: "Vera" });
+    browser.browserReleaseDriver();
+  });
+
+  test("shared browser: a waiting actor takes over as soon as the driver lets go", async () => {
+    const nova = { key: "bot:nova", name: "Nova" };
+    const vera = { key: "bot:vera", name: "Vera" };
+    await browser.browserAcquireDriver(nova);
+    const waiting = browser.browserWithDriver(vera, () => ({ ok: true, did: "navigate" }), {
+      waitMs: 3_000,
+    });
+    setTimeout(() => browser.browserReleaseDriver(nova.key), 40);
+    expect(await waiting).toEqual({ ok: true, did: "navigate" });
+    browser.browserReleaseDriver();
+  });
+
   test("hub connect/disconnect tracks viewers", async () => {
     const sent: string[] = [];
     const client = {

@@ -76,8 +76,43 @@ export type BotGroup = {
   projectId: string
   chatId: string
   sectionId?: string | null
+  /** Member who triages unaddressed messages and wraps up (default: primary bot, else first). */
+  leadBotId?: string | null
   createdAt: number
   updatedAt: number
+}
+
+/** One step of the Collaboration / Reasoning depth dials (Settings → Bots). */
+export type BotLevelMeta = { level: number; name: string; hint: string }
+
+export type BotsSettings = {
+  defaultModel: string
+  /** 1..5 — how much bots work with each other. Default 5. */
+  collabLevel: number
+  /** 1..5 — how hard each bot thinks and verifies. Default 5. */
+  reasoningDepth: number
+  levels?: { collab: BotLevelMeta[]; depth: BotLevelMeta[]; max: number }
+}
+
+/** Live roster status: who is working, plus a last-message preview. */
+export type BotsActivity = {
+  bots: Record<string, { working: boolean; where?: string; preview?: string; at?: number }>
+  groups: Record<string, { working: string[]; preview?: string; who?: string; at?: number }>
+}
+
+/** The shared virtual browser every bot drives (never the operator's own). */
+export type BotBrowserStatus = {
+  ok?: boolean
+  running: boolean
+  url?: string | null
+  controller?: 'agent' | 'human' | null
+  displayMode?: 'xvfb' | 'headless' | 'seat' | null
+  display?: string | null
+  /** Who is driving right now (bots take turns), or null when free. */
+  driver?: { key: string; name: string; since: number } | null
+  askPending?: { id: string; prompt: string; createdAt?: number } | null
+  viewport?: { width: number; height: number } | null
+  chromium?: string | null
 }
 
 /** Cron/scheduled bot routine (server preflight → conditional model wake). */

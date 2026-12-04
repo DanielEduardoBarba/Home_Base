@@ -1,0 +1,3 @@
+[test]
+# Keeps every suite off the real config/projects.json and .runtime/ (see the file).
+preload = ["./test/preload.ts"]

@@ -289,6 +289,21 @@ Placeholders:
 
 Persistent AI teammates owned by this laptop — **not** a third-party product clone. Each bot has instructions, memory, sidebar sections, optional multi-bot groups, and a folder under `~/BOT_WORKSPACES/<slug>` (registered as project `hb-bot-<slug>`). The Home UI area is **Bots** (`/bots`). Remote MCP clients (including a real Grok bot over VPN) can list/create/update bots and call `homebase_bot_chat_send` to drive them. Feature toggle: **Settings → MCP → Home Base Bots** (default On).
 
+**How bots work together.** A group is a real team room: each member runs as its own agent in its own workspace and posts under its own name. Address bots with `@Name` or `@everyone`; an unaddressed message goes to the room lead (room lead → primary bot → first member). Bots hand work to each other with `@mentions`, pass when they have nothing to add, review finished work, and the lead wraps up. Rooms are driven from the Bots UI; `homebase_bot_chat_send` reaches one bot's own chat (queued behind whatever it is doing, never cancelling it).
+
+**Two operator dials** (Settings → Bots, Web GUI only — no MCP tool changes them; both default to the maximum, 5):
+
+| Dial | 1 | 5 |
+|---|---|---|
+| Collaboration | Solo — only the addressed bot answers | Full crew — handoffs, unprompted input, peer review, lead wrap-up, self-scheduled follow-ups |
+| Reasoning depth | Quick — direct answers, lowest model effort | Exhaustive — plan, verify with tools, highest model effort, plus a separate double-check pass after real work |
+
+Lower either dial to spend less AI usage.
+
+**Tools a bot has inside its own run** (not exposed over network MCP): `homebase_team_roster`, `homebase_team_message` (private message to a teammate; wait for the reply or continue), `homebase_team_post` (progress line in the room), `homebase_bot_remember` / `homebase_bot_forget` (its own lasting memory), `homebase_bot_followup` / `homebase_bot_followup_cancel` (wake itself later).
+
+**Shared browser.** Bots share the Isolated Chrome (`homebase_browser_*`) and take turns driving it; a bot's turn ends with its run or `homebase_browser_release`. The operator watches live from the Bots chat and can take control and hand back.
+
 ---
 
 ## Troubleshooting

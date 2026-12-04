@@ -525,7 +525,7 @@ export function SettingsTab({
           {
             id: 'bots',
             title: 'Bots',
-            hint: 'Default model · seatmate prefs',
+            hint: 'Collaboration · reasoning depth · default model',
           },
           {
             id: 'callbackAuth',
@@ -1927,7 +1927,7 @@ export function SettingsTab({
       <>
         <SceneShell
           title="Bots"
-          hint="Master defaults for Home Base seatmates."
+          hint="How much your bots work together, how hard each one thinks, and the default model."
           onBack={goHub}
         >
           <BotsSettings />
