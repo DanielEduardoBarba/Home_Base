@@ -9005,3 +9005,21 @@ html.hb-view-max .hb-topbar {
   user-select: all;
   word-break: break-all;
 }
+/* 1.26 — Workers view. */
+.hb-bots-workers-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.hb-bots-worker-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+.hb-bots-worker-detail p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}

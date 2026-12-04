@@ -25,6 +25,7 @@ import type {
 import { HomeIconButton } from './HomeGlyph'
 import { BotConnectorsPanel } from './bots/BotConnectorsPanel'
 import { BotTriggersPanel } from './bots/BotTriggersPanel'
+import { BotWorkersPanel } from './bots/BotWorkersPanel'
 import { BotDetailsPanel } from './bots/BotDetailsPanel'
 import { BotPresenceBlob } from './bots/BotPresenceBlob'
 
@@ -176,6 +177,7 @@ type ProfileSection =
   | 'routines'
   | 'connectors'
   | 'triggers'
+  | 'workers'
   | 'memory'
   | 'workspace'
   | 'control'
@@ -186,6 +188,7 @@ const PROFILE_SECTIONS: { id: ProfileSection; label: string }[] = [
   { id: 'routines', label: 'Routines' },
   { id: 'connectors', label: 'Connectors' },
   { id: 'triggers', label: 'Triggers' },
+  { id: 'workers', label: 'Workers' },
   { id: 'memory', label: 'Memory' },
   { id: 'workspace', label: 'Workspace' },
   { id: 'control', label: 'Computer use' },
@@ -2030,6 +2033,13 @@ export function HomeBotsTab({
 
                     {profileSection === 'triggers' && selectedBot ? (
                       <BotTriggersPanel botId={selectedBot.id} />
+                    ) : null}
+
+                    {profileSection === 'workers' && selectedBot ? (
+                      <BotWorkersPanel
+                        botId={selectedBot.id}
+                        botNames={Object.fromEntries(bots.map((b) => [b.id, b.name]))}
+                      />
                     ) : null}
 
                     {profileSection === 'control' ? (

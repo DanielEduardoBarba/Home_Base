@@ -2233,6 +2233,15 @@ export const api = {
       `/api/bots/${encodeURIComponent(botId)}/triggers/${encodeURIComponent(triggerId)}`,
       { method: 'DELETE' },
     ),
+  botWorkersAll: () =>
+    request<{ workers: import('./botWorkersView').WorkerRow[]; caps: { perBot: number; total: number } }>(
+      '/api/bot-workers',
+    ),
+  botWorkerCancel: (workerId: string) =>
+    request<{ worker: import('./botWorkersView').WorkerRow }>(
+      `/api/bot-workers/${encodeURIComponent(workerId)}/cancel`,
+      { method: 'POST' },
+    ),
   botSecretSetInject: (botId: string, name: string, inject: boolean) =>
     request<{ secret: BotSecretMeta }>(
       `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,
