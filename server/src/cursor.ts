@@ -1463,50 +1463,148 @@ function slimMsgForWire(msg: ChatMsg): ChatMsg {
   return copy;
 }
 
-function withHistoryWindow(tab: ChatTab, messages: ChatMsg[], keep: number): ChatTab {
-  const total = tab.historyTotal ?? messages.length;
-  const from = tab.historyFrom ?? Math.max(0, messages.length - keep);
-  const recent = messages.slice(-keep);
-  const dropped = messages.length - recent.length;
-  return {
-    ...tab,
-    messages: recent,
-    historyTotal: total,
-    historyFrom: from + dropped,
+/** Roles the Bots UI (and humans) actually read — must survive wire slimming. */
+const WIRE_CONVO_ROLES = new Set(["user", "assistant", "ask", "debug", "plan", "system"]);
+
+function isWireConvo(m: ChatMsg): boolean {
+  return WIRE_CONVO_ROLES.has(m.role);
+}
+
+/**
+ * Contiguous suffix for the wire, extended backward so recent user/assistant
+ * cards are not dropped behind a wall of tool/thinking noise (Bots chat).
+ */
+export function selectWireWindow(messages: ChatMsg[], maxCount: number): {
+  messages: ChatMsg[];
+  from: number;
+} {
+  const all = Array.isArray(messages) ? messages : [];
+  if (all.length === 0) return { messages: [], from: 0 };
+  const cap = Math.max(1, maxCount);
+  if (all.length <= cap) return { messages: all.map(slimMsgForWire), from: 0 };
+
+  const totalConvo = all.reduce((n, m) => n + (isWireConvo(m) ? 1 : 0), 0);
+  // Ask for up to 12 conversational msgs, but never more than exist.
+  const targetConvo = Math.min(12, cap, totalConvo);
+  let start = Math.max(0, all.length - cap);
+  const convoIn = (from: number) => {
+    let n = 0;
+    for (let i = from; i < all.length; i++) if (isWireConvo(all[i]!)) n += 1;
+    return n;
   };
+  while (start > 0 && convoIn(start) < targetConvo) {
+    start -= 1;
+    // Bound growth so a tool-storm cannot pull the entire transcript on-wire.
+    if (all.length - start > Math.max(cap * 4, cap + 40)) break;
+  }
+  // If the bounded window still missed every convo, splice the newest ones in.
+  let slice = all.slice(start);
+  if (targetConvo > 0 && convoIn(start) === 0) {
+    const newest: ChatMsg[] = [];
+    for (let i = all.length - 1; i >= 0 && newest.length < targetConvo; i--) {
+      if (isWireConvo(all[i]!)) newest.push(all[i]!);
+    }
+    newest.reverse();
+    const ids = new Set(slice.map((m) => m.id));
+    const missing = newest.filter((m) => !ids.has(m.id));
+    if (missing.length) {
+      slice = [...missing, ...slice];
+      start = Math.min(start, all.findIndex((m) => m.id === missing[0]!.id));
+      if (start < 0) start = 0;
+    }
+  }
+  return {
+    messages: slice.map(slimMsgForWire),
+    from: start,
+  };
+}
+
+/** Shrink an already-selected window: drop oldest non-convo first, then oldest. */
+function shrinkWireMessages(messages: ChatMsg[], hardClipText: boolean): ChatMsg[] {
+  let msgs = messages.slice();
+  const dropOldestNoise = (): boolean => {
+    const idx = msgs.findIndex(
+      (m) => !isWireConvo(m) && m.id !== "hb-history-trim" && m.id !== "hb-wire-trim",
+    );
+    if (idx >= 0) {
+      msgs = [...msgs.slice(0, idx), ...msgs.slice(idx + 1)];
+      return true;
+    }
+    if (msgs.length > 1) {
+      msgs = msgs.slice(1);
+      return true;
+    }
+    return false;
+  };
+  let guard = 0;
+  while (
+    JSON.stringify(msgs).length > MAX_WIRE_BYTES &&
+    msgs.length > 8 &&
+    guard++ < 500
+  ) {
+    if (!dropOldestNoise()) break;
+  }
+  if (hardClipText || JSON.stringify(msgs).length > MAX_WIRE_BYTES) {
+    msgs = msgs.map((m) => ({
+      ...m,
+      text: clipField(m.text, hardClipText ? 4_000 : MAX_WIRE_TEXT).value || "",
+      images: hardClipText ? undefined : m.images,
+      tool: m.tool
+        ? hardClipText
+          ? { name: m.tool.name, status: m.tool.status, path: m.tool.path }
+          : {
+              ...m.tool,
+              detail: clipField(m.tool.detail, MAX_WIRE_TOOL).value,
+              output: clipField(m.tool.output, MAX_WIRE_TOOL).value,
+              before: clipField(m.tool.before, MAX_WIRE_TOOL).value,
+              after: clipField(m.tool.after, MAX_WIRE_TOOL).value,
+            }
+        : undefined,
+    }));
+  }
+  guard = 0;
+  while (
+    JSON.stringify(msgs).length > MAX_WIRE_BYTES &&
+    msgs.length > 8 &&
+    guard++ < 500
+  ) {
+    if (!dropOldestNoise()) break;
+  }
+  return msgs;
 }
 
 /** Phone-sized workspace tabs. Does not mutate the stored chat. */
 export function slimTabsForClient(tabs: ChatTab[]): ChatTab[] {
   const slim = tabs.map((tab) => {
     const messages = Array.isArray(tab.messages) ? tab.messages : [];
-    const recent = messages.slice(-MAX_WIRE_MESSAGES).map(slimMsgForWire);
+    const win = selectWireWindow(messages, MAX_WIRE_MESSAGES);
     return {
       ...tab,
-      messages: recent,
+      messages: win.messages,
       historyTotal: messages.length,
-      historyFrom: Math.max(0, messages.length - recent.length),
+      historyFrom: win.from,
     };
   });
   let encoded = JSON.stringify(slim);
   if (encoded.length <= MAX_WIRE_BYTES) return slim;
-  const next = slim.map((tab) =>
-    withHistoryWindow(tab, tab.messages, Math.max(12, Math.floor(tab.messages.length / 2))),
-  );
+  const next = slim.map((tab) => {
+    const shrunk = shrinkWireMessages(tab.messages, false);
+    const dropped = tab.messages.length - shrunk.length;
+    return {
+      ...tab,
+      messages: shrunk,
+      historyFrom: (tab.historyFrom ?? 0) + Math.max(0, dropped),
+    };
+  });
   encoded = JSON.stringify(next);
   if (encoded.length <= MAX_WIRE_BYTES) return next;
   return next.map((tab) => {
-    const shrunk = withHistoryWindow(tab, tab.messages, 12);
+    const shrunk = shrinkWireMessages(tab.messages, true);
+    const dropped = tab.messages.length - shrunk.length;
     return {
-      ...shrunk,
-      messages: shrunk.messages.map((m) => ({
-        ...m,
-        text: clipField(m.text, 4_000).value || "",
-        images: undefined,
-        tool: m.tool
-          ? { name: m.tool.name, status: m.tool.status, path: m.tool.path }
-          : undefined,
-      })),
+      ...tab,
+      messages: shrunk,
+      historyFrom: (tab.historyFrom ?? 0) + Math.max(0, dropped),
     };
   });
 }

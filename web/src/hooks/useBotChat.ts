@@ -11,6 +11,11 @@ import {
   connectWithReconnect,
   type WsConnState,
 } from '../lib/wsReconnect'
+import {
+  clearChatDraft,
+  readChatDraft,
+  writeChatDraft,
+} from '../lib/uiPrefs'
 
 export type UseBotChatOpts = {
   projectId: string
@@ -54,14 +59,23 @@ export function useBotChat(opts: UseBotChatOpts) {
 
   const wsRef = useRef<WebSocket | null>(null)
   const chatIdRef = useRef(chatId)
+  const projectIdRef = useRef(projectId)
   const messagesRef = useRef<ChatMsg[]>([])
   const streamingRef = useRef(false)
+  const draftRef = useRef(draft)
+  const draftChatRef = useRef({ projectId: '', chatId: '' })
   /** Ignore tab.running=false briefly after send — snapshot can race before the server marks running. */
   const ignoreIdleUntilRef = useRef(0)
+  const historyFromRef = useRef(0)
+  const historyFlightRef = useRef(false)
+  const [historyFrom, setHistoryFrom] = useState(0)
 
   chatIdRef.current = chatId
+  projectIdRef.current = projectId
   messagesRef.current = messages
   streamingRef.current = streaming
+  draftRef.current = draft
+  historyFromRef.current = historyFrom
 
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current
@@ -77,6 +91,9 @@ export function useBotChat(opts: UseBotChatOpts) {
   const applyTabMessages = useCallback((tab: ChatTab) => {
     if (tab.id !== chatIdRef.current) return
     setMessages((prev) => mergeChatMessages(prev, tab.messages || []))
+    if (typeof tab.historyFrom === 'number' && Number.isFinite(tab.historyFrom)) {
+      setHistoryFrom(Math.max(0, tab.historyFrom))
+    }
     const running = !!tab.running
     if (running) {
       setStreaming(true)
@@ -91,18 +108,53 @@ export function useBotChat(opts: UseBotChatOpts) {
     setPhase((p) => (p === 'error' ? p : 'idle'))
   }, [])
 
+  // Persist / restore composer drafts per bot or group chat (same store as Agent).
   useEffect(() => {
+    const prev = draftChatRef.current
+    if (
+      prev.projectId &&
+      prev.chatId &&
+      (prev.projectId !== projectId || prev.chatId !== chatId)
+    ) {
+      writeChatDraft(prev.projectId, prev.chatId, draftRef.current)
+    }
+    draftChatRef.current = { projectId, chatId }
     setMessages([])
     setStreaming(false)
     setPhase('idle')
     ignoreIdleUntilRef.current = 0
+    historyFlightRef.current = false
+    setHistoryFrom(0)
     setError('')
     setPendingApprovals([])
-    setDraft('')
+    setDraft(projectId && chatId ? readChatDraft(projectId, chatId) : '')
     setSudoPrompt(null)
     setSudoBusy(false)
     setSudoNote('')
   }, [projectId, chatId])
+
+  // Keep localStorage in sync while typing (survives scene switches / remounts).
+  useEffect(() => {
+    if (!projectId || !chatId) return
+    writeChatDraft(projectId, chatId, draft)
+  }, [projectId, chatId, draft])
+
+  useEffect(() => {
+    const flush = () => {
+      const { projectId: pid, chatId: cid } = draftChatRef.current
+      if (pid && cid) writeChatDraft(pid, cid, draftRef.current)
+    }
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      flush()
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onHide)
+    }
+  }, [])
 
   // Askpass can land a pending file before the WS frame — poll like Agent chat.
   useEffect(() => {
@@ -162,6 +214,20 @@ export function useBotChat(opts: UseBotChatOpts) {
 
           if (msg.type === 'tab' && msg.tab?.id) {
             applyTabMessages(msg.tab as ChatTab)
+            return
+          }
+
+          if (msg.type === 'history' && forUs) {
+            historyFlightRef.current = false
+            const batch = (Array.isArray(msg.messages) ? msg.messages : []) as ChatMsg[]
+            setMessages((prev) => {
+              const have = new Set(prev.map((m) => m.id))
+              const older = batch.filter((m) => m.id && !have.has(m.id))
+              if (!older.length) return prev
+              return [...older, ...prev]
+            })
+            // Keep pulling until the server says we're at the start.
+            setHistoryFrom(msg.done || batch.length === 0 ? 0 : 1)
             return
           }
 
@@ -385,6 +451,25 @@ export function useBotChat(opts: UseBotChatOpts) {
     [messages, participants, group],
   )
 
+  // Backfill older pages so Bots chat doesn't look empty after a tools-heavy wire window.
+  useEffect(() => {
+    if (connState !== 'live') return
+    if (historyFrom <= 0) return
+    if (historyFlightRef.current) return
+    const oldest = messagesRef.current.find(
+      (m) => m.id && m.id !== 'hb-history-trim' && m.id !== 'hb-wire-trim' && !/-r\d+$/.test(m.id),
+    )
+    if (!oldest?.id) return
+    historyFlightRef.current = true
+    const ok = sendWs({
+      type: 'history',
+      chatId: chatIdRef.current,
+      beforeId: oldest.id,
+      limit: 40,
+    })
+    if (!ok) historyFlightRef.current = false
+  }, [connState, historyFrom, messages, sendWs])
+
   const send = useCallback(
     (text?: string) => {
       const prompt = String(text ?? draft).trim()
@@ -402,6 +487,7 @@ export function useBotChat(opts: UseBotChatOpts) {
       })
       if (ok) {
         setDraft('')
+        clearChatDraft(projectIdRef.current, chatIdRef.current)
         ignoreIdleUntilRef.current = Date.now() + 4000
         setStreaming(true)
         setPhase('busy')

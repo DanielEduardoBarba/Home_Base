@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { compactWorkspace, historySlice, slimTabsForClient, type ChatTab } from "../../src/cursor";
+import {
+  compactWorkspace,
+  historySlice,
+  selectWireWindow,
+  slimTabsForClient,
+  type ChatTab,
+} from "../../src/cursor";
 
 describe("chat workspace size", () => {
   test("clips huge tool logs and keeps the phone payload small", () => {
@@ -76,5 +82,25 @@ describe("chat workspace size", () => {
     expect(start.messages.map((m) => m.id)).toEqual(["a"]);
     expect(start.done).toBe(true);
     expect(historySlice(messages, "missing", 2).done).toBe(true);
+  });
+
+  test("wire window keeps recent user/assistant behind a tool storm", () => {
+    const messages: ChatTab["messages"] = [];
+    messages.push({ id: "u1", role: "user", text: "hi" });
+    messages.push({ id: "a1", role: "assistant", text: "**Manny:** hello" });
+    for (let i = 0; i < 60; i++) {
+      messages.push({
+        id: `t${i}`,
+        role: "tool",
+        text: "",
+        tool: { name: "shell", status: "done", output: "ok" },
+      });
+    }
+    const win = selectWireWindow(messages, 20);
+    expect(win.messages.some((m) => m.id === "u1")).toBe(true);
+    expect(win.messages.some((m) => m.id === "a1")).toBe(true);
+    const [tab] = slimTabsForClient([{ id: "t", title: "t", cwd: "", messages }]);
+    expect(tab!.messages.some((m) => m.role === "user")).toBe(true);
+    expect(tab!.messages.some((m) => m.role === "assistant")).toBe(true);
   });
 });

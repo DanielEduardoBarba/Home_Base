@@ -59,6 +59,27 @@ describe('mergeChatMessages', () => {
     expect(merged.map((m) => m.id)).toEqual(['pending-1', 'a1'])
   })
 
+  test('keeps local assistant cards when server window is tools-only', () => {
+    const priorUser = user({ id: 'u1', text: 'earlier' })
+    const priorBot: ChatMsg = {
+      id: 'a-local',
+      role: 'assistant',
+      text: '**Manny:** still here',
+      at: 1,
+    }
+    const toolsOnly: ChatMsg[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `tool-${i}`,
+      role: 'tool' as const,
+      text: '',
+      at: 2 + i,
+      tool: { name: 'shell', status: 'done' },
+    }))
+    const merged = mergeChatMessages([priorUser, priorBot], toolsOnly)
+    expect(merged.some((m) => m.id === 'u1')).toBe(true)
+    expect(merged.some((m) => m.id === 'a-local')).toBe(true)
+    expect(merged.filter((m) => m.role === 'tool')).toHaveLength(12)
+  })
+
   test('renderableImages skips empty wire stubs', () => {
     expect(
       renderableImages([
