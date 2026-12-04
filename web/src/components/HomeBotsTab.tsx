@@ -12,6 +12,15 @@ import {
 } from '../lib/botChatTypes'
 import { useNotify } from '../lib/NotifyContext'
 import { useSharedBrowser } from '../hooks/useSharedBrowser'
+import {
+  activityToastCandidates,
+  botSeenKey,
+  groupSeenKey,
+  isUnread,
+  slimActivity,
+  sortSectionRosterByActivity,
+  type BotsActivitySlice,
+} from '../lib/botsRosterActivity'
 import type {
   BotGroup,
   BotMemoryItem,
@@ -87,12 +96,6 @@ function readSeen(): Record<string, number> {
     /* ignore */
   }
   return fresh
-}
-
-function isUnread(seen: Record<string, number>, key: string, at?: number): boolean {
-  if (!at) return false
-  const since = seen[key] || seen.__init
-  return !!since && at > since
 }
 
 /** "now", "5m", "3h", "Tue" — compact last-activity stamp for a roster row. */
@@ -216,7 +219,7 @@ export function HomeBotsTab({
   /** Called after create/delete so the parent can reload projects.json. */
   onProjectsMaybeChanged?: () => void
 }) {
-  const { unlockAudio } = useNotify()
+  const { unlockAudio, ping } = useNotify()
   const [sections, setSections] = useState<BotSection[]>([])
   const [bots, setBots] = useState<BotProfile[]>([])
   const [groups, setGroups] = useState<BotGroup[]>([])
@@ -273,8 +276,24 @@ export function HomeBotsTab({
     y: number
   } | null>(null)
 
+  /** Last activity snapshot for toast diffs (null until first poll seeds). */
+  const activityPrevRef = useRef<BotsActivitySlice | null>(null)
+  const toastSeenRef = useRef(seen)
+  const botsRef = useRef(bots)
+  const groupsRef = useRef(groups)
+  const narrowRef = useRef(narrow)
+  const mobileSceneRef = useRef(mobileScene)
+  const selectionRef = useRef(selection)
+
   // Frames stream only while the viewer or the details panel is showing them.
   const browser = useSharedBrowser(browserOpen || detailsOpen)
+
+  toastSeenRef.current = seen
+  botsRef.current = bots
+  groupsRef.current = groups
+  narrowRef.current = narrow
+  mobileSceneRef.current = mobileScene
+  selectionRef.current = selection
 
   useEffect(() => {
     setSidebarWidth(readSidebarWidth())
@@ -473,15 +492,42 @@ export function HomeBotsTab({
   }, [])
 
   // Roster status: who is working and the latest message per chat. Light poll,
-  // paused while the tab is in the background.
+  // paused while the tab is in the background. Newer at on an unfocused chat
+  // → in-app toast (NotifyContext.ping); focused chat stays silent + markSeen.
   useEffect(() => {
     let cancelled = false
+    const focusedKeyNow = (): string => {
+      const sel = selectionRef.current
+      if (narrowRef.current && mobileSceneRef.current !== 'chat') return ''
+      if (sel.kind === 'bot') return botSeenKey(sel.botId)
+      if (sel.kind === 'group') return groupSeenKey(sel.groupId)
+      return ''
+    }
     const pull = () => {
       if (document.visibilityState === 'hidden') return
       void api
         .botsActivity()
         .then((a) => {
-          if (!cancelled) setActivity(a)
+          if (cancelled) return
+          const next = slimActivity(a)
+          const prev = activityPrevRef.current
+          const focusedKey = focusedKeyNow()
+          const botNames: Record<string, string> = {}
+          for (const b of botsRef.current) botNames[b.id] = b.name
+          const groupNames: Record<string, string> = {}
+          for (const g of groupsRef.current) groupNames[g.id] = g.name
+          for (const toast of activityToastCandidates({
+            prev,
+            next,
+            focusedKey,
+            seen: toastSeenRef.current,
+            botNames,
+            groupNames,
+          })) {
+            ping({ title: toast.title, body: toast.body, category: toast.category })
+          }
+          activityPrevRef.current = next
+          setActivity(a)
         })
         .catch(() => undefined)
     }
@@ -496,7 +542,7 @@ export function HomeBotsTab({
       window.clearInterval(t)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [])
+  }, [ping])
 
   // Restore last bot/group once roster is loaded; clear if it vanished.
   useEffect(() => {
@@ -800,6 +846,26 @@ export function HomeBotsTab({
   const query = search.trim().toLowerCase()
   const matchesSearch = (text: string) => !query || text.toLowerCase().includes(query)
 
+  // Looking at a chat marks it read; new activity while it is open stays read.
+  const selectionKey =
+    selection.kind === 'bot'
+      ? botSeenKey(selection.botId)
+      : selection.kind === 'group'
+        ? groupSeenKey(selection.groupId)
+        : ''
+  const selectionAt =
+    selection.kind === 'bot'
+      ? activity.bots[selection.botId]?.at
+      : selection.kind === 'group'
+        ? activity.groups[selection.groupId]?.at
+        : undefined
+  /** Chat is focused for unread/toast purposes (desktop always; mobile only in chat scene). */
+  const chatFocused = !!selectionKey && !(narrow && mobileScene !== 'chat')
+  useEffect(() => {
+    if (!chatFocused || !selectionKey) return
+    markSeen(selectionKey)
+  }, [chatFocused, selectionKey, selectionAt, markSeen])
+
   const openRowMenu = (
     kind: 'bot' | 'group',
     id: string,
@@ -817,7 +883,8 @@ export function HomeBotsTab({
     const act = activity.bots[bot.id]
     const working = !!act?.working
     const isPrimary = bot.id === primaryBotId
-    const unread = !active && isUnread(seen, `bot:${bot.id}`, act?.at)
+    const rowFocused = chatFocused && active
+    const unread = !rowFocused && isUnread(seen, botSeenKey(bot.id), act?.at)
     const sub = working
       ? act?.where && act.where !== 'chat'
         ? `Working in ${act.where}`
@@ -896,7 +963,8 @@ export function HomeBotsTab({
       .map((id) => members.find((m) => m.id === id)?.name)
       .filter(Boolean) as string[]
     const working = workingNames.length > 0
-    const unread = !active && isUnread(seen, `group:${g.id}`, act?.at)
+    const rowFocused = chatFocused && active
+    const unread = !rowFocused && isUnread(seen, groupSeenKey(g.id), act?.at)
     const sub = working
       ? `${workingNames.join(', ')} working…`
       : act?.preview
@@ -981,11 +1049,20 @@ export function HomeBotsTab({
         </div>
       )
     }
+    const ordered = sortSectionRosterByActivity(sectionBots, sectionGroups, activity)
+    const botMap = new Map(sectionBots.map((b) => [b.id, b]))
+    const groupMap = new Map(sectionGroups.map((g) => [g.id, g]))
     return (
       <div key={sectionId || 'none'} className="hb-bots-section">
         <div className="hb-bots-section-title">{title}</div>
-        {sectionGroups.map(renderGroupRow)}
-        {sectionBots.map(renderBotRow)}
+        {ordered.map((row) => {
+          if (row.kind === 'group') {
+            const g = groupMap.get(row.id)
+            return g ? renderGroupRow(g) : null
+          }
+          const b = botMap.get(row.id)
+          return b ? renderBotRow(b) : null
+        })}
       </div>
     )
   }
@@ -995,11 +1072,15 @@ export function HomeBotsTab({
     const out: Selection[] = []
     const keys: Array<string | null> = [...sections.map((s) => s.id), null]
     for (const key of keys) {
-      for (const g of groupsBySection.get(key) || []) out.push({ kind: 'group', groupId: g.id })
-      for (const b of botsBySection.get(key) || []) out.push({ kind: 'bot', botId: b.id })
+      const sectionBots = botsBySection.get(key) || []
+      const sectionGroups = groupsBySection.get(key) || []
+      for (const row of sortSectionRosterByActivity(sectionBots, sectionGroups, activity)) {
+        if (row.kind === 'group') out.push({ kind: 'group', groupId: row.id })
+        else out.push({ kind: 'bot', botId: row.id })
+      }
     }
     return out
-  }, [sections, groupsBySection, botsBySection])
+  }, [sections, groupsBySection, botsBySection, activity])
 
   const openCreateBot = () => {
     setDrawer('create')
@@ -1037,25 +1118,6 @@ export function HomeBotsTab({
     }
     return []
   }, [selectedBot, selectedGroup, bots])
-
-  // Looking at a chat marks it read; new activity while it is open stays read.
-  const selectionKey =
-    selection.kind === 'bot'
-      ? `bot:${selection.botId}`
-      : selection.kind === 'group'
-        ? `group:${selection.groupId}`
-        : ''
-  const selectionAt =
-    selection.kind === 'bot'
-      ? activity.bots[selection.botId]?.at
-      : selection.kind === 'group'
-        ? activity.groups[selection.groupId]?.at
-        : undefined
-  useEffect(() => {
-    if (!selectionKey) return
-    if (narrow && mobileScene !== 'chat') return
-    markSeen(selectionKey)
-  }, [selectionKey, selectionAt, narrow, mobileScene, markSeen])
 
   // Keyboard: search (Ctrl/Cmd+K), collapse the roster (Ctrl/Cmd+B), and
   // previous / next chat (Alt+↑ / Alt+↓).
