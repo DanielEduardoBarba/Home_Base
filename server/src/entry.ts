@@ -195,6 +195,9 @@ try {
   startBotTriggerScheduler();
   // 1.26: load bot secrets so injected values join the central log redactor.
   await import("./bot_secrets");
+  // 1.26: background workers report back when their runs settle.
+  const { startBotWorkerWatcher } = await import("./bot_workers");
+  await startBotWorkerWatcher();
 } catch (e) {
   logWarn(
     `bot routine scheduler failed: ${e instanceof Error ? e.message : String(e)}`,

@@ -1,0 +1,366 @@
+/**
+ * Bot background workers (1.26).
+ *
+ * A bot can hand a long task to a background worker: its own chat + agent run
+ * in the bot's own workspace (same connectors / injected env as the bot),
+ * capped per bot and globally. When the run settles, a short report wakes the
+ * bot's primary chat. Bots manage only their own workers (seatmate tools are
+ * scoped to the calling bot); the operator can see and stop all of them.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync } from "node:fs";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+import { HttpError } from "./auth";
+import { appendTrace } from "./trace";
+
+const STORE_PATH = join(RUNTIME_DIR, "bot_workers.json");
+const KEEP_FINISHED_PER_BOT = 30;
+const MAX_PROMPT = 8_000;
+const MAX_SUMMARY = 2_000;
+
+export type BotWorkerStatus = "running" | "done" | "error" | "cancelled";
+
+export type BotWorker = {
+  id: string;
+  botId: string;
+  projectId: string;
+  chatId: string;
+  title: string;
+  prompt: string;
+  status: BotWorkerStatus;
+  createdBy: "bot" | "operator";
+  startedAt: number;
+  endedAt?: number;
+  error?: string;
+  summary?: string;
+  woke?: boolean;
+};
+
+type Store = { version: 1; workers: BotWorker[] };
+
+export type BotWorkerRuntime = {
+  getBot: (botId: string) => { id: string; name?: string; projectId: string; workspacePath?: string } | null;
+  createChat: (projectId: string, opts: { title: string; cwd?: string }) => { id: string };
+  startRun: (w: BotWorker, prompt: string) => Promise<void>;
+  cancelRun: (projectId: string, chatId: string) => Promise<boolean>;
+  lastAssistantText: (projectId: string, chatId: string) => string;
+  onSettled: (
+    cb: (info: { projectId: string; chatId: string; outcome: "done" | "error" | "cancelled"; error?: string }) => void,
+  ) => () => void;
+  wake: (botId: string, prompt: string) => Promise<unknown>;
+  scrub: (botId: string, text: string) => string;
+};
+
+let runtime: BotWorkerRuntime | null = null;
+let unsubscribe: (() => void) | null = null;
+
+async function defaultRuntime(): Promise<BotWorkerRuntime> {
+  const cursor = await import("./cursor");
+  const bots = await import("./bots");
+  const { scrubBotSecretValues } = await import("./bot_secrets");
+  return {
+    getBot: (id) => bots.getBot(id),
+    createChat: (projectId, opts) => cursor.createChat(projectId, { title: opts.title, cwd: opts.cwd, origin: "work" }),
+    startRun: async (w, prompt) => {
+      const bot = bots.getBot(w.botId);
+      const model = bot ? bots.resolveBotModel(bot) : "auto";
+      const { resolveBotModelParams } = await import("./bot_team");
+      await cursor.startCursorRun(w.projectId, {
+        chatId: w.chatId,
+        prompt,
+        model,
+        modelParams: await resolveBotModelParams(model),
+        mode: "agent",
+        cwd: bot?.workspacePath,
+        source: "mcp",
+        sourceLabel: "Background worker",
+        queueIfBusy: true,
+        interject: false,
+        quiet: true,
+      });
+    },
+    cancelRun: (projectId, chatId) => cursor.cancelRun(projectId, chatId),
+    lastAssistantText: (projectId, chatId) => {
+      const tab = cursor.getWorkspace(projectId).tabs.find((t) => t.id === chatId);
+      const msgs = tab?.messages || [];
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i]!;
+        if (m.role === "assistant" && String(m.text || "").trim()) return String(m.text);
+      }
+      return "";
+    },
+    onSettled: (cb) => cursor.onCursorRunSettled(cb),
+    wake: (botId, prompt) =>
+      bots.botChatSend({ botId, prompt, sourceLabel: "Background worker" }),
+    scrub: scrubBotSecretValues,
+  };
+}
+
+async function rt(): Promise<BotWorkerRuntime> {
+  if (!runtime) runtime = await defaultRuntime();
+  if (!unsubscribe) unsubscribe = runtime.onSettled((info) => void settleWorkerRun(info));
+  return runtime;
+}
+
+export function _setBotWorkerRuntimeForTests(r: BotWorkerRuntime | null): void {
+  unsubscribe?.();
+  unsubscribe = null;
+  runtime = r;
+}
+
+// ---- caps ------------------------------------------------------------------
+
+function envInt(name: string, fallback: number, min: number, max: number): number {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? Math.min(max, Math.max(min, Math.floor(n))) : fallback;
+}
+
+let capOverride: { perBot: number; total: number } | null = null;
+export function botWorkerCaps(): { perBot: number; total: number } {
+  if (capOverride) return capOverride;
+  return {
+    perBot: envInt("HOMEBASE_BOT_WORKERS_PER_BOT", 2, 1, 10),
+    total: envInt("HOMEBASE_BOT_WORKERS_TOTAL", 4, 1, 40),
+  };
+}
+export function _setBotWorkerCapsForTests(c: { perBot: number; total: number } | null): void {
+  capOverride = c;
+}
+
+// ---- store -----------------------------------------------------------------
+
+function readStore(): Store {
+  ensureRuntimeDirs();
+  if (!existsSync(STORE_PATH)) return { version: 1, workers: [] };
+  try {
+    const raw = JSON.parse(readFileSync(STORE_PATH, "utf8")) as Store;
+    if (raw?.version === 1 && Array.isArray(raw.workers)) return raw;
+  } catch {
+    /* fallthrough */
+  }
+  return { version: 1, workers: [] };
+}
+
+function writeStore(store: Store): void {
+  mkdirSync(RUNTIME_DIR, { recursive: true });
+  // Trim finished history per bot (running rows are always kept).
+  const byBot = new Map<string, number>();
+  const kept: BotWorker[] = [];
+  for (const w of [...store.workers].sort((a, b) => b.startedAt - a.startedAt)) {
+    if (w.status !== "running") {
+      const n = (byBot.get(w.botId) || 0) + 1;
+      byBot.set(w.botId, n);
+      if (n > KEEP_FINISHED_PER_BOT) continue;
+    }
+    kept.push(w);
+  }
+  store.workers = kept.sort((a, b) => a.startedAt - b.startedAt);
+  const tmp = `${STORE_PATH}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(store, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, STORE_PATH);
+  try {
+    chmodSync(STORE_PATH, 0o600);
+  } catch {
+    /* ignore */
+  }
+}
+
+function patchWorker(id: string, patch: Partial<BotWorker>): BotWorker | null {
+  const store = readStore();
+  const w = store.workers.find((x) => x.id === id);
+  if (!w) return null;
+  Object.assign(w, patch);
+  writeStore(store);
+  return w;
+}
+
+export function listBotWorkers(botId?: string): BotWorker[] {
+  const all = readStore().workers;
+  return (botId ? all.filter((w) => w.botId === botId) : all).sort((a, b) => b.startedAt - a.startedAt);
+}
+
+export function getBotWorker(id: string, scopeBotId?: string): BotWorker | null {
+  const w = readStore().workers.find((x) => x.id === id) || null;
+  if (w && scopeBotId && w.botId !== scopeBotId) return null;
+  return w;
+}
+
+/** True when `chatId` is a background worker's own chat (no nested workers). */
+export function isBotWorkerChat(projectId: string, chatId: string): boolean {
+  return readStore().workers.some((w) => w.projectId === projectId && w.chatId === chatId);
+}
+
+/** Public shape (prompt trimmed). */
+export function toPublicWorker(w: BotWorker): BotWorker {
+  return { ...w, prompt: w.prompt.length > 400 ? `${w.prompt.slice(0, 400)}…` : w.prompt };
+}
+
+// ---- lifecycle -------------------------------------------------------------
+
+export function buildWorkerPrompt(botName: string, title: string, task: string): string {
+  return [
+    `You are running as a background worker for ${botName || "this bot"}: "${title}".`,
+    "Work only inside this bot's own workspace. Nobody is watching this chat live.",
+    "Do the task below, then finish with a short plain summary of what you did, what you found,",
+    "and anything left undone. That summary is sent back to the bot's main chat.",
+    "",
+    "Task:",
+    task,
+  ].join("\n");
+}
+
+export async function startBotWorker(input: {
+  botId: string;
+  title?: unknown;
+  prompt?: unknown;
+  createdBy: "bot" | "operator";
+  /** The calling chat (refuses nesting from inside a worker). */
+  fromChatId?: string;
+}): Promise<BotWorker> {
+  const r = await rt();
+  const bot = r.getBot(input.botId);
+  if (!bot) throw new HttpError(404, "bot not found");
+  const prompt = String(input.prompt ?? "").trim();
+  if (!prompt) throw new HttpError(400, "prompt required");
+  if (prompt.length > MAX_PROMPT) throw new HttpError(400, `prompt too long (max ${MAX_PROMPT})`);
+  const title = String(input.title ?? "").trim().slice(0, 80) || prompt.split("\n")[0]!.slice(0, 60);
+  if (input.fromChatId && isBotWorkerChat(bot.projectId, input.fromChatId)) {
+    throw new HttpError(400, "background workers cannot start more workers");
+  }
+  const caps = botWorkerCaps();
+  const running = readStore().workers.filter((w) => w.status === "running");
+  if (running.filter((w) => w.botId === bot.id).length >= caps.perBot) {
+    throw new HttpError(429, `this bot already has ${caps.perBot} background worker(s) running`);
+  }
+  if (running.length >= caps.total) {
+    throw new HttpError(429, `Home Base is at its limit of ${caps.total} background workers`);
+  }
+  const chat = r.createChat(bot.projectId, { title: `Worker: ${title}`, cwd: bot.workspacePath });
+  const w: BotWorker = {
+    id: `bw_${randomBytes(6).toString("hex")}`,
+    botId: bot.id,
+    projectId: bot.projectId,
+    chatId: chat.id,
+    title,
+    prompt,
+    status: "running",
+    createdBy: input.createdBy,
+    startedAt: Date.now(),
+  };
+  const store = readStore();
+  store.workers.push(w);
+  writeStore(store);
+  appendTrace("info", `bot ${bot.id} started background worker ${w.id} (${input.createdBy})`, "bots");
+  void r.startRun(w, buildWorkerPrompt(bot.name || "", title, prompt)).catch((e) =>
+    settleWorkerRun({
+      projectId: w.projectId,
+      chatId: w.chatId,
+      outcome: "error",
+      error: e instanceof Error ? e.message : String(e),
+    }),
+  );
+  return w;
+}
+
+export function buildWorkerWakePrompt(w: BotWorker): string {
+  const head =
+    w.status === "done"
+      ? `Your background worker "${w.title}" (${w.id}) finished.`
+      : `Your background worker "${w.title}" (${w.id}) stopped with an error${w.error ? `: ${w.error}` : ""}.`;
+  return [
+    head,
+    "Its report is below. Review it and continue the work or tell the operator what matters.",
+    "<<<worker_report",
+    w.summary || "(no summary)",
+    "worker_report>>>",
+  ].join("\n");
+}
+
+export async function settleWorkerRun(info: {
+  projectId: string;
+  chatId: string;
+  outcome: "done" | "error" | "cancelled";
+  error?: string;
+}): Promise<BotWorker | null> {
+  const found = readStore().workers.find(
+    (x) => x.projectId === info.projectId && x.chatId === info.chatId && x.status === "running",
+  );
+  if (!found) return null;
+  const r = await rt();
+  let summary = "";
+  try {
+    summary = r.scrub(found.botId, r.lastAssistantText(found.projectId, found.chatId)).trim();
+  } catch {
+    /* ignore */
+  }
+  if (summary.length > MAX_SUMMARY) summary = `${summary.slice(0, MAX_SUMMARY)}…`;
+  const w = patchWorker(found.id, {
+    status: info.outcome,
+    endedAt: Date.now(),
+    summary: summary || undefined,
+    error: info.error ? String(info.error).slice(0, 300) : undefined,
+  });
+  if (!w) return null;
+  // Cancelled workers were stopped on purpose — don't wake the bot about it.
+  if (w.status !== "cancelled") {
+    try {
+      await r.wake(w.botId, buildWorkerWakePrompt(w));
+      patchWorker(w.id, { woke: true });
+      w.woke = true;
+    } catch (e) {
+      appendTrace("warn", `worker ${w.id} wake failed: ${e instanceof Error ? e.message : e}`, "bots");
+    }
+  }
+  return w;
+}
+
+export async function cancelBotWorker(id: string, scopeBotId?: string): Promise<BotWorker> {
+  const w = getBotWorker(id, scopeBotId);
+  if (!w) throw new HttpError(404, "worker not found");
+  if (w.status !== "running") return w;
+  const r = await rt();
+  patchWorker(w.id, { status: "cancelled", endedAt: Date.now() });
+  try {
+    await r.cancelRun(w.projectId, w.chatId);
+  } catch {
+    /* already marked cancelled */
+  }
+  return getBotWorker(w.id)!;
+}
+
+export async function cancelAllBotWorkers(botId?: string): Promise<number> {
+  let n = 0;
+  for (const w of listBotWorkers(botId)) {
+    if (w.status !== "running") continue;
+    await cancelBotWorker(w.id);
+    n++;
+  }
+  return n;
+}
+
+/** Boot: runs don't survive a restart, so mark leftovers as interrupted. */
+export function recoverBotWorkersOnBoot(): number {
+  const store = readStore();
+  let n = 0;
+  for (const w of store.workers) {
+    if (w.status === "running") {
+      w.status = "error";
+      w.error = "interrupted by a Home Base restart";
+      w.endedAt = Date.now();
+      n++;
+    }
+  }
+  if (n) writeStore(store);
+  return n;
+}
+
+/** Subscribe to run-settled events at boot so finished workers report back. */
+export async function startBotWorkerWatcher(): Promise<void> {
+  recoverBotWorkersOnBoot();
+  await rt();
+}
+
+export function _resetBotWorkersForTests(): void {
+  writeStore({ version: 1, workers: [] });
+}

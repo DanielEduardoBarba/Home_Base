@@ -3397,6 +3397,8 @@ app.delete("/api/bots/:botId", async (c) => {
     deleteAllBotSecrets(botId);
     const { deleteAllBotTriggers } = await import("./bot_triggers");
     deleteAllBotTriggers(botId);
+    const { cancelAllBotWorkers } = await import("./bot_workers");
+    await cancelAllBotWorkers(botId);
   } catch {
     /* ignore */
   }
@@ -3502,6 +3504,26 @@ app.post("/hooks/bots/:triggerId", async (c) => {
   const { handleBotWebhook } = await import("./bot_triggers");
   const r = await handleBotWebhook(c.req.param("triggerId"), headers, body);
   return c.json(r.body, r.status as 200);
+});
+
+// 1.26 — background workers. Operator sees and stops every bot's workers.
+app.get("/api/bot-workers", async (c) => {
+  await requireAuth(c);
+  const { listBotWorkers, toPublicWorker, botWorkerCaps } = await import("./bot_workers");
+  return c.json({ workers: listBotWorkers().map(toPublicWorker), caps: botWorkerCaps() });
+});
+
+app.get("/api/bots/:botId/workers", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { listBotWorkers, toPublicWorker } = await import("./bot_workers");
+  return c.json({ workers: listBotWorkers(bot.id).map(toPublicWorker) });
+});
+
+app.post("/api/bot-workers/:workerId/cancel", async (c) => {
+  await requireAuth(c);
+  const { cancelBotWorker, toPublicWorker } = await import("./bot_workers");
+  return c.json({ worker: toPublicWorker(await cancelBotWorker(c.req.param("workerId"))) });
 });
 
 app.get("/api/bots/:botId/secrets", async (c) => {

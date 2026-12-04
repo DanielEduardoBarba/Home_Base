@@ -102,6 +102,8 @@ export const SEATMATE_DENIED_BOT_TOOLS = [
   "homebase_bot_trigger_create",
   "homebase_bot_trigger_update",
   "homebase_bot_trigger_delete",
+  "homebase_bot_worker_list",
+  "homebase_bot_worker_cancel",
 ] as const;
 
 export const HUMAN_ONLY_CAPABILITIES = [
@@ -313,6 +315,12 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_bot_trigger_create: "bots",
   homebase_bot_trigger_update: "bots",
   homebase_bot_trigger_delete: "bots",
+  homebase_bot_worker_list: "bots",
+  homebase_bot_worker_cancel: "bots",
+  homebase_worker_start: "bots",
+  homebase_worker_list: "bots",
+  homebase_worker_status: "bots",
+  homebase_worker_cancel: "bots",
 };
 
 export function normalizeMcpFeatures(
@@ -3245,6 +3253,28 @@ export function buildHomebaseTools(
           }
         },
       };
+      // 1.26 — background workers: operator view/stop across all bots.
+      tools.homebase_bot_worker_list = {
+        description: "List Bot background workers (all bots, or one botId) with status, title and report summary.",
+        parameters: { type: "object", properties: { botId: { type: "string" } } },
+        execute: async (args) => {
+          const { listBotWorkers, toPublicWorker, botWorkerCaps } = await import("./bot_workers");
+          const botId = String(args.botId || "").trim() || undefined;
+          return jsonBot({ workers: listBotWorkers(botId).map(toPublicWorker), caps: botWorkerCaps() });
+        },
+      };
+      tools.homebase_bot_worker_cancel = {
+        description: "Stop any Bot background worker by id (operator).",
+        parameters: { type: "object", properties: { workerId: { type: "string" } }, required: ["workerId"] },
+        execute: async (args) => {
+          const { cancelBotWorker, toPublicWorker } = await import("./bot_workers");
+          try {
+            return jsonBot({ worker: toPublicWorker(await cancelBotWorker(String(args.workerId || ""))) });
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
       // 1.26 — bot event triggers (operator MCP only; seatmates denied).
       tools.homebase_bot_trigger_list = {
         description:
@@ -3359,6 +3389,72 @@ export function buildHomebaseTools(
     const self = async () => {
       const { findBotByProjectId } = await import("./bots");
       return findBotByProjectId(projectId);
+    };
+
+    // 1.26 — this bot's own background workers (scoped to self; never others').
+    const workerErr = (e: unknown) => json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    tools.homebase_worker_start = {
+      description:
+        "Start a background worker for a long task: it runs as its own agent in YOUR workspace with your " +
+        "connectors, and when it finishes its report wakes this chat. Limited number at once. Give a short " +
+        "title and a complete, self-contained task prompt (the worker cannot see this chat).",
+      parameters: {
+        type: "object",
+        properties: { title: { type: "string" }, prompt: { type: "string" } },
+        required: ["prompt"],
+      },
+      execute: async (args) => {
+        const me = await self();
+        if (!me) return json({ ok: false, error: "bot not found" });
+        const { startBotWorker, toPublicWorker } = await import("./bot_workers");
+        try {
+          const w = await startBotWorker({
+            botId: me.id,
+            title: args.title,
+            prompt: args.prompt,
+            createdBy: "bot",
+            fromChatId: chatId,
+          });
+          return json({ ok: true, worker: toPublicWorker(w) });
+        } catch (e) {
+          return workerErr(e);
+        }
+      },
+    };
+    tools.homebase_worker_list = {
+      description: "List your own background workers (running and recent).",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        const me = await self();
+        if (!me) return json({ ok: false, error: "bot not found" });
+        const { listBotWorkers, toPublicWorker } = await import("./bot_workers");
+        return json({ workers: listBotWorkers(me.id).map(toPublicWorker) });
+      },
+    };
+    tools.homebase_worker_status = {
+      description: "Status and report of one of your background workers.",
+      parameters: { type: "object", properties: { workerId: { type: "string" } }, required: ["workerId"] },
+      execute: async (args) => {
+        const me = await self();
+        if (!me) return json({ ok: false, error: "bot not found" });
+        const { getBotWorker, toPublicWorker } = await import("./bot_workers");
+        const w = getBotWorker(String(args.workerId || ""), me.id);
+        return json(w ? { worker: toPublicWorker(w) } : { ok: false, error: "worker not found" });
+      },
+    };
+    tools.homebase_worker_cancel = {
+      description: "Stop one of your own background workers.",
+      parameters: { type: "object", properties: { workerId: { type: "string" } }, required: ["workerId"] },
+      execute: async (args) => {
+        const me = await self();
+        if (!me) return json({ ok: false, error: "bot not found" });
+        const { cancelBotWorker, toPublicWorker } = await import("./bot_workers");
+        try {
+          return json({ worker: toPublicWorker(await cancelBotWorker(String(args.workerId || ""), me.id)) });
+        } catch (e) {
+          return workerErr(e);
+        }
+      },
     };
 
     tools.homebase_team_roster = {
