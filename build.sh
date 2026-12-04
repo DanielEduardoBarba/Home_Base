@@ -275,12 +275,15 @@ chat_askpass_ready() {
   [[ "${SUDO_ASKPASS_REQUIRE:-}" == "1" || "${HOMEBASE_CHAT_SUDO:-}" == "1" ]]
 }
 
+# Prod runtime only — NEVER fall back to a git-checkout .runtime askpass.
+# Checkout helpers write pending/secret under APP_PROJECTS while live homebased
+# polls /var/lib/homebased — UI shows no sudo card and deploy looks "stuck".
 discover_chat_askpass() {
-  local _ask _secret
+  local _ask _secret _home
+  _home="${HOMEBASE_HOME:-/var/lib/homebased}"
   for _ask in \
-    "${HOMEBASE_HOME:-/var/lib/homebased}/.runtime/sudo-askpass" \
-    "/var/lib/homebased/.runtime/sudo-askpass" \
-    "${ROOT}/.runtime/sudo-askpass"; do
+    "${_home}/.runtime/sudo-askpass" \
+    "/var/lib/homebased/.runtime/sudo-askpass"; do
     [[ -x "$_ask" && -r "$_ask" ]] || continue
     _secret="$(dirname "$_ask")/hook_secret"
     [[ -r "$_secret" && -s "$_secret" ]] || continue
@@ -291,16 +294,33 @@ discover_chat_askpass() {
   return 1
 }
 
+# If an agent/shell pointed SUDO_ASKPASS at a checkout helper, force prod.
+prefer_prod_askpass() {
+  local prod="/var/lib/homebased/.runtime/sudo-askpass"
+  local prod_secret="/var/lib/homebased/.runtime/hook_secret"
+  [[ -x "$prod" && -r "$prod_secret" && -s "$prod_secret" ]] || return 0
+  case "${SUDO_ASKPASS:-}" in
+    */APP_PROJECTS/*/.runtime/sudo-askpass|*/home_base/.runtime/sudo-askpass)
+      echo "  ${C_DIM}note: ignoring checkout askpass; using ${prod}${C_RESET}"
+      export SUDO_ASKPASS="$prod"
+      export SUDO_ASKPASS_REQUIRE=1
+      ;;
+  esac
+}
+
 ensure_priv_via_chat_askpass() {
   local why="$1"
+  prefer_prod_askpass
   export HOMEBASE_SUDO_FOR="$why"
   echo ""
   echo "  ${C_BOLD}Administrator access${C_RESET} needed (${why})."
-  echo "  ${C_DIM}→ Approve in the Home Base sudo card (not this terminal).${C_RESET}"
+  echo "  ${C_DIM}→ Approve in the Home Base sudo card (Allow saved / type password).${C_RESET}"
+  echo "  ${C_DIM}→ askpass=${SUDO_ASKPASS:-unset}${C_RESET}"
   echo ""
   if ! sudo -A -v; then
     echo "Error: sudo authentication failed for $why" >&2
     echo "    Unlock sudo in the Home Base card, then retry." >&2
+    echo "    If no card appeared: askpass wrote to the wrong runtime (checkout vs /var/lib/homebased)." >&2
     exit 1
   fi
   echo "  ${C_GREEN}✓${C_RESET} sudo ok (Chat askpass)"
@@ -324,16 +344,20 @@ ensure_priv_session() {
   if sudo -n true 2>/dev/null; then
     PRIV_MODE="sudo"
   else
-    # Prefer Home Base Chat/Bot sudo card whenever askpass is available.
-    # Work-action PTYs still have a controlling tty — do NOT fall through to a
-    # classic Password: prompt there (operator never sees it in Bots).
-    if ! chat_askpass_ready; then
-      discover_chat_askpass || true
-    fi
+    prefer_prod_askpass
+    # Work/Chat/agent already inject SUDO_ASKPASS + HOMEBASE_CHAT_SUDO — use card.
+    # Real GNOME Terminal / SSH: classic TTY (do NOT discover checkout askpass).
     if chat_askpass_ready; then
       ensure_priv_via_chat_askpass "$why"
+    elif [[ "${HOMEBASE_CHAT_SUDO:-}" == "1" ]]; then
+      discover_chat_askpass || true
+      if chat_askpass_ready; then
+        ensure_priv_via_chat_askpass "$why"
+      else
+        echo "Error: HOMEBASE_CHAT_SUDO=1 but prod askpass missing under /var/lib/homebased/.runtime" >&2
+        exit 1
+      fi
     elif have_controlling_tty; then
-      # Real interactive terminal (GNOME Terminal, SSH): classic TTY prompt.
       unset SUDO_ASKPASS SUDO_ASKPASS_REQUIRE HOMEBASE_SUDO_FOR HOMEBASE_CHAT_SUDO || true
       echo ""
       echo "  ${C_BOLD}Administrator access${C_RESET} needed (${why})."
@@ -346,9 +370,14 @@ ensure_priv_session() {
       echo "  ${C_GREEN}✓${C_RESET} sudo ok"
       PRIV_MODE="sudo"
     else
-      echo "Error: no TTY and no sudo askpass — run from a terminal:" >&2
-      echo "    ./build.sh --onboarding" >&2
-      exit 1
+      discover_chat_askpass || true
+      if chat_askpass_ready; then
+        ensure_priv_via_chat_askpass "$why"
+      else
+        echo "Error: no TTY and no sudo askpass — run from a terminal:" >&2
+        echo "    ./build.sh --onboarding" >&2
+        exit 1
+      fi
     fi
   fi
   # Keep the sudo timestamp alive until we exit (install can take minutes).

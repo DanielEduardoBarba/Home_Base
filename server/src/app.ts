@@ -1933,6 +1933,16 @@ app.post("/api/internal/sudo-prompt", async (c) => {
       path: "/api/internal/sudo-prompt",
       reason: "bad hook secret",
     });
+    try {
+      const { pushNotification } = await import("./notifications");
+      pushNotification(
+        "Sudo askpass misconfigured",
+        "Checkout askpass/hook_secret does not match live homebased. Deploy from a real terminal (TTY password), or fix SUDO_ASKPASS to /var/lib/homebased/.runtime/sudo-askpass.",
+        { level: "error", category: "sudo" },
+      );
+    } catch {
+      /* ignore */
+    }
     throw new HttpError(403, "bad secret");
   }
   const pending = await requestSudoPrompt({

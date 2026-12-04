@@ -446,11 +446,15 @@ export async function requestSudoPrompt(opts: {
   }
   try {
     const { pushNotification } = await import("./notifications");
-    pushNotification("Sudo needed", req.command || req.prompt, {
-      level: "warn",
-      category: "sudo",
-      meta: { id: req.id },
-    });
+    pushNotification(
+      "Sudo needed — modal should appear now",
+      `${req.command || req.prompt}\nOpen Home / Bots / Agent — use Allow saved or type your laptop password. Do not wait on Work PTY text alone.`,
+      {
+        level: "warn",
+        category: "sudo",
+        meta: { id: req.id, at: req.at },
+      },
+    );
   } catch {
     /* ignore */
   }
