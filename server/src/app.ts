@@ -3188,6 +3188,71 @@ app.post("/api/bots/:botId/memory", async (c) => {
   });
 });
 
+app.get("/api/bots/routines", async (c) => {
+  await requireAuth(c);
+  const { listBotRoutines } = await import("./bot_routines");
+  const botId = c.req.query("botId") || undefined;
+  return c.json({ routines: listBotRoutines(botId || undefined) });
+});
+
+app.post("/api/bots/routines", async (c) => {
+  await requireAuth(c);
+  const { createBotRoutine } = await import("./bot_routines");
+  const body = await readJson<{
+    botId?: string;
+    name?: string;
+    enabled?: boolean;
+    schedule?: unknown;
+    timezone?: string;
+    preflight?: unknown;
+    wakeWhen?: unknown;
+    wakePrompt?: string;
+    mode?: string;
+    model?: string;
+  }>(c);
+  const routine = createBotRoutine({
+    botId: String(body.botId || ""),
+    name: String(body.name || ""),
+    enabled: body.enabled,
+    schedule: body.schedule,
+    timezone: body.timezone,
+    preflight: body.preflight,
+    wakeWhen: body.wakeWhen,
+    wakePrompt: String(body.wakePrompt || ""),
+    mode: body.mode,
+    model: body.model,
+    createdBy: "human",
+  });
+  return c.json({ routine });
+});
+
+app.patch("/api/bots/routines/:routineId", async (c) => {
+  await requireAuth(c);
+  const { updateBotRoutine } = await import("./bot_routines");
+  const body = await readJson<Record<string, unknown>>(c);
+  const routine = updateBotRoutine(c.req.param("routineId"), body as never);
+  return c.json({ routine });
+});
+
+app.delete("/api/bots/routines/:routineId", async (c) => {
+  await requireAuth(c);
+  const { deleteBotRoutine } = await import("./bot_routines");
+  return c.json(deleteBotRoutine(c.req.param("routineId")));
+});
+
+app.post("/api/bots/routines/:routineId/run", async (c) => {
+  await requireAuth(c);
+  const { runBotRoutineNow } = await import("./bot_routines");
+  const body = await readJson<{ forceWake?: boolean }>(c).catch(
+    () => ({} as { forceWake?: boolean }),
+  );
+  const result = await runBotRoutineNow(c.req.param("routineId"), {
+    forceWake: Boolean(body.forceWake),
+    source: "api",
+  });
+  return c.json(result);
+});
+
 app.post("/api/bots/:botId/chat", async (c) => {
   await requireAuth(c);
   const body = (await readJson(c)) as Record<string, unknown>;

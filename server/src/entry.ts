@@ -187,6 +187,17 @@ try {
 }
 
 try {
+  const { startBotRoutineScheduler } = await import("./bot_routines");
+  startBotRoutineScheduler();
+  logInfo("bot routine scheduler armed", "boot");
+} catch (e) {
+  logWarn(
+    `bot routine scheduler failed: ${e instanceof Error ? e.message : String(e)}`,
+    "boot",
+  );
+}
+
+try {
   const { reconcileMcpWorkspaces } = await import("./workspace");
   const rec = reconcileMcpWorkspaces();
   if (rec.registered.length > 0) {

@@ -7122,6 +7122,33 @@ html.hb-view-max .hb-topbar {
   gap: 0.4rem;
 }
 
+.hb-bots-sep {
+  border: 0;
+  border-top: 1px solid var(--hb-line);
+  margin: 1rem 0;
+}
+
+.hb-bots-routine-list {
+  list-style: none;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.hb-bots-routine-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--hb-line);
+  border-radius: 0.65rem;
+  background: var(--hb-panel-2);
+}
+
 .hb-botchat-sudo {
   align-self: stretch;
   display: flex;

@@ -105,6 +105,9 @@ describe("Home Base Bots", () => {
     expect(MCP_FEATURE_DEFAULTS.bots).toBe(true);
     expect(MCP_TOOL_FEATURE.homebase_bot_list).toBe("bots");
     expect(MCP_TOOL_FEATURE.homebase_bot_chat_send).toBe("bots");
+    expect(MCP_TOOL_FEATURE.homebase_bot_routine_list).toBe("bots");
+    expect(MCP_TOOL_FEATURE.homebase_bot_routine_create).toBe("bots");
+    expect(MCP_TOOL_FEATURE.homebase_bot_routine_run).toBe("bots");
     expect(MCP_TOOL_FEATURE.homebase_bot_memory_add).toBe("bots");
     expect(MCP_TOOL_FEATURE.homebase_bot_set_run_prefs).toBe("bots");
     expect(CURSOR_ONLY_TOOLS.has("homebase_bot_set_run_prefs")).toBe(true);

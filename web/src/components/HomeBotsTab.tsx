@@ -11,7 +11,14 @@ import {
   type BotPresenceForm,
 } from '../lib/botChatTypes'
 import { useNotify } from '../lib/NotifyContext'
-import type { BotGroup, BotMemoryItem, BotProfile, BotSection, Project } from '../lib/types'
+import type {
+  BotGroup,
+  BotMemoryItem,
+  BotProfile,
+  BotRoutine,
+  BotSection,
+  Project,
+} from '../lib/types'
 import { HomeIconButton } from './HomeGlyph'
 import { BotPresenceBlob } from './bots/BotPresenceBlob'
 
@@ -112,6 +119,14 @@ export function HomeBotsTab({
   const [busy, setBusy] = useState(false)
   const [memory, setMemory] = useState<{ bot: BotMemoryItem[]; shared: BotMemoryItem[] } | null>(
     null,
+  )
+  const [routines, setRoutines] = useState<BotRoutine[]>([])
+  const [routineName, setRoutineName] = useState('Health check')
+  const [routineCron, setRoutineCron] = useState('*/15 * * * *')
+  const [routineShell, setRoutineShell] = useState('curl -sf http://127.0.0.1:8080/api/health')
+  const [routineWake, setRoutineWake] = useState('preflight_fail')
+  const [routinePrompt, setRoutinePrompt] = useState(
+    'Preflight failed — diagnose and report what broke.',
   )
   const [modelOptions, setModelOptions] = useState<{ id: string; label?: string }[]>([
     { id: 'auto', label: 'auto' },
@@ -337,6 +352,15 @@ export function HomeBotsTab({
     return groups.find((g) => g.id === selection.groupId) || null
   }, [selection, groups])
 
+  const loadRoutines = async (botId: string) => {
+    try {
+      const r = await api.botRoutines(botId)
+      setRoutines(r.routines || [])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
   const openCustomize = (bot: BotProfile) => {
     setEditName(bot.name)
     setEditLabel(bot.label || '')
@@ -348,6 +372,7 @@ export function HomeBotsTab({
     setEditChatMode(normalizeBotChatMode(bot.chatMode))
     setEditForm(bot.form || '')
     setDrawer('customize')
+    void loadRoutines(bot.id)
   }
 
   useEffect(() => {
@@ -1204,6 +1229,138 @@ export function HomeBotsTab({
                     onClick={() => void saveCustomize()}
                   >
                     Save
+                  </button>
+
+                  <hr className="hb-bots-sep" />
+                  <strong>Routines (cron)</strong>
+                  <p className="hb-bots-empty-hint">
+                    Server scheduler runs preflight (http/shell) without waking a model. Wake only
+                    when the condition matches. MCP: homebase_bot_routine_*.
+                  </p>
+                  {routines.length ? (
+                    <ul className="hb-bots-routine-list">
+                      {routines.map((r) => (
+                        <li key={r.id}>
+                          <div>
+                            <strong>{r.name}</strong>
+                            <span className="hb-bots-row-label">
+                              {r.enabled ? 'on' : 'off'} · next{' '}
+                              {r.nextRunAt
+                                ? new Date(r.nextRunAt).toLocaleString()
+                                : '—'}
+                              {r.lastResult
+                                ? ` · last ${r.lastResult.woke ? 'woke' : 'skip'}`
+                                : ''}
+                            </span>
+                          </div>
+                          <div className="hb-bots-chat-head-actions">
+                            <button
+                              type="button"
+                              className="hb-btn hb-btn-ghost hb-btn-sm"
+                              disabled={busy}
+                              onClick={() => {
+                                void (async () => {
+                                  setBusy(true)
+                                  try {
+                                    await api.botRoutineRun(r.id, false)
+                                    await loadRoutines(selectedBot.id)
+                                  } catch (e) {
+                                    setError(e instanceof Error ? e.message : String(e))
+                                  } finally {
+                                    setBusy(false)
+                                  }
+                                })()
+                              }}
+                            >
+                              Run
+                            </button>
+                            <button
+                              type="button"
+                              className="hb-btn hb-btn-ghost hb-btn-sm"
+                              disabled={busy}
+                              onClick={() => {
+                                void (async () => {
+                                  setBusy(true)
+                                  try {
+                                    await api.botRoutineDelete(r.id)
+                                    await loadRoutines(selectedBot.id)
+                                  } catch (e) {
+                                    setError(e instanceof Error ? e.message : String(e))
+                                  } finally {
+                                    setBusy(false)
+                                  }
+                                })()
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="hb-bots-empty-hint">No routines yet.</p>
+                  )}
+                  <label className="hb-bots-field">
+                    Name
+                    <input value={routineName} onChange={(e) => setRoutineName(e.target.value)} />
+                  </label>
+                  <label className="hb-bots-field">
+                    Cron (m h dom mon dow)
+                    <input value={routineCron} onChange={(e) => setRoutineCron(e.target.value)} />
+                  </label>
+                  <label className="hb-bots-field">
+                    Shell preflight
+                    <input value={routineShell} onChange={(e) => setRoutineShell(e.target.value)} />
+                  </label>
+                  <label className="hb-bots-field">
+                    Wake when
+                    <select
+                      value={routineWake}
+                      onChange={(e) => setRoutineWake(e.target.value)}
+                    >
+                      <option value="preflight_fail">preflight fails</option>
+                      <option value="preflight_ok">preflight ok</option>
+                      <option value="always">always</option>
+                    </select>
+                  </label>
+                  <label className="hb-bots-field">
+                    Wake prompt
+                    <textarea
+                      value={routinePrompt}
+                      onChange={(e) => setRoutinePrompt(e.target.value)}
+                      rows={3}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="hb-btn hb-btn-primary"
+                    disabled={busy || !routineName.trim() || !routinePrompt.trim()}
+                    onClick={() => {
+                      void (async () => {
+                        setBusy(true)
+                        try {
+                          await api.botRoutineCreate({
+                            botId: selectedBot.id,
+                            name: routineName.trim(),
+                            schedule: { kind: 'cron', expr: routineCron.trim() },
+                            preflight: {
+                              type: 'shell',
+                              command: routineShell.trim() || 'true',
+                            },
+                            wakeWhen: { mode: routineWake },
+                            wakePrompt: routinePrompt.trim(),
+                          })
+                          await loadRoutines(selectedBot.id)
+                        } catch (e) {
+                          setError(e instanceof Error ? e.message : String(e))
+                        } finally {
+                          setBusy(false)
+                        }
+                      })()
+                    }}
+                  >
+                    + Add routine
                   </button>
                 </>
               ) : null}

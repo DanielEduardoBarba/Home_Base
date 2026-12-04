@@ -730,6 +730,9 @@ export function buildBotPromptContext(botId: string): string {
     `You are "${bot.name}"${bot.label ? ` (${bot.label})` : ""}, a persistent Home Base Bot.`,
     `Stay in character. Your dedicated workspace is ${bot.workspacePath} (project ${bot.projectId}).`,
     BOT_SHARED_BROWSER_TESTING_NOTE,
+    `Bot routines (cron): use homebase_bot_routine_list/create/update/delete/run. ` +
+      `Schedules run on the server without waking a model; optional http/shell preflight decides wakeWhen. ` +
+      `You may manage routines for yourself or other seatmates.`,
   ];
   if (bot.instructions.trim()) {
     lines.push(`Standing instructions:\n${bot.instructions.trim()}`);

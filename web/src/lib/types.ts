@@ -80,6 +80,29 @@ export type BotGroup = {
   updatedAt: number
 }
 
+/** Cron/scheduled bot routine (server preflight → conditional model wake). */
+export type BotRoutine = {
+  id: string
+  botId: string
+  name: string
+  enabled: boolean
+  schedule: Record<string, unknown>
+  preflight: Record<string, unknown>
+  wakeWhen: Record<string, unknown>
+  wakePrompt: string
+  lastRunAt?: number
+  lastResult?: {
+    at: number
+    woke: boolean
+    reason: string
+    preflightOk?: boolean
+    preflightDetail?: string
+  }
+  nextRunAt?: number | null
+  createdAt: number
+  updatedAt: number
+}
+
 export type Tab =
   | 'apps'
   | 'work'

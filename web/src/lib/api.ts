@@ -6,6 +6,7 @@ import type {
   BotMemoryItem,
   BotPresenceForm,
   BotProfile,
+  BotRoutine,
   BotSection,
   BotSkills,
   CursorJobRow,
@@ -2113,6 +2114,40 @@ export const api = {
     request<{ ok: boolean }>(`/api/bots/groups/${encodeURIComponent(groupId)}`, {
       method: 'DELETE',
     }),
+  botRoutines: (botId?: string) =>
+    request<{ routines: BotRoutine[] }>(
+      `/api/bots/routines${botId ? `?botId=${encodeURIComponent(botId)}` : ''}`,
+    ),
+  botRoutineCreate: (body: {
+    botId: string
+    name: string
+    enabled?: boolean
+    schedule: Record<string, unknown>
+    preflight?: Record<string, unknown>
+    wakeWhen?: Record<string, unknown>
+    wakePrompt: string
+  }) =>
+    request<{ routine: BotRoutine }>('/api/bots/routines', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  botRoutineUpdate: (routineId: string, body: Record<string, unknown>) =>
+    request<{ routine: BotRoutine }>(
+      `/api/bots/routines/${encodeURIComponent(routineId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+    ),
+  botRoutineDelete: (routineId: string) =>
+    request<{ ok: boolean }>(`/api/bots/routines/${encodeURIComponent(routineId)}`, {
+      method: 'DELETE',
+    }),
+  botRoutineRun: (routineId: string, forceWake?: boolean) =>
+    request<{ ok: boolean; woke: boolean; reason: string }>(
+      `/api/bots/routines/${encodeURIComponent(routineId)}/run`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ forceWake: Boolean(forceWake) }),
+      },
+    ),
   contingency: () =>
     request<{
       script: string
