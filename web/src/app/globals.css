@@ -6655,3 +6655,273 @@ html.hb-view-max .hb-topbar {
   max-height: 55dvh;
   max-height: calc(var(--hb-app-height, 100dvh) * 0.55);
 }
+
+/* —— Bots chat (hard-split from Agent ChatPanel) —— */
+.hb-botchat {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--hb-bg);
+}
+
+.hb-botchat-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  border-bottom: 1px solid var(--hb-line);
+  flex-shrink: 0;
+}
+
+.hb-botchat-head-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.hb-botchat-head-text strong {
+  font-size: 0.95rem;
+  letter-spacing: -0.01em;
+}
+
+.hb-botchat-head-text span {
+  font-size: 0.72rem;
+  color: var(--hb-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hb-botchat-head-actions {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.hb-botchat-blob {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.22));
+}
+
+.hb-botchat-blob-think {
+  animation: hb-botchat-bob-think 1.1s ease-in-out infinite;
+}
+.hb-botchat-blob-soft {
+  animation: hb-botchat-bob-soft 2.4s ease-in-out infinite;
+}
+.hb-botchat-blob-alert {
+  animation: hb-botchat-bob-alert 0.55s ease-in-out infinite;
+}
+
+@keyframes hb-botchat-bob-think {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+@keyframes hb-botchat-bob-soft {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+@keyframes hb-botchat-bob-alert {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-2px); }
+  75% { transform: translateX(2px); }
+}
+
+.hb-botchat-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.hb-botchat-empty {
+  margin: auto;
+  text-align: center;
+  color: var(--hb-mute);
+  font-size: 0.85rem;
+  max-width: 22rem;
+}
+
+.hb-botchat-card {
+  max-width: min(42rem, 92%);
+  border-radius: 0.85rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--hb-line);
+  background: color-mix(in srgb, var(--hb-panel-2) 90%, transparent);
+}
+
+.hb-botchat-card--human {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--hb-accent) 14%, var(--hb-panel-2));
+  border-color: color-mix(in srgb, var(--hb-accent) 35%, var(--hb-line));
+}
+
+.hb-botchat-card--bot {
+  align-self: flex-start;
+}
+
+.hb-botchat-card.is-streaming {
+  border-color: color-mix(in srgb, var(--hb-accent) 45%, var(--hb-line));
+}
+
+.hb-botchat-card-meta {
+  font-size: 0.68rem;
+  font-weight: 650;
+  color: var(--hb-mute);
+  margin-bottom: 0.25rem;
+}
+
+.hb-botchat-card-body {
+  font-size: 0.9rem;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.hb-botchat-human-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.hb-botchat-approve {
+  align-self: stretch;
+  border: 1px solid color-mix(in srgb, var(--hb-amber) 45%, var(--hb-line));
+  background: color-mix(in srgb, var(--hb-amber) 12%, var(--hb-panel-2));
+  border-radius: 0.75rem;
+  padding: 0.65rem 0.8rem;
+}
+
+.hb-botchat-approve p {
+  margin: 0.35rem 0 0.55rem;
+  font-size: 0.82rem;
+}
+
+.hb-botchat-approve-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.hb-botchat-error {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.45rem 0.75rem;
+  font-size: 0.78rem;
+  color: var(--hb-danger);
+  border-top: 1px solid var(--hb-line);
+  background: color-mix(in srgb, var(--hb-danger) 8%, var(--hb-panel));
+}
+
+.hb-botchat-error button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.hb-botchat-composer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--hb-line);
+  padding: 0.55rem 0.75rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  background: color-mix(in srgb, var(--hb-panel) 92%, transparent);
+}
+
+.hb-botchat-composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.hb-botchat-modes {
+  display: inline-flex;
+  gap: 0.15rem;
+  padding: 0.12rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel-2);
+}
+
+.hb-botchat-mode {
+  border: 0;
+  background: transparent;
+  color: var(--hb-mute);
+  font: inherit;
+  font-size: 0.68rem;
+  font-weight: 650;
+  padding: 0.2rem 0.45rem;
+  border-radius: 0.4rem;
+  cursor: pointer;
+  text-transform: capitalize;
+}
+
+.hb-botchat-mode.is-on {
+  background: color-mix(in srgb, var(--hb-accent) 18%, transparent);
+  color: var(--hb-accent);
+}
+
+.hb-botchat-model select {
+  font: inherit;
+  font-size: 0.72rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel-2);
+  color: var(--hb-fg);
+  padding: 0.2rem 0.4rem;
+  max-width: 10rem;
+}
+
+.hb-botchat-conn {
+  margin-left: auto;
+  font-size: 0.65rem;
+  color: var(--hb-mute);
+  text-transform: lowercase;
+}
+
+.hb-botchat-input-row {
+  display: flex;
+  gap: 0.45rem;
+  align-items: flex-end;
+}
+
+.hb-botchat-input {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border-radius: 0.7rem;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel-2);
+  color: var(--hb-fg);
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 0.55rem 0.7rem;
+  line-height: 1.35;
+}
+
+.hb-botchat-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--hb-accent) 55%, var(--hb-line));
+}
+
+.hb-bots-chat-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}

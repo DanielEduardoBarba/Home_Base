@@ -35,6 +35,18 @@ export type BotSkills = {
   notify?: boolean
 }
 
+export type BotChatMode = 'agent' | 'ask' | 'plan' | 'debug'
+
+export type BotPresenceForm =
+  | 'pill'
+  | 'cloud'
+  | 'drop'
+  | 'circle'
+  | 'hex'
+  | 'diamond'
+  | 'soft'
+  | 'cluster'
+
 export type BotProfile = {
   id: string
   name: string
@@ -50,6 +62,8 @@ export type BotProfile = {
   workspacePath: string
   primaryChatId: string
   model?: string
+  chatMode?: BotChatMode
+  form?: BotPresenceForm
   skills: BotSkills
   createdAt: number
   updatedAt: number

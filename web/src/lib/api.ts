@@ -1,8 +1,10 @@
 import { clearSession, getCsrfToken, type AuthLostReason } from './auth'
 import type {
   AccessWidget,
+  BotChatMode,
   BotGroup,
   BotMemoryItem,
+  BotPresenceForm,
   BotProfile,
   BotSection,
   BotSkills,
@@ -2013,7 +2015,14 @@ export const api = {
       bots: BotProfile[]
       groups: BotGroup[]
       root: string
+      defaultModel: string
     }>(`/api/bots${includeHidden ? '?includeHidden=1' : ''}`),
+  botsSettings: () => request<{ defaultModel: string }>('/api/bots/settings'),
+  botsSettingsPatch: (body: { defaultModel: string }) =>
+    request<{ defaultModel: string }>('/api/bots/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   botGet: (botId: string) =>
     request<{ bot: BotProfile; memory: { bot: BotMemoryItem[]; shared: BotMemoryItem[] } }>(
       `/api/bots/${encodeURIComponent(botId)}`,
@@ -2027,6 +2036,8 @@ export const api = {
     instructions?: string
     sectionId?: string
     model?: string
+    chatMode?: BotChatMode
+    form?: BotPresenceForm
   }) =>
     request<{ bot: BotProfile }>('/api/bots', {
       method: 'POST',
@@ -2044,6 +2055,8 @@ export const api = {
       pinned: boolean
       hidden: boolean
       model: string | null
+      chatMode: BotChatMode | null
+      form: BotPresenceForm | null
       skills: BotSkills
     }>,
   ) =>

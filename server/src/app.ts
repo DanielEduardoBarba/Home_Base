@@ -136,8 +136,10 @@ import {
   forgetBotMemory,
   getBot,
   getBotGroup,
+  getBotsDefaultModel,
   listBotMemory,
   listBotRoster,
+  setBotsDefaultModel,
   updateBot,
   updateBotGroup,
   upsertBotSection,
@@ -2877,6 +2879,19 @@ app.get("/api/bots", async (c) => {
   return c.json(listBotRoster({ includeHidden }));
 });
 
+app.get("/api/bots/settings", async (c) => {
+  await requireAuth(c);
+  return c.json({ defaultModel: getBotsDefaultModel() });
+});
+
+app.patch("/api/bots/settings", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  const defaultModel =
+    body.defaultModel != null ? String(body.defaultModel) : "auto";
+  return c.json({ defaultModel: setBotsDefaultModel(defaultModel) });
+});
+
 app.post("/api/bots", async (c) => {
   await requireAuth(c);
   const body = (await readJson(c)) as Record<string, unknown>;
@@ -2889,6 +2904,8 @@ app.post("/api/bots", async (c) => {
     instructions: body.instructions != null ? String(body.instructions) : undefined,
     sectionId: body.sectionId != null ? String(body.sectionId) : undefined,
     model: body.model != null ? String(body.model) : undefined,
+    chatMode: body.chatMode != null ? String(body.chatMode) : undefined,
+    form: body.form != null ? String(body.form) : undefined,
     skills: body.skills as
       | { browser?: boolean; vision?: boolean; git?: boolean; notify?: boolean }
       | undefined,
@@ -2995,6 +3012,8 @@ app.post("/api/bots/:botId/chat", async (c) => {
       botId: c.req.param("botId"),
       prompt: String(body.prompt || ""),
       sourceLabel: body.sourceLabel != null ? String(body.sourceLabel) : "Web",
+      mode: body.mode != null ? String(body.mode) : undefined,
+      model: body.model != null ? String(body.model) : undefined,
       waitMs: body.waitMs != null ? Number(body.waitMs) : undefined,
     }),
   );
@@ -3029,6 +3048,18 @@ app.patch("/api/bots/:botId", async (c) => {
         ? body.model == null || body.model === ""
           ? null
           : String(body.model)
+        : undefined,
+    chatMode:
+      body.chatMode !== undefined
+        ? body.chatMode == null || body.chatMode === ""
+          ? null
+          : String(body.chatMode)
+        : undefined,
+    form:
+      body.form !== undefined
+        ? body.form == null || body.form === ""
+          ? null
+          : String(body.form)
         : undefined,
     skills: body.skills as
       | { browser?: boolean; vision?: boolean; git?: boolean; notify?: boolean }

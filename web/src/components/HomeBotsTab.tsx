@@ -3,11 +3,32 @@
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../lib/api'
+import {
+  BOT_CHAT_MODES,
+  BOT_PRESENCE_FORMS,
+  normalizeBotChatMode,
+  type BotChatMode,
+  type BotPresenceForm,
+} from '../lib/botChatTypes'
 import { useNotify } from '../lib/NotifyContext'
 import type { BotGroup, BotMemoryItem, BotProfile, BotSection, Project } from '../lib/types'
 import { HomeIconButton } from './HomeGlyph'
 
-const ChatPanel = dynamic(() => import('./ChatPanel').then((m) => m.ChatPanel), { ssr: false })
+const BotChatPanel = dynamic(
+  () => import('./bots/BotChatPanel').then((m) => m.BotChatPanel),
+  { ssr: false },
+)
+
+function resolveClientBotModel(
+  bot: { model?: string } | null | undefined,
+  botsDefaultModel: string,
+): string {
+  const own = String(bot?.model || '').trim()
+  if (own && own.toLowerCase() !== 'auto') return own
+  const master = String(botsDefaultModel || 'auto').trim() || 'auto'
+  if (master && master.toLowerCase() !== 'auto') return master
+  return 'auto'
+}
 
 type Selection =
   | { kind: 'none' }
@@ -21,7 +42,7 @@ type Drawer = 'none' | 'create' | 'customize' | 'memory' | 'group' | 'section'
  * dedicated Cursor chat per bot/group. Unique HB product surface.
  */
 export function HomeBotsTab({
-  projects,
+  projects: _projects,
   onSelect,
   onHome,
   onProjectsMaybeChanged,
@@ -32,11 +53,13 @@ export function HomeBotsTab({
   /** Called after create/delete so the parent can reload projects.json. */
   onProjectsMaybeChanged?: () => void
 }) {
+  void _projects
   const { unlockAudio } = useNotify()
   const [sections, setSections] = useState<BotSection[]>([])
   const [bots, setBots] = useState<BotProfile[]>([])
   const [groups, setGroups] = useState<BotGroup[]>([])
   const [root, setRoot] = useState('')
+  const [botsDefaultModel, setBotsDefaultModel] = useState('auto')
   const [showHidden, setShowHidden] = useState(false)
   const [selection, setSelection] = useState<Selection>({ kind: 'none' })
   const [drawer, setDrawer] = useState<Drawer>('none')
@@ -45,12 +68,20 @@ export function HomeBotsTab({
   const [memory, setMemory] = useState<{ bot: BotMemoryItem[]; shared: BotMemoryItem[] } | null>(
     null,
   )
+  const [modelOptions, setModelOptions] = useState<{ id: string; label?: string }[]>([
+    { id: 'auto', label: 'auto' },
+  ])
+  const [sessionModel, setSessionModel] = useState('auto')
+  const [sessionMode, setSessionMode] = useState<BotChatMode>('agent')
 
   // Create form
   const [newName, setNewName] = useState('')
   const [newLabel, setNewLabel] = useState('')
   const [newInstructions, setNewInstructions] = useState('')
   const [newSectionId, setNewSectionId] = useState('')
+  const [newModel, setNewModel] = useState('auto')
+  const [newChatMode, setNewChatMode] = useState<BotChatMode>('agent')
+  const [newForm, setNewForm] = useState<BotPresenceForm | ''>('')
 
   // Customize form
   const [editName, setEditName] = useState('')
@@ -59,6 +90,9 @@ export function HomeBotsTab({
   const [editAvatar, setEditAvatar] = useState('')
   const [editInstructions, setEditInstructions] = useState('')
   const [editSectionId, setEditSectionId] = useState('')
+  const [editModel, setEditModel] = useState('auto')
+  const [editChatMode, setEditChatMode] = useState<BotChatMode>('agent')
+  const [editForm, setEditForm] = useState<BotPresenceForm | ''>('')
 
   // Memory form
   const [memText, setMemText] = useState('')
@@ -78,6 +112,7 @@ export function HomeBotsTab({
       setBots(r.bots)
       setGroups(r.groups)
       setRoot(r.root)
+      setBotsDefaultModel(r.defaultModel || 'auto')
       setError('')
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -87,6 +122,22 @@ export function HomeBotsTab({
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    void api
+      .cursorModels()
+      .then((r) => {
+        const models = (r.models || []).map((m) => ({
+          id: m.id,
+          label: m.displayName || m.id,
+        }))
+        const withAuto = models.some((m) => m.id === 'auto')
+          ? models
+          : [{ id: 'auto', label: 'auto' }, ...models]
+        setModelOptions(withAuto)
+      })
+      .catch(() => {})
+  }, [])
 
   const selectedBot = useMemo(() => {
     if (selection.kind !== 'bot') return null
@@ -105,8 +156,25 @@ export function HomeBotsTab({
     setEditAvatar(bot.avatar)
     setEditInstructions(bot.instructions || '')
     setEditSectionId(bot.sectionId || '')
+    setEditModel(bot.model || 'auto')
+    setEditChatMode(normalizeBotChatMode(bot.chatMode))
+    setEditForm(bot.form || '')
     setDrawer('customize')
   }
+
+  useEffect(() => {
+    if (selection.kind === 'bot') {
+      const bot = bots.find((b) => b.id === selection.botId)
+      if (!bot) return
+      setSessionModel(resolveClientBotModel(bot, botsDefaultModel))
+      setSessionMode(normalizeBotChatMode(bot.chatMode))
+    } else if (selection.kind === 'group') {
+      const g = groups.find((x) => x.id === selection.groupId)
+      const host = g ? bots.find((b) => b.id === g.botIds[0]) : null
+      setSessionModel(resolveClientBotModel(host, botsDefaultModel))
+      setSessionMode(normalizeBotChatMode(host?.chatMode))
+    }
+  }, [selection, bots, groups, botsDefaultModel])
 
   const openMemory = async (bot: BotProfile) => {
     try {
@@ -152,11 +220,17 @@ export function HomeBotsTab({
         label: newLabel.trim() || undefined,
         instructions: newInstructions.trim() || undefined,
         sectionId: newSectionId || undefined,
+        model: newModel.trim() || 'auto',
+        chatMode: newChatMode,
+        form: newForm || undefined,
       })
       setNewName('')
       setNewLabel('')
       setNewInstructions('')
       setNewSectionId('')
+      setNewModel('auto')
+      setNewChatMode('agent')
+      setNewForm('')
       setDrawer('none')
       onProjectsMaybeChanged?.()
       await refresh()
@@ -180,6 +254,9 @@ export function HomeBotsTab({
         avatar: editAvatar.trim() || selectedBot.avatar,
         instructions: editInstructions,
         sectionId: editSectionId || null,
+        model: editModel.trim() || 'auto',
+        chatMode: editChatMode,
+        form: editForm || null,
       })
       setDrawer('none')
       await refresh()
@@ -258,27 +335,6 @@ export function HomeBotsTab({
       setBusy(false)
     }
   }
-
-  const projectsForChat = useMemo(() => {
-    const byId = new Map(projects.map((p) => [p.id, p]))
-    const ensure = (id: string, name: string, path: string) => {
-      if (byId.has(id)) return
-      byId.set(id, {
-        id,
-        name,
-        path,
-        ports: [],
-        actions: [],
-        exists: true,
-      })
-    }
-    for (const b of bots) ensure(b.projectId, b.name, b.workspacePath)
-    for (const g of groups) {
-      const host = bots.find((b) => b.projectId === g.projectId)
-      ensure(g.projectId, host?.name || g.name, host?.workspacePath || '')
-    }
-    return [...byId.values()]
-  }, [projects, bots, groups])
 
   const renderBotRow = (bot: BotProfile) => {
     const active = selection.kind === 'bot' && selection.botId === bot.id
@@ -363,7 +419,59 @@ export function HomeBotsTab({
     setNewLabel('')
     setNewInstructions('')
     setNewSectionId('')
+    setNewModel('auto')
+    setNewChatMode('agent')
+    setNewForm('')
   }
+
+  const persistSessionModel = async (next: string) => {
+    setSessionModel(next)
+    if (selection.kind !== 'bot' || !selectedBot) return
+    try {
+      await api.botUpdate(selectedBot.id, { model: next || 'auto' })
+      await refresh()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const persistSessionMode = async (next: BotChatMode) => {
+    setSessionMode(next)
+    if (selection.kind !== 'bot' || !selectedBot) return
+    try {
+      await api.botUpdate(selectedBot.id, { chatMode: next })
+      await refresh()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const selectedParticipants = useMemo(() => {
+    if (selectedBot) {
+      return [
+        {
+          id: selectedBot.id,
+          name: selectedBot.name,
+          color: selectedBot.color,
+          form: selectedBot.form,
+          avatar: selectedBot.avatar,
+        },
+      ]
+    }
+    if (selectedGroup) {
+      return selectedGroup.botIds
+        .map((id) => bots.find((b) => b.id === id))
+        .filter(Boolean)
+        .map((b) => ({
+          id: b!.id,
+          name: b!.name,
+          color: b!.color,
+          form: b!.form,
+          avatar: b!.avatar,
+        }))
+    }
+    return []
+  }, [selectedBot, selectedGroup, bots])
 
   return (
     <div className="hb-bots h-full flex flex-col min-h-0">
@@ -485,126 +593,121 @@ export function HomeBotsTab({
 
         <main className="hb-bots-main">
           {selectedBot ? (
-            <>
-              <div className="hb-bots-chat-head">
-                <span
-                  className="hb-bots-avatar"
-                  style={{ background: selectedBot.color }}
-                  aria-hidden
-                >
-                  {selectedBot.avatar}
-                </span>
-                <div className="hb-bots-chat-head-text">
-                  <strong>{selectedBot.name}</strong>
-                  <span>
-                    {selectedBot.label ? `${selectedBot.label} · ` : ''}
-                    {selectedBot.workspacePath}
-                  </span>
-                </div>
-                <div className="hb-bots-chat-head-actions" role="toolbar" aria-label="Bot actions">
-                  <button
-                    type="button"
-                    className="hb-bots-icon-btn hb-bots-icon-btn--sm"
-                    title="Customize"
-                    aria-label="Customize"
-                    onClick={() => openCustomize(selectedBot)}
-                  >
-                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                      ✎
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="hb-bots-icon-btn hb-bots-icon-btn--sm"
-                    title="Memory"
-                    aria-label="Memory"
-                    onClick={() => void openMemory(selectedBot)}
-                  >
-                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                      ≡
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`hb-bots-icon-btn hb-bots-icon-btn--sm${selectedBot.pinned ? ' is-on' : ''}`}
-                    title={selectedBot.pinned ? 'Unpin' : 'Pin'}
-                    aria-label={selectedBot.pinned ? 'Unpin' : 'Pin'}
-                    aria-pressed={selectedBot.pinned}
-                    onClick={() =>
-                      void api
-                        .botUpdate(selectedBot.id, { pinned: !selectedBot.pinned })
-                        .then(refresh)
-                    }
-                  >
-                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                      ★
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`hb-bots-icon-btn hb-bots-icon-btn--sm${selectedBot.hidden ? ' is-on' : ''}`}
-                    title={selectedBot.hidden ? 'Unhide' : 'Hide'}
-                    aria-label={selectedBot.hidden ? 'Unhide' : 'Hide'}
-                    aria-pressed={selectedBot.hidden}
-                    onClick={() =>
-                      void api
-                        .botUpdate(selectedBot.id, { hidden: !selectedBot.hidden })
-                        .then(refresh)
-                    }
-                  >
-                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                      ◐
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="hb-bots-icon-btn hb-bots-icon-btn--sm hb-bots-icon-btn--danger"
-                    title="Delete bot"
-                    aria-label="Delete bot"
-                    onClick={() => {
-                      if (!confirm(`Delete bot “${selectedBot.name}”? Memory is removed.`)) return
-                      void api.botDelete(selectedBot.id).then(() => {
-                        setSelection({ kind: 'none' })
-                        onProjectsMaybeChanged?.()
-                        return refresh()
-                      })
-                    }}
-                  >
-                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                      ×
-                    </span>
-                  </button>
-                </div>
-              </div>
-              <div className="hb-bots-chat-panel">
-                <ChatPanel
-                  key={`${selectedBot.projectId}:${selectedBot.primaryChatId}`}
-                  projects={projectsForChat}
-                  selectedId={selectedBot.projectId}
-                  onSelect={onSelect}
-                  variant="agent"
-                  agentChatId={selectedBot.primaryChatId}
-                  defaultCwd={selectedBot.workspacePath}
-                  defaultCwdLabel={selectedBot.name}
-                  embedded
-                />
-              </div>
-            </>
+            <div className="hb-bots-chat-panel">
+              <BotChatPanel
+                key={`${selectedBot.projectId}:${selectedBot.primaryChatId}`}
+                projectId={selectedBot.projectId}
+                chatId={selectedBot.primaryChatId}
+                cwd={selectedBot.workspacePath}
+                participants={selectedParticipants}
+                model={sessionModel}
+                chatMode={sessionMode}
+                onModelChange={(m) => void persistSessionModel(m)}
+                onChatModeChange={(m) => void persistSessionMode(m)}
+                modelOptions={modelOptions}
+                presence={{
+                  id: selectedBot.id,
+                  color: selectedBot.color,
+                  form: selectedBot.form,
+                }}
+                title={selectedBot.name}
+                subtitle={`${selectedBot.label ? `${selectedBot.label} · ` : ''}${selectedBot.workspacePath}`}
+                headActions={
+                  <>
+                    <button
+                      type="button"
+                      className="hb-bots-icon-btn hb-bots-icon-btn--sm"
+                      title="Customize"
+                      aria-label="Customize"
+                      onClick={() => openCustomize(selectedBot)}
+                    >
+                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                        ✎
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="hb-bots-icon-btn hb-bots-icon-btn--sm"
+                      title="Memory"
+                      aria-label="Memory"
+                      onClick={() => void openMemory(selectedBot)}
+                    >
+                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                        ≡
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`hb-bots-icon-btn hb-bots-icon-btn--sm${selectedBot.pinned ? ' is-on' : ''}`}
+                      title={selectedBot.pinned ? 'Unpin' : 'Pin'}
+                      aria-label={selectedBot.pinned ? 'Unpin' : 'Pin'}
+                      aria-pressed={selectedBot.pinned}
+                      onClick={() =>
+                        void api
+                          .botUpdate(selectedBot.id, { pinned: !selectedBot.pinned })
+                          .then(refresh)
+                      }
+                    >
+                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                        ★
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`hb-bots-icon-btn hb-bots-icon-btn--sm${selectedBot.hidden ? ' is-on' : ''}`}
+                      title={selectedBot.hidden ? 'Unhide' : 'Hide'}
+                      aria-label={selectedBot.hidden ? 'Unhide' : 'Hide'}
+                      aria-pressed={selectedBot.hidden}
+                      onClick={() =>
+                        void api
+                          .botUpdate(selectedBot.id, { hidden: !selectedBot.hidden })
+                          .then(refresh)
+                      }
+                    >
+                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                        ◐
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="hb-bots-icon-btn hb-bots-icon-btn--sm hb-bots-icon-btn--danger"
+                      title="Delete bot"
+                      aria-label="Delete bot"
+                      onClick={() => {
+                        if (!confirm(`Delete bot “${selectedBot.name}”? Memory is removed.`)) return
+                        void api.botDelete(selectedBot.id).then(() => {
+                          setSelection({ kind: 'none' })
+                          onProjectsMaybeChanged?.()
+                          return refresh()
+                        })
+                      }}
+                    >
+                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                        ×
+                      </span>
+                    </button>
+                  </>
+                }
+              />
+            </div>
           ) : selectedGroup ? (
-            <>
-              <div className="hb-bots-chat-head">
-                <span className="hb-bots-avatar hb-bots-avatar--group" aria-hidden>
-                  {selectedGroup.botIds.length}
-                </span>
-                <div className="hb-bots-chat-head-text">
-                  <strong>{selectedGroup.name}</strong>
-                  <span>
-                    {selectedGroup.botIds
-                      .map((id) => bots.find((b) => b.id === id)?.name || id.slice(0, 6))
-                      .join(' · ')}
-                  </span>
-                </div>
-                <div className="hb-bots-chat-head-actions">
+            <div className="hb-bots-chat-panel">
+              <BotChatPanel
+                key={`${selectedGroup.projectId}:${selectedGroup.chatId}`}
+                projectId={selectedGroup.projectId}
+                chatId={selectedGroup.chatId}
+                participants={selectedParticipants}
+                group
+                model={sessionModel}
+                chatMode={sessionMode}
+                onModelChange={setSessionModel}
+                onChatModeChange={setSessionMode}
+                modelOptions={modelOptions}
+                title={selectedGroup.name}
+                subtitle={selectedGroup.botIds
+                  .map((id) => bots.find((b) => b.id === id)?.name || id.slice(0, 6))
+                  .join(' · ')}
+                headActions={
                   <button
                     type="button"
                     className="hb-btn hb-btn-ghost hb-btn-sm hb-btn-danger"
@@ -618,20 +721,9 @@ export function HomeBotsTab({
                   >
                     Delete group
                   </button>
-                </div>
-              </div>
-              <div className="hb-bots-chat-panel">
-                <ChatPanel
-                  key={`${selectedGroup.projectId}:${selectedGroup.chatId}`}
-                  projects={projectsForChat}
-                  selectedId={selectedGroup.projectId}
-                  onSelect={onSelect}
-                  variant="agent"
-                  agentChatId={selectedGroup.chatId}
-                  embedded
-                />
-              </div>
-            </>
+                }
+              />
+            </div>
           ) : (
             <div className="hb-bots-placeholder">
               <h2>Pick a seatmate</h2>
@@ -708,6 +800,45 @@ export function HomeBotsTab({
                       placeholder="Who this seatmate is and how they work…"
                     />
                   </label>
+                  <label className="hb-bots-field">
+                    Model
+                    <select value={newModel} onChange={(e) => setNewModel(e.target.value)}>
+                      {modelOptions.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label || m.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="hb-bots-field">
+                    Chat mode
+                    <select
+                      value={newChatMode}
+                      onChange={(e) => setNewChatMode(normalizeBotChatMode(e.target.value))}
+                    >
+                      {BOT_CHAT_MODES.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="hb-bots-field">
+                    Character form
+                    <select
+                      value={newForm}
+                      onChange={(e) =>
+                        setNewForm((e.target.value as BotPresenceForm | '') || '')
+                      }
+                    >
+                      <option value="">Auto</option>
+                      {BOT_PRESENCE_FORMS.map((f) => (
+                        <option key={f} value={f}>
+                          {f}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <button
                     type="button"
                     className="hb-btn hb-btn-primary"
@@ -766,6 +897,45 @@ export function HomeBotsTab({
                       onChange={(e) => setEditInstructions(e.target.value)}
                       rows={8}
                     />
+                  </label>
+                  <label className="hb-bots-field">
+                    Model
+                    <select value={editModel} onChange={(e) => setEditModel(e.target.value)}>
+                      {modelOptions.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label || m.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="hb-bots-field">
+                    Chat mode
+                    <select
+                      value={editChatMode}
+                      onChange={(e) => setEditChatMode(normalizeBotChatMode(e.target.value))}
+                    >
+                      {BOT_CHAT_MODES.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="hb-bots-field">
+                    Character form
+                    <select
+                      value={editForm}
+                      onChange={(e) =>
+                        setEditForm((e.target.value as BotPresenceForm | '') || '')
+                      }
+                    >
+                      <option value="">Auto</option>
+                      {BOT_PRESENCE_FORMS.map((f) => (
+                        <option key={f} value={f}>
+                          {f}
+                        </option>
+                      ))}
+                    </select>
                   </label>
                   <button
                     type="button"

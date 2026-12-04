@@ -75,8 +75,25 @@ export const AI_DENIED_TOOLS = [
 
 export const AI_DENIED_TOOL_SET = new Set<string>(AI_DENIED_TOOLS);
 
-/** Cursor-chat-only (needs Switch/Stay UI). */
-export const CURSOR_ONLY_TOOLS = new Set(["homebase_propose_mode"]);
+/** Cursor-chat-only (needs Switch/Stay or Approve UI). */
+export const CURSOR_ONLY_TOOLS = new Set([
+  "homebase_propose_mode",
+  "homebase_bot_set_run_prefs",
+]);
+
+/** Roster / prefs writes stripped from seatmate Cursor surfaces (hb-bot-* projects). */
+export const SEATMATE_DENIED_BOT_TOOLS = [
+  "homebase_bot_create",
+  "homebase_bot_update",
+  "homebase_bot_delete",
+  "homebase_bot_section_upsert",
+  "homebase_bot_section_delete",
+  "homebase_bot_memory_add",
+  "homebase_bot_memory_forget",
+  "homebase_bot_group_create",
+  "homebase_bot_group_update",
+  "homebase_bot_group_delete",
+] as const;
 
 export const HUMAN_ONLY_CAPABILITIES = [
   "WireGuard start / stop / restart / install / clients",
@@ -89,6 +106,7 @@ export const HUMAN_ONLY_CAPABILITIES = [
   "Activity history audit (Web + MCP)",
   "Vision Arm / Disarm",
   "System soft / hard reset",
+  "Bots roster / prefs writes (create/customize in Web GUI; seatmates cannot change own settings)",
 ] as const;
 
 /** Fine-tunable MCP feature groups (master toggle is separate). */
@@ -270,6 +288,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_bot_group_update: "bots",
   homebase_bot_group_delete: "bots",
   homebase_bot_chat_send: "bots",
+  homebase_bot_set_run_prefs: "bots",
 };
 
 export function normalizeMcpFeatures(
@@ -2850,6 +2869,7 @@ export function buildHomebaseTools(
         description:
           "Dispatch a message into a Home Base Bot's primary chat (starts a Cursor agent run in that bot's workspace). " +
           "Use from another MCP client (e.g. remote Grok over VPN) to control a seatmate. " +
+          "Optional mode/model apply to this run only (do not persist). " +
           "Returns immediately with status started; poll the chat or use a Cursor job webhook for long work.",
         parameters: {
           type: "object",
@@ -2857,6 +2877,14 @@ export function buildHomebaseTools(
             botId: { type: "string" },
             prompt: { type: "string" },
             sourceLabel: { type: "string" },
+            mode: {
+              type: "string",
+              description: "One-shot chat mode: agent | ask | plan | debug",
+            },
+            model: {
+              type: "string",
+              description: "One-shot model id for this run (e.g. auto)",
+            },
             waitMs: {
               type: "number",
               description: "Optional short wait before return (max 120000)",
@@ -2867,7 +2895,7 @@ export function buildHomebaseTools(
         execute: async (args) => {
           const { botChatSend } = await import("./bots");
           const { getMcpRequestContext } = await import("./mcp_context");
-          const ctx = getMcpRequestContext();
+          const mcpCtx = getMcpRequestContext();
           return jsonBot(
             await botChatSend({
               botId: String(args.botId || ""),
@@ -2875,13 +2903,92 @@ export function buildHomebaseTools(
               sourceLabel:
                 args.sourceLabel != null
                   ? String(args.sourceLabel)
-                  : ctx?.actorLabel || "MCP",
+                  : mcpCtx?.actorLabel || "MCP",
+              mode: args.mode != null ? String(args.mode) : undefined,
+              model: args.model != null ? String(args.model) : undefined,
               waitMs: args.waitMs != null ? Number(args.waitMs) : undefined,
             }),
           );
         },
       };
     }
+  }
+
+  // Persist bot model/mode — Cursor only, requires human Approve card.
+  if (surface === "cursor" && !readonly) {
+    tools.homebase_bot_set_run_prefs = {
+      description:
+        "Propose persisting a Home Base Bot's default model and/or chatMode. " +
+        "Shows an Approve/Deny card; prefs are written ONLY if the human Approves. " +
+        "Seatmates cannot silently change their own (or others') settings.",
+      parameters: {
+        type: "object",
+        properties: {
+          botId: { type: "string" },
+          model: {
+            type: "string",
+            description: 'Model id, or "auto" to clear to master default',
+          },
+          chatMode: {
+            type: "string",
+            description: "agent | ask | plan | debug",
+          },
+          reason: {
+            type: "string",
+            description: "Short reason shown on the Approve card",
+          },
+        },
+        required: ["botId"],
+      },
+      execute: async (args) => {
+        const { getBot, setBotRunPrefs, normalizeBotChatMode } = await import(
+          "./bots"
+        );
+        const botId = String(args.botId || "").trim();
+        const bot = getBot(botId);
+        if (!bot) return json({ ok: false, error: "bot not found" });
+        const hasModel = args.model !== undefined;
+        const hasMode = args.chatMode !== undefined;
+        if (!hasModel && !hasMode) {
+          return json({
+            ok: false,
+            error: "pass model and/or chatMode to persist",
+          });
+        }
+        const nextModel = hasModel ? String(args.model ?? "auto").trim() || "auto" : undefined;
+        const nextMode = hasMode
+          ? normalizeBotChatMode(args.chatMode)
+          : undefined;
+        const reason =
+          String(args.reason || "").trim() ||
+          `Update ${bot.name} run prefs` +
+            (nextModel != null ? ` model=${nextModel}` : "") +
+            (nextMode != null ? ` mode=${nextMode}` : "");
+        const decision = await requestApproval({
+          kind: "bot_run_prefs",
+          tool: "homebase_bot_set_run_prefs",
+          detail: reason,
+          command: `bot:${bot.id}|model:${nextModel ?? "-"}|mode:${nextMode ?? "-"}`,
+        });
+        if (decision.permission !== "allow") {
+          return json({
+            ok: false,
+            denied: true,
+            message: "Human denied bot run prefs change",
+            botId: bot.id,
+          });
+        }
+        const updated = setBotRunPrefs(bot.id, {
+          model: nextModel !== undefined ? nextModel : undefined,
+          chatMode: nextMode !== undefined ? nextMode : undefined,
+        });
+        return json({
+          ok: true,
+          bot: updated,
+          message: `Persisted prefs for ${updated.name}`,
+        });
+      },
+    };
   }
 
   // Defense in depth — never return denied security tools on any AI surface.
@@ -2894,7 +3001,20 @@ export function buildHomebaseTools(
     }
   }
 
+  // Seatmate Cursor agents cannot mutate roster / prefs (human Web GUI only).
+  // homebase_bot_set_run_prefs stays (Approve card). Read + chat_send stay.
+  if (surface === "cursor" && isSeatmateProjectId(projectId)) {
+    for (const name of SEATMATE_DENIED_BOT_TOOLS) {
+      delete tools[name];
+    }
+  }
+
   return tools;
+}
+
+/** Avoid importing bots.ts here (circular with cursor); hb-bot-* ids are authoritative. */
+function isSeatmateProjectId(projectId: string): boolean {
+  return String(projectId || "").trim().startsWith("hb-bot-");
 }
 
 export function listHomebaseToolNames(

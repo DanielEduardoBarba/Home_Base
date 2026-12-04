@@ -55,6 +55,49 @@ export type BotSkills = {
   notify?: boolean;
 };
 
+export type BotChatMode = "agent" | "ask" | "plan" | "debug";
+
+export type BotPresenceForm =
+  | "pill"
+  | "cloud"
+  | "drop"
+  | "circle"
+  | "hex"
+  | "diamond"
+  | "soft"
+  | "cluster";
+
+export const BOT_CHAT_MODES: BotChatMode[] = ["agent", "ask", "plan", "debug"];
+
+export const BOT_PRESENCE_FORMS: BotPresenceForm[] = [
+  "pill",
+  "cloud",
+  "drop",
+  "circle",
+  "hex",
+  "diamond",
+  "soft",
+  "cluster",
+];
+
+export function normalizeBotChatMode(raw: unknown): BotChatMode {
+  const m = String(raw || "")
+    .trim()
+    .toLowerCase();
+  return BOT_CHAT_MODES.includes(m as BotChatMode) ? (m as BotChatMode) : "agent";
+}
+
+export function normalizeBotPresenceForm(
+  raw: unknown,
+): BotPresenceForm | undefined {
+  const f = String(raw || "")
+    .trim()
+    .toLowerCase();
+  return BOT_PRESENCE_FORMS.includes(f as BotPresenceForm)
+    ? (f as BotPresenceForm)
+    : undefined;
+}
+
 export type BotProfile = {
   id: string;
   name: string;
@@ -73,7 +116,12 @@ export type BotProfile = {
   projectId: string;
   workspacePath: string;
   primaryChatId: string;
+  /** Per-bot model override; empty/auto → botsDefaultModel → auto. */
   model?: string;
+  /** Default Cursor chat mode for this seatmate (composer). */
+  chatMode?: BotChatMode;
+  /** Presence blob body shape (Home Visitor GrokBlob forms). */
+  form?: BotPresenceForm;
   skills: BotSkills;
   createdAt: number;
   updatedAt: number;
@@ -94,6 +142,8 @@ export type BotGroup = {
 
 type Store = {
   version: 1;
+  /** Master default model for bots without a per-bot override (default "auto"). */
+  defaultModel?: string;
   sections: BotSection[];
   bots: BotProfile[];
   groups: BotGroup[];
@@ -117,12 +167,18 @@ const DEFAULT_COLORS = [
 function emptyStore(): Store {
   return {
     version: 1,
+    defaultModel: "auto",
     sections: [],
     bots: [],
     groups: [],
     sharedMemory: [],
     memoryByBotId: {},
   };
+}
+
+function normalizeDefaultModel(raw: unknown): string {
+  const s = String(raw ?? "auto").trim();
+  return s || "auto";
 }
 
 function readStore(): Store {
@@ -134,8 +190,13 @@ function readStore(): Store {
     if (!raw || !Array.isArray(raw.bots)) return emptyStore();
     return {
       version: 1,
+      defaultModel: normalizeDefaultModel(raw.defaultModel),
       sections: Array.isArray(raw.sections) ? raw.sections : [],
-      bots: raw.bots,
+      bots: raw.bots.map((b) => ({
+        ...b,
+        chatMode: normalizeBotChatMode(b.chatMode),
+        form: normalizeBotPresenceForm(b.form),
+      })),
       groups: Array.isArray(raw.groups) ? raw.groups : [],
       sharedMemory: Array.isArray(raw.sharedMemory) ? raw.sharedMemory : [],
       memoryByBotId:
@@ -146,6 +207,36 @@ function readStore(): Store {
   } catch {
     return emptyStore();
   }
+}
+
+/** Settings master: Bots default model (default auto). */
+export function getBotsDefaultModel(): string {
+  return normalizeDefaultModel(readStore().defaultModel);
+}
+
+export function setBotsDefaultModel(model: string): string {
+  const store = readStore();
+  store.defaultModel = normalizeDefaultModel(model);
+  writeStore(store);
+  return store.defaultModel;
+}
+
+/**
+ * Resolve model for a bot run: bot.model || botsDefaultModel || auto.
+ * Empty / "auto" at each layer falls through.
+ */
+export function resolveBotModel(bot?: { model?: string } | null): string {
+  const own = String(bot?.model || "").trim();
+  if (own && own.toLowerCase() !== "auto") return own;
+  const master = getBotsDefaultModel();
+  if (master && master.toLowerCase() !== "auto") return master;
+  return "auto";
+}
+
+export function resolveBotChatMode(
+  bot?: { chatMode?: BotChatMode } | null,
+): BotChatMode {
+  return normalizeBotChatMode(bot?.chatMode);
 }
 
 function writeStore(store: Store): void {
@@ -248,6 +339,7 @@ export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
   bots: BotProfile[];
   groups: BotGroup[];
   root: string;
+  defaultModel: string;
 } {
   const store = readStore();
   const bots = opts.includeHidden
@@ -263,6 +355,7 @@ export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
     bots: sorted.map(publicBot),
     groups: [...store.groups],
     root: botWorkspacesRoot(),
+    defaultModel: normalizeDefaultModel(store.defaultModel),
   };
 }
 
@@ -286,6 +379,8 @@ export async function createBot(input: {
   instructions?: string;
   sectionId?: string | null;
   model?: string;
+  chatMode?: BotChatMode | string;
+  form?: BotPresenceForm | string;
   skills?: BotSkills;
 }): Promise<BotProfile> {
   const name = String(input.name || "").trim();
@@ -332,6 +427,8 @@ export async function createBot(input: {
     workspacePath,
     primaryChatId: chat.id,
     model: input.model ? String(input.model).trim() : undefined,
+    chatMode: normalizeBotChatMode(input.chatMode),
+    form: normalizeBotPresenceForm(input.form),
     skills: {
       browser: !!input.skills?.browser,
       vision: !!input.skills?.vision,
@@ -359,6 +456,8 @@ export function updateBot(
     pinned: boolean;
     hidden: boolean;
     model: string | null;
+    chatMode: BotChatMode | string | null;
+    form: BotPresenceForm | string | null;
     skills: BotSkills;
   }>,
 ): BotProfile {
@@ -393,6 +492,18 @@ export function updateBot(
     bot.model = patch.model == null || !String(patch.model).trim()
       ? undefined
       : String(patch.model).trim();
+  }
+  if (patch.chatMode !== undefined) {
+    bot.chatMode =
+      patch.chatMode == null || !String(patch.chatMode).trim()
+        ? "agent"
+        : normalizeBotChatMode(patch.chatMode);
+  }
+  if (patch.form !== undefined) {
+    bot.form =
+      patch.form == null || !String(patch.form).trim()
+        ? undefined
+        : normalizeBotPresenceForm(patch.form);
   }
   if (patch.skills) {
     bot.skills = {
@@ -703,6 +814,7 @@ export function buildGroupPromptContext(groupId: string): string {
   const bots = g.botIds
     .map((id) => store.bots.find((b) => b.id === id))
     .filter(Boolean) as BotProfile[];
+  const names = bots.map((b) => b.name);
   const lines: string[] = [
     `[Home Base Bot group]`,
     `This is a multi-seatmate collaboration thread: "${g.name}".`,
@@ -717,8 +829,13 @@ export function buildGroupPromptContext(groupId: string): string {
     }
   }
   lines.push(
-    `Respond as the appropriate seatmate(s). Prefix each reply block with the bot name ` +
-      `(e.g. **Name:** …). When @mentioned, that bot owns the turn. Pass work with clear handoffs.`,
+    `=== SPEAKING FORMAT (required) ===`,
+    `Each utterance MUST start with **ExactBotName:** on its own line ` +
+      `(exact names: ${names.map((n) => `**${n}:**`).join(" ")}).`,
+    `One bot per block — do not mix seatmates in a single block.`,
+    `Do not narrate tools, thinking, or file edits to the operator; only spoken replies.`,
+    `When @mentioned, that bot owns the turn. Pass work with clear handoffs.`,
+    `=== END FORMAT ===`,
   );
   return lines.join("\n");
 }
@@ -732,6 +849,10 @@ export async function botChatSend(input: {
   prompt: string;
   sourceLabel?: string;
   waitMs?: number;
+  /** Optional one-shot mode for this run (does not persist). */
+  mode?: BotChatMode | string;
+  /** Optional one-shot model for this run (does not persist). */
+  model?: string;
 }): Promise<{
   ok: boolean;
   botId: string;
@@ -739,6 +860,8 @@ export async function botChatSend(input: {
   chatId: string;
   status: "started" | "error";
   error?: string;
+  model?: string;
+  mode?: BotChatMode;
 }> {
   const bot = getBot(input.botId);
   if (!bot) throw new HttpError(404, "bot not found");
@@ -747,9 +870,15 @@ export async function botChatSend(input: {
 
   const ctx = buildBotPromptContext(bot.id);
   const wrapped = `${ctx}\n\n---\nOperator / controller message:\n${prompt}`;
-  const { createChat, defaultModel, getWorkspace, startCursorRun } =
-    await loadCursor();
-  const model = bot.model || defaultModel();
+  const { createChat, getWorkspace, startCursorRun } = await loadCursor();
+  const oneshotModel = String(input.model || "").trim();
+  const model =
+    oneshotModel && oneshotModel.toLowerCase() !== "auto"
+      ? oneshotModel
+      : resolveBotModel(bot);
+  const mode = input.mode
+    ? normalizeBotChatMode(input.mode)
+    : resolveBotChatMode(bot);
 
   // Ensure primary chat still exists.
   let chatId = bot.primaryChatId;
@@ -775,7 +904,7 @@ export async function botChatSend(input: {
       chatId,
       prompt: wrapped,
       model,
-      mode: "agent",
+      mode,
       cwd: bot.workspacePath,
       source: "mcp",
       sourceLabel: input.sourceLabel || "MCP",
@@ -789,6 +918,8 @@ export async function botChatSend(input: {
       chatId,
       status: "error",
       error: e instanceof Error ? e.message : String(e),
+      model,
+      mode,
     };
   }
 
@@ -803,6 +934,8 @@ export async function botChatSend(input: {
     projectId: bot.projectId,
     chatId,
     status: "started",
+    model,
+    mode,
   };
 }
 
@@ -812,6 +945,28 @@ export function findBotByProjectId(projectId: string): BotProfile | null {
   if (!id) return null;
   const b = readStore().bots.find((x) => x.projectId === id);
   return b ? publicBot(b) : null;
+}
+
+/** True when this Cursor project is a Home Base Bot seatmate workspace. */
+export function isBotSeatmateProject(projectId: string): boolean {
+  const id = String(projectId || "").trim();
+  if (!id) return false;
+  if (id.startsWith("hb-bot-")) return true;
+  return !!findBotByProjectId(id);
+}
+
+/**
+ * Persist run prefs (model / chatMode) for a bot. Intended for human-approved
+ * MCP/Cursor propose flows — callers must gate with requestApproval.
+ */
+export function setBotRunPrefs(
+  botId: string,
+  prefs: { model?: string | null; chatMode?: BotChatMode | string | null },
+): BotProfile {
+  return updateBot(botId, {
+    model: prefs.model !== undefined ? prefs.model : undefined,
+    chatMode: prefs.chatMode !== undefined ? prefs.chatMode : undefined,
+  });
 }
 
 /** Find group whose chat matches (for prompt injection). */

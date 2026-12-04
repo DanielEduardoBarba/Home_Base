@@ -15,16 +15,27 @@ import {
   _resetBotsStoreForTests,
   addBotMemory,
   buildBotPromptContext,
+  buildGroupPromptContext,
   createBot,
+  createBotGroup,
   deleteBot,
   forgetBotMemory,
   getBot,
+  getBotsDefaultModel,
   listBotMemory,
   listBotRoster,
+  resolveBotModel,
+  setBotsDefaultModel,
   updateBot,
   upsertBotSection,
 } from "../../src/bots";
-import { MCP_FEATURE_DEFAULTS, MCP_TOOL_FEATURE } from "../../src/homebase_tools";
+import {
+  MCP_FEATURE_DEFAULTS,
+  MCP_TOOL_FEATURE,
+  SEATMATE_DENIED_BOT_TOOLS,
+  buildHomebaseTools,
+  CURSOR_ONLY_TOOLS,
+} from "../../src/homebase_tools";
 
 afterAll(() => {
   try {
@@ -95,5 +106,63 @@ describe("Home Base Bots", () => {
     expect(MCP_TOOL_FEATURE.homebase_bot_list).toBe("bots");
     expect(MCP_TOOL_FEATURE.homebase_bot_chat_send).toBe("bots");
     expect(MCP_TOOL_FEATURE.homebase_bot_memory_add).toBe("bots");
+    expect(MCP_TOOL_FEATURE.homebase_bot_set_run_prefs).toBe("bots");
+    expect(CURSOR_ONLY_TOOLS.has("homebase_bot_set_run_prefs")).toBe(true);
+  });
+
+  test("resolveBotModel uses bot || botsDefaultModel || auto", async () => {
+    _resetBotsStoreForTests();
+    expect(getBotsDefaultModel()).toBe("auto");
+    expect(resolveBotModel(null)).toBe("auto");
+
+    setBotsDefaultModel("composer-2.5");
+    expect(getBotsDefaultModel()).toBe("composer-2.5");
+    expect(resolveBotModel({ model: "auto" })).toBe("composer-2.5");
+    expect(resolveBotModel({})).toBe("composer-2.5");
+
+    const bot = await createBot({ name: "ModelBot", model: "gpt-5.6" });
+    expect(resolveBotModel(bot)).toBe("gpt-5.6");
+    updateBot(bot.id, { model: "auto" });
+    expect(resolveBotModel(getBot(bot.id))).toBe("composer-2.5");
+    setBotsDefaultModel("auto");
+  });
+
+  test("group prompt uses tight SPEAKING FORMAT delimiters", async () => {
+    _resetBotsStoreForTests();
+    const a = await createBot({ name: "Atlas" });
+    const b = await createBot({ name: "Nova" });
+    const group = await createBotGroup({ name: "Pair", botIds: [a.id, b.id] });
+    const ctx = buildGroupPromptContext(group.id);
+    expect(ctx).toContain("=== SPEAKING FORMAT (required) ===");
+    expect(ctx).toContain("=== END FORMAT ===");
+    expect(ctx).toContain("**Atlas:**");
+    expect(ctx).toContain("**Nova:**");
+  });
+
+  test("seatmate Cursor surface strips roster write tools", () => {
+    const tools = buildHomebaseTools("hb-bot-atlas", false, {}, "cursor");
+    for (const name of SEATMATE_DENIED_BOT_TOOLS) {
+      expect(tools[name]).toBeUndefined();
+    }
+    expect(tools.homebase_bot_list).toBeDefined();
+    expect(tools.homebase_bot_set_run_prefs).toBeDefined();
+    expect(tools.homebase_bot_chat_send).toBeDefined();
+
+    const normal = buildHomebaseTools("homebase", false, {}, "cursor");
+    expect(normal.homebase_bot_update).toBeDefined();
+  });
+
+  test("create/update chatMode and form", async () => {
+    _resetBotsStoreForTests();
+    const bot = await createBot({
+      name: "FormBot",
+      chatMode: "ask",
+      form: "cloud",
+    });
+    expect(bot.chatMode).toBe("ask");
+    expect(bot.form).toBe("cloud");
+    const updated = updateBot(bot.id, { chatMode: "plan", form: "hex" });
+    expect(updated.chatMode).toBe("plan");
+    expect(updated.form).toBe("hex");
   });
 });

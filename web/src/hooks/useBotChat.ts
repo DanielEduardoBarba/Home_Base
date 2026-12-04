@@ -1,0 +1,379 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { wsUrl } from '../lib/api'
+import { mergeChatMessages } from '../lib/chatMerge'
+import type { ChatMsg, ChatTab, PendingApproval } from '../lib/chatTypes'
+import type { BotChatMode, BotChatParticipant } from '../lib/botChatTypes'
+import { normalizeBotChatMode } from '../lib/botChatTypes'
+import { projectBotChatMessages } from '../lib/projectBotChatMessages'
+import {
+  connectWithReconnect,
+  type WsConnState,
+} from '../lib/wsReconnect'
+
+export type UseBotChatOpts = {
+  projectId: string
+  chatId: string
+  cwd?: string
+  participants: BotChatParticipant[]
+  group?: boolean
+  /** Resolved model for sends (bot.model || botsDefaultModel || auto). */
+  model: string
+  chatMode: BotChatMode
+}
+
+export function useBotChat(opts: UseBotChatOpts) {
+  const {
+    projectId,
+    chatId,
+    cwd,
+    participants,
+    group,
+    model,
+    chatMode,
+  } = opts
+
+  const [messages, setMessages] = useState<ChatMsg[]>([])
+  const [streaming, setStreaming] = useState(false)
+  const [phase, setPhase] = useState<'idle' | 'thinking' | 'streaming' | 'busy' | 'error'>(
+    'idle',
+  )
+  const [error, setError] = useState('')
+  const [connState, setConnState] = useState<WsConnState>('connecting')
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
+  const [draft, setDraft] = useState('')
+
+  const wsRef = useRef<WebSocket | null>(null)
+  const chatIdRef = useRef(chatId)
+  const messagesRef = useRef<ChatMsg[]>([])
+  const streamingRef = useRef(false)
+
+  chatIdRef.current = chatId
+  messagesRef.current = messages
+  streamingRef.current = streaming
+
+  const sendWs = useCallback((payload: Record<string, unknown>) => {
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false
+    try {
+      ws.send(JSON.stringify(payload))
+      return true
+    } catch {
+      return false
+    }
+  }, [])
+
+  const applyTabMessages = useCallback((tab: ChatTab) => {
+    if (tab.id !== chatIdRef.current) return
+    setMessages((prev) => mergeChatMessages(prev, tab.messages || []))
+    const running = !!tab.running
+    setStreaming(running)
+    if (running) {
+      setPhase((p) => (p === 'idle' || p === 'error' ? 'busy' : p))
+    } else {
+      setPhase((p) => (p === 'error' ? p : 'idle'))
+    }
+  }, [])
+
+  useEffect(() => {
+    setMessages([])
+    setStreaming(false)
+    setPhase('idle')
+    setError('')
+    setPendingApprovals([])
+    setDraft('')
+  }, [projectId, chatId])
+
+  useEffect(() => {
+    if (!projectId || !chatId) return
+    const handle = connectWithReconnect({
+      url: () => wsUrl(`/ws/cursor?project=${encodeURIComponent(projectId)}`),
+      onState: setConnState,
+      onOpen: (ws) => {
+        wsRef.current = ws
+        try {
+          ws.send(JSON.stringify({ type: 'select', chatId }))
+          ws.send(JSON.stringify({ type: 'workspace' }))
+        } catch {
+          /* ignore */
+        }
+      },
+      onMessage: (ev) => {
+        try {
+          const msg = JSON.parse(ev.data as string)
+          if (msg.type === 'pong') return
+          const msgChat = String(msg.chatId || '')
+          const forUs = !msgChat || msgChat === chatIdRef.current
+
+          if (msg.type === 'workspace') {
+            const tabs = (Array.isArray(msg.tabs) ? msg.tabs : []) as ChatTab[]
+            const tab = tabs.find((t) => t.id === chatIdRef.current)
+            if (tab) applyTabMessages(tab)
+            if (Array.isArray(msg.pendingApprovals)) {
+              setPendingApprovals(msg.pendingApprovals as PendingApproval[])
+            }
+            if (msg.configured === false) {
+              setError('Cursor key missing on this server.')
+            }
+            return
+          }
+
+          if (msg.type === 'tab' && msg.tab?.id) {
+            applyTabMessages(msg.tab as ChatTab)
+            return
+          }
+
+          if (msg.type === 'approval') {
+            const ap: PendingApproval = {
+              id: String(msg.id || ''),
+              kind: String(msg.kind || 'tool'),
+              tool: String(msg.tool || 'tool'),
+              detail: String(msg.detail || ''),
+              command: msg.command ? String(msg.command) : undefined,
+              cwd: msg.cwd ? String(msg.cwd) : undefined,
+              chatId: msg.chatId ? String(msg.chatId) : undefined,
+              createdAt:
+                typeof msg.createdAt === 'number' ? msg.createdAt : Date.now() / 1000,
+            }
+            if (ap.id) {
+              setPendingApprovals((prev) =>
+                prev.some((p) => p.id === ap.id) ? prev : [...prev, ap],
+              )
+            }
+            return
+          }
+
+          if (msg.type === 'approval-resolved' || msg.type === 'approval-ack') {
+            const id = String(msg.id || '')
+            if (id) setPendingApprovals((prev) => prev.filter((p) => p.id !== id))
+            return
+          }
+
+          if (!forUs) return
+
+          if (msg.type === 'run') {
+            setStreaming(true)
+            setPhase('busy')
+            return
+          }
+
+          if (
+            msg.type === 'text-delta' ||
+            msg.type === 'text' ||
+            msg.type === 'text-snapshot'
+          ) {
+            const chunk = String(msg.text || '')
+            if (!chunk) return
+            setStreaming(true)
+            setPhase('streaming')
+            const replace = msg.type === 'text-snapshot'
+            const textRole = (['ask', 'debug', 'plan', 'assistant'].includes(
+              String(msg.role || ''),
+            )
+              ? String(msg.role)
+              : 'assistant') as ChatMsg['role']
+            setMessages((prev) => {
+              const messages = prev.slice()
+              for (let i = messages.length - 1; i >= 0; i--) {
+                if (messages[i]!.role === 'thinking' && messages[i]!.streaming) {
+                  messages[i] = { ...messages[i]!, streaming: false }
+                  break
+                }
+              }
+              const last = messages[messages.length - 1]
+              const canContinue = !!last && last.role === textRole && !!last.streaming
+              if (canContinue && last) {
+                messages[messages.length - 1] = {
+                  ...last,
+                  text: replace ? chunk : `${last.text || ''}${chunk}`,
+                  streaming: true,
+                  at: Date.now(),
+                }
+              } else {
+                for (let i = 0; i < messages.length; i++) {
+                  const m = messages[i]!
+                  if (
+                    (m.role === 'assistant' ||
+                      m.role === 'ask' ||
+                      m.role === 'debug' ||
+                      m.role === 'plan') &&
+                    m.streaming
+                  ) {
+                    messages[i] = { ...m, streaming: false }
+                  }
+                }
+                messages.push({
+                  id: `a-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                  role: textRole,
+                  text: chunk,
+                  streaming: true,
+                  at: Date.now(),
+                })
+              }
+              return messages
+            })
+            return
+          }
+
+          if (
+            msg.type === 'thinking-delta' ||
+            msg.type === 'thinking-snapshot' ||
+            msg.type === 'thinking-completed'
+          ) {
+            setStreaming(true)
+            setPhase('thinking')
+            // Keep thinking in raw transcript for merge, but projection hides it.
+            if (msg.type !== 'thinking-completed') {
+              const chunk = String(msg.text || '')
+              if (!chunk) return
+              const replace = msg.type === 'thinking-snapshot'
+              setMessages((prev) => {
+                const messages = prev.slice()
+                let idx = -1
+                for (let i = messages.length - 1; i >= 0; i--) {
+                  if (messages[i]!.role === 'thinking' && messages[i]!.streaming) {
+                    idx = i
+                    break
+                  }
+                }
+                if (idx < 0) {
+                  messages.push({
+                    id: `th-${Date.now().toString(36)}`,
+                    role: 'thinking',
+                    text: chunk,
+                    streaming: true,
+                    at: Date.now(),
+                  })
+                } else {
+                  const cur = messages[idx]!
+                  messages[idx] = {
+                    ...cur,
+                    text: replace ? chunk : `${cur.text || ''}${chunk}`,
+                    streaming: true,
+                    at: Date.now(),
+                  }
+                }
+                return messages
+              })
+            }
+            return
+          }
+
+          if (
+            msg.type === 'tool-delta' ||
+            msg.type === 'todo-delta' ||
+            msg.type === 'plan-delta' ||
+            msg.type === 'task-delta' ||
+            msg.type === 'status-delta' ||
+            msg.type === 'file'
+          ) {
+            setStreaming(true)
+            setPhase('busy')
+            return
+          }
+
+          if (msg.type === 'done' || msg.type === 'cancelled') {
+            setStreaming(false)
+            setPhase('idle')
+            setMessages((prev) =>
+              prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
+            )
+            return
+          }
+
+          if (msg.type === 'error') {
+            setStreaming(false)
+            setPhase('error')
+            setError(String(msg.error || msg.message || 'Run failed'))
+            setMessages((prev) =>
+              prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)),
+            )
+          }
+        } catch {
+          /* ignore bad frames */
+        }
+      },
+    })
+
+    return () => {
+      handle.dispose()
+      wsRef.current = null
+    }
+  }, [projectId, chatId, applyTabMessages])
+
+  const utterances = useMemo(
+    () =>
+      projectBotChatMessages(messages, {
+        participants,
+        group,
+      }),
+    [messages, participants, group],
+  )
+
+  const send = useCallback(
+    (text?: string) => {
+      const prompt = String(text ?? draft).trim()
+      if (!prompt) return false
+      const mode = normalizeBotChatMode(chatMode)
+      const modelId = String(model || 'auto').trim() || 'auto'
+      const ok = sendWs({
+        type: 'send',
+        prompt,
+        model: modelId,
+        mode,
+        chatId: chatIdRef.current,
+        cwd: cwd || undefined,
+        queueIfBusy: true,
+      })
+      if (ok) {
+        setDraft('')
+        setStreaming(true)
+        setPhase('busy')
+        setError('')
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `pending-${Date.now().toString(36)}`,
+            role: 'user',
+            text: prompt,
+            at: Date.now(),
+            source: 'web',
+          },
+        ])
+      } else {
+        setError('Not connected — try again in a moment')
+      }
+      return ok
+    },
+    [draft, chatMode, model, cwd, sendWs],
+  )
+
+  const cancel = useCallback(() => {
+    sendWs({ type: 'cancel', chatId: chatIdRef.current })
+  }, [sendWs])
+
+  const resolveApproval = useCallback(
+    (id: string, allow: boolean) => {
+      sendWs({ type: 'approve', id, allow })
+      setPendingApprovals((prev) => prev.filter((p) => p.id !== id))
+    },
+    [sendWs],
+  )
+
+  return {
+    utterances,
+    rawMessages: messages,
+    streaming,
+    phase,
+    error,
+    setError,
+    connState,
+    pendingApprovals,
+    draft,
+    setDraft,
+    send,
+    cancel,
+    resolveApproval,
+  }
+}

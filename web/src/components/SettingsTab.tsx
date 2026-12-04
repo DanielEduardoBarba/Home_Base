@@ -36,6 +36,7 @@ import { EmailAlertsPanel } from './EmailAlertsPanel'
 import { GitGithubPanel } from './GitGithubPanel'
 import { UnityPanel } from './UnityPanel'
 import { VoiceCheck } from './VoiceCheck'
+import { BotsSettings } from './BotsSettings'
 import { RecursiveSettings } from './RecursiveSettings'
 import { ClearChatsPanel } from './ClearChatsPanel'
 import { FormaPanel } from './FormaPanel'
@@ -70,6 +71,7 @@ type SettingsScene =
   | 'share'
   | 'voice'
   | 'recursive'
+  | 'bots'
   | 'clearChats'
   | 'forma'
   | 'about'
@@ -517,6 +519,11 @@ export function SettingsTab({
             id: 'recursive',
             title: 'Recursive',
             hint: 'Checklist · reviewer · rounds · what Dan checks',
+          },
+          {
+            id: 'bots',
+            title: 'Bots',
+            hint: 'Default model · seatmate prefs',
           },
           {
             id: 'callbackAuth',
@@ -1901,6 +1908,21 @@ export function SettingsTab({
           onBack={goHub}
         >
           <RecursiveSettings />
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
+  if (scene === 'bots') {
+    return (
+      <>
+        <SceneShell
+          title="Bots"
+          hint="Master defaults for Home Base seatmates."
+          onBack={goHub}
+        >
+          <BotsSettings />
         </SceneShell>
         {modals}
       </>
