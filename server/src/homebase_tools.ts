@@ -3260,7 +3260,7 @@ export function buildHomebaseTools(
         execute: async (args) => {
           const { listBotWorkers, toPublicWorker, botWorkerCaps } = await import("./bot_workers");
           const botId = String(args.botId || "").trim() || undefined;
-          return jsonBot({ workers: listBotWorkers(botId).map(toPublicWorker), caps: botWorkerCaps() });
+          return jsonBot({ workers: listBotWorkers(botId).map(toPublicWorker), caps: await botWorkerCaps() });
         },
       };
       tools.homebase_bot_worker_cancel = {

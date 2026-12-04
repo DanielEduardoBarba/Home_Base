@@ -3510,7 +3510,7 @@ app.post("/hooks/bots/:triggerId", async (c) => {
 app.get("/api/bot-workers", async (c) => {
   await requireAuth(c);
   const { listBotWorkers, toPublicWorker, botWorkerCaps } = await import("./bot_workers");
-  return c.json({ workers: listBotWorkers().map(toPublicWorker), caps: botWorkerCaps() });
+  return c.json({ workers: listBotWorkers().map(toPublicWorker), caps: await botWorkerCaps() });
 });
 
 app.get("/api/bots/:botId/workers", async (c) => {

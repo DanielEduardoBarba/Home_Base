@@ -116,13 +116,50 @@ function envInt(name: string, fallback: number, min: number, max: number): numbe
   return Number.isFinite(n) && n > 0 ? Math.min(max, Math.max(min, Math.floor(n))) : fallback;
 }
 
-let capOverride: { perBot: number; total: number } | null = null;
-export function botWorkerCaps(): { perBot: number; total: number } {
-  if (capOverride) return capOverride;
+/**
+ * Worker limits follow the Settings → Bots dials (lower dials spend less AI
+ * usage). Reasoning depth sets how many workers one bot may run at once;
+ * collaboration sets the whole team's total. The env vars are a hard upper
+ * limit the dials can never exceed.
+ *
+ *   depth  1..5 → per bot  1, 1, 2, 2, 3
+ *   collab 1..5 → total    1, 2, 3, 4, 6
+ */
+export const PER_BOT_BY_DEPTH = [1, 1, 2, 2, 3] as const;
+export const TOTAL_BY_COLLAB = [1, 2, 3, 4, 6] as const;
+
+export function botWorkerHardCaps(): { perBot: number; total: number } {
   return {
-    perBot: envInt("HOMEBASE_BOT_WORKERS_PER_BOT", 2, 1, 10),
-    total: envInt("HOMEBASE_BOT_WORKERS_TOTAL", 4, 1, 40),
+    perBot: envInt("HOMEBASE_BOT_WORKERS_PER_BOT", 3, 1, 10),
+    total: envInt("HOMEBASE_BOT_WORKERS_TOTAL", 6, 1, 40),
   };
+}
+
+export function workerCapsForDials(
+  dials: { collabLevel: number; reasoningDepth: number },
+  hard: { perBot: number; total: number },
+): { perBot: number; total: number } {
+  const lvl = (n: number) => Math.min(5, Math.max(1, Math.round(Number(n) || 3)));
+  const total = Math.min(hard.total, TOTAL_BY_COLLAB[lvl(dials.collabLevel) - 1]!);
+  const perBot = Math.min(hard.perBot, PER_BOT_BY_DEPTH[lvl(dials.reasoningDepth) - 1]!, total);
+  return { perBot, total };
+}
+
+let capOverride: { perBot: number; total: number } | null = null;
+let dialsImpl: (() => { collabLevel: number; reasoningDepth: number }) | null = null;
+export function _setBotWorkerDialsForTests(fn: typeof dialsImpl): void {
+  dialsImpl = fn;
+}
+
+export async function botWorkerCaps(): Promise<{ perBot: number; total: number }> {
+  if (capOverride) return capOverride;
+  let dials = { collabLevel: 3, reasoningDepth: 3 };
+  try {
+    dials = dialsImpl ? dialsImpl() : (await import("./bots")).getBotsSettings();
+  } catch {
+    /* defaults */
+  }
+  return workerCapsForDials(dials, botWorkerHardCaps());
 }
 export function _setBotWorkerCapsForTests(c: { perBot: number; total: number } | null): void {
   capOverride = c;
@@ -228,7 +265,7 @@ export async function startBotWorker(input: {
   if (input.fromChatId && isBotWorkerChat(bot.projectId, input.fromChatId)) {
     throw new HttpError(400, "background workers cannot start more workers");
   }
-  const caps = botWorkerCaps();
+  const caps = await botWorkerCaps();
   const running = readStore().workers.filter((w) => w.status === "running");
   if (running.filter((w) => w.botId === bot.id).length >= caps.perBot) {
     throw new HttpError(429, `this bot already has ${caps.perBot} background worker(s) running`);

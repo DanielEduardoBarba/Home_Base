@@ -11,6 +11,9 @@ import {
   listBotWorkers,
   recoverBotWorkersOnBoot,
   startBotWorker,
+  workerCapsForDials,
+  botWorkerCaps,
+  _setBotWorkerDialsForTests,
 } from "../../src/bot_workers";
 import { buildHomebaseTools } from "../../src/homebase_tools";
 import { getBot } from "../../src/bots";
@@ -147,5 +150,39 @@ describe("bot background workers (1.26)", () => {
     expect(recoverBotWorkersOnBoot()).toBe(1);
     expect(listBotWorkers(a.id)[0]!.status).toBe("error");
     expect(listBotWorkers(a.id)[0]!.error).toContain("restart");
+  });
+
+  test("limits follow the dials, capped by the env hard limits", async () => {
+    const hard = { perBot: 3, total: 6 };
+    expect(workerCapsForDials({ collabLevel: 1, reasoningDepth: 1 }, hard)).toEqual({ perBot: 1, total: 1 });
+    expect(workerCapsForDials({ collabLevel: 3, reasoningDepth: 3 }, hard)).toEqual({ perBot: 2, total: 3 });
+    expect(workerCapsForDials({ collabLevel: 5, reasoningDepth: 5 }, hard)).toEqual({ perBot: 3, total: 6 });
+    // per bot never exceeds the team total
+    expect(workerCapsForDials({ collabLevel: 1, reasoningDepth: 5 }, hard)).toEqual({ perBot: 1, total: 1 });
+    // env hard limits win over high dials
+    expect(workerCapsForDials({ collabLevel: 5, reasoningDepth: 5 }, { perBot: 1, total: 2 })).toEqual({ perBot: 1, total: 2 });
+
+    _setBotWorkerCapsForTests(null);
+    const saved = { p: process.env.HOMEBASE_BOT_WORKERS_PER_BOT, t: process.env.HOMEBASE_BOT_WORKERS_TOTAL };
+    try {
+      _setBotWorkerDialsForTests(() => ({ collabLevel: 2, reasoningDepth: 1 }));
+      delete process.env.HOMEBASE_BOT_WORKERS_PER_BOT;
+      delete process.env.HOMEBASE_BOT_WORKERS_TOTAL;
+      expect(await botWorkerCaps()).toEqual({ perBot: 1, total: 2 });
+      const a = await createBot({ name: "DialA" });
+      await startBotWorker({ botId: a.id, prompt: "one", createdBy: "bot" });
+      await expect(startBotWorker({ botId: a.id, prompt: "two", createdBy: "bot" })).rejects.toThrow(/already has 1/);
+      _setBotWorkerDialsForTests(() => ({ collabLevel: 5, reasoningDepth: 5 }));
+      process.env.HOMEBASE_BOT_WORKERS_PER_BOT = "2";
+      process.env.HOMEBASE_BOT_WORKERS_TOTAL = "4";
+      expect(await botWorkerCaps()).toEqual({ perBot: 2, total: 4 });
+      await startBotWorker({ botId: a.id, prompt: "two", createdBy: "bot" });
+    } finally {
+      _setBotWorkerDialsForTests(null);
+      if (saved.p === undefined) delete process.env.HOMEBASE_BOT_WORKERS_PER_BOT;
+      else process.env.HOMEBASE_BOT_WORKERS_PER_BOT = saved.p;
+      if (saved.t === undefined) delete process.env.HOMEBASE_BOT_WORKERS_TOTAL;
+      else process.env.HOMEBASE_BOT_WORKERS_TOTAL = saved.t;
+    }
   });
 });
