@@ -2489,8 +2489,8 @@ export function ChatPanel({
                   : msg.denied
                     ? 'sudo denied'
                     : msg.allowed
-                      ? 'sudo allowed (vault)'
-                      : `sudo vaulted · ttl=${msg.ttlSec || '?'}s fed=${!!msg.fedSession}`,
+                      ? `sudo allowed (vault) · askpass=${msg.fedAskpass ? 'armed' : 'idle'}`
+                      : `sudo vaulted · ttl=${msg.ttlSec || '?'}s pty=${!!msg.fedSession} askpass=${msg.fedAskpass ? 'armed' : 'idle'}`,
               )
               setPhase(streamingRef.current ? 'tool' : 'idle', streamingRef.current ? 'continuing…' : '')
             } else {

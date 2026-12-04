@@ -299,18 +299,20 @@ ensure_priv_session() {
     PRIV_MODE="sudo"
   else
     # No TTY (e.g. Chat shell): use Home Base askpass card when available.
-    # Prefer a readable/executable askpass — prod path may exist but be ACL-blocked
-    # for the seat user (mask ---), while ROOT/.runtime/sudo-askpass works.
+    # Prefer an askpass the seat can execute whose companion hook_secret is
+    # readable+non-empty (empty secret → /api/internal/sudo-release 403).
+    # Prod path first; stale repo helpers without hook_secret are skipped.
     if [[ -z "${SUDO_ASKPASS:-}" ]]; then
       for _ask in \
-        "${ROOT}/.runtime/sudo-askpass" \
         "${HOMEBASE_HOME:-/var/lib/homebased}/.runtime/sudo-askpass" \
-        "/var/lib/homebased/.runtime/sudo-askpass"; do
-        if [[ -x "$_ask" && -r "$_ask" ]]; then
-          export SUDO_ASKPASS="$_ask"
-          export SUDO_ASKPASS_REQUIRE=1
-          break
-        fi
+        "/var/lib/homebased/.runtime/sudo-askpass" \
+        "${ROOT}/.runtime/sudo-askpass"; do
+        [[ -x "$_ask" && -r "$_ask" ]] || continue
+        _secret="$(dirname "$_ask")/hook_secret"
+        [[ -r "$_secret" && -s "$_secret" ]] || continue
+        export SUDO_ASKPASS="$_ask"
+        export SUDO_ASKPASS_REQUIRE=1
+        break
       done
     fi
     export HOMEBASE_SUDO_FOR="$why"

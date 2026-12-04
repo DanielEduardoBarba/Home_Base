@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { wsUrl } from '../lib/api'
+import { api, wsUrl } from '../lib/api'
 import { mergeChatMessages } from '../lib/chatMerge'
 import type { ChatMsg, ChatTab, PendingApproval } from '../lib/chatTypes'
 import type { BotChatMode, BotChatParticipant } from '../lib/botChatTypes'
@@ -43,6 +43,14 @@ export function useBotChat(opts: UseBotChatOpts) {
   const [connState, setConnState] = useState<WsConnState>('connecting')
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
   const [draft, setDraft] = useState('')
+  const [sudoPrompt, setSudoPrompt] = useState<{
+    id: string
+    command: string
+    prompt: string
+    hasVault: boolean
+  } | null>(null)
+  const [sudoBusy, setSudoBusy] = useState(false)
+  const [sudoNote, setSudoNote] = useState('')
 
   const wsRef = useRef<WebSocket | null>(null)
   const chatIdRef = useRef(chatId)
@@ -83,7 +91,32 @@ export function useBotChat(opts: UseBotChatOpts) {
     setError('')
     setPendingApprovals([])
     setDraft('')
+    setSudoPrompt(null)
+    setSudoBusy(false)
+    setSudoNote('')
   }, [projectId, chatId])
+
+  // Askpass can land a pending file before the WS frame — poll like Agent chat.
+  useEffect(() => {
+    const pull = () => {
+      void api
+        .sudoStatus()
+        .then((s) => {
+          if (s.askpassWaiting && s.pending) {
+            setSudoPrompt({
+              id: String(s.pending.id || ''),
+              command: String(s.pending.command || '').trim(),
+              prompt: String(s.pending.prompt || '[sudo] password required'),
+              hasVault: Boolean(s.cached || s.persistent || s.sessionCached),
+            })
+          }
+        })
+        .catch(() => undefined)
+    }
+    pull()
+    const t = window.setInterval(pull, 5000)
+    return () => window.clearInterval(t)
+  }, [])
 
   useEffect(() => {
     if (!projectId || !chatId) return
@@ -147,6 +180,37 @@ export function useBotChat(opts: UseBotChatOpts) {
           if (msg.type === 'approval-resolved' || msg.type === 'approval-ack') {
             const id = String(msg.id || '')
             if (id) setPendingApprovals((prev) => prev.filter((p) => p.id !== id))
+            return
+          }
+
+          if (msg.type === 'sudo-request') {
+            setSudoPrompt({
+              id: String(msg.id || ''),
+              command: String(msg.command || msg.detail || '').trim(),
+              prompt: String(msg.prompt || '[sudo] password required'),
+              hasVault: Boolean(msg.hasPersistent || msg.hasSession || msg.cached),
+            })
+            setSudoBusy(false)
+            setSudoNote('')
+            return
+          }
+
+          if (msg.type === 'sudo-ack') {
+            setSudoBusy(false)
+            if (msg.ok) {
+              setSudoPrompt(null)
+              setSudoNote(
+                msg.cleared
+                  ? 'sudo vault cleared'
+                  : msg.denied
+                    ? 'sudo denied'
+                    : msg.allowed
+                      ? `sudo allowed · askpass=${msg.fedAskpass ? 'armed' : 'idle'}`
+                      : `sudo vaulted · ttl=${msg.ttlSec || '?'}s pty=${!!msg.fedSession} askpass=${msg.fedAskpass ? 'armed' : 'idle'}`,
+              )
+            } else {
+              setError(String(msg.error || 'sudo failed'))
+            }
             return
           }
 
@@ -361,6 +425,33 @@ export function useBotChat(opts: UseBotChatOpts) {
     [sendWs],
   )
 
+  const submitSudo = useCallback(
+    (password: string, remember: boolean) => {
+      const pw = String(password || '')
+      if (!pw) return
+      setSudoBusy(true)
+      sendWs({
+        type: 'sudo',
+        password: pw,
+        persistent: remember,
+        id: sudoPrompt?.id || undefined,
+        chatId: chatIdRef.current,
+      })
+    },
+    [sendWs, sudoPrompt?.id],
+  )
+
+  const allowSavedSudo = useCallback(() => {
+    setSudoBusy(true)
+    sendWs({ type: 'sudo_allow', id: sudoPrompt?.id || undefined })
+  }, [sendWs, sudoPrompt?.id])
+
+  const denySudo = useCallback(() => {
+    sendWs({ type: 'sudo_deny', id: sudoPrompt?.id || undefined })
+    setSudoPrompt(null)
+    setSudoBusy(false)
+  }, [sendWs, sudoPrompt?.id])
+
   return {
     utterances,
     rawMessages: messages,
@@ -375,5 +466,11 @@ export function useBotChat(opts: UseBotChatOpts) {
     send,
     cancel,
     resolveApproval,
+    sudoPrompt,
+    sudoBusy,
+    sudoNote,
+    submitSudo,
+    allowSavedSudo,
+    denySudo,
   }
 }

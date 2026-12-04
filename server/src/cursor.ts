@@ -2736,11 +2736,14 @@ export async function handleCursorMessage(
         /* session may not exist (askpass-only flow) */
       }
     }
+    const askpassArmed = Boolean(status.askpassArmed);
     send({
       type: "sudo-ack",
       ok: true,
       ...status,
       fedSession,
+      // True when vaulted password is armed for SUDO_ASKPASS (Chat deploy / -A).
+      fedAskpass: askpassArmed,
       persistent,
       chatId: msg.chatId,
       sessionId: msg.sessionId,
@@ -2751,6 +2754,7 @@ export async function handleCursorMessage(
       ok: true,
       ...status,
       fedSession,
+      fedAskpass: askpassArmed,
       persistent,
       chatId: msg.chatId,
     });
@@ -2759,11 +2763,18 @@ export async function handleCursorMessage(
 
   if (type === "sudo_allow") {
     const status = allowSudoUse(msg.id ? String(msg.id) : undefined);
-    send({ type: "sudo-ack", ok: Boolean(status.ok !== false), ...status });
+    send({
+      type: "sudo-ack",
+      ok: Boolean(status.ok !== false),
+      ...status,
+      fedAskpass: Boolean(status.askpassArmed),
+      allowed: true,
+    });
     broadcast(projectId, {
       type: "sudo-ack",
       ok: Boolean(status.ok !== false),
       ...status,
+      fedAskpass: Boolean(status.askpassArmed),
       allowed: true,
     });
     return;

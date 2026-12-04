@@ -6,6 +6,7 @@ import type { BotChatMode, BotChatParticipant, BotPresenceForm } from '../../lib
 import { BOT_CHAT_MODES } from '../../lib/botChatTypes'
 import { ChatMarkdown } from '../ChatMarkdown'
 import { BotPresenceBlob } from './BotPresenceBlob'
+import { BotSudoCard } from './BotSudoCard'
 
 export type BotChatPanelProps = {
   projectId: string
@@ -62,6 +63,12 @@ export function BotChatPanel({
     send,
     cancel,
     resolveApproval,
+    sudoPrompt,
+    sudoBusy,
+    sudoNote,
+    submitSudo,
+    allowSavedSudo,
+    denySudo,
   } = useBotChat({
     projectId,
     chatId,
@@ -182,6 +189,21 @@ export function BotChatPanel({
             </div>
           )
         })}
+
+        {sudoPrompt ? (
+          <BotSudoCard
+            prompt={sudoPrompt}
+            busy={sudoBusy}
+            onSubmit={submitSudo}
+            onAllowSaved={allowSavedSudo}
+            onDeny={denySudo}
+          />
+        ) : null}
+        {sudoNote && !sudoPrompt ? (
+          <p className="hb-botchat-sudo-note" role="status">
+            {sudoNote}
+          </p>
+        ) : null}
       </div>
 
       {error ? (

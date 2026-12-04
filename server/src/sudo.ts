@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   createCipheriv,
   createDecipheriv,
@@ -6,7 +7,9 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -15,6 +18,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs, bindPort } from "./config";
+import { ensureHookSecret } from "./approvals";
 
 const PASS_PATH = join(RUNTIME_DIR, "sudo_askpass.pass");
 const META_PATH = join(RUNTIME_DIR, "sudo_askpass.meta");
@@ -156,12 +160,68 @@ function readSessionPassword(): string | null {
   }
 }
 
+/** Resolve seat login without importing shell_env (avoids circular sudo import). */
+function seatLoginName(): string {
+  const envName = (process.env.SUDO_USER || process.env.HOMEBASE_SEAT_USER || "").trim();
+  if (envName && envName !== "root") return envName;
+  try {
+    const out = spawnSync("logname", { encoding: "utf8" });
+    const name = String(out.stdout || "").trim();
+    if (name && name !== "root") return name;
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (typeof process.getuid === "function" && process.getuid() > 0) {
+      const out = spawnSync("id", ["-un"], { encoding: "utf8" });
+      const name = String(out.stdout || "").trim();
+      if (name && name !== "root") return name;
+    }
+  } catch {
+    /* ignore */
+  }
+  return "";
+}
+
+/**
+ * Seat Chat/PTY runs as the operator user, but homebased writes askpass/secret
+ * as root. Without a usable ACL mask, SUDO_ASKPASS falls back to a stale repo
+ * helper with an empty secret → "bad hook secret" and fed=false forever.
+ */
+function grantSeatAskpassAccess(paths: string[]): void {
+  const seatName = seatLoginName();
+  if (!seatName || seatName === "root") return;
+  for (const path of paths) {
+    if (!existsSync(path)) continue;
+    try {
+      // Open the mask first so named-user ACL entries become effective.
+      spawnSync("setfacl", ["-m", "m::rx", path], { encoding: "utf8" });
+      spawnSync(
+        "setfacl",
+        ["-m", `u:${seatName}:rx`, "-m", "m::rx", path],
+        { encoding: "utf8" },
+      );
+    } catch {
+      /* setfacl optional */
+    }
+  }
+}
+
+function syncPendingFromDisk(): SudoPending | null {
+  if (pending) return pending;
+  const filePending = readPendingFile();
+  if (filePending) pending = filePending;
+  return pending;
+}
+
 /** Install / refresh the SUDO_ASKPASS helper (safe to call often). */
 export function ensureAskpass(): string {
   ensureRuntimeDirs();
   mkdirSync(RUNTIME_DIR, { recursive: true });
-  const port = String(bindPort() || process.env.HOMEBASE_PORT || "8888");
+  // Must exist before askpass runs — empty SECRET_FILE → every release is 403.
   const secretPath = join(RUNTIME_DIR, "hook_secret");
+  ensureHookSecret();
+  const port = String(bindPort() || process.env.HOMEBASE_PORT || "8888");
   // Askpass never prints the password itself from disk plaintext —
   // it asks Home Base to authorize + decrypt via internal API.
   const script = `#!/bin/sh
@@ -186,6 +246,10 @@ open(path,"w").write(json.dumps({"id":i,"at":time.time(),"command":cmd[:400],"pr
 PY
 echo "[sudo] password for: \$CMD" >&2
 SECRET=\$(cat "\$SECRET_FILE" 2>/dev/null || true)
+if [ -z "\$SECRET" ]; then
+  echo "homebase: sudo askpass missing hook_secret at \$SECRET_FILE" >&2
+  exit 1
+fi
 python3 - "\$SECRET" "\$PORT" "\$CMD" "\$PROMPT" "\$ID" <<'PY'
 import json,sys,urllib.request,time
 secret,port,cmd,prompt,rid=sys.argv[1:6]
@@ -224,7 +288,25 @@ PY
   } catch {
     /* ignore */
   }
+  grantSeatAskpassAccess([ASKPASS_PATH, secretPath]);
   return ASKPASS_PATH;
+}
+
+/** True when seat user can execute askpass and read the matching hook secret. */
+export function askpassUsableBySeat(path = ASKPASS_PATH): boolean {
+  try {
+    if (!existsSync(path)) return false;
+    accessSync(path, fsConstants.X_OK | fsConstants.R_OK);
+    const secretPath = join(RUNTIME_DIR, "hook_secret");
+    // Prefer companion secret next to askpass when paths match RUNTIME_DIR.
+    const companion = join(path.replace(/\/[^/]+$/, ""), "hook_secret");
+    const secret = existsSync(companion) ? companion : secretPath;
+    accessSync(secret, fsConstants.R_OK);
+    const val = readFileSync(secret, "utf8").trim();
+    return Boolean(val);
+  } catch {
+    return false;
+  }
 }
 
 export function askpassPath(): string {
@@ -317,6 +399,16 @@ export async function requestSudoPrompt(opts: {
   return req;
 }
 
+/** Arm askpass release for the current pending prompt (typed password or Allow). */
+function armPendingAskpass(): { askpassArmed: boolean; pendingId: string } {
+  const req = syncPendingFromDisk();
+  const rid = req?.id || "";
+  if (!rid) return { askpassArmed: false, pendingId: "" };
+  markRelease(rid, "allow");
+  if (pending) pending = { ...pending, needsAllow: false };
+  return { askpassArmed: true, pendingId: rid };
+}
+
 /** Session vault (encrypted, TTL). Used after user types a password this session. */
 export function setSudo(
   password: string,
@@ -327,29 +419,22 @@ export function setSudo(
   ensureAskpass();
   writeSessionCipher(password, ttlSec);
   // Typed password counts as explicit permission for the current pending prompt.
-  const rid = pending?.id || readPendingFile()?.id || "";
-  if (rid) {
-    markRelease(rid, "allow");
-    if (pending) pending.needsAllow = false;
-  }
-  return sudoStatus();
+  const armed = armPendingAskpass();
+  return { ...sudoStatus(), ...armed };
 }
 
 /** Long-lived encrypted vault — never auto-used without Allow. */
 export function setPersistentSudo(password: string): Record<string, unknown> {
   ensureRuntimeDirs();
   mkdirSync(RUNTIME_DIR, { recursive: true });
+  ensureAskpass();
   const blob = encryptSecret(password);
   writeFileSync(PERSIST_PATH, blob + "\n", { mode: 0o600 });
   chmodSync(PERSIST_PATH, 0o600);
   // Also warm short session cache for convenience after explicit set.
   writeSessionCipher(password, DEFAULT_TTL);
-  const rid = pending?.id || readPendingFile()?.id || "";
-  if (rid) {
-    markRelease(rid, "allow");
-    if (pending) pending.needsAllow = false;
-  }
-  return sudoStatus();
+  const armed = armPendingAskpass();
+  return { ...sudoStatus(), ...armed };
 }
 
 export function clearPersistentSudo(): { ok: boolean } {
@@ -387,7 +472,7 @@ function markRelease(id: string, outcome: "allow" | "deny"): void {
  * Password is never released without this (or an explicit typed setSudo).
  */
 export function allowSudoUse(id?: string): Record<string, unknown> {
-  const req = pending || readPendingFile();
+  const req = syncPendingFromDisk();
   const rid = id || req?.id || "";
   let password = readSessionPassword();
   if (!password && existsSync(PERSIST_PATH)) {
@@ -402,9 +487,8 @@ export function allowSudoUse(id?: string): Record<string, unknown> {
   }
   writeSessionCipher(password, DEFAULT_TTL);
   markRelease(rid, "allow");
-  if (req) req.needsAllow = false;
-  pending = req ? { ...req, needsAllow: false } : null;
-  return { ok: true, ...sudoStatus() };
+  if (req) pending = { ...req, needsAllow: false };
+  return { ok: true, askpassArmed: Boolean(rid), ...sudoStatus() };
 }
 
 export function denySudoUse(id?: string): Record<string, unknown> {
@@ -426,6 +510,7 @@ export function denySudoUse(id?: string): Record<string, unknown> {
 export function releaseSudoPassword(opts: {
   id?: string;
 }): { password?: string; denied?: boolean; waiting?: boolean } {
+  syncPendingFromDisk();
   const rid = String(opts.id || pending?.id || readPendingFile()?.id || "");
   const state = rid ? releaseState.get(rid) : undefined;
   if (state === "deny") {
@@ -447,7 +532,13 @@ export function releaseSudoPassword(opts: {
     return { waiting: true };
   }
   // Typed password via setSudo while pending — treat as allow for this id.
-  if (rid && readSessionPassword() && pending?.id === rid && pending.needsAllow === false) {
+  const req = pending || readPendingFile();
+  if (
+    rid &&
+    readSessionPassword() &&
+    req?.id === rid &&
+    req.needsAllow === false
+  ) {
     const password = readSessionPassword();
     if (password) return { password };
   }
