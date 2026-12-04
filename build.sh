@@ -17,6 +17,8 @@ DO_HELP=false
 DO_SELFQA=false
 SELFQA_ARGS=()
 DO_ONBOARDING=false
+# Force rebuild of Home Visitor (presence) Tauri app even when version unchanged.
+FORCE_PRESENCE_APP=false
 # Set when a detached systemd unit is already running deploy (avoid re-schedule loop).
 FROM_DETACHED=false
 # Runtime: Bun TypeScript server (server/) + Next.js static SPA (web/).
@@ -177,11 +179,16 @@ USAGE
   ./build.sh --run                Dev: Bun API + Next (hotkeys r/a/w/q/h)
   ./build.sh --add-project --preset NAME --path /abs/or/rel/path
   ./build.sh --add-project --path /abs/or/rel/path [--id ID] [--name NAME]
-  ./build.sh --bin                Bun compile → dist/homebase (+ homevisitor binary when possible)
+  ./build.sh --bin                Bun compile → dist/homebase (+ presence only if version changed)
+  ./build.sh --bin --presenceapp  Also force-rebuild Tauri Home Visitor (presence)
   ./scripts/build-homevisitor.sh [--install]
-                                  Tauri Home Visitor mini-app → dist/homevisitor (also run from --setup/--bin/--deploy)
+                                  Tauri Home Visitor mini-app → dist/homevisitor
   ./build.sh --service            Install homebased.service (Linux only)
-  ./build.sh --deploy             --bin (incl. presence) → install + systemd (Linux only)
+  ./build.sh --deploy             --bin → install + systemd (Linux only). Skips presence
+                                  rebuild when homevisitor/VERSION matches last deploy
+                                  (pass --presenceapp to force)
+  ./build.sh --deploy --presenceapp
+                                  Force presence Tauri rebuild during deploy
   ./build.sh --deploy --from-detached
                                   Internal: already scheduled outside homebased cgroup
   ./build.sh --selfqa [options]  Self-QA sprint (scripts/selfqa/run.sh)
@@ -221,6 +228,10 @@ while [[ $# -gt 0 ]]; do
     --bin) DO_BIN=true; shift ;;
     --service) DO_SERVICE=true; shift ;;
     --deploy) DO_DEPLOY=true; shift ;;
+    --presenceapp|--presence-app|--homevisitor)
+      FORCE_PRESENCE_APP=true
+      shift
+      ;;
     --from-detached|--detached) FROM_DETACHED=true; shift ;;
     --add-project) shift ;;
     --preset) ADD_PRESET="${2:-}"; shift 2 ;;
@@ -764,6 +775,87 @@ presence_linux_deps_ok() {
   return 0
 }
 
+# Source of truth for Presence skip/rebuild (bump homevisitor/VERSION when you change it).
+presence_source_version() {
+  local v=""
+  if [[ -f "$ROOT/homevisitor/VERSION" ]]; then
+    v="$(tr -d '[:space:]' <"$ROOT/homevisitor/VERSION" 2>/dev/null || true)"
+  fi
+  if [[ -z "$v" && -f "$ROOT/homevisitor/package.json" ]]; then
+    v="$(
+      sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+        "$ROOT/homevisitor/package.json" 2>/dev/null | head -1
+    )"
+    v="$(echo "$v" | tr -d '[:space:]')"
+  fi
+  printf '%s' "$v"
+}
+
+presence_last_deployed_version() {
+  local f v=""
+  for f in \
+    "$INSTALL_SHARE/homevisitor.version" \
+    "$HOMEBASE_VAR/.runtime/homevisitor.deployed" \
+    "$BIN_OUT_DIR/homevisitor.version"; do
+    if [[ -f "$f" ]]; then
+      v="$(tr -d '[:space:]' <"$f" 2>/dev/null || true)"
+      [[ -n "$v" ]] && break
+    fi
+  done
+  printf '%s' "$v"
+}
+
+presence_binary_ready() {
+  [[ -x "$BIN_OUT_DIR/homevisitor" ]] \
+    || [[ -x "$INSTALL_SHARE/homevisitor" ]] \
+    || [[ -x "$ROOT/homevisitor/src-tauri/target/release/homevisitor" ]]
+}
+
+# 0 = should rebuild; 1 = skip.
+should_build_presence_app() {
+  if [[ "$FORCE_PRESENCE_APP" == true ]]; then
+    return 0
+  fi
+  local src last
+  src="$(presence_source_version)"
+  if [[ -z "$src" ]]; then
+    return 1
+  fi
+  last="$(presence_last_deployed_version)"
+  if [[ "$src" != "$last" ]]; then
+    return 0
+  fi
+  if ! presence_binary_ready; then
+    return 0
+  fi
+  return 1
+}
+
+record_presence_version_stamp() {
+  local v
+  v="$(presence_source_version)"
+  [[ -n "$v" ]] || return 0
+  mkdir -p "$BIN_OUT_DIR" 2>/dev/null || true
+  printf '%s\n' "$v" >"$BIN_OUT_DIR/homevisitor.version" 2>/dev/null || true
+}
+
+# Ensure dist/homevisitor exists when we skip rebuild but install share has a copy.
+ensure_presence_dist_from_install() {
+  if [[ -x "$BIN_OUT_DIR/homevisitor" ]]; then
+    return 0
+  fi
+  if [[ -x "$INSTALL_SHARE/homevisitor" ]]; then
+    mkdir -p "$BIN_OUT_DIR"
+    cp -f "$INSTALL_SHARE/homevisitor" "$BIN_OUT_DIR/homevisitor" 2>/dev/null || true
+    chmod +x "$BIN_OUT_DIR/homevisitor" 2>/dev/null || true
+    if [[ -f "$INSTALL_SHARE/homevisitor.version" ]]; then
+      cp -f "$INSTALL_SHARE/homevisitor.version" "$BIN_OUT_DIR/homevisitor.version" 2>/dev/null || true
+    else
+      record_presence_version_stamp
+    fi
+  fi
+}
+
 setup_homevisitor_app() {
   hb_step "Presence mini-app (Tauri)"
   if [[ ! -d "$ROOT/homevisitor" ]]; then
@@ -798,8 +890,31 @@ setup_homevisitor_app() {
   echo "    building homevisitor (Tauri)"
   if bash "$ROOT/scripts/build-homevisitor.sh"; then
     hb_ok "homevisitor binary → dist/homevisitor"
+    record_presence_version_stamp
   else
     hb_warn "Tauri build failed — Chromium --app fallback remains available"
+  fi
+}
+
+# Deploy/bin path: skip expensive Tauri rebuild when Presence version unchanged.
+maybe_setup_homevisitor_app() {
+  local src last
+  src="$(presence_source_version)"
+  last="$(presence_last_deployed_version)"
+  if should_build_presence_app; then
+    if [[ "$FORCE_PRESENCE_APP" == true ]]; then
+      hb_dim "Presence forced (--presenceapp) — rebuilding"
+    elif [[ -n "$src" && "$src" != "$last" ]]; then
+      hb_dim "Presence version ${src} ≠ last deploy ${last:-none} — rebuilding"
+    else
+      hb_dim "Presence binary missing — rebuilding"
+    fi
+    setup_homevisitor_app || true
+  else
+    hb_step "Presence mini-app (Tauri)"
+    hb_ok "unchanged v${src} — skip rebuild (use --presenceapp to force)"
+    ensure_presence_dist_from_install
+    record_presence_version_stamp
   fi
 }
 
@@ -882,7 +997,8 @@ cmd_setup() {
   fi
   hb_ok "web ready"
 
-  setup_homevisitor_app
+  # Same skip logic as --bin/--deploy (use --presenceapp to force Tauri rebuild).
+  maybe_setup_homevisitor_app
 
   mkdir -p config .runtime/logs dist
   if [[ ! -f config/projects.json ]]; then
@@ -1518,8 +1634,8 @@ cmd_bin_bun() {
 
 cmd_bin() {
   cmd_bin_bun
-  # Best-effort: same presence build as --setup so --deploy ships the window binary.
-  setup_homevisitor_app || true
+  # Presence: rebuild only when homevisitor/VERSION changed (or --presenceapp / missing binary).
+  maybe_setup_homevisitor_app
 }
 
 # Ensure HOMEBASE_PORT exists in prod .env without overwriting a user's value.
@@ -2048,6 +2164,19 @@ install_binary() {
     run_priv chmod 755 "$INSTALL_SHARE/homevisitor"
   else
     echo "    homevisitor binary skipped (no dist/homevisitor — Chromium fallback)"
+  fi
+  # Stamp last-deployed Presence version so the next --deploy can skip Tauri rebuild.
+  if [[ -f "$INSTALL_SHARE/homevisitor" || -f "$BIN_OUT_DIR/homevisitor" ]]; then
+    local _pv
+    _pv="$(presence_source_version)"
+    if [[ -n "$_pv" ]]; then
+      echo "    presence version stamp → ${_pv}"
+      printf '%s\n' "$_pv" | run_priv tee "$INSTALL_SHARE/homevisitor.version" >/dev/null
+      run_priv chmod 644 "$INSTALL_SHARE/homevisitor.version" 2>/dev/null || true
+      run_priv mkdir -p "$HOMEBASE_VAR/.runtime" 2>/dev/null || true
+      printf '%s\n' "$_pv" | run_priv tee "$HOMEBASE_VAR/.runtime/homevisitor.deployed" >/dev/null
+      run_priv chmod 644 "$HOMEBASE_VAR/.runtime/homevisitor.deployed" 2>/dev/null || true
+    fi
   fi
 
   # Install / refresh wrapper at /usr/bin/homebase; drop old /usr/bin/homebased name
