@@ -6216,18 +6216,62 @@ html.hb-view-max .hb-topbar {
   letter-spacing: -0.02em;
 }
 
-.hb-bots-topbar-title p {
-  margin: 0.1rem 0 0;
-  font-size: 0.78rem;
-  color: var(--hb-mute);
-}
-
 .hb-bots-topbar-actions {
   display: flex;
   gap: 0.35rem;
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
+}
+
+.hb-bots-menu {
+  position: relative;
+}
+
+.hb-bots-menu-panel {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  right: 0;
+  z-index: 40;
+  min-width: 10.5rem;
+  padding: 0.3rem;
+  border-radius: 0.7rem;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel);
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 28%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.hb-bots-menu--end .hb-bots-menu-panel {
+  right: 0;
+}
+
+.hb-bots-menu-panel button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 0.45rem;
+  background: transparent;
+  color: inherit;
+  font-size: 0.85rem;
+  padding: 0.45rem 0.55rem;
+  cursor: pointer;
+}
+
+.hb-bots-menu-panel button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--hb-fg) 7%, transparent);
+}
+
+.hb-bots-menu-panel button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.hb-bots-menu-panel button.is-danger {
+  color: var(--hb-danger);
 }
 
 .hb-bots-icon-btn {
@@ -6334,20 +6378,51 @@ html.hb-view-max .hb-topbar {
 .hb-bots-body {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(14rem, 17rem) minmax(0, 1fr);
-}
-
-.hb-bots-body:has(.hb-bots-drawer) {
-  grid-template-columns: minmax(14rem, 17rem) minmax(0, 1fr) minmax(16rem, 20rem);
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
 }
 
 .hb-bots-sidebar {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--hb-line);
+  flex: 0 0 auto;
+  width: 260px;
+  max-width: 100%;
+  border-right: 0;
   background: color-mix(in srgb, var(--hb-panel) 70%, transparent);
+}
+
+.hb-bots-resizer {
+  flex: 0 0 6px;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+  position: relative;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.hb-bots-resizer::before {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  border-radius: 999px;
+  background: var(--hb-line);
+  opacity: 0.7;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.hb-bots-resizer:hover::before,
+.hb-bots-resizer:focus-visible::before {
+  background: var(--hb-accent);
+  opacity: 1;
+}
+
+.hb-bots-resizer:focus-visible {
+  outline: none;
 }
 
 .hb-bots-sidebar-scroll {
@@ -6448,6 +6523,7 @@ html.hb-view-max .hb-topbar {
 }
 
 .hb-bots-main {
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -6519,30 +6595,46 @@ html.hb-view-max .hb-topbar {
   font-size: 0.8em;
 }
 
-.hb-bots-drawer {
-  border-left: 1px solid var(--hb-line);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--hb-panel);
+.hb-bots-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: color-mix(in srgb, #000 45%, transparent);
 }
 
-.hb-bots-drawer-head {
+.hb-bots-modal {
+  width: min(28rem, 100%);
+  max-height: min(88vh, 40rem);
+  display: flex;
+  flex-direction: column;
+  border-radius: 0.9rem;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel);
+  box-shadow: 0 18px 48px color-mix(in srgb, #000 35%, transparent);
+  overflow: hidden;
+}
+
+.hb-bots-modal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.55rem 0.75rem;
+  gap: 0.5rem;
+  padding: 0.75rem 0.9rem;
   border-bottom: 1px solid var(--hb-line);
+  flex-shrink: 0;
 }
 
-.hb-bots-drawer-body {
+.hb-bots-modal-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0.75rem;
+  padding: 0.85rem 0.9rem 1rem;
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
+  gap: 0.75rem;
 }
 
 .hb-bots-field {
@@ -6627,24 +6719,16 @@ html.hb-view-max .hb-topbar {
 }
 
 @media (max-width: 900px) {
-  .hb-bots-body,
-  .hb-bots-body:has(.hb-bots-drawer) {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto 1fr;
+  .hb-bots-body {
+    flex-direction: column;
   }
   .hb-bots-sidebar {
-    max-height: 40vh;
-    border-right: 0;
+    width: 100% !important;
+    max-height: 36vh;
     border-bottom: 1px solid var(--hb-line);
   }
-  .hb-bots-drawer {
-    position: absolute;
-    inset: 0;
-    z-index: 20;
-    border-left: 0;
-  }
-  .hb-bots-body {
-    position: relative;
+  .hb-bots-resizer {
+    display: none;
   }
 }
 

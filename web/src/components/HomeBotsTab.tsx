@@ -1,7 +1,7 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import {
   BOT_CHAT_MODES,
@@ -18,6 +18,47 @@ const BotChatPanel = dynamic(
   () => import('./bots/BotChatPanel').then((m) => m.BotChatPanel),
   { ssr: false },
 )
+
+const SIDEBAR_WIDTH_KEY = 'hb-bots-sidebar-width'
+const SELECTION_KEY = 'hb-bots-selection'
+const SIDEBAR_MIN = 180
+const SIDEBAR_MAX = 480
+const SIDEBAR_DEFAULT = 260
+
+function readSidebarWidth(): number {
+  if (typeof window === 'undefined') return SIDEBAR_DEFAULT
+  const n = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY))
+  if (!Number.isFinite(n)) return SIDEBAR_DEFAULT
+  return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(n)))
+}
+
+function readStoredSelection(): Selection {
+  if (typeof window === 'undefined') return { kind: 'none' }
+  try {
+    const raw = window.localStorage.getItem(SELECTION_KEY)
+    if (!raw) return { kind: 'none' }
+    const parsed = JSON.parse(raw) as Selection
+    if (parsed?.kind === 'bot' && typeof parsed.botId === 'string') {
+      return { kind: 'bot', botId: parsed.botId }
+    }
+    if (parsed?.kind === 'group' && typeof parsed.groupId === 'string') {
+      return { kind: 'group', groupId: parsed.groupId }
+    }
+  } catch {
+    /* ignore */
+  }
+  return { kind: 'none' }
+}
+
+function writeStoredSelection(next: Selection) {
+  if (typeof window === 'undefined') return
+  try {
+    if (next.kind === 'none') window.localStorage.removeItem(SELECTION_KEY)
+    else window.localStorage.setItem(SELECTION_KEY, JSON.stringify(next))
+  } catch {
+    /* ignore */
+  }
+}
 
 function resolveClientBotModel(
   bot: { model?: string } | null | undefined,
@@ -61,7 +102,8 @@ export function HomeBotsTab({
   const [root, setRoot] = useState('')
   const [botsDefaultModel, setBotsDefaultModel] = useState('auto')
   const [showHidden, setShowHidden] = useState(false)
-  const [selection, setSelection] = useState<Selection>({ kind: 'none' })
+  const [selection, setSelection] = useState<Selection>(() => readStoredSelection())
+  const [selectionReady, setSelectionReady] = useState(false)
   const [drawer, setDrawer] = useState<Drawer>('none')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -73,6 +115,78 @@ export function HomeBotsTab({
   ])
   const [sessionModel, setSessionModel] = useState('auto')
   const [sessionMode, setSessionMode] = useState<BotChatMode>('agent')
+  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT)
+  const [createMenuOpen, setCreateMenuOpen] = useState(false)
+  const [botMenuOpen, setBotMenuOpen] = useState(false)
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const resizingRef = useRef(false)
+
+  useEffect(() => {
+    setSidebarWidth(readSidebarWidth())
+  }, [])
+
+  useEffect(() => {
+    if (!createMenuOpen && !botMenuOpen && !groupMenuOpen) return
+    const onDoc = (e: MouseEvent) => {
+      const t = e.target as Element | null
+      if (t?.closest?.('.hb-bots-menu')) return
+      setCreateMenuOpen(false)
+      setBotMenuOpen(false)
+      setGroupMenuOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCreateMenuOpen(false)
+        setBotMenuOpen(false)
+        setGroupMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDoc)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDoc)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [createMenuOpen, botMenuOpen, groupMenuOpen])
+
+  const onResizePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    resizingRef.current = true
+    const el = e.currentTarget
+    el.setPointerCapture(e.pointerId)
+    const onMove = (ev: PointerEvent) => {
+      if (!resizingRef.current || !bodyRef.current) return
+      const left = bodyRef.current.getBoundingClientRect().left
+      const next = Math.min(
+        SIDEBAR_MAX,
+        Math.max(SIDEBAR_MIN, Math.round(ev.clientX - left)),
+      )
+      setSidebarWidth(next)
+    }
+    const onUp = (ev: PointerEvent) => {
+      resizingRef.current = false
+      try {
+        el.releasePointerCapture(ev.pointerId)
+      } catch {
+        /* ignore */
+      }
+      el.removeEventListener('pointermove', onMove)
+      el.removeEventListener('pointerup', onUp)
+      el.removeEventListener('pointercancel', onUp)
+      setSidebarWidth((w) => {
+        try {
+          window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(w))
+        } catch {
+          /* ignore */
+        }
+        return w
+      })
+    }
+    el.addEventListener('pointermove', onMove)
+    el.addEventListener('pointerup', onUp)
+    el.addEventListener('pointercancel', onUp)
+  }, [])
 
   // Create form
   const [newName, setNewName] = useState('')
@@ -105,6 +219,15 @@ export function HomeBotsTab({
   // Section form
   const [sectionName, setSectionName] = useState('')
 
+  const applySelection = useCallback(
+    (next: Selection, projectId?: string) => {
+      setSelection(next)
+      writeStoredSelection(next)
+      if (projectId) onSelect(projectId)
+    },
+    [onSelect],
+  )
+
   const refresh = useCallback(async () => {
     try {
       const r = await api.botsRoster(showHidden)
@@ -114,6 +237,7 @@ export function HomeBotsTab({
       setRoot(r.root)
       setBotsDefaultModel(r.defaultModel || 'auto')
       setError('')
+      setSelectionReady(true)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -122,6 +246,27 @@ export function HomeBotsTab({
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  // Restore last bot/group once roster is loaded; clear if it vanished.
+  useEffect(() => {
+    if (!selectionReady) return
+    if (selection.kind === 'none') return
+    if (selection.kind === 'bot') {
+      const bot = bots.find((b) => b.id === selection.botId)
+      if (!bot) {
+        applySelection({ kind: 'none' })
+        return
+      }
+      onSelect(bot.projectId)
+      return
+    }
+    const group = groups.find((g) => g.id === selection.groupId)
+    if (!group) {
+      applySelection({ kind: 'none' })
+      return
+    }
+    onSelect(group.projectId)
+  }, [selectionReady, bots, groups, selection, applySelection, onSelect])
 
   useEffect(() => {
     void api
@@ -234,8 +379,7 @@ export function HomeBotsTab({
       setDrawer('none')
       onProjectsMaybeChanged?.()
       await refresh()
-      onSelect(bot.projectId)
-      setSelection({ kind: 'bot', botId: bot.id })
+      applySelection({ kind: 'bot', botId: bot.id }, bot.projectId)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -312,7 +456,7 @@ export function HomeBotsTab({
       setGroupBotIds([])
       setDrawer('none')
       await refresh()
-      setSelection({ kind: 'group', groupId: group.id })
+      applySelection({ kind: 'group', groupId: group.id }, group.projectId)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -345,8 +489,7 @@ export function HomeBotsTab({
         className={`hb-bots-row${active ? ' is-active' : ''}`}
         onClick={() => {
           unlockAudio()
-          onSelect(bot.projectId)
-          setSelection({ kind: 'bot', botId: bot.id })
+          applySelection({ kind: 'bot', botId: bot.id }, bot.projectId)
           setDrawer('none')
         }}
       >
@@ -376,8 +519,7 @@ export function HomeBotsTab({
         className={`hb-bots-row hb-bots-row--group${active ? ' is-active' : ''}`}
         onClick={() => {
           unlockAudio()
-          onSelect(g.projectId)
-          setSelection({ kind: 'group', groupId: g.id })
+          applySelection({ kind: 'group', groupId: g.id }, g.projectId)
           setDrawer('none')
         }}
       >
@@ -473,56 +615,84 @@ export function HomeBotsTab({
     return []
   }, [selectedBot, selectedGroup, bots])
 
+  const drawerTitle =
+    drawer === 'create'
+      ? 'New bot'
+      : drawer === 'customize'
+        ? 'Customize'
+        : drawer === 'memory'
+          ? 'Memory'
+          : drawer === 'group'
+            ? 'New group'
+            : drawer === 'section'
+              ? 'New section'
+              : ''
+
   return (
     <div className="hb-bots h-full flex flex-col min-h-0">
       <header className="hb-bots-topbar">
         <HomeIconButton onClick={onHome} />
         <div className="hb-bots-topbar-title">
           <h1>Bots</h1>
-          <p>Persistent seatmates with memory and a dedicated workspace.</p>
         </div>
-        <div className="hb-bots-topbar-actions" role="toolbar" aria-label="Create">
-          <button
-            type="button"
-            className="hb-bots-icon-btn"
-            title="New section"
-            aria-label="New section"
-            onClick={() => {
-              setSectionName('')
-              setDrawer('section')
-            }}
-          >
-            <span className="hb-bots-icon-btn-glyph" aria-hidden>
-              #
-            </span>
-          </button>
-          <button
-            type="button"
-            className="hb-bots-icon-btn"
-            title="New group"
-            aria-label="New group"
-            disabled={bots.length < 2}
-            onClick={() => {
-              setGroupName('')
-              setGroupBotIds([])
-              setDrawer('group')
-            }}
-          >
-            <span className="hb-bots-icon-btn-glyph" aria-hidden>
-              ⧉
-            </span>
-          </button>
-          <button
-            type="button"
-            className="hb-bots-icon-btn hb-bots-icon-btn--primary"
-            title="New bot"
-            aria-label="New bot"
-            onClick={openCreateBot}
-          >
-            <span className="hb-bots-icon-btn-glyph" aria-hidden>
-              +
-            </span>
-          </button>
+        <div className="hb-bots-topbar-actions">
+          <div className={`hb-bots-menu${createMenuOpen ? ' is-open' : ''}`}>
+            <button
+              type="button"
+              className="hb-bots-icon-btn hb-bots-icon-btn--primary"
+              title="Add"
+              aria-label="Add"
+              aria-expanded={createMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => {
+                setCreateMenuOpen((o) => !o)
+                setBotMenuOpen(false)
+                setGroupMenuOpen(false)
+              }}
+            >
+              <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                +
+              </span>
+            </button>
+            {createMenuOpen ? (
+              <div className="hb-bots-menu-panel" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setCreateMenuOpen(false)
+                    openCreateBot()
+                  }}
+                >
+                  New bot
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={bots.length < 2}
+                  onClick={() => {
+                    setCreateMenuOpen(false)
+                    setGroupName('')
+                    setGroupBotIds([])
+                    setDrawer('group')
+                  }}
+                >
+                  New group
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setCreateMenuOpen(false)
+                    setSectionName('')
+                    setDrawer('section')
+                  }}
+                >
+                  New section
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
       </header>
 
@@ -535,8 +705,8 @@ export function HomeBotsTab({
         </div>
       ) : null}
 
-      <div className="hb-bots-body">
-        <aside className="hb-bots-sidebar">
+      <div className="hb-bots-body" ref={bodyRef}>
+        <aside className="hb-bots-sidebar" style={{ width: sidebarWidth }}>
           <div className="hb-bots-sidebar-scroll">
             {sections.map((s) => renderSectionBlock(s.id, s.name))}
             {renderSectionBlock(null, sections.length ? 'Unsorted' : 'Seatmates')}
@@ -558,29 +728,18 @@ export function HomeBotsTab({
             ) : null}
           </div>
           <div className="hb-bots-sidebar-foot">
-            <button
-              type="button"
-              className="hb-bots-icon-btn hb-bots-icon-btn--primary hb-bots-icon-btn--sm"
-              title="New bot"
-              aria-label="New bot"
-              onClick={openCreateBot}
-            >
-              <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                +
-              </span>
-            </button>
             <label className="hb-bots-check">
               <input
                 type="checkbox"
                 checked={showHidden}
                 onChange={(e) => setShowHidden(e.target.checked)}
               />
-              Hidden
+              Show hidden
             </label>
             <button
               type="button"
               className="hb-bots-icon-btn hb-bots-icon-btn--sm"
-              title="Refresh roster"
+              title="Refresh"
               aria-label="Refresh roster"
               onClick={() => void refresh()}
             >
@@ -590,6 +749,34 @@ export function HomeBotsTab({
             </button>
           </div>
         </aside>
+
+        <div
+          className="hb-bots-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize roster"
+          aria-valuemin={SIDEBAR_MIN}
+          aria-valuemax={SIDEBAR_MAX}
+          aria-valuenow={sidebarWidth}
+          tabIndex={0}
+          onPointerDown={onResizePointerDown}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+            e.preventDefault()
+            setSidebarWidth((w) => {
+              const next = Math.min(
+                SIDEBAR_MAX,
+                Math.max(SIDEBAR_MIN, w + (e.key === 'ArrowRight' ? 16 : -16)),
+              )
+              try {
+                window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next))
+              } catch {
+                /* ignore */
+              }
+              return next
+            })
+          }}
+        />
 
         <main className="hb-bots-main">
           {selectedBot ? (
@@ -611,82 +798,92 @@ export function HomeBotsTab({
                   form: selectedBot.form,
                 }}
                 title={selectedBot.name}
-                subtitle={`${selectedBot.label ? `${selectedBot.label} · ` : ''}${selectedBot.workspacePath}`}
+                subtitle={selectedBot.label || undefined}
                 headActions={
-                  <>
+                  <div className={`hb-bots-menu hb-bots-menu--end${botMenuOpen ? ' is-open' : ''}`}>
                     <button
                       type="button"
                       className="hb-bots-icon-btn hb-bots-icon-btn--sm"
-                      title="Customize"
-                      aria-label="Customize"
-                      onClick={() => openCustomize(selectedBot)}
-                    >
-                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                        ✎
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="hb-bots-icon-btn hb-bots-icon-btn--sm"
-                      title="Memory"
-                      aria-label="Memory"
-                      onClick={() => void openMemory(selectedBot)}
-                    >
-                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                        ≡
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`hb-bots-icon-btn hb-bots-icon-btn--sm${selectedBot.pinned ? ' is-on' : ''}`}
-                      title={selectedBot.pinned ? 'Unpin' : 'Pin'}
-                      aria-label={selectedBot.pinned ? 'Unpin' : 'Pin'}
-                      aria-pressed={selectedBot.pinned}
-                      onClick={() =>
-                        void api
-                          .botUpdate(selectedBot.id, { pinned: !selectedBot.pinned })
-                          .then(refresh)
-                      }
-                    >
-                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                        ★
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`hb-bots-icon-btn hb-bots-icon-btn--sm${selectedBot.hidden ? ' is-on' : ''}`}
-                      title={selectedBot.hidden ? 'Unhide' : 'Hide'}
-                      aria-label={selectedBot.hidden ? 'Unhide' : 'Hide'}
-                      aria-pressed={selectedBot.hidden}
-                      onClick={() =>
-                        void api
-                          .botUpdate(selectedBot.id, { hidden: !selectedBot.hidden })
-                          .then(refresh)
-                      }
-                    >
-                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                        ◐
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="hb-bots-icon-btn hb-bots-icon-btn--sm hb-bots-icon-btn--danger"
-                      title="Delete bot"
-                      aria-label="Delete bot"
+                      title="Bot menu"
+                      aria-label="Bot menu"
+                      aria-expanded={botMenuOpen}
+                      aria-haspopup="menu"
                       onClick={() => {
-                        if (!confirm(`Delete bot “${selectedBot.name}”? Memory is removed.`)) return
-                        void api.botDelete(selectedBot.id).then(() => {
-                          setSelection({ kind: 'none' })
-                          onProjectsMaybeChanged?.()
-                          return refresh()
-                        })
+                        setBotMenuOpen((o) => !o)
+                        setCreateMenuOpen(false)
+                        setGroupMenuOpen(false)
                       }}
                     >
                       <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                        ×
+                        ⋯
                       </span>
                     </button>
-                  </>
+                    {botMenuOpen ? (
+                      <div className="hb-bots-menu-panel" role="menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setBotMenuOpen(false)
+                            openCustomize(selectedBot)
+                          }}
+                        >
+                          Customize
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setBotMenuOpen(false)
+                            void openMemory(selectedBot)
+                          }}
+                        >
+                          Memory
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setBotMenuOpen(false)
+                            void api
+                              .botUpdate(selectedBot.id, { pinned: !selectedBot.pinned })
+                              .then(refresh)
+                          }}
+                        >
+                          {selectedBot.pinned ? 'Unpin' : 'Pin'}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setBotMenuOpen(false)
+                            void api
+                              .botUpdate(selectedBot.id, { hidden: !selectedBot.hidden })
+                              .then(refresh)
+                          }}
+                        >
+                          {selectedBot.hidden ? 'Unhide' : 'Hide'}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="is-danger"
+                          onClick={() => {
+                            setBotMenuOpen(false)
+                            if (!confirm(`Delete bot “${selectedBot.name}”? Memory is removed.`))
+                              return
+                            void api.botDelete(selectedBot.id).then(() => {
+                              applySelection({ kind: 'none' })
+                              onProjectsMaybeChanged?.()
+                              return refresh()
+                            })
+                          }}
+                        >
+                          Delete bot
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
                 }
               />
             </div>
@@ -708,30 +905,53 @@ export function HomeBotsTab({
                   .map((id) => bots.find((b) => b.id === id)?.name || id.slice(0, 6))
                   .join(' · ')}
                 headActions={
-                  <button
-                    type="button"
-                    className="hb-btn hb-btn-ghost hb-btn-sm hb-btn-danger"
-                    onClick={() => {
-                      if (!confirm(`Delete group “${selectedGroup.name}”?`)) return
-                      void api.botGroupDelete(selectedGroup.id).then(() => {
-                        setSelection({ kind: 'none' })
-                        return refresh()
-                      })
-                    }}
+                  <div
+                    className={`hb-bots-menu hb-bots-menu--end${groupMenuOpen ? ' is-open' : ''}`}
                   >
-                    Delete group
-                  </button>
+                    <button
+                      type="button"
+                      className="hb-bots-icon-btn hb-bots-icon-btn--sm"
+                      title="Group menu"
+                      aria-label="Group menu"
+                      aria-expanded={groupMenuOpen}
+                      aria-haspopup="menu"
+                      onClick={() => {
+                        setGroupMenuOpen((o) => !o)
+                        setCreateMenuOpen(false)
+                        setBotMenuOpen(false)
+                      }}
+                    >
+                      <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                        ⋯
+                      </span>
+                    </button>
+                    {groupMenuOpen ? (
+                      <div className="hb-bots-menu-panel" role="menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="is-danger"
+                          onClick={() => {
+                            setGroupMenuOpen(false)
+                            if (!confirm(`Delete group “${selectedGroup.name}”?`)) return
+                            void api.botGroupDelete(selectedGroup.id).then(() => {
+                              applySelection({ kind: 'none' })
+                              return refresh()
+                            })
+                          }}
+                        >
+                          Delete group
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
                 }
               />
             </div>
           ) : (
             <div className="hb-bots-placeholder">
               <h2>Pick a seatmate</h2>
-              <p>
-                Each bot keeps its own memory, instructions, and a private folder under{' '}
-                <code>{root || '~/BOT_WORKSPACES'}</code>. Remote agents drive them with{' '}
-                <code>homebase_bot_*</code> MCP tools.
-              </p>
+              <p>Chat with a bot or group from the roster.</p>
               <button
                 type="button"
                 className="hb-bots-empty-cta"
@@ -743,26 +963,32 @@ export function HomeBotsTab({
             </div>
           )}
         </main>
+      </div>
 
-        {drawer !== 'none' ? (
-          <aside className="hb-bots-drawer" aria-label="Bot editor">
-            <div className="hb-bots-drawer-head">
-              <strong>
-                {drawer === 'create'
-                  ? 'New bot'
-                  : drawer === 'customize'
-                    ? 'Customize'
-                    : drawer === 'memory'
-                      ? 'Memory'
-                      : drawer === 'group'
-                        ? 'New group'
-                        : 'New section'}
-              </strong>
-              <button type="button" className="hb-btn hb-btn-ghost hb-btn-sm" onClick={() => setDrawer('none')}>
+      {drawer !== 'none' ? (
+        <div
+          className="hb-bots-modal-backdrop"
+          role="presentation"
+          onClick={() => setDrawer('none')}
+        >
+          <div
+            className="hb-bots-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={drawerTitle}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="hb-bots-modal-head">
+              <strong>{drawerTitle}</strong>
+              <button
+                type="button"
+                className="hb-btn hb-btn-ghost hb-btn-sm"
+                onClick={() => setDrawer('none')}
+              >
                 Close
               </button>
             </div>
-            <div className="hb-bots-drawer-body">
+            <div className="hb-bots-modal-body">
               {drawer === 'create' ? (
                 <>
                   <label className="hb-bots-field">
@@ -1088,9 +1314,9 @@ export function HomeBotsTab({
                 </>
               ) : null}
             </div>
-          </aside>
-        ) : null}
-      </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }
