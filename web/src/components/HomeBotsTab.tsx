@@ -2215,7 +2215,7 @@ export function HomeBotsTab({
                                   setBusy(true)
                                   try {
                                     await api.botUpdate(selectedBot.id, {
-                                      browserProfile: e.target.checked ? 'own' : 'shared',
+                                      browserProfile: e.target.checked ? 'own' : 'side',
                                     })
                                     await refresh()
                                   } catch (err) {
@@ -2226,7 +2226,32 @@ export function HomeBotsTab({
                                 })()
                               }}
                             />
-                            Own Chrome profile (its sign-ins aren&apos;t shared)
+                            Own Chrome profile (instead of its side&apos;s)
+                          </label>
+                          <label className="hb-bots-check hb-bots-side">
+                            Side
+                            <select
+                              value={selectedBot.side || 'unassigned'}
+                              disabled={busy}
+                              onChange={(e) => {
+                                const side = e.target.value as 'devcon1' | 'personal' | 'unassigned'
+                                void (async () => {
+                                  setBusy(true)
+                                  try {
+                                    await api.botUpdate(selectedBot.id, { side })
+                                    await refresh()
+                                  } catch (err) {
+                                    setError(err instanceof Error ? err.message : String(err))
+                                  } finally {
+                                    setBusy(false)
+                                  }
+                                })()
+                              }}
+                            >
+                              <option value="devcon1">DevCon1</option>
+                              <option value="personal">Personal</option>
+                              <option value="unassigned">Unassigned (isolated browser)</option>
+                            </select>
                           </label>
                         </fieldset>
                       </>

@@ -96,7 +96,7 @@ describe("per-bot Chrome profiles", () => {
     expect(bot.browserProfile).toBeUndefined();
     expect(updateBot(bot.id, { browserProfile: "own" }).browserProfile).toBe("own");
     expect(buildBotPromptContext(bot.id)).toContain("YOUR OWN Chrome profile");
-    expect(() => updateBot(bot.id, { browserProfile: "other" })).toThrow(/shared/);
+    expect(() => updateBot(bot.id, { browserProfile: "other" })).toThrow(/"side" or "own"/);
     expect(updateBot(bot.id, { browserProfile: "shared" }).browserProfile).toBeUndefined();
     expect(getBot(bot.id)!.browserProfile).toBeUndefined();
     expect(buildBotPromptContext(bot.id)).not.toContain("YOUR OWN Chrome profile");

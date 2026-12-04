@@ -2100,7 +2100,8 @@ export const api = {
       chatMode: BotChatMode | null
       form: BotPresenceForm | null
       skills: BotSkills
-      browserProfile: 'shared' | 'own' | null
+      browserProfile: 'side' | 'own' | null
+      side: 'devcon1' | 'personal' | 'unassigned'
     }>,
   ) =>
     request<{ bot: BotProfile }>(`/api/bots/${encodeURIComponent(botId)}`, {

@@ -3156,8 +3156,16 @@ app.post("/api/bots", async (c) => {
       | { browser?: boolean; vision?: boolean }
       | undefined,
     browserProfile: body.browserProfile != null ? String(body.browserProfile) : undefined,
+    side: body.side != null ? String(body.side) : undefined,
   });
   return c.json({ bot });
+});
+
+// 1.26 — which bots are on which side (and who still needs one).
+app.get("/api/bots-sides", async (c) => {
+  await requireAuth(c);
+  const { botSideReport, botSideMigrationReport } = await import("./bots");
+  return c.json({ sides: botSideReport(), migration: botSideMigrationReport() });
 });
 
 app.post("/api/bots/sections", async (c) => {
@@ -3384,6 +3392,7 @@ app.patch("/api/bots/:botId", async (c) => {
       | undefined,
     browserProfile:
       body.browserProfile !== undefined ? (body.browserProfile == null ? null : String(body.browserProfile)) : undefined,
+    side: body.side !== undefined ? (body.side == null ? null : String(body.side)) : undefined,
   });
   return c.json({ bot });
 });

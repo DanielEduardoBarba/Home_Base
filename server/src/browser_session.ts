@@ -717,9 +717,15 @@ export async function browserWithDriver(
   }
 }
 
-const BOT_PROFILE_ID_RE = /^[a-z0-9]{6,64}$/;
+/** Bot id (own / isolated profile) or a side profile key. */
+const BOT_PROFILE_ID_RE = /^(?:[a-z0-9]{6,64}|side-(?:devcon1|personal))$/;
 
-/** Folder for a bot's own Chrome profile (validated id; never outside PROFILES_ROOT). */
+/**
+ * Folder for a non-shared Chrome profile: a bot id (own / isolated profile) or
+ * "side-devcon1" / "side-personal" (shared by every bot on that side).
+ * Validated; never outside PROFILES_ROOT. The operator's shared profile is
+ * PROFILE_DIR and is never touched here.
+ */
 export function botBrowserProfileDir(botId: string): string {
   const id = String(botId || "");
   if (!BOT_PROFILE_ID_RE.test(id)) throw new Error("invalid bot id for a browser profile");

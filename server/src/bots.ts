@@ -81,6 +81,50 @@ export function normalizeBotSkills(raw: unknown, base?: BotSkills): BotSkills {
 
 export type BotChatMode = "agent" | "ask" | "plan" | "debug";
 
+export type BotSide = "devcon1" | "personal" | "unassigned";
+
+export function normalizeBotSide(raw: unknown): BotSide {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "devcon1" || s === "personal") return s;
+  if (!s || s === "unassigned") return "unassigned";
+  throw new HttpError(400, 'side must be "devcon1", "personal" or "unassigned"');
+}
+
+const DEVCON1_HINT =
+  /devcon\s*1|devcon1|\bdevcon\b|development team|operations assurance|app store|qa (manager|tester)|marketing|clocktrakr|ekklesias|stockwinter|doodlepie|okeroo|gcode|home base dev|\bmanny\b/i;
+const PERSONAL_HINT =
+  /personal|home life|family|household|budget|career|resume|job search|trading|trader|\bchief\b|\bscout\b|sentiment|skeptic|\bcharts?\b|\bnews\b|familycare|agape|church/i;
+
+/**
+ * Best guess for an existing bot's side from its name, label, instructions
+ * and the team rooms it is in. Both or neither matching → unassigned.
+ */
+export function inferBotSide(
+  bot: { name: string; label?: string; instructions?: string },
+  roomNames: string[] = [],
+): BotSide {
+  const own = [bot.name, bot.label || ""].join(" ");
+  const rooms = roomNames.join(" ");
+  const d = DEVCON1_HINT.test(own) || DEVCON1_HINT.test(rooms);
+  const p = PERSONAL_HINT.test(own) || PERSONAL_HINT.test(rooms);
+  if (d !== p) return d ? "devcon1" : "personal";
+  if (!d && !p) {
+    // Weaker signal: standing instructions.
+    const di = DEVCON1_HINT.test(bot.instructions || "");
+    const pi = PERSONAL_HINT.test(bot.instructions || "");
+    if (di !== pi) return di ? "devcon1" : "personal";
+  }
+  return "unassigned";
+}
+
+/** Chrome profile key for a bot run: a bot id (isolated/own) or a side profile. */
+export function botBrowserProfileKey(bot: { id: string; side?: BotSide; browserProfile?: string }): string {
+  if (bot.browserProfile === "own") return bot.id;
+  if (bot.side === "devcon1") return "side-devcon1";
+  if (bot.side === "personal") return "side-personal";
+  return bot.id;
+}
+
 export type BotPresenceForm =
   | "pill"
   | "cloud"
@@ -147,8 +191,14 @@ export type BotProfile = {
   /** Presence blob body shape (Home Visitor GrokBlob forms). */
   form?: BotPresenceForm;
   skills: BotSkills;
-  /** 1.26: "own" = this bot drives Chrome on its own profile (own sign-ins); default shared. */
-  browserProfile?: "shared" | "own";
+  /**
+   * 1.26: Chrome profile mode. Default "side": DevCon1 bots share the devcon1
+   * profile, personal bots the personal one, unassigned bots get an isolated
+   * profile each. "own" = always this bot's own profile.
+   */
+  browserProfile?: "side" | "own";
+  /** 1.26: which side of Dan's life this bot works for (keeps logins apart). */
+  side?: BotSide;
   createdAt: number;
   updatedAt: number;
 };
@@ -192,6 +242,10 @@ type Store = {
    * set, operator-chosen 5 sticks.
    */
   levelsMigratedV1252?: boolean;
+  /** One-time 1.26 migration: best-guess `side` for existing bots. */
+  sidesMigrated?: boolean;
+  /** Names and guessed sides from that migration (for the operator report). */
+  sidesMigrationLog?: Record<string, BotSide>;
   /** The operator's main point of contact; coordinates the other bots. */
   primaryBotId?: string | null;
   sections: BotSection[];
@@ -221,6 +275,7 @@ function emptyStore(): Store {
     collabLevel: BOT_LEVEL_DEFAULT,
     reasoningDepth: BOT_LEVEL_DEFAULT,
     levelsMigratedV1252: true,
+    sidesMigrated: true,
     primaryBotId: null,
     sections: [],
     bots: [],
@@ -249,6 +304,8 @@ function readStore(): Store {
       collabLevel: normalizeBotLevel(raw.collabLevel),
       reasoningDepth: normalizeBotLevel(raw.reasoningDepth),
       levelsMigratedV1252: raw.levelsMigratedV1252 === true,
+      sidesMigrated: raw.sidesMigrated === true,
+      ...(raw.sidesMigrationLog ? { sidesMigrationLog: raw.sidesMigrationLog } : {}),
       primaryBotId:
         typeof raw.primaryBotId === "string" && raw.primaryBotId ? raw.primaryBotId : null,
       sections: Array.isArray(raw.sections) ? raw.sections : [],
@@ -264,7 +321,7 @@ function readStore(): Store {
           ? raw.memoryByBotId
           : {},
     };
-    return migrateLevelsV1252(store, raw);
+    return migrateSidesV126(migrateLevelsV1252(store, raw));
   } catch {
     return emptyStore();
   }
@@ -527,6 +584,7 @@ export async function createBot(input: {
   form?: BotPresenceForm | string;
   skills?: BotSkills;
   browserProfile?: string;
+  side?: string;
 }): Promise<BotProfile> {
   const name = String(input.name || "").trim();
   if (!name) throw new HttpError(400, "name required");
@@ -580,6 +638,7 @@ export async function createBot(input: {
     // Default on: shared Isolated Chrome is the Bot QA surface; vision off.
     skills: normalizeBotSkills(input.skills),
     ...(input.browserProfile === "own" ? { browserProfile: "own" as const } : {}),
+    side: normalizeBotSide(input.side),
     createdAt: now,
     updatedAt: now,
   };
@@ -605,6 +664,7 @@ export function updateBot(
     form: BotPresenceForm | string | null;
     skills: BotSkills;
     browserProfile: string | null;
+    side: string | null;
   }>,
 ): BotProfile {
   const store = readStore();
@@ -653,9 +713,11 @@ export function updateBot(
   }
   if (patch.browserProfile !== undefined) {
     if (patch.browserProfile === "own") bot.browserProfile = "own";
-    else if (patch.browserProfile == null || patch.browserProfile === "shared") delete bot.browserProfile;
-    else throw new HttpError(400, 'browserProfile must be "shared" or "own"');
+    else if (patch.browserProfile == null || patch.browserProfile === "side" || patch.browserProfile === "shared") {
+      delete bot.browserProfile;
+    } else throw new HttpError(400, 'browserProfile must be "side" or "own"');
   }
+  if (patch.side !== undefined) bot.side = normalizeBotSide(patch.side);
   if (patch.skills) {
     // Fields not given keep their current value.
     bot.skills = normalizeBotSkills(patch.skills, bot.skills);
@@ -1066,6 +1128,52 @@ function oneLine(text: string, max: number): string {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
+function browserProfileLine(bot: BotProfile): string {
+  const key = botBrowserProfileKey(bot);
+  if (bot.browserProfile === "own") {
+    return `For you specifically: homebase_browser_* runs on YOUR OWN Chrome profile, so your sign-ins and cookies are not shared with teammates. The browser window itself is still taken in turns.`;
+  }
+  if (key === "side-devcon1" || key === "side-personal") {
+    const side = key === "side-devcon1" ? "DevCon1" : "personal";
+    return `For you specifically: homebase_browser_* runs on the ${side} Chrome profile, shared only with the other ${side} bots, so ${side} sign-ins never mix with the other side's. The browser window itself is still taken in turns.`;
+  }
+  return `For you specifically: you have no side assigned yet, so homebase_browser_* runs on a Chrome profile isolated to you (no sign-ins shared). The browser window itself is still taken in turns.`;
+}
+
+/** Roster side report: bots per side, unassigned listed by name. */
+export function botSideReport(): { devcon1: string[]; personal: string[]; unassigned: string[] } {
+  const out = { devcon1: [] as string[], personal: [] as string[], unassigned: [] as string[] };
+  for (const b of readStore().bots) out[b.side === "devcon1" || b.side === "personal" ? b.side : "unassigned"].push(b.name);
+  return out;
+}
+
+/**
+ * One-time 1.26 migration (runs on first read): give every bot without a side
+ * a best-guess side from its name/label/rooms/instructions (else unassigned)
+ * and fold the old "shared" browser mode into the new default ("side").
+ * Touches no browser profile folders; the operator's shared profile stays.
+ */
+function migrateSidesV126(store: Store): Store {
+  if (store.sidesMigrated) return store;
+  const log: Record<string, BotSide> = {};
+  for (const b of store.bots) {
+    if ((b.browserProfile as string | undefined) === "shared") delete b.browserProfile;
+    if (b.side) continue;
+    const rooms = store.groups.filter((g) => g.botIds.includes(b.id)).map((g) => g.name);
+    b.side = inferBotSide(b, rooms);
+    log[b.name] = b.side;
+  }
+  store.sidesMigrated = true;
+  store.sidesMigrationLog = log;
+  writeStore(store);
+  return store;
+}
+
+/** What the side migration guessed, plus who is still unassigned. */
+export function botSideMigrationReport(): { guessed: Record<string, BotSide>; unassigned: string[] } {
+  return { guessed: { ...(readStore().sidesMigrationLog || {}) }, unassigned: botSideReport().unassigned };
+}
+
 /**
  * Persona + memory + how-you-work protocol for one bot. Injected on every run
  * in that bot's workspace (one-to-one chat, team-room turns, routines, DMs).
@@ -1160,14 +1268,7 @@ export function buildBotPromptContext(botId: string): string {
     `- Never store secrets, passwords, keys, or payment details. For numbers that change, look them up again.`,
     ...(bot.skills?.browser === false
       ? [`=== BROWSER ===`, `The shared browser is turned off for you; don't try homebase_browser_* tools.`]
-      : bot.browserProfile === "own"
-        ? [
-            `=== BROWSER (your own profile) ===`,
-            BOT_SHARED_BROWSER_TESTING_NOTE,
-            `For you specifically: homebase_browser_* runs on YOUR OWN Chrome profile, so your sign-ins and ` +
-              `cookies are not shared with teammates. The browser window itself is still taken in turns.`,
-          ]
-        : [`=== SHARED BROWSER ===`, BOT_SHARED_BROWSER_TESTING_NOTE]),
+      : [`=== BROWSER ===`, BOT_SHARED_BROWSER_TESTING_NOTE, browserProfileLine(bot)]),
     `=== ROUTINES ===`,
     `Recurring or scheduled work: homebase_bot_routine_list/create/update/delete/run. ` +
       `Schedules run on the server without waking a model; an optional http/shell preflight decides wakeWhen. ` +

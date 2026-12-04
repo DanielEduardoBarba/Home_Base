@@ -2755,9 +2755,11 @@ export function buildHomebaseTools(
               properties: { browser: { type: "boolean" }, vision: { type: "boolean" } },
               browserProfile: {
               type: "string",
-              enum: ["shared", "own"],
-              description: "own = this bot uses its own Chrome profile (sign-ins not shared).",
+              enum: ["side", "own"],
+              description:
+                "side (default) = the bot's side profile (devcon1 / personal; isolated when unassigned); own = its own profile.",
             },
+            side: { type: "string", enum: ["devcon1", "personal", "unassigned"] },
           },
             browserProfile: {
               type: "string",
@@ -2790,6 +2792,7 @@ export function buildHomebaseTools(
                 ? (args.skills as { browser?: boolean; vision?: boolean })
                 : undefined,
             browserProfile: args.browserProfile != null ? String(args.browserProfile) : undefined,
+            side: args.side != null ? String(args.side) : undefined,
           });
           return jsonBot({ bot });
         },
@@ -3936,13 +3939,14 @@ export function buildHomebaseTools(
       }
       if (isSeatmateProjectId(projectId)) {
         try {
-          const { findBotByProjectId } = await import("./bots");
+          const { findBotByProjectId, botBrowserProfileKey } = await import("./bots");
           const bot = findBotByProjectId(projectId);
           if (bot) {
             return {
               key: `bot:${bot.id}`,
               name: bot.name,
-              profileOwner: bot.browserProfile === "own" ? bot.id : null,
+              // Side profile (devcon1/personal), own, or isolated when unassigned — never the shared one.
+              profileOwner: botBrowserProfileKey(bot),
             };
           }
         } catch {
