@@ -323,29 +323,28 @@ ensure_priv_session() {
 
   if sudo -n true 2>/dev/null; then
     PRIV_MODE="sudo"
-  elif chat_askpass_ready; then
-    # Chat / agent / Work action PTY — always the sudo card.
-    ensure_priv_via_chat_askpass "$why"
-  elif have_controlling_tty; then
-    # Real interactive terminal (GNOME Terminal, SSH): classic TTY prompt.
-    unset SUDO_ASKPASS SUDO_ASKPASS_REQUIRE HOMEBASE_SUDO_FOR HOMEBASE_CHAT_SUDO || true
-    echo ""
-    echo "  ${C_BOLD}Administrator access${C_RESET} needed (${why})."
-    echo "  ${C_DIM}Enter your laptop password — cached for this run.${C_RESET}"
-    echo ""
-    if ! sudo -v </dev/tty 2>/dev/tty; then
-      echo "  ${C_RED}✗${C_RESET} sudo authentication failed" >&2
-      exit 1
-    fi
-    echo "  ${C_GREEN}✓${C_RESET} sudo ok"
-    PRIV_MODE="sudo"
   else
-    # No TTY: discover askpass (prod runtime first).
+    # Prefer Home Base Chat/Bot sudo card whenever askpass is available.
+    # Work-action PTYs still have a controlling tty — do NOT fall through to a
+    # classic Password: prompt there (operator never sees it in Bots).
     if ! chat_askpass_ready; then
       discover_chat_askpass || true
     fi
     if chat_askpass_ready; then
       ensure_priv_via_chat_askpass "$why"
+    elif have_controlling_tty; then
+      # Real interactive terminal (GNOME Terminal, SSH): classic TTY prompt.
+      unset SUDO_ASKPASS SUDO_ASKPASS_REQUIRE HOMEBASE_SUDO_FOR HOMEBASE_CHAT_SUDO || true
+      echo ""
+      echo "  ${C_BOLD}Administrator access${C_RESET} needed (${why})."
+      echo "  ${C_DIM}Enter your laptop password — cached for this run.${C_RESET}"
+      echo ""
+      if ! sudo -v </dev/tty 2>/dev/tty; then
+        echo "  ${C_RED}✗${C_RESET} sudo authentication failed" >&2
+        exit 1
+      fi
+      echo "  ${C_GREEN}✓${C_RESET} sudo ok"
+      PRIV_MODE="sudo"
     else
       echo "Error: no TTY and no sudo askpass — run from a terminal:" >&2
       echo "    ./build.sh --onboarding" >&2
