@@ -90,11 +90,6 @@ export function BotChatPanel({
   })
 
   const listRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const el = listRef.current
-    if (!el) return
-    el.scrollTop = el.scrollHeight
-  }, [utterances, streaming, pendingApprovals.length, phase])
 
   const blob = presence || (participants[0]
     ? {
@@ -104,35 +99,58 @@ export function BotChatPanel({
       }
     : null)
 
-  const lastBot = useMemo(() => {
-    for (let i = utterances.length - 1; i >= 0; i--) {
-      const u = utterances[i]!
-      if (u.kind === 'bot') return u
+  /** Seatmates still "thinking" — group shows everyone who hasn't spoken yet. */
+  const thinkingList = useMemo(() => {
+    if (!streaming) return [] as BotChatParticipant[]
+    if (!(phase === 'thinking' || phase === 'busy' || phase === 'streaming')) {
+      return [] as BotChatParticipant[]
     }
-    return null
-  }, [utterances])
 
-  const thinkingWho = useMemo(() => {
-    if (!streaming) return null
-    if (lastBot?.streaming && String(lastBot.text || '').trim()) return null
-    if (lastBot?.streaming) {
-      return participantFor(participants, lastBot.botId, lastBot.botName) || participants[0] || null
+    const spokenIds = new Set<string>()
+    const spokenNames = new Set<string>()
+    const emptyStreamingIds = new Set<string>()
+    const emptyStreamingNames = new Set<string>()
+    for (const u of utterances) {
+      if (u.kind !== 'bot') continue
+      const nameKey = (u.botName || '').trim().toLowerCase()
+      if (String(u.text || '').trim()) {
+        if (u.botId) spokenIds.add(u.botId)
+        if (nameKey) spokenNames.add(nameKey)
+        continue
+      }
+      // Empty streaming utterance already renders its own inline thinking row.
+      if (u.streaming) {
+        if (u.botId) emptyStreamingIds.add(u.botId)
+        if (nameKey) emptyStreamingNames.add(nameKey)
+      }
     }
-    // Busy/thinking before first assistant tokens — show active seatmate.
-    if (phase === 'thinking' || phase === 'busy' || phase === 'streaming') {
-      return (
-        participantFor(participants, presence?.id) ||
-        participants[0] ||
-        null
-      )
-    }
-    return null
-  }, [streaming, phase, lastBot, participants, presence?.id])
 
-  const showThinkingCard =
-    !!thinkingWho &&
-    streaming &&
-    (phase === 'thinking' || phase === 'busy' || !String(lastBot?.text || '').trim())
+    const pool: BotChatParticipant[] =
+      group || participants.length > 1
+        ? participants
+        : (() => {
+            if (presence) {
+              const one = participantFor(participants, presence.id)
+              if (one) return [one]
+            }
+            return participants.slice(0, 1)
+          })()
+
+    return pool.filter((p) => {
+      const nameKey = p.name.trim().toLowerCase()
+      if (spokenIds.has(p.id) || spokenNames.has(nameKey)) return false
+      if (emptyStreamingIds.has(p.id) || emptyStreamingNames.has(nameKey)) return false
+      return true
+    })
+  }, [streaming, phase, utterances, participants, group, presence?.id])
+
+  const showThinkingCards = thinkingList.length > 0
+
+  useEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }, [utterances, streaming, pendingApprovals.length, phase, thinkingList.length])
 
   return (
     <div className="hb-botchat">
@@ -159,7 +177,7 @@ export function BotChatPanel({
       </div>
 
       <div className="hb-botchat-list" ref={listRef}>
-        {!utterances.length && !showThinkingCard ? (
+        {!utterances.length && !showThinkingCards ? (
           <div className="hb-botchat-empty">
             <p>Say hello — only human and seatmate replies show here.</p>
           </div>
@@ -221,31 +239,36 @@ export function BotChatPanel({
           })
         )}
 
-        {showThinkingCard && thinkingWho && !(lastBot?.streaming && !String(lastBot.text || '').trim()) ? (
-          <div className="hb-botchat-card hb-botchat-card--bot is-streaming is-thinking">
-            <div className="hb-botchat-card-meta">
-              <BotPresenceBlob
-                id={thinkingWho.id}
-                color={thinkingWho.color}
-                form={thinkingWho.form}
-                size={22}
-                streaming
-                phase="thinking"
-              />
-              <span style={{ color: thinkingWho.color }}>{thinkingWho.name}</span>
-            </div>
-            <div className="hb-botchat-card-body">
-              <p className="hb-botchat-thinking" aria-live="polite">
-                <span className="hb-botchat-thinking-label">thinking</span>
-                <span className="hb-botchat-thinking-dots" aria-hidden>
-                  <i />
-                  <i />
-                  <i />
-                </span>
-              </p>
-            </div>
-          </div>
-        ) : null}
+        {showThinkingCards
+          ? thinkingList.map((who) => (
+              <div
+                key={`thinking:${who.id}`}
+                className="hb-botchat-card hb-botchat-card--bot is-streaming is-thinking"
+              >
+                <div className="hb-botchat-card-meta">
+                  <BotPresenceBlob
+                    id={who.id}
+                    color={who.color}
+                    form={who.form}
+                    size={22}
+                    streaming
+                    phase="thinking"
+                  />
+                  <span style={{ color: who.color }}>{who.name}</span>
+                </div>
+                <div className="hb-botchat-card-body">
+                  <p className="hb-botchat-thinking" aria-live="polite">
+                    <span className="hb-botchat-thinking-label">thinking</span>
+                    <span className="hb-botchat-thinking-dots" aria-hidden>
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                  </p>
+                </div>
+              </div>
+            ))
+          : null}
 
         {pendingApprovals.map((ap) => {
           const isPrefs = ap.kind === 'bot_run_prefs'
