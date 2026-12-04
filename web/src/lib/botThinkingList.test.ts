@@ -69,6 +69,24 @@ describe('botThinkingList', () => {
     expect(list.map((p) => p.id)).toEqual(['d', 'q', 'o'])
   })
 
+  test('prior-turn speech does not hide the cast on a new send', () => {
+    const list = botThinkingList({
+      streaming: true,
+      phase: 'busy',
+      utterances: [
+        { id: 'u0', kind: 'human', text: 'old' },
+        { id: 'a0', kind: 'bot', text: 'Manny here', botId: 'm', botName: 'Manny' },
+        { id: 'a1', kind: 'bot', text: 'Dev here', botId: 'd', botName: 'DevCon1 Developer' },
+        { id: 'a2', kind: 'bot', text: 'QA here', botId: 'q', botName: 'DevCon1 QA Manager' },
+        { id: 'a3', kind: 'bot', text: 'Ops here', botId: 'o', botName: 'Operations Assurance' },
+        { id: 'u1', kind: 'human', text: 'new ask' },
+      ],
+      participants: cast,
+      group: true,
+    })
+    expect(list.map((p) => p.id)).toEqual(['m', 'd', 'q', 'o'])
+  })
+
   test('skips empty streaming card owner (inline thinking covers them)', () => {
     const list = botThinkingList({
       streaming: true,

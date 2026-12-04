@@ -48,6 +48,11 @@ import {
   cursorApiKeyConfigured,
   loadCursorApiKey,
 } from "./secrets_vault";
+import {
+  historySliceForBots,
+  isBotProjectId,
+  slimBotTabsForClient,
+} from "./bot_chat_wire";
 
 export type ChatImage = {
   mimeType: string;
@@ -1133,11 +1138,14 @@ export function broadcastAllCursor(payload: unknown): void {
   }
 }
 
-function outbound(payload: unknown): unknown {
+function outbound(projectId: string, payload: unknown): unknown {
   if (!payload || typeof payload !== "object") return payload;
   const msg = payload as { type?: string; tab?: ChatTab };
   if (msg.type !== "tab" || !msg.tab) return payload;
-  const [tab] = slimTabsForClient([msg.tab]);
+  const slim = isBotProjectId(projectId)
+    ? (slimBotTabsForClient([msg.tab]) as ChatTab[])
+    : slimTabsForClient([msg.tab]);
+  const [tab] = slim;
   if (!tab) return payload;
   return {
     ...msg,
@@ -1151,7 +1159,7 @@ function outbound(payload: unknown): unknown {
 function broadcast(projectId: string, payload: unknown): void {
   const set = subscribers.get(projectId);
   if (!set) return;
-  const wire = outbound(payload);
+  const wire = outbound(projectId, payload);
   for (const send of set) {
     try {
       send(wire);
@@ -1647,7 +1655,10 @@ function workspacePayload(projectId: string, ws: Workspace): Record<string, unkn
       /* ignore */
     }
   }
-  const tabs = slimTabsForClient(ws.tabs).map((t) => ({
+  const slim = isBotProjectId(projectId)
+    ? (slimBotTabsForClient(ws.tabs) as ChatTab[])
+    : slimTabsForClient(ws.tabs);
+  const tabs = slim.map((t) => ({
     ...t,
     running: running.has(sessionKey(projectId, t.id)),
   }));
@@ -1656,6 +1667,7 @@ function workspacePayload(projectId: string, ws: Workspace): Record<string, unkn
     ...ws,
     // Always advertise live run state, never a stale persisted flag.
     // Tabs are a phone-sized copy — the stored workspace is not mutated here.
+    // hb-bot-* workspaces use bot_chat_wire (convo-only pages) to avoid tool-storm OOM.
     tabs,
     configured: cursorConfigured(),
     importable: ws.tabs.length === 0,
@@ -2566,11 +2578,11 @@ export async function handleCursorMessage(
       send({ type: "history", chatId, messages: [], total: 0, done: true });
       return;
     }
-    const page = historySlice(
-      tab.messages || [],
-      String(msg.beforeId || ""),
-      Number(msg.limit) || 40,
-    );
+    const beforeId = String(msg.beforeId || "");
+    const limit = Number(msg.limit) || 40;
+    const page = isBotProjectId(projectId)
+      ? historySliceForBots(tab.messages || [], beforeId, limit)
+      : historySlice(tab.messages || [], beforeId, limit);
     send({ type: "history", chatId, ...page });
     return;
   }

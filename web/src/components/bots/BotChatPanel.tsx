@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useBotChat } from '../../hooks/useBotChat'
 import type { BotChatMode, BotChatParticipant, BotPresenceForm } from '../../lib/botChatTypes'
+import { botHistoryLoadState } from '../../lib/botChatHistoryFlow'
 import { botThinkingList } from '../../lib/botThinkingList'
 import { ChatMarkdown } from '../ChatMarkdown'
 import { BotPresenceBlob } from './BotPresenceBlob'
@@ -83,6 +84,9 @@ export function BotChatPanel({
     submitSudo,
     allowSavedSudo,
     denySudo,
+    workspaceReady,
+    historyTotal,
+    historyLoaded,
   } = useBotChat({
     projectId,
     chatId,
@@ -105,7 +109,7 @@ export function BotChatPanel({
       }
     : null)
 
-  /** Seatmates still "thinking" — group shows everyone who hasn't spoken yet. */
+  /** Seatmates still "thinking" — group shows everyone who hasn't spoken yet this turn. */
   const thinkingList = useMemo(
     () =>
       botThinkingList({
@@ -120,6 +124,16 @@ export function BotChatPanel({
   )
 
   const showThinkingCards = thinkingList.length > 0
+  const historyLoad = useMemo(
+    () =>
+      botHistoryLoadState({
+        workspaceReady,
+        connState,
+        historyTotal,
+        historyLoaded,
+      }),
+    [workspaceReady, connState, historyTotal, historyLoaded],
+  )
 
   useEffect(() => {
     const el = listRef.current
@@ -167,6 +181,21 @@ export function BotChatPanel({
       </div>
 
       <div className="hb-botchat-list" ref={listRef}>
+        {historyLoad.show ? (
+          <div
+            className="hb-chat-load"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={historyLoad.pct}
+            aria-label={historyLoad.label}
+          >
+            <div className="hb-chat-load-track">
+              <div className="hb-chat-load-fill" style={{ width: `${historyLoad.pct}%` }} />
+            </div>
+            <span className="hb-chat-load-label">{historyLoad.label}</span>
+          </div>
+        ) : null}
         {!utterances.length && !showThinkingCards ? (
           <div className="hb-botchat-empty">
             <p>Say hello — only human and seatmate replies show here.</p>

@@ -16,6 +16,7 @@ import {
   readChatDraft,
   writeChatDraft,
 } from '../lib/uiPrefs'
+import { countableBotMessages } from '../lib/botChatHistoryFlow'
 
 export type UseBotChatOpts = {
   projectId: string
@@ -66,9 +67,14 @@ export function useBotChat(opts: UseBotChatOpts) {
   const draftChatRef = useRef({ projectId: '', chatId: '' })
   /** Ignore tab.running=false briefly after send — snapshot can race before the server marks running. */
   const ignoreIdleUntilRef = useRef(0)
+  /** Ignore stale done/cancelled from the previous turn that land right after a new send. */
+  const ignoreDoneUntilRef = useRef(0)
   const historyFromRef = useRef(0)
   const historyFlightRef = useRef(false)
+  const historyKeyRef = useRef('')
   const [historyFrom, setHistoryFrom] = useState(0)
+  const [historyTotal, setHistoryTotal] = useState<number | null>(null)
+  const [workspaceReady, setWorkspaceReady] = useState(false)
 
   chatIdRef.current = chatId
   projectIdRef.current = projectId
@@ -91,6 +97,10 @@ export function useBotChat(opts: UseBotChatOpts) {
   const applyTabMessages = useCallback((tab: ChatTab) => {
     if (tab.id !== chatIdRef.current) return
     setMessages((prev) => mergeChatMessages(prev, tab.messages || []))
+    setWorkspaceReady(true)
+    if (typeof tab.historyTotal === 'number' && Number.isFinite(tab.historyTotal)) {
+      setHistoryTotal(Math.max(0, tab.historyTotal))
+    }
     if (typeof tab.historyFrom === 'number' && Number.isFinite(tab.historyFrom)) {
       setHistoryFrom(Math.max(0, tab.historyFrom))
     }
@@ -123,8 +133,12 @@ export function useBotChat(opts: UseBotChatOpts) {
     setStreaming(false)
     setPhase('idle')
     ignoreIdleUntilRef.current = 0
+    ignoreDoneUntilRef.current = 0
     historyFlightRef.current = false
+    historyKeyRef.current = ''
     setHistoryFrom(0)
+    setHistoryTotal(null)
+    setWorkspaceReady(false)
     setError('')
     setPendingApprovals([])
     setDraft(projectId && chatId ? readChatDraft(projectId, chatId) : '')
@@ -219,14 +233,17 @@ export function useBotChat(opts: UseBotChatOpts) {
 
           if (msg.type === 'history' && forUs) {
             historyFlightRef.current = false
+            historyKeyRef.current = ''
             const batch = (Array.isArray(msg.messages) ? msg.messages : []) as ChatMsg[]
+            const total = Number(msg.total)
             setMessages((prev) => {
               const have = new Set(prev.map((m) => m.id))
               const older = batch.filter((m) => m.id && !have.has(m.id))
               if (!older.length) return prev
               return [...older, ...prev]
             })
-            // Keep pulling until the server says we're at the start.
+            if (Number.isFinite(total)) setHistoryTotal(total)
+            // Agent-style: keep pulling until done; historyFrom>0 means more behind.
             setHistoryFrom(msg.done || batch.length === 0 ? 0 : 1)
             return
           }
@@ -412,6 +429,8 @@ export function useBotChat(opts: UseBotChatOpts) {
           }
 
           if (msg.type === 'done' || msg.type === 'cancelled') {
+            // Stale completion from the previous turn can land right after a new send.
+            if (Date.now() < ignoreDoneUntilRef.current) return
             ignoreIdleUntilRef.current = 0
             setStreaming(false)
             setPhase('idle')
@@ -422,6 +441,7 @@ export function useBotChat(opts: UseBotChatOpts) {
           }
 
           if (msg.type === 'error') {
+            if (Date.now() < ignoreDoneUntilRef.current) return
             ignoreIdleUntilRef.current = 0
             setStreaming(false)
             setPhase('error')
@@ -451,15 +471,17 @@ export function useBotChat(opts: UseBotChatOpts) {
     [messages, participants, group],
   )
 
-  // Backfill older pages so Bots chat doesn't look empty after a tools-heavy wire window.
+  // Agent-style progressive backfill (flight keyed by oldest id — no unbounded hammering).
   useEffect(() => {
-    if (connState !== 'live') return
+    if (!workspaceReady || connState !== 'live') return
     if (historyFrom <= 0) return
-    if (historyFlightRef.current) return
     const oldest = messagesRef.current.find(
       (m) => m.id && m.id !== 'hb-history-trim' && m.id !== 'hb-wire-trim' && !/-r\d+$/.test(m.id),
     )
     if (!oldest?.id) return
+    const key = `${chatIdRef.current}:${oldest.id}`
+    if (historyKeyRef.current === key || historyFlightRef.current) return
+    historyKeyRef.current = key
     historyFlightRef.current = true
     const ok = sendWs({
       type: 'history',
@@ -467,8 +489,19 @@ export function useBotChat(opts: UseBotChatOpts) {
       beforeId: oldest.id,
       limit: 40,
     })
-    if (!ok) historyFlightRef.current = false
-  }, [connState, historyFrom, messages, sendWs])
+    if (!ok) {
+      historyFlightRef.current = false
+      historyKeyRef.current = ''
+      return
+    }
+    const timer = window.setTimeout(() => {
+      if (historyKeyRef.current === key) {
+        historyFlightRef.current = false
+        historyKeyRef.current = ''
+      }
+    }, 8000)
+    return () => window.clearTimeout(timer)
+  }, [workspaceReady, connState, historyFrom, messages, sendWs])
 
   const send = useCallback(
     (text?: string) => {
@@ -488,7 +521,9 @@ export function useBotChat(opts: UseBotChatOpts) {
       if (ok) {
         setDraft('')
         clearChatDraft(projectIdRef.current, chatIdRef.current)
-        ignoreIdleUntilRef.current = Date.now() + 4000
+        // Keep thinking cast up: ignore stale done + tab.running=false races.
+        ignoreDoneUntilRef.current = Date.now() + 2000
+        ignoreIdleUntilRef.current = Date.now() + 25_000
         setStreaming(true)
         setPhase('busy')
         setError('')
@@ -575,6 +610,8 @@ export function useBotChat(opts: UseBotChatOpts) {
     setSudoBusy(false)
   }, [sendWs, sudoPrompt?.id])
 
+  const historyLoaded = countableBotMessages(messages).length
+
   return {
     utterances,
     rawMessages: messages,
@@ -595,5 +632,9 @@ export function useBotChat(opts: UseBotChatOpts) {
     submitSudo,
     allowSavedSudo,
     denySudo,
+    workspaceReady,
+    historyTotal,
+    historyLoaded,
+    historyFrom,
   }
 }

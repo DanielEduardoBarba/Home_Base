@@ -3,9 +3,26 @@ import type { BotChatParticipant, BotChatUtterance } from './botChatTypes'
 export type BotThinkingPhase = 'idle' | 'thinking' | 'streaming' | 'busy' | 'error'
 
 /**
+ * Utterances that belong to the in-flight turn only (after the latest human
+ * message). Prior turns must not mark seatmates as "already spoken" or the
+ * group thinking cast stays empty on every follow-up send.
+ */
+export function utterancesForCurrentTurn(utterances: BotChatUtterance[]): BotChatUtterance[] {
+  let lastHuman = -1
+  for (let i = utterances.length - 1; i >= 0; i--) {
+    if (utterances[i]?.kind === 'human') {
+      lastHuman = i
+      break
+    }
+  }
+  if (lastHuman < 0) return utterances
+  return utterances.slice(lastHuman)
+}
+
+/**
  * Seatmates that should show on the Grok-style thinking cast while a run is live.
- * Group: everyone who hasn't spoken yet (and isn't already on an empty streaming card).
- * Solo: the active presence / first participant.
+ * Group: everyone who hasn't spoken yet this turn (and isn't already on an empty
+ * streaming card). Solo: the active presence / first participant.
  */
 export function botThinkingList(opts: {
   streaming: boolean
@@ -21,12 +38,14 @@ export function botThinkingList(opts: {
   if (!streaming) return []
   if (!participants.length) return []
 
+  const turn = utterancesForCurrentTurn(utterances)
+
   const spokenIds = new Set<string>()
   const spokenNames = new Set<string>()
   const emptyStreamingIds = new Set<string>()
   const emptyStreamingNames = new Set<string>()
 
-  for (const u of utterances) {
+  for (const u of turn) {
     if (u.kind !== 'bot') continue
     const nameKey = (u.botName || '').trim().toLowerCase()
     if (String(u.text || '').trim()) {
