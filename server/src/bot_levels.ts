@@ -51,7 +51,7 @@ export const COLLAB_LEVEL_META: BotLevelMeta[] = [
 
 export const DEPTH_LEVEL_META: BotLevelMeta[] = [
   { level: 1, name: "Quick", hint: "Direct answers, minimal checking." },
-  { level: 2, name: "Careful", hint: "Restates the goal and re-reads its own result." },
+  { level: 2, name: "Careful", hint: "On real work: restates the goal and re-reads its own result." },
   { level: 3, name: "Thorough", hint: "Plans multi-step work and backs claims with evidence." },
   {
     level: 4,
@@ -225,13 +225,29 @@ const DEPTH_LINES: string[][] = [
   ],
 ];
 
+/**
+ * The dial sets how rigorous real work is, not how long a simple answer takes.
+ * Without these, a bot at a high depth plans, weighs alternatives and
+ * self-critiques its way to a long reply to a one-line question.
+ */
+const DEPTH_PROPORTION_LINES: string[] = [
+  "Match your effort to the ask. A greeting, a quick question, or anything you can answer from what " +
+    "you already know or one quick lookup gets a short, direct reply straight away: no plan, no " +
+    "alternatives, no extra tool calls.",
+  "Lead with the answer and stop once it is answered. Do not restate the question, narrate your " +
+    "process, or add options and caveats nobody asked for.",
+  "Everything below is the standard for real work: changing things, multi-step tasks, results someone " +
+    "will rely on. Apply it in full there, and not to small talk or simple questions.",
+];
+
 /** Cumulative "how you think" lines for a reasoning depth. */
 export function depthProtocolLines(rawLevel: unknown): string[] {
   const level = normalizeBotLevel(rawLevel);
-  const out: string[] = [];
-  for (let i = 0; i < level; i++) out.push(...DEPTH_LINES[i]!);
-  // Level 1 is the terse profile; higher levels replace "briefly" with rigor.
-  return level > 1 ? out.slice(1) : out;
+  // Level 1 is the terse profile for everything.
+  if (level === 1) return [...DEPTH_LINES[0]!];
+  const out: string[] = [...DEPTH_PROPORTION_LINES];
+  for (let i = 1; i < level; i++) out.push(...DEPTH_LINES[i]!);
+  return out;
 }
 
 const COLLAB_SOLO_LINES: string[][] = [

@@ -72,6 +72,18 @@ describe("bot levels", () => {
     expect(depthProtocolLines(5).length).toBeGreaterThan(depthProtocolLines(3).length);
     expect(depthProtocolLines(3).length).toBeGreaterThan(depthProtocolLines(2).length);
 
+    // Every depth keeps simple things simple: the rigor is scoped to real work,
+    // and that scoping comes before any of it.
+    for (const level of [2, 3, 4, 5]) {
+      const lines = depthProtocolLines(level);
+      expect(lines[0]).toContain("Match your effort to the ask");
+      expect(lines[1]).toContain("Lead with the answer");
+      expect(lines[2]).toContain("standard for real work");
+      const rigorAt = lines.findIndex((l) => l.includes("restate the goal"));
+      expect(rigorAt).toBeGreaterThan(2);
+    }
+    expect(depthProtocolLines(1)).toHaveLength(1);
+
     expect(collabSoloLines(1).join(" ")).toContain("Do not message other bots");
     expect(collabSoloLines(5).join(" ")).toContain("homebase_team_message");
     expect(collabSoloLines(5).join(" ")).not.toContain("Do not message other bots");

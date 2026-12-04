@@ -759,9 +759,10 @@ function wakeLines(wakes: Wake[], bot: BotProfile, isLead: boolean): string[] {
       } else {
         add(
           isLead
-            ? "The operator wrote to the room without naming anyone, and you are the lead. Decide who should " +
-                "handle it: answer yourself if it is yours, otherwise hand it to the right teammate(s) with a " +
-                "clear ask and say who owns what."
+            ? "The operator wrote to the room without naming anyone, and you are the lead. If it is a simple " +
+                "question or something you can settle yourself, just answer it — do not turn it into a team " +
+                "task. Otherwise decide who should handle it: hand it to the right teammate(s) with a clear " +
+                "ask and say who owns what."
             : "The operator wrote to the room without naming anyone. Respond if this falls in your role.",
         );
       }
@@ -858,7 +859,8 @@ export const VERIFY_PROMPT =
   `Then reply with ONE short message:\n` +
   `- if everything holds: "Double-checked: <what you verified>" in one or two lines, or\n` +
   `- if you changed something: what was wrong and what you fixed.\n` +
-  `If your previous message was only conversation and there is nothing to verify, reply with exactly [[pass]].`;
+  `If your previous message was only conversation, or a quick lookup that changed nothing, there is nothing ` +
+  `to verify: reply with exactly [[pass]].`;
 
 /* ---------------------------- cards ------------------------------- */
 
@@ -1261,7 +1263,9 @@ async function runVerify(
   const text = String(result.text || "").trim();
   const said = result.status === "done" && !!text && !isPassReply(text);
   const corrected = said && result.steps.some((s) => s.kind === "edit");
-  const verified = result.status === "done" && !corrected;
+  // Only a check that actually reported back counts. "[[pass]]" means there was
+  // nothing to verify, so the answer must not be shown as double-checked.
+  const verified = said && !corrected;
   // A plain "it holds" belongs on the answer itself. A correction, or a check
   // that hands something to a teammate, is a message the room needs to see.
   const handsOff =

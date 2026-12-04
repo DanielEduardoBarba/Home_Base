@@ -1055,7 +1055,7 @@ export function buildBotPromptContext(botId: string): string {
   lines.push(
     `=== HOW YOU WORK (reasoning depth ${depth.level}/${BOT_LEVEL_MAX}: ${depth.name}) ===`,
     ...depthProtocolLines(depth.level).map((l) => `- ${l}`),
-    `- Do the work with your tools rather than describing what could be done. ` +
+    `- When there is work to do, do it with your tools rather than describing what could be done. ` +
       `Say plainly what you did, what you found, and what is still open.`,
     `=== TEAMWORK (collaboration ${collab.level}/${BOT_LEVEL_MAX}: ${collab.name}) ===`,
     ...collabSoloLines(collab.level).map((l) => `- ${l}`),

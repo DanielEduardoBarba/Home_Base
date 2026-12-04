@@ -27,7 +27,7 @@ const FALLBACK_COLLAB: BotLevelMeta[] = [
 
 const FALLBACK_DEPTH: BotLevelMeta[] = [
   { level: 1, name: 'Quick', hint: 'Direct answers, minimal checking.' },
-  { level: 2, name: 'Careful', hint: 'Restates the goal and re-reads its own result.' },
+  { level: 2, name: 'Careful', hint: 'On real work: restates the goal and re-reads its own result.' },
   { level: 3, name: 'Thorough', hint: 'Plans multi-step work and backs claims with evidence.' },
   {
     level: 4,
@@ -204,7 +204,7 @@ export function BotsSettings() {
       <LevelDial
         id="depth"
         title="Reasoning depth"
-        blurb="How hard each individual bot thinks: planning, checking its work against evidence, weighing alternatives, and the model's own effort setting. Higher means slower, more careful answers."
+        blurb="How rigorous each bot is on real work: planning, checking against evidence, weighing alternatives, and the model's own effort setting. Simple questions get a short, direct answer at every level. Higher means slower, more careful work."
         levels={depthLevels}
         value={reasoningDepth}
         onChange={(level) => {

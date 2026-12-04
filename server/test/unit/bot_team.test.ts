@@ -499,6 +499,28 @@ describe("team rooms: each bot is its own agent", () => {
     expect(second!.steps).toEqual([fix]);
   });
 
+  test("a double-check with nothing to verify ([[pass]]) leaves the answer unmarked", async () => {
+    setBotsSettings({ collabLevel: 2, reasoningDepth: 5 });
+    const { group } = await makeTeam([["Nova", "Developer"], ["Vera", "QA"]]);
+    const lookup: BotStep = { id: "s1", kind: "shell", label: "df -h", status: "done" };
+    const { calls } = useScript((ctx) =>
+      ctx.prompt.startsWith("[Double-check pass")
+        ? { text: "[[pass]]" }
+        : { text: "Disk is at 41%.", steps: [lookup] },
+    );
+    await _roomHumanMessageForTests(group.id, "@Nova how full is the disk?");
+    await _waitRoomIdleForTests(group.id);
+    expect(calls.map((c) => c.bot)).toEqual(["Nova", "Nova"]);
+    expect(calls[1]!.prompt).toContain("a quick lookup that changed nothing");
+    expect(spoken(group)).toEqual(["Nova: Disk is at 41%."]);
+    const card = roomMessages(group).find((m) => m.bot?.name === "Nova")!;
+    // Nothing was checked, so nothing is claimed.
+    expect(card.turn).toMatchObject({ status: "done", reason: "operator" });
+    expect(card.turn!.verified).toBeUndefined();
+    expect(card.streaming).toBe(false);
+    expect(card.steps!.map((s) => s.label)).toEqual(["df -h"]);
+  });
+
   test("a double-check that hands off is posted, and the handoff happens after it", async () => {
     setBotsSettings({ collabLevel: 2, reasoningDepth: 5 });
     const { group } = await makeTeam([["Nova", "Developer"], ["Vera", "QA"]]);
@@ -698,6 +720,20 @@ describe("team rooms: each bot is its own agent", () => {
     expect(prompt).toContain("Do not prefix your name and do not speak for teammates");
     expect(prompt).toContain("reasoning depth 5/5: Exhaustive");
     expect(prompt).toContain("independent review");
+    expect(prompt).toContain("Match your effort to the ask");
+
+    // An unaddressed simple question is the lead's to answer, not a team project.
+    const triage = buildRoomTurnPrompt({
+      group,
+      bot: bots[0]!,
+      isLead: true,
+      wakes: [{ reason: "operator", addressed: "lead" }],
+      transcript: "  Operator: what port does the API use?",
+      collabLevel: 5,
+      depthLevel: 5,
+    });
+    expect(triage).toContain("you are the lead");
+    expect(triage).toContain("just answer it");
 
     const lean = buildRoomTurnPrompt({
       group,

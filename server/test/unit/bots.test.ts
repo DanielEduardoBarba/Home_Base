@@ -233,6 +233,10 @@ describe("Home Base Bots", () => {
     expect(max).toContain("homebase_team_message");
     expect(max).toContain("homebase_bot_followup");
     expect(max).toContain("double-check pass");
+    // Max depth is rigor for real work — a simple question still gets a simple answer,
+    // and the bot is told so before any of the rigor.
+    expect(max).toContain("Match your effort to the ask");
+    expect(max.indexOf("Match your effort to the ask")).toBeLessThan(max.indexOf("Critique your draft"));
 
     setBotsSettings({ collabLevel: 1, reasoningDepth: 1 });
     const lean = buildBotPromptContext(atlas.id);
