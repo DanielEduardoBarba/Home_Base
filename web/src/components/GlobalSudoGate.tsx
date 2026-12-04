@@ -22,8 +22,13 @@ export function GlobalSudoGate() {
 
   const pull = useCallback(async () => {
     try {
-      // Agent Chat / Bots already show an in-thread + composer sudo surface.
-      if (typeof document !== 'undefined' && document.querySelector('[data-hb-sudo-local]')) {
+      // Only suppress when an *active* in-thread sudo surface is open (value=1).
+      // Presence of the attribute without "1" (or a stale node) must not hide this gate —
+      // Bots scene especially relies on this when local prompt state lags the askpass file.
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[data-hb-sudo-local="1"]')
+      ) {
         setOpen(false)
         return
       }
@@ -48,9 +53,10 @@ export function GlobalSudoGate() {
     void pull()
   }, [pull])
 
+  // Fast poll while waiting — deploy askpass times out ~2 min; 5s was too easy to miss.
   useVisibleInterval(() => {
     void pull()
-  }, open ? 2_000 : 5_000)
+  }, open ? 1_000 : 2_000)
 
   const onAllow = async () => {
     setBusy(true)

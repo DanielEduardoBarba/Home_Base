@@ -170,7 +170,8 @@ export function useBotChat(opts: UseBotChatOpts) {
     }
   }, [])
 
-  // Askpass can land a pending file before the WS frame — poll like Agent chat.
+  // Askpass can land a pending file before the WS frame — poll fast so Bots
+  // composer sudo appears even when GlobalSudoGate is suppressed or delayed.
   useEffect(() => {
     const pull = () => {
       void api
@@ -183,12 +184,15 @@ export function useBotChat(opts: UseBotChatOpts) {
               prompt: String(s.pending.prompt || '[sudo] password required'),
               hasVault: Boolean(s.cached || s.persistent || s.sessionCached),
             })
+          } else {
+            setSudoPrompt(null)
+            setSudoBusy(false)
           }
         })
         .catch(() => undefined)
     }
     pull()
-    const t = window.setInterval(pull, 5000)
+    const t = window.setInterval(pull, 1500)
     return () => window.clearInterval(t)
   }, [])
 

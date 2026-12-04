@@ -7320,11 +7320,11 @@ html.hb-view-max .hb-topbar {
   margin-top: 0.35rem;
 }
 
-/* —— Global sudo gate (any scene) —— */
+/* —— Global sudo gate (any scene, above deploy banner z=200 / bots chrome) —— */
 .hb-global-sudo-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 240;
   display: flex;
   align-items: center;
   justify-content: center;

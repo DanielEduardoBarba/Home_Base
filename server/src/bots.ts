@@ -341,6 +341,7 @@ export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
   root: string;
   defaultModel: string;
 } {
+  ensureSharedBrowserTestingMemory();
   const store = readStore();
   const bots = opts.includeHidden
     ? store.bots
@@ -419,7 +420,10 @@ export async function createBot(input: {
     label: input.label ? String(input.label).trim().slice(0, 48) : undefined,
     color: String(input.color || pickColor(store.bots.length)).slice(0, 16),
     avatar: String(input.avatar || initials(name)).slice(0, 4),
-    instructions: String(input.instructions || "").slice(0, 8000),
+    instructions: String(
+      input.instructions ||
+        `When testing Home Base or web UIs, use the shared Isolated Chrome (homebase_browser_*) — one profile for all bots.`,
+    ).slice(0, 8000),
     sectionId: input.sectionId ?? null,
     pinned: false,
     hidden: false,
@@ -430,7 +434,8 @@ export async function createBot(input: {
     chatMode: normalizeBotChatMode(input.chatMode),
     form: normalizeBotPresenceForm(input.form),
     skills: {
-      browser: !!input.skills?.browser,
+      // Default on: shared Isolated Chrome is the Bot QA surface.
+      browser: input.skills?.browser !== false,
       vision: !!input.skills?.vision,
       git: input.skills?.git !== false,
       notify: !!input.skills?.notify,
@@ -680,8 +685,43 @@ export function forgetBotMemory(input: {
   return { ok: true, removed };
 }
 
+/**
+ * Standing note injected for every bot: shared Isolated Chrome is the UI test
+ * surface (one profile for all seatmates — same idea as shared Grok bot chat).
+ */
+export const BOT_SHARED_BROWSER_TESTING_NOTE =
+  `UI testing (Home Base Isolated Chrome — shared): When testing Home Base or any web UI as a Bot ` +
+  `(not only from Agent chat), use homebase_browser_* tools. There is ONE shared Chrome profile ` +
+  `under .runtime/browser/profile for this Home Base — not a per-bot browser and not the operator's ` +
+  `personal Chrome. Loop: homebase_browser_open → homebase_browser_observe → click/fill by ref → ` +
+  `observe again. Prefer observe over screenshots. Humans can Take control in the Chat Browser dock. ` +
+  `For passwords use homebase_browser_ask_secret (never paste secrets into chat).`;
+
+const SHARED_BROWSER_MEMORY_TEXT =
+  `Isolated Chrome for Bot QA is shared (one .runtime/browser/profile). Seatmates test Home Base and ` +
+  `web UIs with homebase_browser_open/observe/click/fill — same shared env, viewable and take-controllable ` +
+  `in the Chat Browser dock. Do not invent per-bot browser folders.`;
+
+/** Ensure shared operator memory includes Isolated Chrome testing guidance. */
+export function ensureSharedBrowserTestingMemory(): void {
+  const store = readStore();
+  const needle = "Isolated Chrome for Bot QA is shared";
+  if (store.sharedMemory.some((m) => String(m.text || "").includes(needle))) return;
+  store.sharedMemory.push({
+    id: newId(),
+    kind: "rule",
+    text: SHARED_BROWSER_MEMORY_TEXT,
+    shared: true,
+    source: "system",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  writeStore(store);
+}
+
 /** Build prompt context for a bot (persona + memory). */
 export function buildBotPromptContext(botId: string): string {
+  ensureSharedBrowserTestingMemory();
   const bot = getBot(botId);
   if (!bot) return "";
   const mem = listBotMemory(bot.id);
@@ -689,6 +729,7 @@ export function buildBotPromptContext(botId: string): string {
     `[Home Base Bot seatmate]`,
     `You are "${bot.name}"${bot.label ? ` (${bot.label})` : ""}, a persistent Home Base Bot.`,
     `Stay in character. Your dedicated workspace is ${bot.workspacePath} (project ${bot.projectId}).`,
+    BOT_SHARED_BROWSER_TESTING_NOTE,
   ];
   if (bot.instructions.trim()) {
     lines.push(`Standing instructions:\n${bot.instructions.trim()}`);
@@ -848,6 +889,11 @@ export function buildGroupPromptContext(groupId: string): string {
     `- Finish with one block from the owner summarising the result for the operator.`,
     `- Keep spoken blocks short; no tool/file chatter in them beyond a brief "what I'm doing".`,
     `=== END COLLABORATION ===`,
+    `=== UI TESTING (shared Isolated Chrome) ===`,
+    BOT_SHARED_BROWSER_TESTING_NOTE,
+    `QA / testing seatmates: when verifying Home Base or web UIs, drive the shared browser ` +
+      `(homebase_browser_*) — do not only claim results from code reading.`,
+    `=== END UI TESTING ===`,
   );
   return lines.join("\n");
 }
