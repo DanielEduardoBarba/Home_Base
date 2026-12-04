@@ -2198,6 +2198,29 @@ export function HomeBotsTab({
                             />
                             Shared browser
                           </label>
+                          <label className="hb-bots-check">
+                            <input
+                              type="checkbox"
+                              checked={selectedBot.browserProfile === 'own'}
+                              disabled={busy || selectedBot.skills?.browser === false}
+                              onChange={(e) => {
+                                void (async () => {
+                                  setBusy(true)
+                                  try {
+                                    await api.botUpdate(selectedBot.id, {
+                                      browserProfile: e.target.checked ? 'own' : 'shared',
+                                    })
+                                    await refresh()
+                                  } catch (err) {
+                                    setError(err instanceof Error ? err.message : String(err))
+                                  } finally {
+                                    setBusy(false)
+                                  }
+                                })()
+                              }}
+                            />
+                            Own Chrome profile (its sign-ins aren&apos;t shared)
+                          </label>
                         </fieldset>
                       </>
                     ) : null}

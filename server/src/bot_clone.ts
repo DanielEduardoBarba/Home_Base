@@ -55,6 +55,8 @@ export async function duplicateBot(
     chatMode: src.chatMode,
     form: src.form,
     skills: { ...src.skills },
+    // Same setting, but a fresh empty profile: cookies/sign-ins are never copied.
+    browserProfile: src.browserProfile,
   });
   let copied = 0;
   const secrets = new Set<string>();

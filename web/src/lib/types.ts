@@ -64,6 +64,8 @@ export type BotProfile = {
   chatMode?: BotChatMode
   form?: BotPresenceForm
   skills: BotSkills
+  /** 1.26: "own" = its own Chrome profile (sign-ins not shared). */
+  browserProfile?: 'shared' | 'own'
   createdAt: number
   updatedAt: number
 }

@@ -2748,6 +2748,16 @@ export function buildHomebaseTools(
               type: "object",
               description: "Enforced flags: browser (shared Chrome tools, default on), vision (default off).",
               properties: { browser: { type: "boolean" }, vision: { type: "boolean" } },
+              browserProfile: {
+              type: "string",
+              enum: ["shared", "own"],
+              description: "own = this bot uses its own Chrome profile (sign-ins not shared).",
+            },
+          },
+            browserProfile: {
+              type: "string",
+              enum: ["shared", "own"],
+              description: "own = this bot uses its own Chrome profile (sign-ins not shared).",
             },
           },
           required: ["botId"],
@@ -2774,6 +2784,7 @@ export function buildHomebaseTools(
               args.skills && typeof args.skills === "object"
                 ? (args.skills as { browser?: boolean; vision?: boolean })
                 : undefined,
+            browserProfile: args.browserProfile != null ? String(args.browserProfile) : undefined,
           });
           return jsonBot({ bot });
         },
@@ -3846,26 +3857,32 @@ export function buildHomebaseTools(
   // Chrome and the same tab, so they take it in turns instead of clicking over
   // each other. Status stays free; everything that reads refs or acts is leased.
   {
-    const browserActor = async (): Promise<{ key: string; name: string }> => {
+    const browserActor = async (): Promise<{ key: string; name: string; profileOwner: string | null }> => {
       if (surface === "mcp") {
         try {
           const { getMcpRequestContext } = await import("./mcp_context");
           const label = getMcpRequestContext()?.actorLabel || "MCP client";
-          return { key: `mcp:${label}`, name: label };
+          return { key: `mcp:${label}`, name: label, profileOwner: null };
         } catch {
-          return { key: "mcp:client", name: "MCP client" };
+          return { key: "mcp:client", name: "MCP client", profileOwner: null };
         }
       }
       if (isSeatmateProjectId(projectId)) {
         try {
           const { findBotByProjectId } = await import("./bots");
           const bot = findBotByProjectId(projectId);
-          if (bot) return { key: `bot:${bot.id}`, name: bot.name };
+          if (bot) {
+            return {
+              key: `bot:${bot.id}`,
+              name: bot.name,
+              profileOwner: bot.browserProfile === "own" ? bot.id : null,
+            };
+          }
         } catch {
           /* fall through */
         }
       }
-      return { key: `agent:${projectId || "chat"}`, name: "Agent chat" };
+      return { key: `agent:${projectId || "chat"}`, name: "Agent chat", profileOwner: null };
     };
     const leased = [
       "homebase_browser_open",

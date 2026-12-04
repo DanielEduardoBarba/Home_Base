@@ -2100,6 +2100,7 @@ export const api = {
       chatMode: BotChatMode | null
       form: BotPresenceForm | null
       skills: BotSkills
+      browserProfile: 'shared' | 'own' | null
     }>,
   ) =>
     request<{ bot: BotProfile }>(`/api/bots/${encodeURIComponent(botId)}`, {

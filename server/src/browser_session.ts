@@ -31,6 +31,11 @@ import { discoverSessionType, discoverWaylandEnv, discoverX11Env } from "./view"
 
 const BROWSER_ROOT = join(RUNTIME_DIR, "browser");
 const PROFILE_DIR = join(BROWSER_ROOT, "profile");
+/** 1.26: per-bot profiles live here (one folder per bot id). */
+const PROFILES_ROOT = join(BROWSER_ROOT, "profiles");
+/** Profile the next/current Chrome uses: the shared one unless a bot with its own profile drives. */
+let activeProfileDir = PROFILE_DIR;
+let activeProfileOwner: string | null = null;
 const SHOTS_DIR = join(BROWSER_ROOT, "shots");
 const MAX_SHOTS = 8;
 const DEFAULT_URL = "about:blank";
@@ -599,7 +604,8 @@ function statusPayload(): Record<string, unknown> {
     running,
     platform: process.platform,
     chromium: findChromium(),
-    profileDir: PROFILE_DIR,
+    profileDir: activeProfileDir,
+    profileOwner: activeProfileOwner,
     shotsDir: SHOTS_DIR,
     port: running ? session!.port : null,
     url: running ? session!.url : null,
@@ -683,7 +689,7 @@ export async function browserAcquireDriver(
  * driving, returns a plain "busy" result naming them instead of acting.
  */
 export async function browserWithDriver(
-  actor: { key: string; name: string },
+  actor: { key: string; name: string; profileOwner?: string | null },
   fn: () => Promise<Record<string, unknown>> | Record<string, unknown>,
   opts: { waitMs?: number } = {},
 ): Promise<Record<string, unknown>> {
@@ -702,11 +708,66 @@ export async function browserWithDriver(
     if (driver?.key === actor.key) driver.lastAt = Date.now();
   }, 15_000);
   try {
+    // 1.26: a bot with its own profile drives on it; everyone else on the shared one.
+    if (actor.profileOwner !== undefined) await browserUseProfile(actor.profileOwner);
     return await fn();
   } finally {
     clearInterval(keepAlive);
     if (driver?.key === actor.key) driver.lastAt = Date.now();
   }
+}
+
+const BOT_PROFILE_ID_RE = /^[a-z0-9]{6,64}$/;
+
+/** Folder for a bot's own Chrome profile (validated id; never outside PROFILES_ROOT). */
+export function botBrowserProfileDir(botId: string): string {
+  const id = String(botId || "");
+  if (!BOT_PROFILE_ID_RE.test(id)) throw new Error("invalid bot id for a browser profile");
+  return join(PROFILES_ROOT, id);
+}
+
+/**
+ * Point the browser at `ownerBotId`'s own profile (or the shared one for
+ * null). Called while the caller holds the driver lease, so nobody else is
+ * mid-action: a running Chrome on another profile is closed and the next
+ * action relaunches on the right one. The lease itself is kept.
+ */
+export async function browserUseProfile(ownerBotId: string | null): Promise<{ switched: boolean; profileDir: string }> {
+  const dir = ownerBotId ? botBrowserProfileDir(ownerBotId) : PROFILE_DIR;
+  if (dir === activeProfileDir) return { switched: false, profileDir: dir };
+  const held = driver;
+  if (session || starting) await stopSession(`profile switch to ${ownerBotId ? "bot profile" : "shared profile"}`);
+  driver = held;
+  activeProfileDir = dir;
+  activeProfileOwner = ownerBotId;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    /* ignore */
+  }
+  emitStatus();
+  return { switched: true, profileDir: dir };
+}
+
+/** Remove a deleted bot's own profile (its cookies/sign-ins). */
+export async function deleteBotBrowserProfile(botId: string): Promise<void> {
+  let dir: string;
+  try {
+    dir = botBrowserProfileDir(botId);
+  } catch {
+    return;
+  }
+  if (activeProfileDir === dir) {
+    await stopSession("bot deleted");
+    activeProfileDir = PROFILE_DIR;
+    activeProfileOwner = null;
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
+export function _browserActiveProfileForTests(): { dir: string; owner: string | null } {
+  return { dir: activeProfileDir, owner: activeProfileOwner };
 }
 
 /** Give the browser up. With a key, only releases when that actor holds it. */
@@ -864,7 +925,7 @@ async function stopSession(reason: string): Promise<void> {
 
 function chromeBaseArgs(port: number, url: string): string[] {
   return [
-    `--user-data-dir=${PROFILE_DIR}`,
+    `--user-data-dir=${activeProfileDir}`,
     `--remote-debugging-port=${port}`,
     "--remote-debugging-address=127.0.0.1",
     "--no-first-run",
@@ -1528,11 +1589,12 @@ export async function browserOpen(opts: {
     await stopSession("reset");
     ensureDirs();
     try {
-      rmSync(PROFILE_DIR, { recursive: true, force: true });
+      rmSync(activeProfileDir, { recursive: true, force: true });
     } catch {
       /* ignore */
     }
     ensureDirs();
+    mkdirSync(activeProfileDir, { recursive: true, mode: 0o700 });
   }
   const state = await ensureSession({ url: opts.url });
   return {
@@ -1540,7 +1602,8 @@ export async function browserOpen(opts: {
     running: true,
     url: await currentUrl(state),
     port: state.port,
-    profileDir: PROFILE_DIR,
+    profileDir: activeProfileDir,
+    ownProfile: activeProfileOwner != null,
     viewport: { width: state.viewportW, height: state.viewportH },
     controller,
     displayMode: state.displayMode,
@@ -2780,5 +2843,7 @@ export function browserDenyEmail(id?: string): Record<string, unknown> {
 
 /** Test helper: clear in-memory session without requiring Chrome. */
 export async function __resetBrowserSessionForTests(): Promise<void> {
+  activeProfileDir = PROFILE_DIR;
+  activeProfileOwner = null;
   await stopSession("test-reset");
 }

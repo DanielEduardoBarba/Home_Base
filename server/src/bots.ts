@@ -147,6 +147,8 @@ export type BotProfile = {
   /** Presence blob body shape (Home Visitor GrokBlob forms). */
   form?: BotPresenceForm;
   skills: BotSkills;
+  /** 1.26: "own" = this bot drives Chrome on its own profile (own sign-ins); default shared. */
+  browserProfile?: "shared" | "own";
   createdAt: number;
   updatedAt: number;
 };
@@ -524,6 +526,7 @@ export async function createBot(input: {
   chatMode?: BotChatMode | string;
   form?: BotPresenceForm | string;
   skills?: BotSkills;
+  browserProfile?: string;
 }): Promise<BotProfile> {
   const name = String(input.name || "").trim();
   if (!name) throw new HttpError(400, "name required");
@@ -576,6 +579,7 @@ export async function createBot(input: {
     form: normalizeBotPresenceForm(input.form),
     // Default on: shared Isolated Chrome is the Bot QA surface; vision off.
     skills: normalizeBotSkills(input.skills),
+    ...(input.browserProfile === "own" ? { browserProfile: "own" as const } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -600,6 +604,7 @@ export function updateBot(
     chatMode: BotChatMode | string | null;
     form: BotPresenceForm | string | null;
     skills: BotSkills;
+    browserProfile: string | null;
   }>,
 ): BotProfile {
   const store = readStore();
@@ -645,6 +650,11 @@ export function updateBot(
       patch.form == null || !String(patch.form).trim()
         ? undefined
         : normalizeBotPresenceForm(patch.form);
+  }
+  if (patch.browserProfile !== undefined) {
+    if (patch.browserProfile === "own") bot.browserProfile = "own";
+    else if (patch.browserProfile == null || patch.browserProfile === "shared") delete bot.browserProfile;
+    else throw new HttpError(400, 'browserProfile must be "shared" or "own"');
   }
   if (patch.skills) {
     // Fields not given keep their current value.
@@ -1150,7 +1160,14 @@ export function buildBotPromptContext(botId: string): string {
     `- Never store secrets, passwords, keys, or payment details. For numbers that change, look them up again.`,
     ...(bot.skills?.browser === false
       ? [`=== BROWSER ===`, `The shared browser is turned off for you; don't try homebase_browser_* tools.`]
-      : [`=== SHARED BROWSER ===`, BOT_SHARED_BROWSER_TESTING_NOTE]),
+      : bot.browserProfile === "own"
+        ? [
+            `=== BROWSER (your own profile) ===`,
+            BOT_SHARED_BROWSER_TESTING_NOTE,
+            `For you specifically: homebase_browser_* runs on YOUR OWN Chrome profile, so your sign-ins and ` +
+              `cookies are not shared with teammates. The browser window itself is still taken in turns.`,
+          ]
+        : [`=== SHARED BROWSER ===`, BOT_SHARED_BROWSER_TESTING_NOTE]),
     `=== ROUTINES ===`,
     `Recurring or scheduled work: homebase_bot_routine_list/create/update/delete/run. ` +
       `Schedules run on the server without waking a model; an optional http/shell preflight decides wakeWhen. ` +

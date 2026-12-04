@@ -3155,6 +3155,7 @@ app.post("/api/bots", async (c) => {
     skills: body.skills as
       | { browser?: boolean; vision?: boolean }
       | undefined,
+    browserProfile: body.browserProfile != null ? String(body.browserProfile) : undefined,
   });
   return c.json({ bot });
 });
@@ -3381,6 +3382,8 @@ app.patch("/api/bots/:botId", async (c) => {
     skills: body.skills as
       | { browser?: boolean; vision?: boolean }
       | undefined,
+    browserProfile:
+      body.browserProfile !== undefined ? (body.browserProfile == null ? null : String(body.browserProfile)) : undefined,
   });
   return c.json({ bot });
 });
@@ -3388,7 +3391,15 @@ app.patch("/api/bots/:botId", async (c) => {
 app.delete("/api/bots/:botId", async (c) => {
   await requireAuth(c);
   const botId = c.req.param("botId");
+  const realBotId = getBot(botId)?.id || botId;
   const result = deleteBot(botId);
+  // 1.26: its own Chrome profile (cookies / sign-ins) goes with it.
+  try {
+    const { deleteBotBrowserProfile } = await import("./browser_session");
+    await deleteBotBrowserProfile(realBotId);
+  } catch {
+    /* ignore */
+  }
   // 1.26: a deleted bot's connectors and secrets go with it.
   try {
     const { deleteAllBotConnectors } = await import("./bot_connectors");
