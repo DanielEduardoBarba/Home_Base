@@ -1820,6 +1820,43 @@ app.get("/api/projects/:projectId/fs/read", async (c) => {
   }
 });
 
+/**
+ * 1.26.2 — download a bot share/attachment card file (session auth).
+ * Path must be under shares/ or attachments/ day folders; no absolute paths
+ * or vault values are returned in headers/body metadata.
+ */
+app.get("/api/projects/:projectId/bot-share/file", async (c) => {
+  await requireAuth(c);
+  const projectId = c.req.param("projectId");
+  const p = loadProjects().get(projectId);
+  if (!p) throw new HttpError(404, "Project not found");
+  const rel = String(c.req.query("path") || "").trim();
+  try {
+    const { resolveShareDownload } = await import("./bot_share");
+    const { findBotByProjectId } = await import("./bots");
+    const bot = findBotByProjectId(projectId);
+    const root = bot?.workspacePath || p.path;
+    const file = resolveShareDownload(root, rel);
+    const body = await Bun.file(file.abs).arrayBuffer();
+    const safeName = file.name.replace(/[^\w.\-]+/g, "_").slice(0, 120) || "share";
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "content-type": file.mimeType || "application/octet-stream",
+        "content-disposition": `attachment; filename="${safeName}"`,
+        "content-length": String(file.size),
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/not found|invalid share/i.test(msg)) throw new HttpError(404, msg);
+    throw new HttpError(400, msg);
+  }
+});
+
 app.put("/api/projects/:projectId/fs/write", async (c) => {
   await requireAuth(c);
   const p = loadProjects().get(c.req.param("projectId"));

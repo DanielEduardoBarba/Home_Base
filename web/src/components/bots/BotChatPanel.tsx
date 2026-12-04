@@ -100,6 +100,76 @@ const PHASE_LABEL: Record<string, string> = {
   'double-checking': 'double-checking',
 }
 
+function shareDownloadUrl(projectId: string, path: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/bot-share/file?path=${encodeURIComponent(path)}`
+}
+
+function BotShareCards({
+  projectId,
+  shares,
+}: {
+  projectId: string
+  shares: NonNullable<BotChatUtterance['shares']>
+}) {
+  if (!shares.length) return null
+  return (
+    <div className="hb-botshare-list">
+      {shares.map((s) => {
+        if (s.kind === 'file' && s.path) {
+          const href = shareDownloadUrl(projectId, s.path)
+          const isImage = s.preview?.kind === 'image' || (s.mimeType || '').startsWith('image/')
+          return (
+            <div key={s.id} className="hb-botshare-card hb-botshare-card--file">
+              {isImage ? (
+                <a href={href} target="_blank" rel="noreferrer" className="hb-botshare-thumb">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={href} alt={s.name || 'shared image'} />
+                </a>
+              ) : null}
+              {s.preview?.kind === 'text' && s.preview.text ? (
+                <pre className="hb-botshare-textprev">{s.preview.text}</pre>
+              ) : null}
+              {s.preview?.kind === 'pdf' ? <div className="hb-botshare-pdf">PDF</div> : null}
+              <div className="hb-botshare-meta">
+                <span className="hb-botshare-name" title={s.name}>
+                  {s.name || 'file'}
+                </span>
+                {s.size != null ? <span className="hb-botshare-size">{fileSizeLabel(s.size)}</span> : null}
+                <a className="hb-botshare-dl" href={href} download={s.name || undefined}>
+                  Download
+                </a>
+              </div>
+            </div>
+          )
+        }
+        if (s.kind === 'link' && s.url) {
+          return (
+            <div key={s.id} className="hb-botshare-card hb-botshare-card--link">
+              <a href={s.url} target="_blank" rel="noopener noreferrer" className="hb-botshare-link">
+                {s.title || s.url}
+              </a>
+              <span className="hb-botshare-host" title="Untrusted link — opened in a new tab">
+                {s.host || 'link'} · untrusted
+              </span>
+            </div>
+          )
+        }
+        return (
+          <div key={s.id} className="hb-botshare-card hb-botshare-card--generic">
+            <strong>{s.title || s.name || s.kind}</strong>
+            {s.text ? <p>{s.text}</p> : null}
+            {s.url ? (
+              <a href={s.url} target="_blank" rel="noopener noreferrer">
+                Open
+              </a>
+            ) : null}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function clock(at?: number): string {
   if (!at) return ''
   try {
@@ -411,12 +481,13 @@ export function BotChatPanel({
     }
   }
 
-  // Grow the box with the message (up to a few lines).
+  // Grow the box with the message (up to a few lines). Empty state keeps CSS min-height (~2–3 lines).
   useLayoutEffect(() => {
     const el = inputRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 168)}px`
+    const next = Math.min(Math.max(el.scrollHeight, 45), 168)
+    el.style.height = `${next}px`
   }, [draft])
 
   const startReply = (u: BotChatUtterance) => {
@@ -773,7 +844,8 @@ export function BotChatPanel({
           const name = u.botName || who?.name || title || 'Bot'
           const color = u.color || who?.color
           const tag = u.kind === 'teammate' ? (u.reason === 'reply' ? 'replied' : 'handed off') : u.reason ? REASON_TAG[u.reason] : ''
-          const hasText = !!u.text.trim()
+          const hasShares = !!u.shares?.length
+          const hasText = !!u.text.trim() || hasShares
           return (
             <div
               key={u.id}
@@ -822,7 +894,8 @@ export function BotChatPanel({
                       endedAt={u.endedAt}
                     />
                   ) : null}
-                  {hasText ? <ChatMarkdown text={u.text} projectId={projectId} /> : null}
+                  {u.text.trim() ? <ChatMarkdown text={u.text} projectId={projectId} /> : null}
+                  {hasShares ? <BotShareCards projectId={projectId} shares={u.shares!} /> : null}
                   {live ? (
                     <p className="hb-botchat-thinking" aria-live="polite">
                       <span className="hb-botchat-thinking-label">

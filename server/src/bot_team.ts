@@ -18,6 +18,7 @@
  * as visible notes, and room state is rebuilt idle after a restart.
  */
 import { saveBotAttachments, type ChatFileRef } from "./bot_attachments";
+import { normalizeShares, type ChatShare } from "./bot_share";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -704,6 +705,76 @@ function postRoomNote(group: BotGroup, text: string, note: "info" | "error" = "i
   } catch {
     /* ignore */
   }
+}
+
+/** First-party job-done (or other system) note into a team room by group id. */
+export function postRoomSystemNote(
+  groupId: string,
+  text: string,
+  note: "info" | "error" = "info",
+): { ok: boolean; error?: string } {
+  const group = getBotGroup(groupId);
+  if (!group) return { ok: false, error: "group not found" };
+  postRoomNote(group, text, note);
+  return { ok: true };
+}
+
+/** Bot→operator share cards into the team room the caller is seated in. */
+export function postTeamShare(input: {
+  projectId: string;
+  chatId: string;
+  text?: string;
+  shares: ChatShare[];
+}): {
+  ok: boolean;
+  shares?: ChatShare[];
+  chatId?: string;
+  projectId?: string;
+  room?: boolean;
+  error?: string;
+} {
+  const seat = findBotGroupBySeat(input.projectId, input.chatId);
+  if (!seat) {
+    return { ok: false, error: "not in a team room seat" };
+  }
+  const shares = normalizeShares(input.shares);
+  if (!shares.length) return { ok: false, error: "no valid shares" };
+  const { group, botId } = seat;
+  const bot = getBot(botId);
+  if (!bot) return { ok: false, error: "bot not found" };
+  const room = getRoom(group);
+  const tab = roomTab(group);
+  const caption = String(input.text || "").trim();
+  const msg: ChatMsg = {
+    id: newId(),
+    role: "assistant",
+    text: clip(
+      caption || (shares[0]?.kind === "link" ? "Shared a link" : "Shared a file"),
+      4000,
+    ),
+    at: Date.now(),
+    bot: { id: bot.id, name: bot.name },
+    shares,
+    turn: { status: "done", reason: "update", startedAt: Date.now(), endedAt: Date.now() },
+  };
+  const live = room.active.get(bot.id)?.cardId;
+  const at = live ? tab.messages.findIndex((m) => m.id === live) : -1;
+  if (at >= 0) {
+    msg.at = Math.max(0, (tab.messages[at]!.at || Date.now()) - 1);
+    tab.messages.splice(at, 0, msg);
+  } else {
+    tab.messages.push(msg);
+  }
+  tab.updatedAt = Date.now();
+  saveChatWorkspace(group.projectId, { now: true });
+  roomEvent(group, { type: "room-msg", msg, before: at >= 0 ? live : undefined });
+  return {
+    ok: true,
+    shares,
+    chatId: group.chatId,
+    projectId: group.projectId,
+    room: true,
+  };
 }
 
 /* ---------------------------- prompts ----------------------------- */

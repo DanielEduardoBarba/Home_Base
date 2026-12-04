@@ -151,6 +151,13 @@ export type CursorJob = {
   };
   /** Recursive mode only (additive): compact report; see recursive/public.ts. */
   recursive?: RecursivePublic;
+  /**
+   * 1.26.2 — seatmate/requester bot to wake when the job finishes (first-party).
+   * Independent of external callbackUrl success.
+   */
+  wakeBotId?: string;
+  /** Epoch ms when deliverInternalJobWake ran (dedupe). */
+  internalWakeAt?: number;
 };
 
 export type CursorJobRunOpts = {
@@ -394,6 +401,10 @@ function hydrateJobsFromDisk(): void {
           raw.recursive && typeof raw.recursive === "object"
             ? (raw.recursive as RecursivePublic)
             : undefined,
+        wakeBotId:
+          typeof raw.wakeBotId === "string" ? raw.wakeBotId.slice(0, 64) : undefined,
+        internalWakeAt:
+          raw.internalWakeAt != null ? Number(raw.internalWakeAt) : undefined,
       };
       // Prefer the dedicated recursive report file when the job JSON lacks it
       // (older persists / restart) so needs_you recursive jobs keep their detail.
@@ -858,6 +869,20 @@ async function finishJob(
   if (rsLive) job.recursive = toPublic(rsLive.report);
   jobs.set(job.id, job);
   persistJobsNow();
+  // First-party wake must not depend on external automations webhook auth
+  // (Settings default callback often 401s). Fire before optional callbackUrl.
+  try {
+    const { deliverInternalJobWake } = await import("./cursor_job_wake");
+    await deliverInternalJobWake(job);
+    jobs.set(job.id, job);
+    persistJobsNow();
+  } catch (e) {
+    appendTrace(
+      "warn",
+      `cursor job ${job.id} internal wake threw: ${e instanceof Error ? e.message : String(e)}`,
+      "cursor-job",
+    );
+  }
   if (job.callbackUrl) {
     syncPendingFromJob(job, callbackAuthByJobId.get(job.id));
   }
@@ -1026,6 +1051,11 @@ export async function startCursorJob(opts: {
    * mode "recursive"; other modes ignore it.
    */
   chatId?: string;
+  /**
+   * 1.26.2 — optional bot id to wake when the job finishes (Home Base first-party
+   * wake). When omitted, finish still wakes findBotByProjectId(projectId) if any.
+   */
+  wakeBotId?: string;
 }): Promise<CursorJob> {
   const projectId = String(opts.projectId || "").trim();
   const prompt = String(opts.prompt || "").trim();
@@ -1125,6 +1155,7 @@ export async function startCursorJob(opts: {
         .filter((p) => p.id && p.value)
         .slice(0, 16)
     : undefined;
+  const wakeBotId = String(opts.wakeBotId || "").trim().slice(0, 64) || undefined;
   const job: CursorJob = {
     id: randomBytes(6).toString("hex"),
     projectId,
@@ -1139,6 +1170,7 @@ export async function startCursorJob(opts: {
     startedAt: Date.now(),
     source: opts.source || "mcp",
     callbackUrl,
+    ...(wakeBotId ? { wakeBotId } : {}),
   };
   jobs.set(job.id, job);
   if (callbackUrl) {

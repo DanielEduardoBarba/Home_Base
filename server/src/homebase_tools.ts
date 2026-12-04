@@ -309,6 +309,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_bot_group_update: "bots",
   homebase_bot_group_delete: "bots",
   homebase_bot_chat_send: "bots",
+  homebase_bot_share: "bots",
   homebase_bot_set_run_prefs: "bots",
   homebase_bot_routine_list: "bots",
   homebase_bot_routine_get: "bots",
@@ -1619,6 +1620,16 @@ export function buildHomebaseTools(
                 allowedPaths: args.allowedPaths,
               }
             : undefined;
+          // 1.26.2: stamp requester seatmate so finish wakes them even if the
+          // optional external automations callbackUrl 401s.
+          let wakeBotId: string | undefined;
+          try {
+            const { findBotByProjectId } = await import("./bots");
+            const requester = findBotByProjectId(projectId);
+            if (requester) wakeBotId = requester.id;
+          } catch {
+            /* optional */
+          }
           const job = await startCursorJob({
             projectId: resolvePid(args),
             prompt: String(args.prompt || ""),
@@ -1637,6 +1648,7 @@ export function buildHomebaseTools(
             sourceLabel: mcpCtx?.actorLabel || undefined,
             // Recursive params are an explicit allow-list: no other args reach the engine.
             recursive: recursiveParams,
+            wakeBotId,
           });
           return json({ ok: true, job });
         } catch (e) {
@@ -3012,6 +3024,51 @@ export function buildHomebaseTools(
               mode: args.mode != null ? String(args.mode) : undefined,
               model: args.model != null ? String(args.model) : undefined,
               waitMs: args.waitMs != null ? Number(args.waitMs) : undefined,
+            }),
+          );
+        },
+      };
+      tools.homebase_bot_share = {
+        description:
+          "Share a file or link with the operator as a chat card (DM or team room). " +
+          "File: path under your bot workspace (copied into shares/ with the same confinement as attachments). " +
+          "Link: http(s) URL only — shown as an untrusted preview card (no remote HTML). " +
+          "Prefer this over pasting raw paths. Extensible kind string for future shareables.",
+        parameters: {
+          type: "object",
+          properties: {
+            kind: {
+              type: "string",
+              description: "file | link (default: file if path, else link if url)",
+            },
+            path: {
+              type: "string",
+              description: "Workspace-relative (or absolute under workspace) file to share",
+            },
+            url: { type: "string", description: "http(s) URL for a link card" },
+            title: { type: "string", description: "Optional link title" },
+            caption: { type: "string", description: "Optional short text above the card" },
+            name: { type: "string", description: "Optional display name" },
+          },
+        },
+        execute: async (args) => {
+          const { postBotShare } = await import("./bot_share");
+          const kindRaw = String(args.kind || "").trim().toLowerCase();
+          const path = args.path != null ? String(args.path) : undefined;
+          const url = args.url != null ? String(args.url) : undefined;
+          const kind =
+            kindRaw ||
+            (path ? "file" : url ? "link" : "file");
+          return jsonBot(
+            await postBotShare({
+              projectId,
+              chatId: String(ctx.chatId || ""),
+              kind,
+              path,
+              url,
+              title: args.title != null ? String(args.title) : undefined,
+              caption: args.caption != null ? String(args.caption) : undefined,
+              name: args.name != null ? String(args.name) : undefined,
             }),
           );
         },

@@ -8173,7 +8173,104 @@ html.hb-view-max .hb-topbar {
   font-size: 0.93rem;
   line-height: 1.4;
   padding: 0.38rem 0.3rem;
+  /* ≈2–3 lines before first key (match Agent .hb-chat-textarea min-height pattern). */
+  min-height: 2.8rem;
   max-height: 10.5rem;
+  overflow-y: auto;
+  field-sizing: content;
+}
+
+.hb-botshare-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.4rem;
+}
+
+.hb-botshare-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--hb-line) 80%, transparent);
+  background: color-mix(in srgb, var(--hb-panel-2) 70%, transparent);
+  max-width: 28rem;
+}
+
+.hb-botshare-thumb {
+  display: block;
+  border-radius: 0.45rem;
+  overflow: hidden;
+  max-height: 10rem;
+}
+
+.hb-botshare-thumb img {
+  display: block;
+  width: 100%;
+  max-height: 10rem;
+  object-fit: cover;
+}
+
+.hb-botshare-textprev {
+  margin: 0;
+  padding: 0.35rem 0.45rem;
+  max-height: 7rem;
+  overflow: auto;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 0.4rem;
+  background: color-mix(in srgb, var(--hb-fg) 5%, transparent);
+}
+
+.hb-botshare-pdf {
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+
+.hb-botshare-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+}
+
+.hb-botshare-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 16ch;
+  font-weight: 600;
+}
+
+.hb-botshare-size {
+  opacity: 0.65;
+}
+
+.hb-botshare-dl {
+  margin-left: auto;
+  color: var(--hb-accent);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.hb-botshare-dl:hover {
+  text-decoration: underline;
+}
+
+.hb-botshare-link {
+  color: var(--hb-accent);
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.hb-botshare-host {
+  font-size: 0.72rem;
+  opacity: 0.65;
 }
 
 .hb-botchat-input:focus {

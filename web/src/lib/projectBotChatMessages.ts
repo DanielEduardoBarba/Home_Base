@@ -385,6 +385,7 @@ export function projectBotChatMessages(
         endedAt: msg.turn?.endedAt,
         noteKind: msg.note === 'error' ? 'error' : undefined,
         replyTargetId: msg.id,
+        ...(msg.shares?.length ? { shares: msg.shares } : {}),
       })
       continue
     }
@@ -405,13 +406,15 @@ export function projectBotChatMessages(
 
     // One-to-one: fold into the bot's message for this turn.
     const text = String(msg.text || '')
-    if (!text.trim() && !msg.streaming) continue
+    const hasShares = !!msg.shares?.length
+    if (!text.trim() && !msg.streaming && !hasShares) continue
     const t = openTurn(msg)
     demoteText(t, msg.id)
     t.text = text
     t.streaming = !!msg.streaming
     t.endedAt = msg.at
     t.replyTargetId = msg.id
+    if (hasShares) t.shares = msg.shares
   }
   closeVerify(true)
 
