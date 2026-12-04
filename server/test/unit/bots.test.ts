@@ -137,8 +137,10 @@ describe("Home Base Bots", () => {
     expect(ctx).toContain("=== END FORMAT ===");
     expect(ctx).toContain("**Atlas:**");
     expect(ctx).toContain("**Nova:**");
-    expect(ctx).toContain("=== COLLABORATION ===");
+    expect(ctx).toContain("=== COLLABORATION (hard — Grok Bot multi-voice) ===");
     expect(ctx).toContain("Atlas leads by default");
+    expect(ctx).toContain("Lead-only replies are a bug");
+    expect(ctx).toContain("Example shape");
   });
 
   test("seatmate Cursor surface strips roster write tools", () => {

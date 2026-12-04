@@ -870,24 +870,36 @@ export function buildGroupPromptContext(groupId: string): string {
     }
   }
   const lead = bots[0]?.name || "the first seatmate";
+  const nameList = names.map((n) => `**${n}:**`).join(" ");
   lines.push(
     `=== SPEAKING FORMAT (required) ===`,
     `Every message you send — replies AND short progress updates during long work — ` +
       `starts with **ExactBotName:** followed by the text on the same line ` +
-      `(exact names: ${names.map((n) => `**${n}:**`).join(" ")}).`,
+      `(exact names: ${nameList}).`,
     `Never send a bare header or a message without one. One bot per block — do not mix seatmates in a block.`,
     `=== END FORMAT ===`,
-    `=== COLLABORATION ===`,
-    `You voice every seatmate in this thread; they work as a team, not one assistant.`,
-    `- ${lead} leads by default: acknowledge the operator in one line, then hand off by name ` +
-      `to the seatmate whose role fits (e.g. "**${lead}:** Over to you, <Name> — …").`,
+    `=== COLLABORATION (hard — Grok Bot multi-voice) ===`,
+    `Match the Grok Bot group UX: the operator must see distinct seatmate cards every turn ` +
+      `(each **Name:** becomes its own bubble). You voice every seatmate; never one assistant.`,
+    `- ${lead} leads by default: one-line ack + hand off by name ` +
+      `(e.g. "**${lead}:** Over to you, <Name> — …").`,
     `- If the operator @mentions or names a seatmate, that seatmate owns the task.`,
-    `- The owner does the work and posts a one-line progress update in their own voice ` +
-      `at least every few tool steps, so the thread never sits silent.`,
-    `- Before reporting done, pull in other seatmates whose role applies (review, QA, ops/deploy ` +
-      `checks) and let them speak to each other briefly by name — questions, sign-off, concerns.`,
-    `- Finish with one block from the owner summarising the result for the operator.`,
-    `- Keep spoken blocks short; no tool/file chatter in them beyond a brief "what I'm doing".`,
+    `- CRITICAL: Never leave the operator with only **${lead}:** for a whole turn. ` +
+      `Lead-only replies are a bug. After the handoff, the owner MUST speak under their own ` +
+      `header in the SAME assistant reply (or the very next progress line).`,
+    `- During tool work, the owner posts at least one progress line under their own ` +
+      `**Name:** every few steps — not silent, not narrated only by ${lead}.`,
+    `- When the task involves build/test/deploy/review/confirm/"where's the team", ` +
+      `every named peer who matches those roles MUST speak at least once before done.`,
+    `- Prefer ONE assistant blob with multiple **Name:** blocks (Grok-style cast) so a slim ` +
+      `history window cannot hide teammates behind tool noise.`,
+    `- Before reporting done: peer sign-off by name, then one owner summary for the operator.`,
+    `- Keep spoken blocks short; no tool/file chatter beyond a brief "what I'm doing".`,
+    `Example shape (adapt names to this group):`,
+    `**${lead}:** Ack — over to you, Owner.`,
+    `**Owner:** Doing X.`,
+    `**Peer:** Checked Y — looks good / concern.`,
+    `**Owner:** Summary for the operator.`,
     `=== END COLLABORATION ===`,
     `=== UI TESTING (shared Isolated Chrome) ===`,
     BOT_SHARED_BROWSER_TESTING_NOTE,
