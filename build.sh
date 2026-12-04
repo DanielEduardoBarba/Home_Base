@@ -267,6 +267,46 @@ have_controlling_tty() {
   { true </dev/tty; } 2>/dev/null
 }
 
+# Home Base Chat/PTY injects SUDO_ASKPASS (+ REQUIRE=1 / HOMEBASE_CHAT_SUDO=1).
+# Those sessions still have a PTY /dev/tty — do NOT use a classic TTY password
+# prompt there, or the human never sees the Chat sudo card.
+chat_askpass_ready() {
+  [[ -n "${SUDO_ASKPASS:-}" && -x "${SUDO_ASKPASS}" ]] || return 1
+  [[ "${SUDO_ASKPASS_REQUIRE:-}" == "1" || "${HOMEBASE_CHAT_SUDO:-}" == "1" ]]
+}
+
+discover_chat_askpass() {
+  local _ask _secret
+  for _ask in \
+    "${HOMEBASE_HOME:-/var/lib/homebased}/.runtime/sudo-askpass" \
+    "/var/lib/homebased/.runtime/sudo-askpass" \
+    "${ROOT}/.runtime/sudo-askpass"; do
+    [[ -x "$_ask" && -r "$_ask" ]] || continue
+    _secret="$(dirname "$_ask")/hook_secret"
+    [[ -r "$_secret" && -s "$_secret" ]] || continue
+    export SUDO_ASKPASS="$_ask"
+    export SUDO_ASKPASS_REQUIRE=1
+    return 0
+  done
+  return 1
+}
+
+ensure_priv_via_chat_askpass() {
+  local why="$1"
+  export HOMEBASE_SUDO_FOR="$why"
+  echo ""
+  echo "  ${C_BOLD}Administrator access${C_RESET} needed (${why})."
+  echo "  ${C_DIM}→ Approve in the Home Base sudo card (not this terminal).${C_RESET}"
+  echo ""
+  if ! sudo -A -v; then
+    echo "Error: sudo authentication failed for $why" >&2
+    echo "    Unlock sudo in the Home Base card, then retry." >&2
+    exit 1
+  fi
+  echo "  ${C_GREEN}✓${C_RESET} sudo ok (Chat askpass)"
+  PRIV_MODE="sudo"
+}
+
 ensure_priv_session() {
   local why="${1:-homebased install}"
   if [[ "${PRIV_MODE}" == "root" || "${PRIV_MODE}" == "sudo" ]]; then
@@ -283,14 +323,16 @@ ensure_priv_session() {
 
   if sudo -n true 2>/dev/null; then
     PRIV_MODE="sudo"
+  elif chat_askpass_ready; then
+    # Chat / agent / Work action PTY — always the sudo card.
+    ensure_priv_via_chat_askpass "$why"
   elif have_controlling_tty; then
-    # Interactive terminal: normal sudo password prompt (never Chat askpass).
-    unset SUDO_ASKPASS SUDO_ASKPASS_REQUIRE HOMEBASE_SUDO_FOR || true
+    # Real interactive terminal (GNOME Terminal, SSH): classic TTY prompt.
+    unset SUDO_ASKPASS SUDO_ASKPASS_REQUIRE HOMEBASE_SUDO_FOR HOMEBASE_CHAT_SUDO || true
     echo ""
     echo "  ${C_BOLD}Administrator access${C_RESET} needed (${why})."
     echo "  ${C_DIM}Enter your laptop password — cached for this run.${C_RESET}"
     echo ""
-    # Force a classic TTY prompt; never Chat askpass from a real terminal.
     if ! sudo -v </dev/tty 2>/dev/tty; then
       echo "  ${C_RED}✗${C_RESET} sudo authentication failed" >&2
       exit 1
@@ -298,37 +340,17 @@ ensure_priv_session() {
     echo "  ${C_GREEN}✓${C_RESET} sudo ok"
     PRIV_MODE="sudo"
   else
-    # No TTY (e.g. Chat shell): use Home Base askpass card when available.
-    # Prefer an askpass the seat can execute whose companion hook_secret is
-    # readable+non-empty (empty secret → /api/internal/sudo-release 403).
-    # Prod path first; stale repo helpers without hook_secret are skipped.
-    if [[ -z "${SUDO_ASKPASS:-}" ]]; then
-      for _ask in \
-        "${HOMEBASE_HOME:-/var/lib/homebased}/.runtime/sudo-askpass" \
-        "/var/lib/homebased/.runtime/sudo-askpass" \
-        "${ROOT}/.runtime/sudo-askpass"; do
-        [[ -x "$_ask" && -r "$_ask" ]] || continue
-        _secret="$(dirname "$_ask")/hook_secret"
-        [[ -r "$_secret" && -s "$_secret" ]] || continue
-        export SUDO_ASKPASS="$_ask"
-        export SUDO_ASKPASS_REQUIRE=1
-        break
-      done
+    # No TTY: discover askpass (prod runtime first).
+    if ! chat_askpass_ready; then
+      discover_chat_askpass || true
     fi
-    export HOMEBASE_SUDO_FOR="$why"
-    if [[ -n "${SUDO_ASKPASS:-}" && -x "${SUDO_ASKPASS}" ]]; then
-      echo "  → approve sudo in Home Base Chat (for: $why)"
-      if ! sudo -A -v; then
-        echo "Error: sudo authentication failed for $why" >&2
-        echo "    Unlock sudo in Chat, then retry." >&2
-        exit 1
-      fi
+    if chat_askpass_ready; then
+      ensure_priv_via_chat_askpass "$why"
     else
       echo "Error: no TTY and no sudo askpass — run from a terminal:" >&2
       echo "    ./build.sh --onboarding" >&2
       exit 1
     fi
-    PRIV_MODE="sudo"
   fi
   # Keep the sudo timestamp alive until we exit (install can take minutes).
   (

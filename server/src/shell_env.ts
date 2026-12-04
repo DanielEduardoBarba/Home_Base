@@ -207,7 +207,9 @@ export function enrichPtyEnv(env: Record<string, string>): Record<string, string
     out.COLORTERM = "truecolor";
   }
   // Route sudo password prompts through Chat (SUDO_ASKPASS), not a raw TTY.
-  Object.assign(out, sudoAskpassEnv());
+  // HOMEBASE_CHAT_SUDO tells build.sh to prefer the Chat card even though a
+  // PTY still has /dev/tty (classic sudo -v would never surface a card).
+  Object.assign(out, sudoAskpassEnv(), { HOMEBASE_CHAT_SUDO: "1" });
   return out;
 }
 

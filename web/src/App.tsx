@@ -16,6 +16,7 @@ import { NotificationCenter } from './components/NotificationCenter'
 import { ProjectSelect } from './components/ProjectSelect'
 import { PullToRefresh } from './components/PullToRefresh'
 import { StatusChip } from './components/StatusChip'
+import { GlobalSudoGate } from './components/GlobalSudoGate'
 import { ToastStack } from './components/ToastStack'
 import { api } from './lib/api'
 import { isBotWorkspaceProject, workProjectsOnly } from './lib/botProjects'
@@ -1279,6 +1280,8 @@ export default function App() {
         <PinLock>
           <AuthedApp />
         </PinLock>
+        {/* App-wide: deploy/PTY askpass must surface even on Bots / Home. */}
+        <GlobalSudoGate />
       </AppSceneProvider>
     </NotifyProvider>
   )

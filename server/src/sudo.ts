@@ -191,18 +191,53 @@ function seatLoginName(): string {
 function grantSeatAskpassAccess(paths: string[]): void {
   const seatName = seatLoginName();
   if (!seatName || seatName === "root") return;
+  const setfaclBin = Bun.which("setfacl") || "/usr/bin/setfacl";
+  const idBin = Bun.which("id") || "/usr/bin/id";
+  const chgrpBin = Bun.which("chgrp") || "/usr/bin/chgrp";
+  const chmodBin = Bun.which("chmod") || "/bin/chmod";
   for (const path of paths) {
     if (!existsSync(path)) continue;
+    const isSecret = /(^|\/)hook_secret$/.test(path);
+    const userPerms = isSecret ? "r" : "rx";
+    const maskPerms = isSecret ? "r" : "rx";
+    let aclOk = false;
     try {
       // Open the mask first so named-user ACL entries become effective.
-      spawnSync("setfacl", ["-m", "m::rx", path], { encoding: "utf8" });
-      spawnSync(
-        "setfacl",
-        ["-m", `u:${seatName}:rx`, "-m", "m::rx", path],
+      // A stuck mask::--- makes u:seat:* show up in getfacl but deny at access time.
+      let r = spawnSync(
+        setfaclBin,
+        ["-m", `m::${maskPerms}`, "-m", `u:${seatName}:${userPerms}`, path],
         { encoding: "utf8" },
       );
+      if (r.status !== 0) {
+        spawnSync(setfaclBin, ["-b", path], { encoding: "utf8" });
+        r = spawnSync(
+          setfaclBin,
+          ["-m", `u:${seatName}:${userPerms}`, "-m", `m::${maskPerms}`, path],
+          { encoding: "utf8" },
+        );
+      }
+      aclOk = r.status === 0;
     } catch {
-      /* setfacl optional */
+      aclOk = false;
+    }
+    // Always ensure group-read fallback — ACL alone has failed in the field
+    // (mask::--- left seat denied despite u:seat:rw appearing in getfacl).
+    try {
+      const id = spawnSync(idBin, ["-gn", seatName], { encoding: "utf8" });
+      const grp = String(id.stdout || "").trim();
+      if (grp) {
+        spawnSync(chgrpBin, [grp, path], { encoding: "utf8" });
+        spawnSync(
+          chmodBin,
+          [isSecret ? "640" : "750", path],
+          { encoding: "utf8" },
+        );
+      } else if (!aclOk) {
+        /* nothing else we can do without a seat group */
+      }
+    } catch {
+      /* ignore */
     }
   }
 }
@@ -392,6 +427,16 @@ export async function requestSudoPrompt(opts: {
       needsAllow: true,
       hasPersistent: hasPersistentVault(),
       hasSession: Boolean(readSessionPassword()),
+    });
+  } catch {
+    /* ignore */
+  }
+  try {
+    const { pushNotification } = await import("./notifications");
+    pushNotification("Sudo needed", req.command || req.prompt, {
+      level: "warn",
+      category: "sudo",
+      meta: { id: req.id },
     });
   } catch {
     /* ignore */
