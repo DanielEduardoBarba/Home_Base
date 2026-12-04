@@ -652,6 +652,61 @@ export function updateBot(
   return publicBot(bot);
 }
 
+/** Normalized folder slug for a bot (same rule createBot uses). */
+export function normalizeBotSlug(raw: unknown): string {
+  const slug = String(raw ?? "")
+    .trim()
+    .replace(/\s+/g, "-");
+  const err = validateWorkspaceName(slug);
+  if (err) throw new HttpError(400, err);
+  return slug;
+}
+
+/**
+ * 1.26: rename a bot's workspace folder (slug). Keeps the bot id, project id
+ * and chat ids, so chats, routines, triggers, workers, secrets and groups stay
+ * attached. Moves the folder on disk and repoints the project. Callers handle
+ * chat cwd / routine path rebasing (bot_clone.renameBot).
+ */
+export function renameBotSlugInStore(
+  botId: string,
+  rawSlug: unknown,
+): { bot: BotProfile; oldPath: string; newPath: string } {
+  const slug = normalizeBotSlug(rawSlug);
+  const store = readStore();
+  const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
+  if (idx < 0) throw new HttpError(404, "bot not found");
+  const bot = store.bots[idx]!;
+  if (bot.slug === slug) return { bot: publicBot(bot), oldPath: bot.workspacePath, newPath: bot.workspacePath };
+  if (store.bots.some((b) => b.id !== bot.id && b.slug.toLowerCase() === slug.toLowerCase())) {
+    throw new HttpError(409, "another bot already uses this slug");
+  }
+  const root = resolve(ensureBotWorkspacesRoot());
+  const oldPath = resolve(bot.workspacePath);
+  const newPath = resolve(join(root, slug));
+  if (!newPath.startsWith(root + "/")) throw new HttpError(400, "slug must stay inside the bot workspaces folder");
+  if (existsSync(newPath)) throw new HttpError(409, `a folder named ${slug} already exists in the bot workspaces`);
+  if (!existsSync(oldPath)) throw new HttpError(409, "this bot's workspace folder is missing; nothing to rename");
+  renameSync(oldPath, newPath);
+  try {
+    upsertProjectFromInput({ path: newPath, id: bot.projectId, name: slug });
+  } catch (e) {
+    // Put the folder back so nothing points at a missing path.
+    try {
+      renameSync(newPath, oldPath);
+    } catch {
+      /* ignore */
+    }
+    throw new HttpError(500, `could not repoint the project: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  bot.slug = slug;
+  bot.workspacePath = newPath;
+  bot.updatedAt = Date.now();
+  store.bots[idx] = bot;
+  writeStore(store);
+  return { bot: publicBot(bot), oldPath, newPath };
+}
+
 export function deleteBot(botId: string): { ok: true; projectId: string } {
   const store = readStore();
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);

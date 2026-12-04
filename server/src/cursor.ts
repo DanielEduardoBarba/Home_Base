@@ -1501,6 +1501,46 @@ export function broadcastCursor(projectId: string, payload: unknown): void {
  * Persist a workspace an orchestrator mutated through getWorkspace().
  * Debounced by default (streaming); pass now:true at message boundaries.
  */
+/** True while any chat in this project has a live run (agent or orchestrator-held). */
+export function isProjectRunning(projectId: string): boolean {
+  const prefix = sessionKey(projectId, "");
+  for (const k of running.keys()) if (k.startsWith(prefix)) return true;
+  for (const k of externalRunning) if (k.startsWith(prefix)) return true;
+  return false;
+}
+
+export const WORKSPACE_RENAME_NOTE =
+  "Workspace folder renamed, so this chat starts a fresh session. Its memory and this chat history are kept.";
+
+/**
+ * 1.26: a bot's workspace folder moved. Rebase every chat cwd under the old
+ * folder and drop the SDK session id (it was opened in the old folder); chats
+ * that had a session get a visible note. History and memory are untouched.
+ */
+export function rebaseProjectChats(projectId: string, oldRoot: string, newRoot: string): number {
+  const ws = loadWorkspace(projectId);
+  let n = 0;
+  for (const tab of ws.tabs) {
+    const cwd = String(tab.cwd || "");
+    if (cwd === oldRoot || cwd.startsWith(oldRoot + "/")) tab.cwd = newRoot + cwd.slice(oldRoot.length);
+    if (tab.agentId) {
+      tab.agentId = null;
+      tab.botConnectorSig = undefined;
+      tab.messages.push({
+        id: `hb-ws-rename-${randomBytes(4).toString("hex")}`,
+        role: "system",
+        note: "info",
+        text: WORKSPACE_RENAME_NOTE,
+        at: Date.now(),
+      });
+    }
+    n += 1;
+  }
+  saveWorkspace(projectId);
+  broadcast(projectId, workspacePayload(projectId, ws));
+  return n;
+}
+
 export function saveChatWorkspace(projectId: string, opts: { now?: boolean } = {}): void {
   if (opts.now) saveWorkspace(projectId);
   else scheduleSaveWorkspace(projectId);

@@ -3552,6 +3552,26 @@ app.delete("/api/bots/:botId/mailbox", async (c) => {
   return c.json(deleteBotMailbox(bot.id));
 });
 
+// 1.26 — duplicate a bot (no secret values / history) and rename its slug.
+app.post("/api/bots/:botId/duplicate", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c).catch(() => ({}))) as Record<string, unknown>;
+  const { duplicateBot } = await import("./bot_clone");
+  const r = await duplicateBot(
+    c.req.param("botId"),
+    { name: body.name ? String(body.name) : undefined, slug: body.slug ? String(body.slug) : undefined },
+    () => listBotRoster({ includeHidden: true }).bots.map((b) => b.name),
+  );
+  return c.json(r);
+});
+
+app.post("/api/bots/:botId/rename", async (c) => {
+  await requireAuth(c);
+  const body = (await readJson(c)) as Record<string, unknown>;
+  const { renameBot } = await import("./bot_clone");
+  return c.json(await renameBot(c.req.param("botId"), body.slug));
+});
+
 // 1.26 — per-bot spending cap (operator only).
 app.get("/api/bots/:botId/spend", async (c) => {
   await requireAuth(c);

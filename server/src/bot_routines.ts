@@ -933,6 +933,23 @@ export function stopBotRoutineScheduler(): void {
 }
 
 /** Test helper — wipe store. */
+/** 1.26: a bot's workspace folder moved — rebase absolute preflight cwds under it. */
+export function rebaseBotRoutinePaths(botId: string, oldRoot: string, newRoot: string): number {
+  const store = readStore();
+  let n = 0;
+  for (const r of store.routines) {
+    if (r.botId !== botId) continue;
+    const cwd = (r.preflight as { cwd?: string } | undefined)?.cwd;
+    if (typeof cwd === "string" && (cwd === oldRoot || cwd.startsWith(oldRoot + "/"))) {
+      (r.preflight as { cwd?: string }).cwd = newRoot + cwd.slice(oldRoot.length);
+      r.updatedAt = Date.now();
+      n += 1;
+    }
+  }
+  if (n) writeStore(store);
+  return n;
+}
+
 export function _resetBotRoutinesForTests(): void {
   writeStore(emptyStore());
 }

@@ -2110,6 +2110,16 @@ export const api = {
     request<{ ok: boolean; projectId: string }>(`/api/bots/${encodeURIComponent(botId)}`, {
       method: 'DELETE',
     }),
+  botDuplicate: (botId: string, body: { name?: string } = {}) =>
+    request<{ bot: BotProfile; connectorsCopied: number; secretsToSet: string[] }>(
+      `/api/bots/${encodeURIComponent(botId)}/duplicate`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  botRename: (botId: string, slug: string) =>
+    request<{ bot: BotProfile; oldPath: string; newPath: string }>(`/api/bots/${encodeURIComponent(botId)}/rename`, {
+      method: 'POST',
+      body: JSON.stringify({ slug }),
+    }),
   botSectionUpsert: (body: { id?: string; name: string; order?: number }) =>
     request<{ section: BotSection }>('/api/bots/sections', {
       method: 'POST',

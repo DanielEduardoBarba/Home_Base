@@ -9031,3 +9031,7 @@ html.hb-view-max .hb-topbar {
 .hb-bots-spend-row label { display: flex; flex-direction: column; gap: 2px; font-size: 0.8rem; }
 .hb-bots-spend-row input { width: 9rem; }
 .hb-bots-spend-over { color: var(--hb-danger, #c0392b); }
+
+/* 1.26 — duplicate notice */
+.hb-bots-notice { display: flex; gap: 8px; align-items: center; padding: 6px 12px; font-size: 0.85rem; background: var(--hb-surface-2, rgba(127,127,127,0.12)); }
+.hb-bots-notice button { margin-left: auto; }

@@ -108,6 +108,8 @@ export const SEATMATE_DENIED_BOT_TOOLS = [
   "homebase_bot_mailbox_clear",
   "homebase_bot_spend_get",
   "homebase_bot_spend_set",
+  "homebase_bot_duplicate",
+  "homebase_bot_rename",
 ] as const;
 
 export const HUMAN_ONLY_CAPABILITIES = [
@@ -331,6 +333,8 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_mail_read: "bots",
   homebase_bot_spend_get: "bots",
   homebase_bot_spend_set: "bots",
+  homebase_bot_duplicate: "bots",
+  homebase_bot_rename: "bots",
 };
 
 export function normalizeMcpFeatures(
@@ -3258,6 +3262,47 @@ export function buildHomebaseTools(
           const { connectorId, ...input } = args;
           try {
             return jsonBot(updateBotConnector(String(connectorId || ""), input));
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+      // 1.26 — duplicate / rename slug (operator only; seatmates denied).
+      tools.homebase_bot_duplicate = {
+        description:
+          "Duplicate a Bot: copies profile, skills, spending cap and connector config. Never copies secret values, sign-in approvals, chat history, memory, triggers, mailbox or routines; returns secretsToSet (names the copy still needs).",
+        parameters: {
+          type: "object",
+          properties: { botId: { type: "string" }, name: { type: "string" }, slug: { type: "string" } },
+          required: ["botId"],
+        },
+        execute: async (args) => {
+          try {
+            const { duplicateBot } = await import("./bot_clone");
+            const { listBotRoster } = await import("./bots");
+            const r = await duplicateBot(
+              String(args.botId || ""),
+              { name: args.name ? String(args.name) : undefined, slug: args.slug ? String(args.slug) : undefined },
+              () => listBotRoster({ includeHidden: true }).bots.map((b) => b.name),
+            );
+            return jsonBot(r);
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+      tools.homebase_bot_rename = {
+        description:
+          "Rename a Bot's workspace folder (slug). Keeps the bot id, chats, routines, triggers, workers and secrets; refuses while the bot is working.",
+        parameters: {
+          type: "object",
+          properties: { botId: { type: "string" }, slug: { type: "string" } },
+          required: ["botId", "slug"],
+        },
+        execute: async (args) => {
+          try {
+            const { renameBot } = await import("./bot_clone");
+            return jsonBot(await renameBot(String(args.botId || ""), args.slug));
           } catch (e) {
             return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
           }

@@ -27,6 +27,7 @@ import { BotConnectorsPanel } from './bots/BotConnectorsPanel'
 import { BotTriggersPanel } from './bots/BotTriggersPanel'
 import { BotWorkersPanel } from './bots/BotWorkersPanel'
 import { BotSpendPanel } from './bots/BotSpendPanel'
+import { duplicateNotice, normalizeSlugInput } from '../lib/botCloneView'
 import { BotDetailsPanel } from './bots/BotDetailsPanel'
 import { BotPresenceBlob } from './bots/BotPresenceBlob'
 
@@ -227,6 +228,7 @@ export function HomeBotsTab({
   const [profileSection, setProfileSection] = useState<ProfileSection>('overview')
   const [workspaceCopied, setWorkspaceCopied] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [memory, setMemory] = useState<{ bot: BotMemoryItem[]; shared: BotMemoryItem[] } | null>(
     null,
@@ -1259,6 +1261,15 @@ export function HomeBotsTab({
         </div>
       ) : null}
 
+      {notice ? (
+        <div className="hb-bots-notice" role="status">
+          {notice}
+          <button type="button" onClick={() => setNotice('')}>
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
       <div className="hb-bots-body" ref={bodyRef}>
         <aside
           className={`hb-bots-sidebar${compact && !narrow ? ' is-compact' : ''}`}
@@ -1550,6 +1561,46 @@ export function HomeBotsTab({
                 }}
               >
                 {menuBot.hidden ? 'Show in roster' : 'Hide from roster'}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setRowMenu(null)
+                  void api
+                    .botDuplicate(menuBot.id)
+                    .then((r) => {
+                      setNotice(duplicateNotice(r))
+                      onProjectsMaybeChanged?.()
+                      return refresh()
+                    })
+                    .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+                }}
+              >
+                Duplicate
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setRowMenu(null)
+                  const next = prompt(
+                    `New folder name for ${menuBot.name} (now "${menuBot.slug}"). Chats, memory and settings stay attached.`,
+                    menuBot.slug,
+                  )
+                  if (next == null) return
+                  const slug = normalizeSlugInput(next)
+                  if (!slug || slug === menuBot.slug) return
+                  void api
+                    .botRename(menuBot.id, slug)
+                    .then(() => {
+                      onProjectsMaybeChanged?.()
+                      return refresh()
+                    })
+                    .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+                }}
+              >
+                Rename folder…
               </button>
               <hr />
               <button
