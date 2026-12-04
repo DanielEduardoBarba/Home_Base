@@ -96,14 +96,22 @@ export function useBotChat(opts: UseBotChatOpts) {
 
   const applyTabMessages = useCallback((tab: ChatTab) => {
     if (tab.id !== chatIdRef.current) return
-    setMessages((prev) => mergeChatMessages(prev, tab.messages || []))
+    setMessages((prev) => {
+      const merged = mergeChatMessages(prev, tab.messages || [])
+      const loaded = countableBotMessages(merged).length
+      if (typeof tab.historyTotal === 'number' && Number.isFinite(tab.historyTotal)) {
+        const total = Math.max(0, tab.historyTotal)
+        setHistoryTotal(total)
+        if (loaded >= total) setHistoryFrom(0)
+        else if (typeof tab.historyFrom === 'number' && Number.isFinite(tab.historyFrom)) {
+          setHistoryFrom(Math.max(0, tab.historyFrom))
+        }
+      } else if (typeof tab.historyFrom === 'number' && Number.isFinite(tab.historyFrom)) {
+        setHistoryFrom(Math.max(0, tab.historyFrom))
+      }
+      return merged
+    })
     setWorkspaceReady(true)
-    if (typeof tab.historyTotal === 'number' && Number.isFinite(tab.historyTotal)) {
-      setHistoryTotal(Math.max(0, tab.historyTotal))
-    }
-    if (typeof tab.historyFrom === 'number' && Number.isFinite(tab.historyFrom)) {
-      setHistoryFrom(Math.max(0, tab.historyFrom))
-    }
     const running = !!tab.running
     if (running) {
       setStreaming(true)
@@ -240,15 +248,34 @@ export function useBotChat(opts: UseBotChatOpts) {
             historyKeyRef.current = ''
             const batch = (Array.isArray(msg.messages) ? msg.messages : []) as ChatMsg[]
             const total = Number(msg.total)
+            // Match Agent ChatPanel: empty/dup batches must clear historyFrom or
+            // remote phones stick on "Earlier messages · N of M" forever.
             setMessages((prev) => {
               const have = new Set(prev.map((m) => m.id))
               const older = batch.filter((m) => m.id && !have.has(m.id))
-              if (!older.length) return prev
-              return [...older, ...prev]
+              if (!older.length) {
+                const loaded = countableBotMessages(prev).length
+                setHistoryTotal(
+                  Number.isFinite(total)
+                    ? Math.max(0, total)
+                    : loaded,
+                )
+                setHistoryFrom(0)
+                return prev
+              }
+              const next = [...older, ...prev]
+              const loaded = countableBotMessages(next).length
+              const resolvedTotal = Number.isFinite(total)
+                ? Math.max(0, total)
+                : loaded
+              setHistoryTotal(resolvedTotal)
+              setHistoryFrom(
+                msg.done || loaded >= resolvedTotal
+                  ? 0
+                  : Math.max(0, resolvedTotal - loaded),
+              )
+              return next
             })
-            if (Number.isFinite(total)) setHistoryTotal(total)
-            // Agent-style: keep pulling until done; historyFrom>0 means more behind.
-            setHistoryFrom(msg.done || batch.length === 0 ? 0 : 1)
             return
           }
 
@@ -479,10 +506,18 @@ export function useBotChat(opts: UseBotChatOpts) {
   useEffect(() => {
     if (!workspaceReady || connState !== 'live') return
     if (historyFrom <= 0) return
+    const loaded = countableBotMessages(messagesRef.current).length
+    if (typeof historyTotal === 'number' && loaded >= historyTotal) {
+      setHistoryFrom(0)
+      return
+    }
     const oldest = messagesRef.current.find(
       (m) => m.id && m.id !== 'hb-history-trim' && m.id !== 'hb-wire-trim' && !/-r\d+$/.test(m.id),
     )
-    if (!oldest?.id) return
+    if (!oldest?.id) {
+      setHistoryFrom(0)
+      return
+    }
     const key = `${chatIdRef.current}:${oldest.id}`
     if (historyKeyRef.current === key || historyFlightRef.current) return
     historyKeyRef.current = key
@@ -505,12 +540,22 @@ export function useBotChat(opts: UseBotChatOpts) {
       }
     }, 8000)
     return () => window.clearTimeout(timer)
-  }, [workspaceReady, connState, historyFrom, messages, sendWs])
+  }, [workspaceReady, connState, historyFrom, historyTotal, messages, sendWs])
 
   const send = useCallback(
-    (text?: string) => {
-      const prompt = String(text ?? draft).trim()
-      if (!prompt) return false
+    (
+      text?: string,
+      images?: Array<{ mimeType: string; data: string; name?: string }>,
+    ) => {
+      const imgs = Array.isArray(images) ? images.filter((i) => i?.data) : []
+      let prompt = String(text ?? draft).trim()
+      if (!prompt && imgs.length) {
+        prompt =
+          imgs.length === 1
+            ? 'Please look at the attached image.'
+            : `Please look at the ${imgs.length} attached images.`
+      }
+      if (!prompt && !imgs.length) return false
       const mode = normalizeBotChatMode(chatMode)
       const modelId = String(model || 'auto').trim() || 'auto'
       const ok = sendWs({
@@ -521,6 +566,7 @@ export function useBotChat(opts: UseBotChatOpts) {
         chatId: chatIdRef.current,
         cwd: cwd || undefined,
         queueIfBusy: true,
+        ...(imgs.length ? { images: imgs } : {}),
       })
       if (ok) {
         setDraft('')
@@ -539,6 +585,7 @@ export function useBotChat(opts: UseBotChatOpts) {
             text: prompt,
             at: Date.now(),
             source: 'web',
+            ...(imgs.length ? { images: imgs } : {}),
           },
         ])
       } else {

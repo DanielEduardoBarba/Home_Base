@@ -6550,6 +6550,40 @@ html.hb-view-max .hb-topbar {
   padding: 0.35rem 0.55rem 0.25rem;
 }
 
+.hb-bots-row--split {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  width: 100%;
+}
+
+.hb-bots-row-avatar,
+.hb-bots-row-main {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0.35rem;
+}
+
+.hb-bots-row-avatar {
+  flex: 0 0 auto;
+  border-radius: 0.55rem;
+}
+
+.hb-bots-row-main {
+  flex: 1 1 auto;
+  text-align: left;
+  min-width: 0;
+  border-radius: 0.55rem;
+}
+
+.hb-bots-row-avatar:hover,
+.hb-bots-row-main:hover {
+  background: color-mix(in srgb, var(--hb-fg) 6%, transparent);
+}
+
 .hb-bots-row {
   display: flex;
   align-items: center;
@@ -7126,6 +7160,91 @@ html.hb-view-max .hb-topbar {
   border: 0;
   border-top: 1px solid var(--hb-line);
   margin: 1rem 0;
+}
+
+.hb-bots-profile-hero {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  margin-bottom: 0.75rem;
+}
+
+.hb-bots-profile-bio {
+  margin: 0 0 0.85rem;
+  white-space: pre-wrap;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--hb-fg);
+  max-height: 10rem;
+  overflow: auto;
+}
+
+.hb-bots-profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.75rem;
+}
+
+.hb-botchat-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.hb-botchat-identity:disabled {
+  cursor: default;
+}
+
+.hb-botchat-attach-btn {
+  min-width: 2.4rem;
+  padding-inline: 0.55rem;
+  font-size: 1.15rem;
+  line-height: 1;
+}
+
+.hb-botchat-attach-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.35rem 0 0.55rem;
+}
+
+.hb-botchat-attach-row--draft {
+  margin-top: 0;
+}
+
+.hb-botchat-attach-thumb {
+  display: block;
+  width: 3.4rem;
+  height: 3.4rem;
+  border-radius: 0.55rem;
+  overflow: hidden;
+  border: 1px solid var(--hb-line);
+  padding: 0;
+  background: var(--hb-panel-2);
+  cursor: pointer;
+}
+
+.hb-botchat-attach-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+@media (max-width: 900px) {
+  .hb-botchat-attach-thumb {
+    width: 3rem;
+    height: 3rem;
+  }
 }
 
 .hb-bots-routine-list {

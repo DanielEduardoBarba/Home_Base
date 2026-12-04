@@ -33,6 +33,7 @@ export type BotChatUtterance = {
   botName?: string
   botId?: string
   color?: string
+  images?: Array<{ mimeType: string; data: string; name?: string }>
 }
 
 export type BotChatParticipant = {

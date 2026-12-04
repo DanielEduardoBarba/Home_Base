@@ -130,6 +130,7 @@ export function projectBotChatMessages(
           msg.source === 'mcp'
             ? msg.sourceLabel || 'MCP'
             : msg.sourceLabel || undefined,
+        images: msg.images?.length ? msg.images : undefined,
       })
       continue
     }

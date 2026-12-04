@@ -24,8 +24,13 @@ export function botHistoryLoadState(opts: {
 } {
   const { workspaceReady, connState, historyTotal, historyLoaded } = opts
   const opening = !workspaceReady
+  const total =
+    typeof historyTotal === 'number' && Number.isFinite(historyTotal)
+      ? Math.max(0, historyTotal)
+      : null
+  // Treat loaded >= total as complete (off-by-one / stub filters on remote).
   const backfilling =
-    workspaceReady && typeof historyTotal === 'number' && historyTotal > historyLoaded
+    workspaceReady && total != null && total > 0 && historyLoaded < total
   const show = opening || backfilling
   const pct = opening
     ? connState === 'live'
@@ -33,15 +38,15 @@ export function botHistoryLoadState(opts: {
       : connState === 'reconnecting'
         ? 14
         : 8
-    : !historyTotal
+    : !total
       ? 100
-      : Math.max(4, Math.min(100, Math.round((historyLoaded / historyTotal) * 100)))
+      : Math.max(4, Math.min(100, Math.round((historyLoaded / total) * 100)))
   const label = opening
     ? connState === 'live'
       ? 'Opening chat'
       : connState === 'reconnecting'
         ? 'Reconnecting'
         : 'Connecting'
-    : `Earlier messages · ${historyLoaded} of ${historyTotal}`
+    : `Earlier messages · ${historyLoaded} of ${total}`
   return { show, pct, label, backfilling }
 }

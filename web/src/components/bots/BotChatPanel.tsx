@@ -1,13 +1,19 @@
 'use client'
 
-import { Fragment, useEffect, useMemo, useRef } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useBotChat } from '../../hooks/useBotChat'
 import type { BotChatMode, BotChatParticipant, BotPresenceForm } from '../../lib/botChatTypes'
 import { botHistoryLoadState } from '../../lib/botChatHistoryFlow'
 import { botThinkingList } from '../../lib/botThinkingList'
+import { fileToCompressedChatImage, formatMb } from '../../lib/chatImageCompress'
+import { renderableImages } from '../../lib/chatMerge'
+import { chatImageSrc, type ChatImage } from '../../lib/chatTypes'
 import { ChatMarkdown } from '../ChatMarkdown'
 import { BotPresenceBlob } from './BotPresenceBlob'
 import { BotSudoCard } from './BotSudoCard'
+
+const MAX_DRAFT_IMAGES = 4
+const MAX_DRAFT_IMAGE_BYTES = 4 * 1024 * 1024
 
 export type BotChatPanelProps = {
   projectId: string
@@ -29,6 +35,8 @@ export type BotChatPanelProps = {
   headActions?: React.ReactNode
   /** Mobile master/detail: back to roster. */
   onBack?: () => void
+  /** Open seatmate profile (customize / files / control). */
+  onOpenBotProfile?: (botId: string) => void
 }
 
 function participantFor(
@@ -64,6 +72,7 @@ export function BotChatPanel({
   subtitle,
   headActions,
   onBack,
+  onOpenBotProfile,
 }: BotChatPanelProps) {
   const {
     utterances,
@@ -98,6 +107,9 @@ export function BotChatPanel({
   })
 
   const listRef = useRef<HTMLDivElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [draftImages, setDraftImages] = useState<ChatImage[]>([])
+  const [attachBusy, setAttachBusy] = useState(false)
 
   const blob = presence || (participants[0]
     ? {
@@ -212,7 +224,13 @@ export function BotChatPanel({
                   {u.kind === 'human' ? (
                     <span>{u.sourceLabel ? `You · ${u.sourceLabel}` : 'You'}</span>
                   ) : (
-                    <>
+                    <button
+                      type="button"
+                      className="hb-botchat-identity"
+                      disabled={!who?.id || !onOpenBotProfile}
+                      onClick={() => who?.id && onOpenBotProfile?.(who.id)}
+                      title={who ? `Open ${who.name}` : undefined}
+                    >
                       {who ? (
                         <BotPresenceBlob
                           id={who.id}
@@ -226,7 +244,7 @@ export function BotChatPanel({
                       <span style={u.color || who?.color ? { color: u.color || who?.color } : undefined}>
                         {u.botName || who?.name || title || 'Bot'}
                       </span>
-                    </>
+                    </button>
                   )}
                 </div>
                 <div className="hb-botchat-card-body">
@@ -244,7 +262,24 @@ export function BotChatPanel({
                       <ChatMarkdown text={u.text || ''} projectId={projectId} />
                     )
                   ) : (
-                    <p className="hb-botchat-human-text">{u.text}</p>
+                    <>
+                      {!!renderableImages(u.images).length && (
+                        <div className="hb-botchat-attach-row">
+                          {renderableImages(u.images).map((img, i) => (
+                            <a
+                              key={`${u.id}-img-${i}`}
+                              href={chatImageSrc(img)}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="hb-botchat-attach-thumb"
+                            >
+                              <img src={chatImageSrc(img)} alt={img.name || 'attachment'} />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                      {u.text ? <p className="hb-botchat-human-text">{u.text}</p> : null}
+                    </>
                   )}
                 </div>
               </div>
@@ -358,7 +393,81 @@ export function BotChatPanel({
       ) : null}
 
       <div className="hb-botchat-composer">
+        {!!draftImages.length && (
+          <div className="hb-botchat-attach-row hb-botchat-attach-row--draft">
+            {draftImages.map((img, i) => (
+              <button
+                key={`draft-${i}`}
+                type="button"
+                className="hb-botchat-attach-thumb"
+                title="Remove"
+                onClick={() => setDraftImages((prev) => prev.filter((_, j) => j !== i))}
+              >
+                <img src={chatImageSrc(img)} alt={img.name || 'attachment'} />
+              </button>
+            ))}
+          </div>
+        )}
         <div className="hb-botchat-input-row">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp,image/*"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = Array.from(e.target.files || [])
+              e.target.value = ''
+              if (!files.length) return
+              void (async () => {
+                setAttachBusy(true)
+                try {
+                  const next = [...draftImages]
+                  for (const file of files) {
+                    if (next.length >= MAX_DRAFT_IMAGES) {
+                      setError(`At most ${MAX_DRAFT_IMAGES} images per message.`)
+                      break
+                    }
+                    if (!/^image\/(png|jpe?g|gif|webp)$/i.test(file.type)) {
+                      setError('Only PNG, JPEG, GIF, or WebP images are supported.')
+                      continue
+                    }
+                    const result = await fileToCompressedChatImage(file, MAX_DRAFT_IMAGE_BYTES)
+                    if (!result?.image) {
+                      setError(
+                        file.size > MAX_DRAFT_IMAGE_BYTES
+                          ? 'Could not shrink that image enough to attach (4 MB max).'
+                          : 'Could not attach image.',
+                      )
+                      continue
+                    }
+                    if (
+                      result.toBytes < result.fromBytes &&
+                      result.fromBytes > MAX_DRAFT_IMAGE_BYTES
+                    ) {
+                      setError(
+                        `Shrunk ${formatMb(result.fromBytes)} → ${formatMb(result.toBytes)} to attach.`,
+                      )
+                    }
+                    next.push(result.image)
+                  }
+                  setDraftImages(next)
+                } finally {
+                  setAttachBusy(false)
+                }
+              })()
+            }}
+          />
+          <button
+            type="button"
+            className="hb-btn hb-btn-ghost hb-botchat-attach-btn"
+            disabled={attachBusy || streaming || draftImages.length >= MAX_DRAFT_IMAGES}
+            title="Attach image"
+            aria-label="Attach image"
+            onClick={() => fileRef.current?.click()}
+          >
+            +
+          </button>
           <textarea
             className="hb-botchat-input"
             rows={2}
@@ -368,7 +477,7 @@ export function BotChatPanel({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
-                send()
+                if (send(undefined, draftImages)) setDraftImages([])
               }
             }}
           />
@@ -380,8 +489,10 @@ export function BotChatPanel({
             <button
               type="button"
               className="hb-btn hb-btn-primary"
-              disabled={!draft.trim()}
-              onClick={() => send()}
+              disabled={attachBusy || (!draft.trim() && !draftImages.length)}
+              onClick={() => {
+                if (send(undefined, draftImages)) setDraftImages([])
+              }}
             >
               Send
             </button>
@@ -393,7 +504,9 @@ export function BotChatPanel({
               ? 'thinking…'
               : 'live'
             : connState === 'live'
-              ? ''
+              ? draftImages.length
+                ? `${draftImages.length} image${draftImages.length === 1 ? '' : 's'} attached`
+                : ''
               : connState}
         </p>
       </div>

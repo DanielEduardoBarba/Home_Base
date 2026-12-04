@@ -86,7 +86,7 @@ type Selection =
   | { kind: 'bot'; botId: string }
   | { kind: 'group'; groupId: string }
 
-type Drawer = 'none' | 'create' | 'customize' | 'memory' | 'group' | 'section'
+type Drawer = 'none' | 'create' | 'customize' | 'memory' | 'group' | 'section' | 'profile'
 
 /**
  * Home Base Bots — roster sidebar (sections + seatmates + groups) and
@@ -375,6 +375,15 @@ export function HomeBotsTab({
     void loadRoutines(bot.id)
   }
 
+  /** Grok-style profile: identity + shortcuts (customize / memory / files / chat). */
+  const openBotProfile = (botId: string) => {
+    const bot = bots.find((b) => b.id === botId)
+    if (!bot) return
+    applySelection({ kind: 'bot', botId: bot.id })
+    setDrawer('profile')
+    void loadRoutines(bot.id)
+  }
+
   useEffect(() => {
     if (selection.kind === 'bot') {
       const bot = bots.find((b) => b.id === selection.botId)
@@ -551,32 +560,47 @@ export function HomeBotsTab({
   const renderBotRow = (bot: BotProfile) => {
     const active = selection.kind === 'bot' && selection.botId === bot.id
     return (
-      <button
+      <div
         key={bot.id}
-        type="button"
-        className={`hb-bots-row${active ? ' is-active' : ''}`}
-        onClick={() => {
-          unlockAudio()
-          applySelection({ kind: 'bot', botId: bot.id }, bot.projectId)
-          setDrawer('none')
-        }}
+        className={`hb-bots-row hb-bots-row--split${active ? ' is-active' : ''}`}
       >
-        <BotPresenceBlob
-          id={bot.id}
-          color={bot.color}
-          form={bot.form}
-          size={32}
-          streaming={false}
-          phase="idle"
-        />
-        <span className="hb-bots-row-text">
-          <span className="hb-bots-row-name">
-            {bot.pinned ? '· ' : ''}
-            {bot.name}
+        <button
+          type="button"
+          className="hb-bots-row-avatar"
+          title={`Profile · ${bot.name}`}
+          aria-label={`Open profile for ${bot.name}`}
+          onClick={() => {
+            unlockAudio()
+            openBotProfile(bot.id)
+          }}
+        >
+          <BotPresenceBlob
+            id={bot.id}
+            color={bot.color}
+            form={bot.form}
+            size={32}
+            streaming={false}
+            phase="idle"
+          />
+        </button>
+        <button
+          type="button"
+          className="hb-bots-row-main"
+          onClick={() => {
+            unlockAudio()
+            applySelection({ kind: 'bot', botId: bot.id }, bot.projectId)
+            setDrawer('none')
+          }}
+        >
+          <span className="hb-bots-row-text">
+            <span className="hb-bots-row-name">
+              {bot.pinned ? '· ' : ''}
+              {bot.name}
+            </span>
+            {bot.label ? <span className="hb-bots-row-label">{bot.label}</span> : null}
           </span>
-          {bot.label ? <span className="hb-bots-row-label">{bot.label}</span> : null}
-        </span>
-      </button>
+        </button>
+      </div>
     )
   }
 
@@ -671,13 +695,15 @@ export function HomeBotsTab({
       ? 'New bot'
       : drawer === 'customize'
         ? 'Customize'
-        : drawer === 'memory'
-          ? 'Memory'
-          : drawer === 'group'
-            ? 'New group'
-            : drawer === 'section'
-              ? 'New section'
-              : ''
+        : drawer === 'profile'
+          ? selectedBot?.name || 'Profile'
+          : drawer === 'memory'
+            ? 'Memory'
+            : drawer === 'group'
+              ? 'New group'
+              : drawer === 'section'
+                ? 'New section'
+                : ''
 
   const mobileChat = narrow && mobileScene === 'chat' && (selectedBot || selectedGroup)
   const rootClass = [
@@ -860,6 +886,7 @@ export function HomeBotsTab({
                 title={selectedBot.name}
                 subtitle={selectedBot.label || undefined}
                 onBack={narrow ? backToRoster : undefined}
+                onOpenBotProfile={openBotProfile}
                 headActions={
                   <div className={`hb-bots-menu hb-bots-menu--end${botMenuOpen ? ' is-open' : ''}`}>
                     <button
@@ -881,6 +908,16 @@ export function HomeBotsTab({
                     </button>
                     {botMenuOpen ? (
                       <div className="hb-bots-menu-panel" role="menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setBotMenuOpen(false)
+                            openBotProfile(selectedBot.id)
+                          }}
+                        >
+                          Profile
+                        </button>
                         <button
                           type="button"
                           role="menuitem"
@@ -963,6 +1000,7 @@ export function HomeBotsTab({
                   .map((id) => bots.find((b) => b.id === id)?.name || id.slice(0, 6))
                   .join(' · ')}
                 onBack={narrow ? backToRoster : undefined}
+                onOpenBotProfile={openBotProfile}
                 headActions={
                   <div
                     className={`hb-bots-menu hb-bots-menu--end${groupMenuOpen ? ' is-open' : ''}`}
@@ -1048,6 +1086,72 @@ export function HomeBotsTab({
               </button>
             </div>
             <div className="hb-bots-modal-body">
+              {drawer === 'profile' && selectedBot ? (
+                <>
+                  <div className="hb-bots-profile-hero">
+                    <BotPresenceBlob
+                      id={selectedBot.id}
+                      color={selectedBot.color}
+                      form={selectedBot.form}
+                      size={72}
+                    />
+                    <div>
+                      <strong>{selectedBot.name}</strong>
+                      {selectedBot.label ? (
+                        <p className="hb-bots-row-label">{selectedBot.label}</p>
+                      ) : null}
+                      <p className="hb-bots-empty-hint">
+                        {selectedBot.workspacePath}
+                      </p>
+                    </div>
+                  </div>
+                  <p className="hb-bots-profile-bio">
+                    {selectedBot.instructions.trim() || 'No standing instructions yet.'}
+                  </p>
+                  <div className="hb-bots-profile-actions">
+                    <button
+                      type="button"
+                      className="hb-btn hb-btn-primary"
+                      onClick={() => openCustomize(selectedBot)}
+                    >
+                      Customize
+                    </button>
+                    <button
+                      type="button"
+                      className="hb-btn hb-btn-ghost"
+                      onClick={() => void openMemory(selectedBot)}
+                    >
+                      Memory
+                    </button>
+                    <button
+                      type="button"
+                      className="hb-btn hb-btn-ghost"
+                      onClick={() => {
+                        setDrawer('none')
+                        onSelect(selectedBot.projectId)
+                      }}
+                    >
+                      Open workspace
+                    </button>
+                    <button
+                      type="button"
+                      className="hb-btn hb-btn-ghost"
+                      onClick={() => {
+                        setDrawer('none')
+                        applySelection({ kind: 'bot', botId: selectedBot.id })
+                      }}
+                    >
+                      Chat
+                    </button>
+                  </div>
+                  <p className="hb-bots-empty-hint">
+                    Routines: {routines.length ? `${routines.length} scheduled` : 'none yet'} · Model{' '}
+                    {resolveClientBotModel(selectedBot, botsDefaultModel)} · Mode{' '}
+                    {normalizeBotChatMode(selectedBot.chatMode)}
+                  </p>
+                </>
+              ) : null}
+
               {drawer === 'create' ? (
                 <>
                   <label className="hb-bots-field">
