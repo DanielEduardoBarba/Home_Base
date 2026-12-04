@@ -9043,3 +9043,14 @@ html.hb-view-max .hb-topbar {
 .hb-botchat-file-size { opacity: 0.7; }
 .hb-botchat-files li button { border: 0; background: none; cursor: pointer; padding: 0 2px; }
 .hb-botchat-files--draft { padding: 0 8px; }
+
+/* 1.26 — Workers view on phones (390px): rows stack, actions wrap, 44px taps. */
+.hb-bots-worker-row { min-width: 0; }
+.hb-bots-worker-row .hb-bots-connector-main { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .hb-bots-workers .hb-bots-worker-row { flex-direction: column; align-items: stretch; gap: 0.4rem; }
+  .hb-bots-workers .hb-bots-worker-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: flex-start; }
+  .hb-bots-workers .hb-bots-worker-actions .hb-btn,
+  .hb-bots-workers .hb-bots-workers-scope .hb-btn { min-height: 44px; min-width: 44px; }
+  .hb-bots-workers .hb-bots-worker-detail p { font-size: 0.8rem; }
+}

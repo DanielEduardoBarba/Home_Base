@@ -94,7 +94,7 @@ export function BotWorkersPanel({
       {sorted.length ? (
         <ul className="hb-bots-routine-list hb-bots-connector-list">
           {sorted.map((w) => (
-            <li key={w.id}>
+            <li key={w.id} className="hb-bots-worker-row">
               <div className="hb-bots-connector-main">
                 <strong>{w.title}</strong>
                 <span className="hb-bots-row-label">
@@ -116,7 +116,7 @@ export function BotWorkersPanel({
                   </div>
                 ) : null}
               </div>
-              <div className="hb-bots-chat-head-actions">
+              <div className="hb-bots-chat-head-actions hb-bots-worker-actions">
                 <button
                   type="button"
                   className="hb-btn hb-btn-ghost hb-btn-sm"
