@@ -102,6 +102,18 @@ import {
   previewClearChats,
 } from "./chat_clear";
 import {
+  BotChatClearError,
+  CLEAR_BOT_MESSAGES_WORD,
+  clearBotMessages,
+  previewClearBotMessages,
+} from "./bot_chat_clear";
+import {
+  clearDeployProgress,
+  readDeployProgress,
+  writeDeployProgress,
+  type DeployPhase,
+} from "./deploy_progress";
+import {
   OPEN_CHAT_TTL_MS,
   OpenChatsError,
   reportOpenChats,
@@ -371,6 +383,11 @@ app.post("/api/server/identity", async (c) => {
 app.get("/api/version", (c) =>
   c.json({ version: readVersion(), backup: isBackupBinary() }),
 );
+
+/** Public: SPA polls during deploy / restart (no auth — bar must work on Login too). */
+app.get("/api/deploy/progress", (c) => {
+  return c.json({ ok: true, ...readDeployProgress() });
+});
 
 app.get("/api/system/status", async (c) => {
   await requireAuth(c);
@@ -1959,6 +1976,66 @@ app.post("/api/internal/sudo-release", async (c) => {
   return c.json(releaseSudoPassword({ id: body.id }));
 });
 
+/** build.sh writes deploy % while the unit is still up (also mirrors to disk). */
+app.post("/api/internal/deploy-progress", async (c) => {
+  const host = (c.req.header("host") || "").split(":")[0];
+  const peer = clientIp(c);
+  const loopback =
+    peer === "127.0.0.1" ||
+    peer === "::1" ||
+    peer === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "localhost";
+  if (!loopback) {
+    noteSuspiciousRequest({
+      ip: peer,
+      path: "/api/internal/deploy-progress",
+      reason: "non-loopback internal deploy-progress",
+    });
+    throw new HttpError(403, "localhost only");
+  }
+  const body = z
+    .object({
+      secret: z.string().max(200).optional(),
+      percent: z.number().min(0).max(100),
+      step: z.string().min(1).max(200),
+      phase: z
+        .enum([
+          "idle",
+          "scheduled",
+          "building",
+          "installing",
+          "restarting",
+          "done",
+          "failed",
+        ])
+        .optional(),
+      active: z.boolean().optional(),
+      clear: z.boolean().optional(),
+    })
+    .parse(await readJson(c));
+  if (!verifySecret(String(body.secret || ""))) {
+    noteSuspiciousRequest({
+      ip: peer,
+      path: "/api/internal/deploy-progress",
+      reason: "bad hook secret",
+    });
+    throw new HttpError(403, "bad secret");
+  }
+  if (body.clear) {
+    clearDeployProgress();
+    return c.json({ ok: true, cleared: true });
+  }
+  const progress = writeDeployProgress({
+    percent: body.percent,
+    step: body.step,
+    phase: (body.phase || "building") as DeployPhase,
+    active: body.active,
+    version: readVersion(),
+  });
+  return c.json({ ok: true, ...progress });
+});
+
 /** build.sh reports deploy/build failures to the running instance (inbox + toast). */
 app.post("/api/internal/notify", async (c) => {
   const host = (c.req.header("host") || "").split(":")[0];
@@ -2083,6 +2160,40 @@ app.post("/api/chats/clear", async (c) => {
     return c.json(clearChats(body, defaultClearDeps(() => [...loadProjects().keys()])));
   } catch (e) {
     clearChatsErr(e);
+  }
+});
+
+function botChatClearErr(e: unknown): never {
+  if (e instanceof BotChatClearError) throw new HttpError(e.status, e.message);
+  throw e;
+}
+
+/** Settings → Clear Grok bot messages: dry-run (history only; bots/groups kept). */
+app.post("/api/bots/chats/clear/preview", async (c) => {
+  await requireAuth(c);
+  return c.json({
+    ok: true,
+    confirmWord: CLEAR_BOT_MESSAGES_WORD,
+    ...previewClearBotMessages(),
+  });
+});
+
+/**
+ * Wipe Grok bot + group message history only. Does not delete bots, groups,
+ * sections, memory, or chat tabs (primaryChatId / group chatId stay valid).
+ */
+app.post("/api/bots/chats/clear", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      expectedCount: z.number().int().min(0),
+      confirm: z.string().min(1).max(80),
+    })
+    .parse(await readJson(c).catch(() => ({})));
+  try {
+    return c.json(clearBotMessages(body));
+  } catch (e) {
+    botChatClearErr(e);
   }
 });
 

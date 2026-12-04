@@ -855,6 +855,64 @@ export function deleteChat(
 }
 
 /**
+ * Clear message history for one chat tab without deleting the tab (bots/groups keep
+ * primaryChatId / chatId). Aborts a live run and drops the SDK agent mapping.
+ */
+export function clearChatHistory(
+  projectId: string,
+  chatId: string,
+): { ok: boolean; found: boolean; messagesCleared: number } {
+  const id = String(chatId || "").trim();
+  if (!id) return { ok: false, found: false, messagesCleared: 0 };
+
+  const ws = loadWorkspace(projectId);
+  const tab = ws.tabs.find((t) => t.id === id);
+  if (!tab) return { ok: false, found: false, messagesCleared: 0 };
+
+  const key = sessionKey(projectId, id);
+  const mappedId = unmapAgentId(projectId, id);
+  const agentId = (tab.agentId || mappedId || "").trim() || null;
+  const cwd = resolveChatCwd(projectId, tab.cwd);
+  const messagesCleared = Array.isArray(tab.messages) ? tab.messages.length : 0;
+
+  const ac = running.get(key);
+  if (ac) {
+    try {
+      ac.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+  promptQueues.delete(key);
+
+  tab.messages = [];
+  tab.agentId = null;
+  tab.running = false;
+  tab.updatedAt = Date.now();
+  saveWorkspace(projectId);
+
+  broadcast(projectId, { type: "tab", tab });
+  broadcast(projectId, { type: "history", chatId: id, messages: [], total: 0, done: true });
+  broadcast(projectId, workspacePayload(projectId, ws));
+
+  void (async () => {
+    const live = liveRuns.get(key);
+    liveRuns.delete(key);
+    running.delete(key);
+    if (live?.cancel) {
+      try {
+        await live.cancel();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (agentId) await disposeAgentBackground(agentId, cwd);
+  })();
+
+  return { ok: true, found: true, messagesCleared };
+}
+
+/**
  * Wipe chat workspace state for a removed project: tabs/agents, disk file, subscribers.
  * Does not touch the app repo on disk. Safe to call when nothing exists yet.
  */

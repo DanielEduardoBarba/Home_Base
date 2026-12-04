@@ -16,6 +16,7 @@ import { NotificationCenter } from './components/NotificationCenter'
 import { ProjectSelect } from './components/ProjectSelect'
 import { PullToRefresh } from './components/PullToRefresh'
 import { StatusChip } from './components/StatusChip'
+import { DeployProgressBanner } from './components/DeployProgressBanner'
 import { GlobalSudoGate } from './components/GlobalSudoGate'
 import { ToastStack } from './components/ToastStack'
 import { api } from './lib/api'
@@ -1240,43 +1241,67 @@ export default function App() {
   }, [authed])
 
   if (!authReady) {
-    return <div className="min-h-dvh bg-panel" aria-busy="true" />
+    return (
+      <>
+        <DeployProgressBanner />
+        <div className="min-h-dvh bg-panel" aria-busy="true" />
+      </>
+    )
   }
 
   if (!authed) {
-    return <Login onAuthed={() => setAuthed(true)} />
+    return (
+      <>
+        <DeployProgressBanner />
+        <Login onAuthed={() => setAuthed(true)} />
+      </>
+    )
   }
 
   if (legalError) {
     return (
-      <LegalConnectionError
-        busy={legalRetrying}
-        onRetry={() => {
-          setLegalRetrying(true)
-          void api
-            .legalStatus()
-            .then((l) => {
-              setLegalError(false)
-              setLegalOk(!!l.accepted && l.version === LEGAL_DOC_VERSION)
-            })
-            .catch(() => setLegalRetrying(false))
-            .finally(() => setLegalRetrying(false))
-        }}
-      />
+      <>
+        <DeployProgressBanner />
+        <LegalConnectionError
+          busy={legalRetrying}
+          onRetry={() => {
+            setLegalRetrying(true)
+            void api
+              .legalStatus()
+              .then((l) => {
+                setLegalError(false)
+                setLegalOk(!!l.accepted && l.version === LEGAL_DOC_VERSION)
+              })
+              .catch(() => setLegalRetrying(false))
+              .finally(() => setLegalRetrying(false))
+          }}
+        />
+      </>
     )
   }
 
   if (legalOk === null) {
-    return <div className="min-h-dvh bg-panel" aria-busy="true" />
+    return (
+      <>
+        <DeployProgressBanner />
+        <div className="min-h-dvh bg-panel" aria-busy="true" />
+      </>
+    )
   }
 
   if (!legalOk) {
-    return <LegalGate onAccepted={() => setLegalOk(true)} />
+    return (
+      <>
+        <DeployProgressBanner />
+        <LegalGate onAccepted={() => setLegalOk(true)} />
+      </>
+    )
   }
 
   return (
     <NotifyProvider>
       <AppSceneProvider>
+        <DeployProgressBanner />
         <PinLock>
           <AuthedApp />
         </PinLock>

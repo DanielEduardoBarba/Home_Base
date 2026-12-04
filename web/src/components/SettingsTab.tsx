@@ -38,6 +38,7 @@ import { UnityPanel } from './UnityPanel'
 import { VoiceCheck } from './VoiceCheck'
 import { BotsSettings } from './BotsSettings'
 import { RecursiveSettings } from './RecursiveSettings'
+import { ClearBotChatsPanel } from './ClearBotChatsPanel'
 import { ClearChatsPanel } from './ClearChatsPanel'
 import { FormaPanel } from './FormaPanel'
 import { fetchFormaStatus, hubRowCopy, type FormaStatus } from '../lib/formaApi'
@@ -73,6 +74,7 @@ type SettingsScene =
   | 'recursive'
   | 'bots'
   | 'clearChats'
+  | 'clearBotChats'
   | 'forma'
   | 'about'
 
@@ -668,6 +670,12 @@ export function SettingsTab({
             id: 'clearChats',
             title: 'Clear chats',
             hint: 'Bulk delete Home Agent chats · permanent · counted first',
+            clear: true,
+          },
+          {
+            id: 'clearBotChats',
+            title: 'Clear Grok bot messages',
+            hint: 'Wipe bot/group history only · bots & groups stay',
             clear: true,
           },
         ],
@@ -1953,6 +1961,21 @@ export function SettingsTab({
           onBack={goHub}
         >
           <ClearChatsPanel />
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
+  if (scene === 'clearBotChats') {
+    return (
+      <>
+        <SceneShell
+          title="Clear Grok bot messages"
+          hint="Wipe bot and group message history only. Bots, groups, and memory stay."
+          onBack={goHub}
+        >
+          <ClearBotChatsPanel />
         </SceneShell>
         {modals}
       </>

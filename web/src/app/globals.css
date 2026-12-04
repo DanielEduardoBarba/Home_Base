@@ -6184,6 +6184,98 @@ html.hb-view-max .hb-topbar {
   color: var(--hb-clear-accent, #f472a8);
 }
 
+/* Clear Grok bot messages — distinct teal accent (not the Agent Clear chats rose). */
+.hb-clear-card--bots,
+.hb-clear-dialog--bots {
+  --hb-clear-accent: #0d9488;
+  --hb-clear-bg: #0f1c1a;
+  --hb-clear-line: #1f4a44;
+}
+[data-theme='day'] .hb-clear-card--bots,
+[data-theme='day'] .hb-clear-dialog--bots {
+  --hb-clear-accent: #0f766e;
+  --hb-clear-bg: #ecfdf8;
+  --hb-clear-line: #99f6e4;
+}
+
+/* ── App-wide deploy progress (top, 0–100%) ─────────────────────────────── */
+.hb-deploy-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 200;
+  padding: calc(0.28rem + env(safe-area-inset-top, 0px)) 0.75rem 0.35rem;
+  background: color-mix(in srgb, var(--hb-panel, #12141a) 92%, #1d4ed8);
+  border-bottom: 1px solid color-mix(in srgb, #3b82f6 40%, transparent);
+  color: var(--hb-text, #e8eaef);
+  font-size: 0.72rem;
+  line-height: 1.25;
+  pointer-events: none;
+}
+.hb-deploy-banner.is-restarting {
+  background: color-mix(in srgb, var(--hb-panel, #12141a) 88%, #b45309);
+  border-bottom-color: color-mix(in srgb, #f59e0b 50%, transparent);
+}
+.hb-deploy-banner.is-failed {
+  background: color-mix(in srgb, var(--hb-panel, #12141a) 88%, #b91c1c);
+  border-bottom-color: color-mix(in srgb, #ef4444 50%, transparent);
+}
+.hb-deploy-banner.is-done {
+  background: color-mix(in srgb, var(--hb-panel, #12141a) 88%, #15803d);
+  border-bottom-color: color-mix(in srgb, #22c55e 45%, transparent);
+}
+.hb-deploy-banner-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.2rem;
+}
+.hb-deploy-banner-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.hb-deploy-banner-pct {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.hb-deploy-banner-track {
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  overflow: hidden;
+}
+.hb-deploy-banner-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: #60a5fa;
+  transition: width 0.35s ease;
+}
+.hb-deploy-banner.is-restarting .hb-deploy-banner-fill {
+  background: #fbbf24;
+  animation: hb-deploy-pulse 1.2s ease-in-out infinite;
+}
+.hb-deploy-banner.is-failed .hb-deploy-banner-fill {
+  background: #f87171;
+}
+.hb-deploy-banner.is-done .hb-deploy-banner-fill {
+  background: #4ade80;
+}
+@keyframes hb-deploy-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
 /* —— Home Base Bots —— */
 .hb-home-card--bots .hb-home-card-icon {
   --hb-card-tone: #0d9488;

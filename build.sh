@@ -1658,6 +1658,73 @@ HB_NOTIFY_ON_FAIL=0
 HB_NOTIFY_WHAT="Deploy"
 HB_STEP=""
 HB_FAIL_DETAIL=""
+# App-wide top progress bar (SPA polls /api/deploy/progress + this JSON file).
+DEPLOY_PROGRESS_FILE="$HOMEBASE_VAR/.runtime/deploy_progress.json"
+
+# Write deploy % for the SPA. Survives stop/restart via disk; while homebased is
+# still up we also POST so the bar updates immediately.
+write_deploy_progress() {
+  local percent="$1" step="$2" phase="${3:-building}" active="${4:-}"
+  [[ "$HB_NOTIFY_ON_FAIL" == "1" || "$DO_DEPLOY" == true || -n "${HOMEBASE_DETACHED_DEPLOY:-}" || "$FROM_DETACHED" == true ]] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  refresh_prod_port 2>/dev/null || true
+  local runtime="$HOMEBASE_VAR/.runtime" secret="" version
+  version="$(cat "$ROOT/VERSION" 2>/dev/null || echo "?")"
+  if [[ -z "$active" ]]; then
+    if [[ "$phase" == "done" || "$phase" == "failed" || "$phase" == "idle" ]]; then
+      active="false"
+    else
+      active="true"
+    fi
+  fi
+  if [[ -r "$runtime/hook_secret" ]]; then
+    secret="$(cat "$runtime/hook_secret" 2>/dev/null || true)"
+  else
+    secret="$(run_priv_noprompt cat "$runtime/hook_secret" 2>/dev/null || true)"
+  fi
+  local line
+  line="$(
+    HB_DP_SECRET="$secret" HB_DP_PORT="$PROD_PORT" HB_DP_PERCENT="$percent" \
+    HB_DP_STEP="$step" HB_DP_PHASE="$phase" HB_DP_ACTIVE="$active" \
+    HB_DP_VERSION="$version" HB_DP_FILE="$DEPLOY_PROGRESS_FILE" \
+      python3 - <<'PY' || true
+import json, os, time, urllib.request
+e = os.environ
+payload = {
+    "percent": int(float(e["HB_DP_PERCENT"])),
+    "step": e["HB_DP_STEP"][:200],
+    "phase": e["HB_DP_PHASE"],
+    "active": e["HB_DP_ACTIVE"].lower() in ("1", "true", "yes"),
+    "updatedAt": int(time.time() * 1000),
+    "version": e.get("HB_DP_VERSION") or None,
+}
+path = e["HB_DP_FILE"]
+try:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(json.dumps(payload) + "\n")
+except Exception:
+    print(json.dumps(payload))  # fallback line for tee below
+else:
+    print("")  # disk ok
+# Best-effort live push while the unit is still listening.
+secret = e.get("HB_DP_SECRET") or ""
+if secret:
+    body = json.dumps({**payload, "secret": secret}).encode()
+    url = f"http://127.0.0.1:{e['HB_DP_PORT']}/api/internal/deploy-progress"
+    try:
+        req = urllib.request.Request(
+            url, data=body, method="POST", headers={"Content-Type": "application/json"}
+        )
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
+        pass
+PY
+  )"
+  if [[ -n "$line" ]]; then
+    printf '%s\n' "$line" | run_priv_noprompt tee "$DEPLOY_PROGRESS_FILE" >/dev/null 2>&1 || true
+  fi
+}
 
 # Run without ever prompting (safe inside EXIT traps / after sudo expired).
 run_priv_noprompt() {
@@ -1751,6 +1818,7 @@ notify_deploy_failed() {
   if [[ "${HOMEBASED_UNIT_STOPPED}" != "1" && "${INSTALL_USED_BACKUP:-0}" != "1" ]]; then
     body="$body. Previous version is still running."
   fi
+  write_deploy_progress 100 "${HB_NOTIFY_WHAT} failed${body:+ — $body}" failed false || true
   notify_homebase error "$HB_NOTIFY_WHAT failed" "$body"
 }
 
@@ -1771,6 +1839,7 @@ stop_homebased() {
   if ! systemctl list-unit-files "$SERVICE_NAME" &>/dev/null; then
     return 0
   fi
+  write_deploy_progress 88 "Server restarting — please wait" restarting true || true
   echo "==> Stopping $SERVICE_NAME (systemctl)"
   # timeout must wrap the real binary, not the run_priv bash function.
   # 35s > TimeoutStopSec so systemd can finish its own stop sequence.
@@ -1799,6 +1868,7 @@ stop_homebased() {
 # Always the last step of --deploy / --service — never skip.
 restart_homebased_service() {
   echo "==> Restarting $SERVICE_NAME"
+  write_deploy_progress 92 "Server restarting — please wait" restarting true || true
   run_priv cp "$SERVICE_SRC" "$SERVICE_DST"
   run_priv timeout 15 systemctl daemon-reload || true
   run_priv timeout 15 systemctl enable "$SERVICE_NAME" || true
@@ -1841,6 +1911,7 @@ restart_homebased_service() {
     run_priv timeout 5 journalctl -u "$SERVICE_NAME" -n 40 --no-pager >&2 || true
     return 1
   fi
+  write_deploy_progress 100 "Deploy complete" done false || true
   echo "==> Service $SERVICE_NAME enabled and restarted"
   echo "    HOMEBASE_HOME=$HOMEBASE_VAR  binary=$INSTALL_BIN → $INSTALL_BIN_REAL  port=$PROD_PORT"
   return 0
@@ -2080,6 +2151,9 @@ schedule_detached_deploy() {
   echo "==> Detected deploy inside homebased — scheduling detached systemd oneshot"
   ensure_priv_session "homebased detached deploy"
   ensure_bun_on_path || true
+  # Show the top progress bar before the oneshot takes over / unit restarts.
+  HB_NOTIFY_ON_FAIL=1
+  write_deploy_progress 5 "Detached deploy scheduled" scheduled true || true
   local unit="homebased-self-deploy-$(date +%s%N)"
   local cmd
   # Carry PATH (incl. ~/.bun/bin) so the oneshot can find bun/node.
@@ -2093,8 +2167,10 @@ schedule_detached_deploy() {
       --working-directory="$ROOT" \
       /bin/bash -lc "$cmd"; then
     echo "Error: systemd-run failed to schedule detached deploy" >&2
+    write_deploy_progress 100 "Detached deploy failed to schedule" failed false || true
     exit 1
   fi
+  write_deploy_progress 8 "Detached deploy running" building true || true
   echo "==> Detached deploy started as unit: $unit"
   echo "    Logs: journalctl -u $unit -f"
   echo "    Home Base will stop/restart shortly; this Chat/Shell session may disconnect."
@@ -2130,16 +2206,20 @@ cmd_deploy() {
   HB_NOTIFY_WHAT="Deploy"
   HB_STEP="sudo / setup"
   trap deploy_on_exit EXIT
+  write_deploy_progress 10 "Starting deploy" building true || true
   hb_step "Build → install → restart ${SERVICE_NAME}"
   # Elevate before bin so reclaiming root-owned dist/web paths only prompts once.
   ensure_priv_session "install / deploy"
+  write_deploy_progress 18 "Building binary + SPA" building true || true
   HB_STEP="build"
   cmd_bin
+  write_deploy_progress 70 "Installing service" installing true || true
   # install_binary runs once inside cmd_service (avoid double-install, which
   # would copy the NEW primary over .bak and lose the real previous binary)
   cmd_service
   seed_homebase_project || true
   refresh_prod_port
+  write_deploy_progress 100 "Deploy complete" done false || true
   hb_ok "deployed → http://0.0.0.0:${PROD_PORT}/"
 }
 

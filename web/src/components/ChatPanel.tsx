@@ -1615,7 +1615,10 @@ export function ChatPanel({
           setSudoCachedTtl(s.ttlSec || 0)
           setSudoHasVault(Boolean(s.cached || s.persistent || s.sessionCached))
           if (s.askpassWaiting && s.pending) {
-            setSudoOpen(true)
+            setSudoOpen((was) => {
+              if (!was) setComposerText('')
+              return true
+            })
             setSudoId(String(s.pending.id || ''))
             setSudoCommand(String(s.pending.command || '').trim())
             setSudoPromptLabel(String(s.pending.prompt || '[sudo] password required'))
