@@ -138,6 +138,10 @@ export function setBotSecret(
     throw new HttpError(400, "too many secrets for this bot");
   }
   const prev = rows[name];
+  const willInject = opts.inject ?? prev?.inject ?? false;
+  if (willInject && plain.length < MIN_INJECT_LEN) {
+    throw new HttpError(400, `secrets injected into a run must be at least ${MIN_INJECT_LEN} characters`);
+  }
   rows[name] = {
     blob: encryptSecret(plain),
     updatedAt: Date.now(),
@@ -154,6 +158,9 @@ export function setBotSecretInject(botId: string, rawName: unknown, inject: bool
   const store = readStore();
   const row = store.bots[id]?.[name];
   if (!row) throw new HttpError(404, "secret not found");
+  if (inject && (decryptSecret(row.blob) || "").length < MIN_INJECT_LEN) {
+    throw new HttpError(400, `secrets injected into a run must be at least ${MIN_INJECT_LEN} characters`);
+  }
   row.inject = Boolean(inject);
   row.updatedAt = Date.now();
   writeStore(store);
@@ -210,8 +217,12 @@ export function _resetBotSecretsForTests(): void {
 // bot could echo back; connector-only secrets never enter the agent's env.
 // ---------------------------------------------------------------------------
 
-/** Values shorter than this are not scrubbed (would mangle ordinary text). */
-export const MIN_SCRUB_LEN = 6;
+/**
+ * Injected values of at least this length are scrubbed; shorter values are
+ * refused for injection (MIN_INJECT_LEN), so every injected value is scrubbed.
+ */
+export const MIN_SCRUB_LEN = 4;
+export const MIN_INJECT_LEN = MIN_SCRUB_LEN;
 
 type InjectedEntry = { botId: string; name: string; value: string };
 let injectedCache: InjectedEntry[] | null = null;
@@ -288,3 +299,87 @@ export function scrubBotSecretsDeep(botId: string, value: unknown): boolean {
 }
 
 registerExtraValueRedactor(scrubAllInjectedSecretValues);
+
+
+// ---------------------------------------------------------------------------
+// Live-stream scrubbing (1.26): text arrives in chunks, so a secret can be split
+// across deltas. The scrubber holds back any trailing text that could still
+// become a secret and only emits text that can no longer be one.
+// ---------------------------------------------------------------------------
+
+export type SecretEntry = { name: string; value: string };
+
+export function botSecretEntries(botId: string): SecretEntry[] {
+  return injectedEntries()
+    .filter((e) => e.botId === botId)
+    .map((e) => ({ name: e.name, value: e.value }));
+}
+
+function scrubEntries(text: string, entries: SecretEntry[]): string {
+  let s = text;
+  for (const e of entries) {
+    if (s.includes(e.value)) s = s.split(e.value).join(`[bot secret ${e.name}]`);
+  }
+  return s;
+}
+
+/** Length of the longest suffix of `text` that is a proper prefix of a value. */
+export function secretHoldback(text: string, entries: SecretEntry[]): number {
+  let best = 0;
+  for (const e of entries) {
+    const max = Math.min(e.value.length - 1, text.length);
+    for (let n = max; n > best; n--) {
+      if (text.endsWith(e.value.slice(0, n))) {
+        best = n;
+        break;
+      }
+    }
+  }
+  return best;
+}
+
+/** Scrub a full text and drop a trailing partial secret (for snapshots). */
+export function scrubSnapshot(text: string, entries: SecretEntry[]): string {
+  const s = scrubEntries(text, entries);
+  return s.slice(0, s.length - secretHoldback(s, entries));
+}
+
+export class SecretStreamScrubber {
+  private raw = "";
+  private emitted = 0;
+  constructor(private readonly entries: SecretEntry[]) {}
+  /** Feed one raw chunk; returns the scrubbed text that is now safe to send. */
+  push(chunk: string): string {
+    this.raw += chunk;
+    const s = scrubEntries(this.raw, this.entries);
+    const safe = s.length - secretHoldback(s, this.entries);
+    if (safe <= this.emitted) return "";
+    const out = s.slice(this.emitted, safe);
+    this.emitted = safe;
+    return out;
+  }
+  /** Stream ended: release whatever was held back (no secret can complete now). */
+  flush(): string {
+    const s = scrubEntries(this.raw, this.entries);
+    const out = s.slice(this.emitted);
+    this.emitted = s.length;
+    return out;
+  }
+  /** Full scrubbed text so far (what the client should show). */
+  text(): string {
+    return scrubEntries(this.raw, this.entries);
+  }
+}
+
+/** Deep-scrubbed copy of an outbound payload (the original is not touched). */
+export function scrubBotPayload<T>(botId: string, payload: T): T {
+  const entries = botSecretEntries(botId);
+  if (!entries.length || payload == null) return payload;
+  if (typeof payload === "string") return scrubEntries(payload, entries) as T;
+  if (typeof payload !== "object") return payload;
+  const raw = JSON.stringify(payload);
+  if (!entries.some((e) => raw.includes(JSON.stringify(e.value).slice(1, -1)))) return payload;
+  const copy = JSON.parse(raw) as T;
+  scrubBotSecretsDeep(botId, copy);
+  return copy;
+}

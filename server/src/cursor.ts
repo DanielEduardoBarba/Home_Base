@@ -585,17 +585,82 @@ let botSecretScrubber:
 export function _setBotSecretScrubberForTests(s: typeof botSecretScrubber): void {
   botSecretScrubber = s;
 }
-void (async () => {
+type BotSecretsMod = typeof import("./bot_secrets");
+let botSecretsMod: BotSecretsMod | null = null;
+let findBotForSecrets: ((projectId: string) => { id: string } | null) | null = null;
+const botIdByProject = new Map<string, { botId: string; at: number }>();
+const BOT_ID_CACHE_MS = 5_000;
+const botSecretsReady = (async () => {
   try {
-    const [{ findBotByProjectId }, { scrubBotSecretsDeep }] = await Promise.all([
-      import("./bots"),
-      import("./bot_secrets"),
-    ]);
-    botSecretScrubber ||= { findBot: findBotByProjectId, scrub: scrubBotSecretsDeep };
+    const [{ findBotByProjectId }, mod] = await Promise.all([import("./bots"), import("./bot_secrets")]);
+    botSecretsMod = mod;
+    findBotForSecrets = findBotByProjectId;
+    botSecretScrubber ||= { findBot: findBotByProjectId, scrub: mod.scrubBotSecretsDeep };
   } catch {
     /* bots optional */
   }
 })();
+/** Tests: wait until live-stream scrubbing is wired. */
+export function _botSecretsReadyForTests(): Promise<void> {
+  return botSecretsReady;
+}
+
+/** Bot id + its injected secret entries when this project's stream must be scrubbed. */
+function streamSecretsFor(projectId: string): { botId: string; entries: import("./bot_secrets").SecretEntry[] } | null {
+  if (!String(projectId || "").startsWith("hb-bot-") || !botSecretsMod || !findBotForSecrets) return null;
+  // Only positive hits are cached: a bot's chat can broadcast before its
+  // profile row is written (create), so a miss must be retried next time.
+  // (Short TTL so a deleted/recreated or renamed bot is picked up quickly.)
+  const hit = botIdByProject.get(projectId);
+  let botId = hit && Date.now() - hit.at < BOT_ID_CACHE_MS ? hit.botId : null;
+  if (!botId) {
+    try {
+      botId = findBotForSecrets(projectId)?.id || null;
+    } catch {
+      botId = null;
+    }
+    if (botId) botIdByProject.set(projectId, { botId, at: Date.now() });
+    else botIdByProject.delete(projectId);
+  }
+  if (!botId) return null;
+  const entries = botSecretsMod.botSecretEntries(botId);
+  return entries.length ? { botId, entries } : null;
+}
+
+/** Deep-scrub an outbound payload for a bot project (no-op otherwise). */
+function scrubOutbound<T>(projectId: string, payload: T): T {
+  const s = streamSecretsFor(projectId);
+  if (!s || !botSecretsMod) return payload;
+  try {
+    return botSecretsMod.scrubBotPayload(s.botId, payload);
+  } catch {
+    return payload;
+  }
+}
+
+/** Per-stream (bubble / shell call) chunk scrubbers so split secrets never leak. */
+const streamScrubbers = new Map<string, import("./bot_secrets").SecretStreamScrubber>();
+function scrubChunk(projectId: string, streamKey: string, chunk: string): string {
+  const s = streamSecretsFor(projectId);
+  if (!s || !botSecretsMod) return chunk;
+  const k = `${projectId}\u0000${streamKey}`;
+  let sc = streamScrubbers.get(k);
+  if (!sc) {
+    sc = new botSecretsMod.SecretStreamScrubber(s.entries);
+    streamScrubbers.set(k, sc);
+    if (streamScrubbers.size > 500) streamScrubbers.delete(streamScrubbers.keys().next().value!);
+  }
+  return sc.push(chunk);
+}
+function scrubText(projectId: string, text: string, snapshot = false): string {
+  const s = streamSecretsFor(projectId);
+  if (!s || !botSecretsMod) return text;
+  return snapshot ? botSecretsMod.scrubSnapshot(text, s.entries) : botSecretsMod.scrubBotSecretValues(s.botId, text);
+}
+function dropStreamScrubbers(projectId: string): void {
+  const prefix = `${projectId}\u0000`;
+  for (const k of [...streamScrubbers.keys()]) if (k.startsWith(prefix)) streamScrubbers.delete(k);
+}
 
 export function scrubBotTranscriptSecrets(projectId: string, ws: unknown): boolean {
   if (!String(projectId || "").startsWith("hb-bot-") || !botSecretScrubber) return false;
@@ -1396,9 +1461,11 @@ function payloadChatId(payload: unknown): string {
   return p.chatId ? String(p.chatId) : "";
 }
 
-function broadcast(projectId: string, payload: unknown): void {
+function broadcast(projectId: string, rawPayload: unknown): void {
   const set = subscribers.get(projectId);
   if (!set) return;
+  // 1.26: a bot's injected secret values never reach a client.
+  const payload = scrubOutbound(projectId, rawPayload);
   // Team-room seat chats are private agent sessions: only the engine hears them.
   const seatOnly = isSeatChat(projectId, payloadChatId(payload));
   let wire: unknown;
@@ -1931,7 +1998,7 @@ function workspacePayload(projectId: string, ws: Workspace): Record<string, unkn
     ...t,
     running: chatBusy(sessionKey(projectId, t.id)),
   }));
-  return {
+  return scrubOutbound(projectId, {
     type: "workspace",
     ...ws,
     // Always advertise live run state, never a stale persisted flag.
@@ -1942,7 +2009,7 @@ function workspacePayload(projectId: string, ws: Workspace): Record<string, unkn
     importable: ws.tabs.length === 0,
     approvalPolicy: getPolicy(),
     pendingApprovals: listPending(),
-  };
+  });
 }
 
 /** Compact every on-disk chat once at boot so the first phone connect is small. */
@@ -2894,7 +2961,7 @@ export async function handleCursorMessage(
     const page = isBotProjectId(projectId)
       ? historySliceForBots(tab.messages || [], beforeId, limit)
       : historySlice(tab.messages || [], beforeId, limit);
-    send({ type: "history", chatId, ...page });
+    send(scrubOutbound(projectId, { type: "history", chatId, ...page }));
     return;
   }
 
@@ -3817,13 +3884,33 @@ async function startRun(
           // The server's bubble id lets clients upsert by id instead of guessing
           // which local bubble a delta belongs to (no duplicates after resync).
           mapped.msgId = bubble.id;
+          // 1.26: scrub injected secrets, holding back a possibly split value.
+          if (streamSecretsFor(projectId)) {
+            bubble.text = scrubText(projectId, bubble.text);
+            mapped.text =
+              how === "append"
+                ? scrubChunk(projectId, `text:${bubble.id}`, String(mapped.text || ""))
+                : scrubText(projectId, String(mapped.text || ""), true);
+            if (how === "append" && !mapped.text) return;
+          }
           scheduleSaveWorkspace(projectId);
           broadcast(projectId, mapped);
           return;
         }
         if (mapped.type === "thinking-delta" || mapped.type === "thinking-snapshot") {
           const how = mapped.type === "thinking-snapshot" ? "replace" : "append";
-          upsertStreamingBubble(tab, "thinking", String(mapped.text || ""), how, phase());
+          const thought = upsertStreamingBubble(tab, "thinking", String(mapped.text || ""), how, phase());
+          if (streamSecretsFor(projectId)) {
+            thought.text = scrubText(projectId, thought.text);
+            mapped.text =
+              how === "append"
+                ? scrubChunk(projectId, `thinking:${thought.id}`, String(mapped.text || ""))
+                : scrubText(projectId, String(mapped.text || ""), true);
+            if (how === "append" && !mapped.text) {
+              scheduleSaveWorkspace(projectId);
+              return;
+            }
+          }
           scheduleSaveWorkspace(projectId);
           broadcast(projectId, mapped);
           return;
@@ -4060,6 +4147,11 @@ async function startRun(
             if (toolMsg?.tool) {
               toolMsg.tool.output = next;
               mapped.output = next;
+            }
+            if (streamSecretsFor(projectId)) {
+              mapped.text = scrubChunk(projectId, `shell:${callId}`, chunk);
+              if (toolMsg?.tool) toolMsg.tool.output = scrubText(projectId, next);
+              mapped.output = scrubText(projectId, next, true);
             }
           }
           broadcast(projectId, mapped);
@@ -4301,6 +4393,7 @@ async function startRun(
       chatId: opts.chatId,
       position: remaining,
     });
+    dropStreamScrubbers(projectId);
     // Listeners run before the queued prompt starts so they see a settled chat
     // and can tell (hasQueued) that the operator already has a follow-up waiting.
     emitRunSettled({
