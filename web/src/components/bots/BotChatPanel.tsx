@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef } from 'react'
 import { useBotChat } from '../../hooks/useBotChat'
 import type { BotChatMode, BotChatParticipant, BotPresenceForm } from '../../lib/botChatTypes'
 import { botHistoryLoadState } from '../../lib/botChatHistoryFlow'
@@ -98,8 +98,6 @@ export function BotChatPanel({
   })
 
   const listRef = useRef<HTMLDivElement>(null)
-  /** Separate from message draft so sudo never wipes unsent bot/group text. */
-  const [sudoPassword, setSudoPassword] = useState('')
 
   const blob = presence || (participants[0]
     ? {
@@ -140,10 +138,6 @@ export function BotChatPanel({
     if (!el) return
     el.scrollTop = el.scrollHeight
   }, [utterances, streaming, pendingApprovals.length, phase, thinkingList.length, sudoPrompt])
-
-  useEffect(() => {
-    if (sudoPrompt) setSudoPassword('')
-  }, [sudoPrompt?.id])
 
   return (
     <div className="hb-botchat">
@@ -337,21 +331,22 @@ export function BotChatPanel({
           )
         })}
 
-        {sudoPrompt ? (
-          <BotSudoCard
-            prompt={sudoPrompt}
-            busy={sudoBusy}
-            onSubmit={submitSudo}
-            onAllowSaved={allowSavedSudo}
-            onDeny={denySudo}
-          />
-        ) : null}
         {sudoNote && !sudoPrompt ? (
           <p className="hb-botchat-sudo-note" role="status">
             {sudoNote}
           </p>
         ) : null}
       </div>
+
+      {sudoPrompt ? (
+        <BotSudoCard
+          prompt={sudoPrompt}
+          busy={sudoBusy}
+          onSubmit={submitSudo}
+          onAllowSaved={allowSavedSudo}
+          onDeny={denySudo}
+        />
+      ) : null}
 
       {error ? (
         <div className="hb-botchat-error" role="alert">
@@ -362,115 +357,45 @@ export function BotChatPanel({
         </div>
       ) : null}
 
-      <div
-        className={`hb-botchat-composer${sudoPrompt ? ' is-sudo' : ''}`}
-        data-hb-sudo-local={sudoPrompt ? '1' : undefined}
-      >
-        {sudoPrompt ? (
-          <>
-            <p className="hb-botchat-composer-hint">
-              Sudo — type password here and Send. Never stored as a chat message.
-            </p>
-            <div className="hb-botchat-input-row">
-              <input
-                type="password"
-                className="hb-botchat-input hb-botchat-input--sudo"
-                value={sudoPassword}
-                autoComplete="current-password"
-                placeholder={
-                  sudoPrompt.hasVault ? 'Or enter a different password' : 'sudo password'
-                }
-                onChange={(e) => setSudoPassword(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key !== 'Enter') return
-                  e.preventDefault()
-                  const pw = sudoPassword
-                  if (!pw.trim() || sudoBusy) return
-                  submitSudo(pw, false)
-                  setSudoPassword('')
-                }}
-                autoFocus
-              />
-              <button
-                type="button"
-                className="hb-btn hb-btn-primary"
-                disabled={sudoBusy || !sudoPassword.trim()}
-                onClick={() => {
-                  const pw = sudoPassword
-                  if (!pw.trim()) return
-                  submitSudo(pw, false)
-                  setSudoPassword('')
-                }}
-              >
-                {sudoBusy ? '…' : 'Use once'}
-              </button>
-            </div>
-            <div className="hb-botchat-sudo-composer-actions">
-              {sudoPrompt.hasVault ? (
-                <button
-                  type="button"
-                  className="hb-btn hb-btn-primary hb-btn-sm"
-                  disabled={sudoBusy}
-                  onClick={() => allowSavedSudo()}
-                >
-                  Allow saved
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="hb-btn hb-btn-ghost hb-btn-sm"
-                disabled={sudoBusy}
-                onClick={() => {
-                  setSudoPassword('')
-                  denySudo()
-                }}
-              >
-                Deny
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="hb-botchat-input-row">
-              <textarea
-                className="hb-botchat-input"
-                rows={2}
-                value={draft}
-                placeholder="Message…"
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault()
-                    send()
-                  }
-                }}
-              />
-              {streaming ? (
-                <button type="button" className="hb-btn hb-btn-ghost" onClick={cancel}>
-                  Stop
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="hb-btn hb-btn-primary"
-                  disabled={!draft.trim()}
-                  onClick={() => send()}
-                >
-                  Send
-                </button>
-              )}
-            </div>
-            <p className="hb-botchat-composer-hint" title={connState}>
-              {streaming
-                ? phase === 'thinking'
-                  ? 'thinking…'
-                  : 'live'
-                : connState === 'live'
-                  ? ''
-                  : connState}
-            </p>
-          </>
-        )}
+      <div className="hb-botchat-composer">
+        <div className="hb-botchat-input-row">
+          <textarea
+            className="hb-botchat-input"
+            rows={2}
+            value={draft}
+            placeholder="Message…"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                send()
+              }
+            }}
+          />
+          {streaming ? (
+            <button type="button" className="hb-btn hb-btn-ghost" onClick={cancel}>
+              Stop
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="hb-btn hb-btn-primary"
+              disabled={!draft.trim()}
+              onClick={() => send()}
+            >
+              Send
+            </button>
+          )}
+        </div>
+        <p className="hb-botchat-composer-hint" title={connState}>
+          {streaming
+            ? phase === 'thinking'
+              ? 'thinking…'
+              : 'live'
+            : connState === 'live'
+              ? ''
+              : connState}
+        </p>
       </div>
     </div>
   )

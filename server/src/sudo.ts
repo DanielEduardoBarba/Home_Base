@@ -123,10 +123,23 @@ function purgeIfExpired(): void {
   }
 }
 
+/** Askpass waiters time out ~2 min; drop stale pending so toasts don't reopen a dead gate. */
+const PENDING_MAX_AGE_SEC = 150;
+
 function readPendingFile(): SudoPending | null {
   if (!existsSync(PENDING_PATH)) return null;
   try {
-    return JSON.parse(readFileSync(PENDING_PATH, "utf8")) as SudoPending;
+    const req = JSON.parse(readFileSync(PENDING_PATH, "utf8")) as SudoPending;
+    const at = Number(req?.at || 0);
+    if (at > 0 && Date.now() / 1000 - at > PENDING_MAX_AGE_SEC) {
+      try {
+        unlinkSync(PENDING_PATH);
+      } catch {
+        /* ignore */
+      }
+      return null;
+    }
+    return req;
   } catch {
     return null;
   }
