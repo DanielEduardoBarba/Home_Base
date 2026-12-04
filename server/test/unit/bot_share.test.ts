@@ -71,6 +71,22 @@ describe("bot share files", () => {
     expect(clean[0]).toMatchObject({ kind: "file", path: "shares/2026-05-01/ok.txt" });
     expect(clean[1]).toMatchObject({ kind: "link", host: "example.org" });
   });
+
+  test("normalizeShares strips javascript: from generic-kind urls", () => {
+    const clean = normalizeShares([
+      { kind: "calendar", id: "g1", title: "Meet", url: "javascript:alert(1)" },
+      { kind: "ticket", id: "g2", title: "Bug", url: "https://example.com/t/1#frag" },
+      { kind: "note", id: "g3", title: "Only text", text: "hi" },
+    ]);
+    expect(clean).toHaveLength(3);
+    expect(clean[0]).toMatchObject({ kind: "calendar", title: "Meet" });
+    expect((clean[0] as { url?: string }).url).toBeUndefined();
+    expect(clean[1]).toMatchObject({
+      kind: "ticket",
+      url: "https://example.com/t/1",
+    });
+    expect(clean[2]).toMatchObject({ kind: "note", title: "Only text", text: "hi" });
+  });
 });
 
 describe("share fence", () => {

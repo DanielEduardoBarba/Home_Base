@@ -104,6 +104,19 @@ function shareDownloadUrl(projectId: string, path: string): string {
   return `/api/projects/${encodeURIComponent(projectId)}/bot-share/file?path=${encodeURIComponent(path)}`
 }
 
+/** Defense-in-depth: only http(s) may become an href (generic cards historically skipped sanitize). */
+function safeHttpUrl(raw?: string): string | null {
+  const s = String(raw || '').trim()
+  if (!s) return null
+  try {
+    const u = new URL(s)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    return u.toString()
+  } catch {
+    return null
+  }
+}
+
 function BotShareCards({
   projectId,
   shares,
@@ -142,11 +155,13 @@ function BotShareCards({
             </div>
           )
         }
-        if (s.kind === 'link' && s.url) {
+        if (s.kind === 'link') {
+          const href = safeHttpUrl(s.url)
+          if (!href) return null
           return (
             <div key={s.id} className="hb-botshare-card hb-botshare-card--link">
-              <a href={s.url} target="_blank" rel="noopener noreferrer" className="hb-botshare-link">
-                {s.title || s.url}
+              <a href={href} target="_blank" rel="noopener noreferrer" className="hb-botshare-link">
+                {s.title || href}
               </a>
               <span className="hb-botshare-host" title="Untrusted link — opened in a new tab">
                 {s.host || 'link'} · untrusted
@@ -154,12 +169,13 @@ function BotShareCards({
             </div>
           )
         }
+        const genericHref = safeHttpUrl(s.url)
         return (
           <div key={s.id} className="hb-botshare-card hb-botshare-card--generic">
             <strong>{s.title || s.name || s.kind}</strong>
             {s.text ? <p>{s.text}</p> : null}
-            {s.url ? (
-              <a href={s.url} target="_blank" rel="noopener noreferrer">
+            {genericHref ? (
+              <a href={genericHref} target="_blank" rel="noopener noreferrer">
                 Open
               </a>
             ) : null}

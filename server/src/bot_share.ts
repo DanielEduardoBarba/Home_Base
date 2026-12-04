@@ -313,12 +313,22 @@ export function normalizeShares(raw: unknown): ChatShare[] {
       }
       continue;
     }
+    // Unknown / future kinds: title+text OK, but any url must pass the same http(s)
+    // sanitize as link cards (never javascript:/data: into UI href).
+    let safeUrl: string | undefined;
+    if (typeof o.url === "string" && o.url.trim()) {
+      try {
+        safeUrl = normalizeShareLink(o.url).url;
+      } catch {
+        safeUrl = undefined;
+      }
+    }
     out.push({
       kind,
       id,
       title: typeof o.title === "string" ? o.title.slice(0, 120) : undefined,
       text: typeof o.text === "string" ? o.text.slice(0, 500) : undefined,
-      url: typeof o.url === "string" ? o.url.slice(0, 2000) : undefined,
+      ...(safeUrl ? { url: safeUrl } : {}),
       name: typeof o.name === "string" ? o.name.slice(0, 120) : undefined,
       path: typeof o.path === "string" && SHARE_PATH_RE.test(o.path) ? o.path : undefined,
       size: o.size != null ? Math.max(0, Math.floor(Number(o.size) || 0)) : undefined,
