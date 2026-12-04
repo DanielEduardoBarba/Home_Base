@@ -27,6 +27,7 @@ import { BotConnectorsPanel } from './bots/BotConnectorsPanel'
 import { BotTriggersPanel } from './bots/BotTriggersPanel'
 import { BotWorkersPanel } from './bots/BotWorkersPanel'
 import { BotSpendPanel } from './bots/BotSpendPanel'
+import { BotTranscriptGrantsPanel } from './bots/BotTranscriptGrantsPanel'
 import { duplicateNotice, normalizeSlugInput } from '../lib/botCloneView'
 import { BotDetailsPanel } from './bots/BotDetailsPanel'
 import { BotPresenceBlob } from './bots/BotPresenceBlob'
@@ -2080,7 +2081,13 @@ export function HomeBotsTab({
                     ) : null}
 
                     {profileSection === 'connectors' && selectedBot ? (
-                      <BotConnectorsPanel botId={selectedBot.id} />
+                      <>
+                        <BotConnectorsPanel botId={selectedBot.id} />
+                        <BotTranscriptGrantsPanel
+                          botId={selectedBot.id}
+                          others={bots.filter((b) => b.id !== selectedBot.id).map((b) => ({ id: b.id, name: b.name }))}
+                        />
+                      </>
                     ) : null}
 
                     {profileSection === 'triggers' && selectedBot ? (

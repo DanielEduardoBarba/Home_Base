@@ -2253,6 +2253,20 @@ export const api = {
       `/api/bot-workers/${encodeURIComponent(workerId)}/cancel`,
       { method: 'POST' },
     ),
+  botTranscriptGrants: (botId: string) =>
+    request<{ grants: Array<{ readerBotId: string; targetBotId: string; createdAt: number }> }>(
+      `/api/bots/${encodeURIComponent(botId)}/transcript-grants`,
+    ),
+  botTranscriptGrant: (botId: string, targetId: string) =>
+    request<{ grant: unknown }>(
+      `/api/bots/${encodeURIComponent(botId)}/transcript-grants/${encodeURIComponent(targetId)}`,
+      { method: 'PUT' },
+    ),
+  botTranscriptRevoke: (botId: string, targetId: string) =>
+    request<{ ok: boolean }>(
+      `/api/bots/${encodeURIComponent(botId)}/transcript-grants/${encodeURIComponent(targetId)}`,
+      { method: 'DELETE' },
+    ),
   botSpendGet: (botId: string) =>
     request<import('./botSpendForm').BotSpendState>(`/api/bots/${encodeURIComponent(botId)}/spend`),
   botSpendSet: (botId: string, body: { period: string; maxTokens: number | null; maxTurns: number | null }) =>

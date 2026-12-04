@@ -9054,3 +9054,7 @@ html.hb-view-max .hb-topbar {
   .hb-bots-workers .hb-bots-workers-scope .hb-btn { min-height: 44px; min-width: 44px; }
   .hb-bots-workers .hb-bots-worker-detail p { font-size: 0.8rem; }
 }
+
+/* 1.26 — transcript read grants */
+.hb-bots-grants { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.hb-bots-grants legend { font-size: 0.9rem; margin-bottom: 4px; }

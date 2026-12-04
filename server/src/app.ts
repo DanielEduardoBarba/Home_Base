@@ -3393,6 +3393,12 @@ app.delete("/api/bots/:botId", async (c) => {
   const botId = c.req.param("botId");
   const realBotId = getBot(botId)?.id || botId;
   const result = deleteBot(botId);
+  try {
+    const { deleteBotTranscriptGrants } = await import("./bot_transcript_grants");
+    deleteBotTranscriptGrants(realBotId);
+  } catch {
+    /* ignore */
+  }
   // 1.26: its own Chrome profile (cookies / sign-ins) goes with it.
   try {
     const { deleteBotBrowserProfile } = await import("./browser_session");
@@ -3581,6 +3587,30 @@ app.post("/api/bots/:botId/rename", async (c) => {
   const body = (await readJson(c)) as Record<string, unknown>;
   const { renameBot } = await import("./bot_clone");
   return c.json(await renameBot(c.req.param("botId"), body.slug));
+});
+
+// 1.26 — cross-bot transcript read grants (operator only).
+app.get("/api/bots/:botId/transcript-grants", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { listTranscriptGrants } = await import("./bot_transcript_grants");
+  return c.json({ grants: listTranscriptGrants(bot.id) });
+});
+
+app.put("/api/bots/:botId/transcript-grants/:targetId", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const target = requireBotForConnectors(c.req.param("targetId"));
+  const { grantTranscriptRead } = await import("./bot_transcript_grants");
+  return c.json({ grant: grantTranscriptRead(bot.id, target.id) });
+});
+
+app.delete("/api/bots/:botId/transcript-grants/:targetId", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const target = requireBotForConnectors(c.req.param("targetId"));
+  const { revokeTranscriptRead } = await import("./bot_transcript_grants");
+  return c.json(revokeTranscriptRead(bot.id, target.id));
 });
 
 // 1.26 — per-bot spending cap (operator only).
