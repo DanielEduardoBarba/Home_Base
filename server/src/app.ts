@@ -3399,6 +3399,8 @@ app.delete("/api/bots/:botId", async (c) => {
     deleteAllBotTriggers(botId);
     const { cancelAllBotWorkers } = await import("./bot_workers");
     await cancelAllBotWorkers(botId);
+    const { deleteBotMailbox } = await import("./bot_mailbox");
+    deleteBotMailbox(botId);
   } catch {
     /* ignore */
   }
@@ -3524,6 +3526,28 @@ app.post("/api/bot-workers/:workerId/cancel", async (c) => {
   await requireAuth(c);
   const { cancelBotWorker, toPublicWorker } = await import("./bot_workers");
   return c.json({ worker: toPublicWorker(await cancelBotWorker(c.req.param("workerId"))) });
+});
+
+// 1.26 — per-bot read-only mailbox (operator only; password = bot secret name).
+app.get("/api/bots/:botId/mailbox", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { getBotMailbox } = await import("./bot_mailbox");
+  return c.json({ mailbox: getBotMailbox(bot.id) });
+});
+
+app.put("/api/bots/:botId/mailbox", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { setBotMailbox } = await import("./bot_mailbox");
+  return c.json({ mailbox: setBotMailbox(bot.id, await readJson<Record<string, unknown>>(c)) });
+});
+
+app.delete("/api/bots/:botId/mailbox", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { deleteBotMailbox } = await import("./bot_mailbox");
+  return c.json(deleteBotMailbox(bot.id));
 });
 
 app.get("/api/bots/:botId/secrets", async (c) => {
