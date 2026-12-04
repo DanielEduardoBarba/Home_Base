@@ -41,8 +41,19 @@ export function tlsMaterialPresent(): boolean {
   );
 }
 
+function opensslEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    // Constrained CI/reviewer shells sometimes strip PATH; keep openssl reachable.
+    PATH: `${process.env.PATH || ""}:/usr/bin:/bin`,
+  };
+}
+
 function opensslAvailable(): boolean {
-  const r = spawnSync("openssl", ["version"], { encoding: "utf8" });
+  const r = spawnSync("openssl", ["version"], {
+    encoding: "utf8",
+    env: opensslEnv(),
+  });
   return r.status === 0;
 }
 
@@ -119,7 +130,7 @@ export function ensureLocalTlsCerts(opts: { force?: boolean } = {}): {
   writeSanExt(sanPath, hosts);
 
   const run = (args: string[]): { ok: boolean; err: string } => {
-    const r = spawnSync("openssl", args, { encoding: "utf8" });
+    const r = spawnSync("openssl", args, { encoding: "utf8", env: opensslEnv() });
     if (r.status !== 0) {
       return {
         ok: false,
