@@ -95,7 +95,9 @@ export function mergeBotWindow(prev: BotWireMsg[], incoming: BotWireMsg[]): BotW
 /** Older history page: goes in front, skipping rows already held. */
 export function prependBotHistory(prev: BotWireMsg[], page: BotWireMsg[]): BotWireMsg[] {
   const have = new Set(prev.map((m) => m.id))
-  const older = (page || []).filter((m) => m && m.id && !have.has(m.id))
+  const older = (page || []).filter(
+    (m) => m && m.id && !have.has(m.id) && !isBotHistoryStub(m.id),
+  )
   return older.length ? [...older, ...prev] : prev
 }
 

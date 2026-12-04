@@ -1970,7 +1970,7 @@ export function ChatPanel({
               prev.map((t) => {
                 if (t.id !== chatId) return t
                 const have = new Set(t.messages.map((m) => m.id))
-                const older = batch.filter((m) => m.id && !have.has(m.id))
+                const older = batch.filter((m) => m.id && !have.has(m.id) && !isHistoryStub(m.id))
                 if (!older.length) {
                   return {
                     ...t,
@@ -1980,11 +1980,18 @@ export function ChatPanel({
                 }
                 const messages = [...older, ...t.messages]
                 const loaded = countableMessages(messages).length
+                const finished = Boolean(msg.done)
                 return {
                   ...t,
                   messages,
-                  historyTotal: Number.isFinite(total) ? total : t.historyTotal,
-                  historyFrom: msg.done ? 0 : Math.max(0, (Number.isFinite(total) ? total : loaded) - loaded),
+                  historyTotal: finished
+                    ? loaded
+                    : Number.isFinite(total)
+                      ? total
+                      : t.historyTotal,
+                  historyFrom: finished
+                    ? 0
+                    : Math.max(0, (Number.isFinite(total) ? total : loaded) - loaded),
                 }
               }),
             )
@@ -4090,10 +4097,17 @@ export function ChatPanel({
 
   const historyLoaded = countableMessages(active?.messages || []).length
   const historyTotal = active?.historyTotal
+  const historyFromLeft = active?.historyFrom ?? 0
   const openingWorkspace = !workspaceReady
   const backfilling =
-    workspaceReady && !!active && typeof historyTotal === 'number' && historyTotal > historyLoaded
+    workspaceReady &&
+    !!active &&
+    typeof historyTotal === 'number' &&
+    historyTotal > historyLoaded &&
+    historyFromLeft > 0
   const showChatLoad = openingWorkspace || backfilling
+  const shownLoaded =
+    typeof historyTotal === 'number' ? Math.min(historyLoaded, historyTotal) : historyLoaded
   const chatLoadPct = openingWorkspace
     ? connState === 'live'
       ? 22
@@ -4102,14 +4116,14 @@ export function ChatPanel({
         : 8
     : !historyTotal
       ? 100
-      : Math.max(4, Math.min(100, Math.round((historyLoaded / historyTotal) * 100)))
+      : Math.max(4, Math.min(100, Math.round((shownLoaded / historyTotal) * 100)))
   const chatLoadLabel = openingWorkspace
     ? connState === 'live'
       ? 'Opening workspace'
       : connState === 'reconnecting'
         ? 'Reconnecting'
         : 'Connecting'
-    : `Earlier messages · ${historyLoaded} of ${historyTotal}`
+    : `Earlier messages · ${shownLoaded} of ${historyTotal}`
 
   const messages = (
     <div

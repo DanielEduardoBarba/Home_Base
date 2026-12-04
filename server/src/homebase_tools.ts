@@ -2956,9 +2956,8 @@ export function buildHomebaseTools(
         const { findBotByProjectId } = await import("./bots");
         return findBotByProjectId(projectId);
       };
-      const isShellPreflight = (raw: unknown): boolean =>
-        String((raw as { type?: unknown } | null | undefined)?.type || "")
-          .toLowerCase() === "shell";
+      // Case-insensitive type/kind lives in bot_routines (isShellPreflight /
+      // seatmatePreflightRejected). Seatmate execute paths call those helpers.
 
       tools.homebase_bot_routine_create = {
         description:
@@ -2994,7 +2993,7 @@ export function buildHomebaseTools(
           required: ["name", "schedule", "wakePrompt"],
         },
         execute: async (args) => {
-          const { createBotRoutine } = await import("./bot_routines");
+          const { createBotRoutine, seatmatePreflightRejected } = await import("./bot_routines");
           const createdBy = seatmateCaller ? "bot" : "mcp";
           let botId = String(args.botId || "").trim();
           if (seatmateCaller) {
@@ -3007,13 +3006,8 @@ export function buildHomebaseTools(
                 error: "seatmates may only create routines for themselves",
               });
             }
-            if (isShellPreflight(args.preflight)) {
-              return jsonBot({
-                ok: false,
-                error:
-                  "only the operator (MCP/Web) can add shell preflights",
-              });
-            }
+            const pfErr = seatmatePreflightRejected(args.preflight);
+            if (pfErr) return jsonBot({ ok: false, error: pfErr });
           }
           if (!botId) {
             return jsonBot({ ok: false, error: "botId required" });
@@ -3055,7 +3049,7 @@ export function buildHomebaseTools(
           required: ["routineId"],
         },
         execute: async (args) => {
-          const { getBotRoutine, updateBotRoutine } = await import("./bot_routines");
+          const { getBotRoutine, updateBotRoutine, seatmatePreflightRejected } = await import("./bot_routines");
           const routineId = String(args.routineId || "");
           if (seatmateCaller) {
             const me = await resolveSeatmateBot();
@@ -3068,13 +3062,8 @@ export function buildHomebaseTools(
                 error: "seatmates may only update their own routines",
               });
             }
-            if (isShellPreflight(args.preflight)) {
-              return jsonBot({
-                ok: false,
-                error:
-                  "only the operator (MCP/Web) can add shell preflights",
-              });
-            }
+            const pfErr = seatmatePreflightRejected(args.preflight, cur.preflight);
+            if (pfErr) return jsonBot({ ok: false, error: pfErr });
           }
           return jsonBot(
             updateBotRoutine(routineId, {

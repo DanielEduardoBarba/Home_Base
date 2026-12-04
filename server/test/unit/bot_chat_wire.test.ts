@@ -232,4 +232,100 @@ describe("bot_chat_wire", () => {
     expect(tab!.historyTotal).toBe(30);
     expect((tab!.messages as unknown[]).length).toBeLessThanOrEqual(60);
   });
+
+  test("leading hb-history-trim stub is excluded from the total and paging", () => {
+    const convo = Array.from({ length: 82 }, (_, i) => ({
+      id: `c${i}`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      text: `m${i}`,
+    }));
+    const messages = [
+      {
+        id: "hb-history-trim",
+        role: "system",
+        text: "older messages were trimmed so this workspace can open on a phone.",
+      },
+      ...convo,
+    ];
+    const win = selectBotWireWindow(messages, 40);
+    expect(win.historyTotal).toBe(82);
+    expect(win.messages.some((m) => m.id === "hb-history-trim")).toBe(false);
+
+    const ids: string[] = [];
+    let beforeId = win.messages.find((m) => m.role === "user" || m.role === "assistant")!.id;
+    let guard = 0;
+    let done = false;
+    let lastTotal = win.historyTotal;
+    while (!done && guard++ < 20) {
+      const page = historySliceForBots(messages, beforeId, 40);
+      expect(page.total).toBe(82);
+      expect(page.total).toBe(lastTotal);
+      lastTotal = page.total;
+      for (const m of page.messages) {
+        if (m.role === "user" || m.role === "assistant" || m.role === "system") {
+          if (m.id !== "hb-history-trim") ids.push(m.id);
+        }
+      }
+      expect(page.messages.some((m) => m.id === "hb-history-trim")).toBe(false);
+      done = page.done;
+      const firstConvo = page.messages.find((m) => m.role === "user" || m.role === "assistant");
+      if (!firstConvo) break;
+      beforeId = firstConvo.id;
+    }
+    expect(done).toBe(true);
+    const unique = new Set([
+      ...ids,
+      ...win.messages.filter((m) => m.role !== "step").map((m) => m.id),
+    ]);
+    expect(unique.has("hb-history-trim")).toBe(false);
+    expect([...unique].filter((id) => convo.some((c) => c.id === id))).toHaveLength(82);
+  });
+
+  test("historySliceForBots pages a long group transcript with a constant total", () => {
+    const messages: Array<{
+      id: string;
+      role: string;
+      text: string;
+      tool?: { name: string; status: string };
+    }> = [];
+    for (let i = 0; i < 320; i++) {
+      messages.push({
+        id: `c${i}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `line ${i}`,
+      });
+      if (i % 4 === 1) {
+        messages.push({
+          id: `t${i}`,
+          role: "tool",
+          text: "",
+          tool: { name: "shell", status: "done" },
+        });
+      }
+    }
+    const convoIds = messages
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .map((m) => m.id);
+    expect(convoIds).toHaveLength(320);
+    const win = selectBotWireWindow(messages, 60);
+    expect(win.historyTotal).toBe(320);
+    const seen = new Set(win.messages.filter((m) => m.role !== "step").map((m) => m.id));
+    let beforeId = win.messages.find((m) => m.role === "user" || m.role === "assistant")!.id;
+    let done = false;
+    let pages = 0;
+    while (!done && pages++ < 40) {
+      const page = historySliceForBots(messages, beforeId, 40);
+      expect(page.total).toBe(320);
+      for (const m of page.messages) {
+        if (m.role === "step") continue;
+        expect(seen.has(m.id)).toBe(false);
+        seen.add(m.id);
+      }
+      done = page.done;
+      const first = page.messages.find((m) => m.role === "user" || m.role === "assistant");
+      if (first) beforeId = first.id;
+    }
+    expect(done).toBe(true);
+    expect([...seen].sort()).toEqual(convoIds.slice().sort());
+  });
 });

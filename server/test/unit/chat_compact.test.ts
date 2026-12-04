@@ -103,4 +103,23 @@ describe("chat workspace size", () => {
     expect(tab!.messages.some((m) => m.role === "user")).toBe(true);
     expect(tab!.messages.some((m) => m.role === "assistant")).toBe(true);
   });
+
+  test("leading hb-history-trim stub is excluded from Agent historyTotal", () => {
+    const messages = [
+      { id: "hb-history-trim", role: "system", text: "trimmed" },
+      ...Array.from({ length: 40 }, (_, i) => ({
+        id: `m${i}`,
+        role: "assistant",
+        text: `line ${i}`,
+      })),
+    ];
+    const [tab] = slimTabsForClient([
+      { id: "t", title: "t", cwd: "", messages },
+    ]);
+    expect(tab!.historyTotal).toBe(40);
+    const page = historySlice(messages, "m20", 80);
+    expect(page.total).toBe(40);
+    expect(page.done).toBe(true);
+  });
+
 });

@@ -9,7 +9,9 @@
  */
 import {
   existsSync,
+  lstatSync,
   readdirSync,
+  realpathSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -127,6 +129,8 @@ export function softReset(): { ok: boolean; removed: number } {
  * Remove bot workspace root contents + the root dir itself.
  * Safety: only delete when basename is BOT_WORKSPACES or the path equals the
  * HOMEBASE_BOT_WORKSPACES_ROOT override. Never delete "/" or the seat home.
+ * Refuse a symlink root (or a path whose realpath differs from resolve(), i.e.
+ * a symlink in the chain) so an override cannot follow a link and wipe its target.
  */
 function wipeBotWorkspacesRoot(): number {
   let root: string;
@@ -142,17 +146,31 @@ function wipeBotWorkspacesRoot(): number {
   const basenameOk = basename(root) === "BOT_WORKSPACES";
   if (!basenameOk && !overrideOk) return 0;
   // Refuse to wipe a path that looks like a home directory.
+  let home = "";
   try {
     const { detectSeatUser } = require("./shell_env") as typeof import("./shell_env");
-    const home = resolve(detectSeatUser().home || "");
+    home = resolve(detectSeatUser().home || "");
     if (home && root === home) return 0;
   } catch {
     /* ignore */
   }
   if (!existsSync(root)) return 0;
-  let n = wipeDirContents(root);
+  let real = root;
   try {
-    rmSync(root, { recursive: true, force: true });
+    if (lstatSync(root).isSymbolicLink()) return 0;
+    real = realpathSync(root);
+  } catch {
+    return 0;
+  }
+  if (!real || real === "/" || real === resolve("/") || real !== root) return 0;
+  if (home && real === home) return 0;
+  if (!overrideOk && home) {
+    const expected = resolve(home, "BOT_WORKSPACES");
+    if (real !== expected) return 0;
+  }
+  let n = wipeDirContents(real);
+  try {
+    rmSync(real, { recursive: true, force: true });
     n += 1;
   } catch {
     /* ignore */

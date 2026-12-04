@@ -50,6 +50,7 @@ import {
 } from "./secrets_vault";
 import {
   historySliceForBots,
+  isBotHistoryStub,
   isBotProjectId,
   slimBotTabsForClient,
   stepFromTool,
@@ -1813,10 +1814,13 @@ export function slimTabsForClient(tabs: ChatTab[]): ChatTab[] {
   const slim = tabs.map((tab) => {
     const messages = Array.isArray(tab.messages) ? tab.messages : [];
     const win = selectWireWindow(messages, MAX_WIRE_MESSAGES);
+    const historyTotal = messages.filter(
+      (m) => m.id && !isBotHistoryStub(m.id),
+    ).length;
     return {
       ...tab,
       messages: win.messages,
-      historyTotal: messages.length,
+      historyTotal,
       historyFrom: win.from,
     };
   });
@@ -1850,17 +1854,18 @@ export function historySlice(
   beforeId: string,
   limit: number,
 ): { messages: ChatMsg[]; total: number; done: boolean } {
-  const total = messages.length;
+  const all = Array.isArray(messages) ? messages : [];
+  const total = all.filter((m) => m.id && !isBotHistoryStub(m.id)).length;
   const size = Math.min(80, Math.max(1, Math.floor(limit) || 40));
-  let end = total;
+  let end = all.length;
   if (beforeId) {
-    const idx = messages.findIndex((m) => m.id === beforeId);
+    const idx = all.findIndex((m) => m.id === beforeId);
     if (idx < 0) return { messages: [], total, done: true };
     end = idx;
   }
   const start = Math.max(0, end - size);
   return {
-    messages: messages.slice(start, end).map(slimMsgForWire),
+    messages: all.slice(start, end).map(slimMsgForWire),
     total,
     done: start === 0,
   };

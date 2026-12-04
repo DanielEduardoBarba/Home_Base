@@ -208,6 +208,89 @@ describe("bot routine scope / shell gate / cwd+env", () => {
     }
   });
 
+  test("seatmate cannot add or edit a shell preflight on create or update", async () => {
+    const bot = await createBot({ name: "NoShellEdit" });
+    const tools = buildHomebaseTools(bot.projectId, false, {}, "cursor");
+    const created = JSON.parse(
+      await tools.homebase_bot_routine_create!.execute({
+        name: "http-keep",
+        schedule: { kind: "every", everyMs: 60_000 },
+        wakePrompt: "ping",
+        preflight: { type: "http", url: "https://example.com/health" },
+      }),
+    );
+    expect(created.preflight?.type).toBe("http");
+    const routineId = created.id as string;
+
+    const createShell = JSON.parse(
+      await tools.homebase_bot_routine_create!.execute({
+        name: "shell-no",
+        schedule: { kind: "every", everyMs: 60_000 },
+        wakePrompt: "shell",
+        preflight: { type: "shell", command: "true" },
+      }),
+    );
+    expect(createShell.ok).toBe(false);
+    expect(String(createShell.error || "")).toMatch(/operator/i);
+
+    const updateShell = JSON.parse(
+      await tools.homebase_bot_routine_update!.execute({
+        routineId,
+        preflight: { type: "shell", command: "true" },
+      }),
+    );
+    expect(updateShell.ok).toBe(false);
+    expect(String(updateShell.error || "")).toMatch(/operator/i);
+    expect(getBotRoutine(routineId)?.preflight?.type).toBe("http");
+  });
+
+  test("case-insensitive Type:shell is refused and typeless preflight does not clobber", async () => {
+    const bot = await createBot({ name: "TypeCase" });
+    const tools = buildHomebaseTools(bot.projectId, false, {}, "cursor");
+    const created = JSON.parse(
+      await tools.homebase_bot_routine_create!.execute({
+        name: "http-keep",
+        schedule: { kind: "every", everyMs: 60_000 },
+        wakePrompt: "ping",
+        preflight: { type: "http", url: "https://example.com/health" },
+      }),
+    );
+    const routineId = created.id as string;
+    expect(created.preflight?.type).toBe("http");
+
+    const sneakyCreate = JSON.parse(
+      await tools.homebase_bot_routine_create!.execute({
+        name: "shell-Type",
+        schedule: { kind: "every", everyMs: 60_000 },
+        wakePrompt: "shell",
+        preflight: { Type: "shell", command: "true" },
+      }),
+    );
+    expect(sneakyCreate.ok).toBe(false);
+    expect(String(sneakyCreate.error || "")).toMatch(/operator|shell/i);
+
+    const sneakyUpdate = JSON.parse(
+      await tools.homebase_bot_routine_update!.execute({
+        routineId,
+        preflight: { Type: "shell", command: "true" },
+      }),
+    );
+    expect(sneakyUpdate.ok).toBe(false);
+    const kept = getBotRoutine(routineId)?.preflight;
+    expect(kept?.type).toBe("http");
+    expect(kept && kept.type === "http" ? kept.url : "").toBe("https://example.com/health");
+
+    const typeless = JSON.parse(
+      await tools.homebase_bot_routine_update!.execute({
+        routineId,
+        preflight: { command: "true" },
+      }),
+    );
+    expect(typeless.ok).toBe(false);
+    expect(String(typeless.error || "")).toMatch(/type required|not changed/i);
+    expect(getBotRoutine(routineId)?.preflight?.type).toBe("http");
+  });
+
   // Keep createBot/updateBot referenced so tree-shaking does not drop them in some runners.
   test("http preflight still allowed for seatmates", async () => {
     const bot = await createBot({ name: "HttpOk" });

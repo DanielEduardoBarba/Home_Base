@@ -245,6 +245,9 @@ export function BotChatPanel({
     workspaceReady,
     historyTotal,
     historyLoaded,
+    historyDone,
+    historyError,
+    retryHistory,
   } = useBotChat({ projectId, chatId, cwd, participants, group, model, chatMode })
 
   const listRef = useRef<HTMLDivElement>(null)
@@ -272,8 +275,16 @@ export function BotChatPanel({
   const byId = useMemo(() => new Map(participants.map((p) => [p.id, p] as const)), [participants])
 
   const historyLoad = useMemo(
-    () => botHistoryLoadState({ workspaceReady, connState, historyTotal, historyLoaded }),
-    [workspaceReady, connState, historyTotal, historyLoaded],
+    () =>
+      botHistoryLoadState({
+        workspaceReady,
+        connState,
+        historyTotal,
+        historyLoaded,
+        historyDone,
+        historyError,
+      }),
+    [workspaceReady, connState, historyTotal, historyLoaded, historyDone, historyError],
   )
 
   // ---- scrolling: follow the conversation only while the reader is at the bottom ----
@@ -585,7 +596,14 @@ export function BotChatPanel({
       </div>
 
       <div className="hb-botchat-list" ref={listRef} onScroll={onScroll}>
-        {historyLoad.show ? (
+        {historyLoad.error ? (
+          <div className="hb-chat-load hb-chat-load-error" role="status">
+            <span className="hb-chat-load-label">{historyLoad.label}</span>
+            <button type="button" className="hb-chat-load-retry" onClick={retryHistory}>
+              Retry
+            </button>
+          </div>
+        ) : historyLoad.show ? (
           <div
             className="hb-chat-load"
             role="progressbar"

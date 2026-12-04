@@ -27,6 +27,19 @@ import {
 import { projectBotChatMessages } from '../lib/projectBotChatMessages'
 import { connectWithReconnect, type WsConnState } from '../lib/wsReconnect'
 import { clearChatDraft, readChatDraft, writeChatDraft } from '../lib/uiPrefs'
+import {
+  HISTORY_LOAD_ERROR,
+  HISTORY_PAGE_TIMEOUT_MS,
+  createHistoryBackfillState,
+  historyBackoffMs,
+  historyBackfillBegin,
+  historyBackfillChannelLost,
+  historyBackfillPageArrived,
+  historyBackfillRetryRequested,
+  historyBackfillShouldRequest,
+  historyBackfillTimedOut,
+  resolveBotHistoryProgress,
+} from '../lib/botHistoryBackfill'
 
 export type UseBotChatOpts = {
   projectId: string
@@ -83,6 +96,9 @@ export function useBotChat(opts: UseBotChatOpts) {
   const [emailBusy, setEmailBusy] = useState(false)
   const [historyFrom, setHistoryFrom] = useState(0)
   const [historyTotal, setHistoryTotal] = useState<number | null>(null)
+  const [historyDone, setHistoryDone] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const [historyTries, setHistoryTries] = useState(0)
   const [workspaceReady, setWorkspaceReady] = useState(false)
 
   const wsRef = useRef<WebSocket | null>(null)
@@ -99,7 +115,14 @@ export function useBotChat(opts: UseBotChatOpts) {
   const lastEventAtRef = useRef(Date.now())
   const historyFlightRef = useRef(false)
   const historyKeyRef = useRef('')
+  const historyBackfillRef = useRef(createHistoryBackfillState())
   const queuedRef = useRef(0)
+
+  const applyBackfillState = (next: ReturnType<typeof createHistoryBackfillState>) => {
+    historyBackfillRef.current = next
+    setHistoryError(next.error)
+    setHistoryTries(next.tries)
+  }
 
   chatIdRef.current = chatId
   projectIdRef.current = projectId
@@ -181,9 +204,14 @@ export function useBotChat(opts: UseBotChatOpts) {
         for (const m of incoming) if (m.clientId) clearAckTimer(m.clientId)
         const loaded = countBotConvo(merged)
         if (typeof tab.historyTotal === 'number' && Number.isFinite(tab.historyTotal)) {
-          const total = Math.max(0, tab.historyTotal)
-          setHistoryTotal(total)
-          setHistoryFrom(loaded >= total ? 0 : Math.max(0, total - loaded))
+          const p = resolveBotHistoryProgress({
+            loaded,
+            serverTotal: tab.historyTotal,
+            done: typeof tab.historyFrom === 'number' && tab.historyFrom === 0,
+          })
+          setHistoryTotal(p.historyTotal)
+          setHistoryFrom(p.historyFrom)
+          setHistoryDone(p.historyDone)
         }
         return merged
       })
@@ -220,8 +248,12 @@ export function useBotChat(opts: UseBotChatOpts) {
     setQueued(0)
     historyFlightRef.current = false
     historyKeyRef.current = ''
+    historyBackfillRef.current = createHistoryBackfillState()
     setHistoryFrom(0)
     setHistoryTotal(null)
+    setHistoryDone(false)
+    setHistoryError(null)
+    setHistoryTries(0)
     setWorkspaceReady(false)
     setError('')
     setPendingApprovals([])
@@ -296,7 +328,14 @@ export function useBotChat(opts: UseBotChatOpts) {
     if (!projectId || !chatId) return
     const handle = connectWithReconnect({
       url: () => wsUrl(`/ws/cursor?project=${encodeURIComponent(projectId)}`),
-      onState: setConnState,
+      onState: (state) => {
+        setConnState(state)
+        if (state !== 'live' && historyBackfillRef.current.inFlight) {
+          applyBackfillState(historyBackfillChannelLost(historyBackfillRef.current))
+          historyFlightRef.current = false
+          historyKeyRef.current = ''
+        }
+      },
       onOpen: (ws) => {
         wsRef.current = ws
         lastEventAtRef.current = Date.now()
@@ -342,17 +381,21 @@ export function useBotChat(opts: UseBotChatOpts) {
         if (type === 'history' && forUs) {
           historyFlightRef.current = false
           historyKeyRef.current = ''
+          applyBackfillState(historyBackfillPageArrived(historyBackfillRef.current))
           const batch = (Array.isArray(msg.messages) ? msg.messages : []) as BotWireMsg[]
           const total = Number(msg.total)
           setMessages((prev) => {
             const next = prependBotHistory(prev, batch)
             const loaded = countBotConvo(next)
-            const resolved = Number.isFinite(total) ? Math.max(0, total) : loaded
-            setHistoryTotal(resolved)
-            // An empty or repeated page means there is nothing older to fetch.
-            setHistoryFrom(
-              next === prev || msg.done || loaded >= resolved ? 0 : Math.max(0, resolved - loaded),
-            )
+            const p = resolveBotHistoryProgress({
+              loaded,
+              serverTotal: Number.isFinite(total) ? total : undefined,
+              done: Boolean(msg.done),
+              emptyOrRepeat: next === prev,
+            })
+            setHistoryTotal(p.historyTotal)
+            setHistoryFrom(p.historyFrom)
+            setHistoryDone(p.historyDone)
             return next
           })
           return
@@ -548,11 +591,24 @@ export function useBotChat(opts: UseBotChatOpts) {
 
         if (type === 'error') {
           const clientId = String(msg.clientId || '')
+          const forHistory =
+            historyFlightRef.current &&
+            (String(msg.request || msg.kind || '') === 'history' ||
+              /history/i.test(String(msg.error || msg.message || '')))
+          if (forHistory) {
+            historyFlightRef.current = false
+            historyKeyRef.current = ''
+            applyBackfillState({
+              ...historyBackfillRef.current,
+              inFlight: false,
+              error: HISTORY_LOAD_ERROR,
+            })
+          }
           if (clientId) {
             clearAckTimer(clientId)
             setMessages((prev) => failPendingMessage(prev, clientId))
           }
-          setError(String(msg.error || msg.message || 'Run failed'))
+          if (!forHistory) setError(String(msg.error || msg.message || 'Run failed'))
           if (unackedRef.current.size === 0) markIdleSoon()
         }
       },
@@ -584,38 +640,84 @@ export function useBotChat(opts: UseBotChatOpts) {
     [messages, participants, group, running],
   )
 
-  // Progressive backfill of older history (keyed by the oldest row we hold).
+  // Progressive backfill of older history. Timeouts retry (with backoff) twice,
+  // then surface historyError; a dropped socket retries on reconnect.
   useEffect(() => {
-    if (!workspaceReady || connState !== 'live') return
-    if (historyFrom <= 0) return
-    const loaded = countBotConvo(messagesRef.current)
-    if (typeof historyTotal === 'number' && loaded >= historyTotal) {
+    const loadedNow = () => countBotConvo(messagesRef.current)
+    if (workspaceReady && (historyDone || historyFrom <= 0)) {
+      if (!historyDone && historyFrom <= 0) {
+        setHistoryDone(true)
+        const loaded = loadedNow()
+        if (typeof historyTotal === 'number' && loaded < historyTotal) setHistoryTotal(loaded)
+      }
+      return
+    }
+    if (
+      workspaceReady &&
+      typeof historyTotal === 'number' &&
+      loadedNow() >= historyTotal
+    ) {
       setHistoryFrom(0)
+      setHistoryDone(true)
+      setHistoryTotal(loadedNow())
+      return
+    }
+    if (
+      !historyBackfillShouldRequest(historyBackfillRef.current, {
+        ready: workspaceReady,
+        live: connState === 'live',
+        done: historyDone,
+      })
+    ) {
       return
     }
     const oldest = messagesRef.current.find((m) => m.id && !m.pending)
     if (!oldest?.id) {
       setHistoryFrom(0)
+      setHistoryDone(true)
       return
     }
     const key = `${chatIdRef.current}:${oldest.id}`
-    if (historyKeyRef.current === key || historyFlightRef.current) return
-    historyKeyRef.current = key
-    historyFlightRef.current = true
-    const ok = sendWs({ type: 'history', chatId: chatIdRef.current, beforeId: oldest.id, limit: 40 })
-    if (!ok) {
-      historyFlightRef.current = false
-      historyKeyRef.current = ''
-      return
-    }
-    const timer = window.setTimeout(() => {
-      if (historyKeyRef.current === key) {
+    const delay = historyBackoffMs(historyBackfillRef.current.tries)
+    let timeoutTimer: number | undefined
+    const startTimer = window.setTimeout(() => {
+      if (historyBackfillRef.current.error || historyBackfillRef.current.inFlight) return
+      historyKeyRef.current = key
+      applyBackfillState(historyBackfillBegin(historyBackfillRef.current))
+      historyFlightRef.current = true
+      const ok = sendWs({
+        type: 'history',
+        chatId: chatIdRef.current,
+        beforeId: oldest.id,
+        limit: 40,
+      })
+      if (!ok) {
+        applyBackfillState(historyBackfillChannelLost(historyBackfillRef.current))
         historyFlightRef.current = false
         historyKeyRef.current = ''
+        return
       }
-    }, 8000)
-    return () => window.clearTimeout(timer)
-  }, [workspaceReady, connState, historyFrom, historyTotal, messages, sendWs])
+      timeoutTimer = window.setTimeout(() => {
+        if (historyKeyRef.current !== key) return
+        historyFlightRef.current = false
+        historyKeyRef.current = ''
+        applyBackfillState(historyBackfillTimedOut(historyBackfillRef.current))
+      }, HISTORY_PAGE_TIMEOUT_MS)
+    }, delay)
+    return () => {
+      window.clearTimeout(startTimer)
+      if (timeoutTimer != null) window.clearTimeout(timeoutTimer)
+    }
+  }, [
+    workspaceReady,
+    connState,
+    historyFrom,
+    historyTotal,
+    historyDone,
+    historyError,
+    historyTries,
+    sendWs,
+  ])
 
   const transmit = useCallback(
     (row: { clientId: string; text: string; images?: ChatImage[]; replyTo?: string }) => {
@@ -804,6 +906,13 @@ export function useBotChat(opts: UseBotChatOpts) {
     setEmailBusy(false)
   }, [emailPrompt?.id, sendWs])
 
+  const retryHistory = useCallback(() => {
+    applyBackfillState(historyBackfillRetryRequested())
+    setHistoryDone(false)
+    historyFlightRef.current = false
+    historyKeyRef.current = ''
+  }, [])
+
   const historyLoaded = countBotConvo(messages)
 
   return {
@@ -844,5 +953,8 @@ export function useBotChat(opts: UseBotChatOpts) {
     historyTotal,
     historyLoaded,
     historyFrom,
+    historyDone,
+    historyError,
+    retryHistory,
   }
 }

@@ -368,12 +368,62 @@ export function resolveRoutineShellCwd(
   return resolved;
 }
 
+/** Lowercase the first occurrence of each object key so Type/URL aliases work. */
+export function lowerKeyedRecord(raw: unknown): Record<string, unknown> | null {
+  if (raw == null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const lk = k.toLowerCase();
+    if (!(lk in out)) out[lk] = v;
+  }
+  return out;
+}
+
+/** Explicit preflight type/kind, lowercased. "" means a payload was given with no type. */
+export function preflightTypeOf(raw: unknown): string {
+  const p = lowerKeyedRecord(raw);
+  if (!p) return "";
+  const t = p.type ?? p.kind;
+  if (t == null || String(t).trim() === "") return "";
+  return String(t).toLowerCase().trim();
+}
+
+export function isShellPreflight(raw: unknown): boolean {
+  return preflightTypeOf(raw) === "shell";
+}
+
+/**
+ * Seatmates may only set an explicit http or none preflight. Shell is operator-only.
+ * A typeless payload is refused when it would clobber an existing preflight.
+ */
+export function seatmatePreflightRejected(
+  raw: unknown,
+  existing?: { type?: string } | null,
+): string | null {
+  if (raw === undefined) return null;
+  const p = lowerKeyedRecord(raw);
+  if (!p) return "invalid preflight";
+  const type = preflightTypeOf(raw);
+  if (type === "shell") {
+    return "only the operator (MCP/Web) can add shell preflights";
+  }
+  if (type === "") {
+    if (existing && existing.type && existing.type !== "none") {
+      return "preflight type required; existing preflight was not changed";
+    }
+    return null;
+  }
+  if (type === "http" || type === "none") return null;
+  return `preflight type "${type}" is not allowed`;
+}
+
 function normalizePreflight(
   raw: unknown,
   workspacePath?: string,
 ): BotRoutinePreflight {
-  const p = (raw || { type: "none" }) as Record<string, unknown>;
-  const type = String(p.type || "none").toLowerCase();
+  const p = lowerKeyedRecord(raw) || {};
+  const type = (preflightTypeOf(raw) || "none");
   if (type === "http") {
     const url = String(p.url || "").trim();
     if (!/^https?:\/\//i.test(url)) {

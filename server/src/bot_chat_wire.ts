@@ -80,6 +80,12 @@ export function isBotConvoMsg(m: { role: string }): boolean {
   return BOT_WIRE_CONVO_ROLES.has(m.role);
 }
 
+/** Compact/trim placeholders the client drops from history totals (keep in sync with isBotHistoryStub on the web). */
+export function isBotHistoryStub(id: string | undefined | null): boolean {
+  const s = String(id || "");
+  return s === "hb-wire-trim" || s === "hb-history-trim" || /-r\d+$/.test(s);
+}
+
 function clipText(value: string | undefined, max: number): string {
   if (!value || value.length <= max) return value || "";
   const keep = Math.max(0, max - TRUNC.length);
@@ -319,7 +325,9 @@ function capStepRows(rows: BotWireMsg[]): BotWireMsg[] {
 export function botConvoIndex(messages: BotWireMsg[]): number[] {
   const out: number[] = [];
   for (let i = 0; i < messages.length; i++) {
-    if (isBotConvoMsg(messages[i]!)) out.push(i);
+    const m = messages[i]!;
+    // Same countable set as client countBotConvo: convo roles, with an id, not a trim stub.
+    if (m.id && isBotConvoMsg(m) && !isBotHistoryStub(m.id)) out.push(i);
   }
   return out;
 }

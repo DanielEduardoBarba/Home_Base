@@ -3109,6 +3109,39 @@ html[data-hb-keyboard] .hb-chat-composer {
   color: var(--hb-mute);
 }
 
+.hb-chat-load-error {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  width: min(20rem, 90%);
+  border-radius: 999px;
+}
+
+.hb-chat-load-error .hb-chat-load-label {
+  margin-top: 0;
+}
+
+.hb-chat-load-retry {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--hb-line) 80%, transparent);
+  background: color-mix(in srgb, var(--hb-bg) 70%, transparent);
+  color: var(--hb-text);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  padding: 0.2rem 0.45rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.hb-chat-load-retry:hover,
+.hb-chat-load-retry:focus-visible {
+  border-color: var(--hb-accent);
+}
+
 .hb-chat-status-wrap {
   border-top: 1px solid color-mix(in srgb, var(--hb-line) 80%, transparent);
   background: color-mix(in srgb, var(--hb-panel) 88%, transparent);
