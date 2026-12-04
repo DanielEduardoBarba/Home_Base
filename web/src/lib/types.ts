@@ -257,6 +257,8 @@ export interface CursorModel {
   id: string
   displayName: string
   description: string
+  /** Other ids that run this model (e.g. "opus-5-5", CLI variant ids). Not picker rows. */
+  aliases?: string[]
   parameters?: ModelParameterDefinition[]
   variants?: ModelVariant[]
 }

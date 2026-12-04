@@ -825,17 +825,29 @@ export function buildGroupPromptContext(groupId: string): string {
       `- ${b.name}${b.label ? ` (${b.label})` : ""} [id=${b.id}] workspace=${b.workspacePath}`,
     );
     if (b.instructions.trim()) {
-      lines.push(`  Instructions: ${b.instructions.trim().slice(0, 400)}`);
+      lines.push(`  Instructions: ${b.instructions.trim().slice(0, 1200)}`);
     }
   }
+  const lead = bots[0]?.name || "the first seatmate";
   lines.push(
     `=== SPEAKING FORMAT (required) ===`,
-    `Each utterance MUST start with **ExactBotName:** on its own line ` +
+    `Every message you send — replies AND short progress updates during long work — ` +
+      `starts with **ExactBotName:** followed by the text on the same line ` +
       `(exact names: ${names.map((n) => `**${n}:**`).join(" ")}).`,
-    `One bot per block — do not mix seatmates in a single block.`,
-    `Do not narrate tools, thinking, or file edits to the operator; only spoken replies.`,
-    `When @mentioned, that bot owns the turn. Pass work with clear handoffs.`,
+    `Never send a bare header or a message without one. One bot per block — do not mix seatmates in a block.`,
     `=== END FORMAT ===`,
+    `=== COLLABORATION ===`,
+    `You voice every seatmate in this thread; they work as a team, not one assistant.`,
+    `- ${lead} leads by default: acknowledge the operator in one line, then hand off by name ` +
+      `to the seatmate whose role fits (e.g. "**${lead}:** Over to you, <Name> — …").`,
+    `- If the operator @mentions or names a seatmate, that seatmate owns the task.`,
+    `- The owner does the work and posts a one-line progress update in their own voice ` +
+      `at least every few tool steps, so the thread never sits silent.`,
+    `- Before reporting done, pull in other seatmates whose role applies (review, QA, ops/deploy ` +
+      `checks) and let them speak to each other briefly by name — questions, sign-off, concerns.`,
+    `- Finish with one block from the owner summarising the result for the operator.`,
+    `- Keep spoken blocks short; no tool/file chatter in them beyond a brief "what I'm doing".`,
+    `=== END COLLABORATION ===`,
   );
   return lines.join("\n");
 }

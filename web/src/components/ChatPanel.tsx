@@ -1641,6 +1641,8 @@ export function ChatPanel({
         const ids = new Set((data.models || []).map((m) => m.id))
         // Keep an explicit user pick; otherwise fall through to server default (Auto).
         if (prev && !LEGACY_DEFAULT_MODELS.has(prev) && ids.has(prev)) return prev
+        const owner = prev ? (data.models || []).find((m) => m.aliases?.includes(prev)) : undefined
+        if (owner && !LEGACY_DEFAULT_MODELS.has(owner.id)) return owner.id
         return ''
       })
       // Seed missing per-model defaults from catalog variants (don't overwrite user picks).

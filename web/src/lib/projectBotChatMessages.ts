@@ -30,14 +30,18 @@ function matchParticipant(
 
 /**
  * Split a group assistant blob into one card per `**Name:**` block.
- * Text before the first header stays on a generic bot card.
+ * Text before the first header goes to `carry` (the previous speaker) when
+ * known, else a generic bot card.
  */
 export function splitGroupBotUtterances(
   msg: ChatMsg,
   participants: BotChatParticipant[],
+  carry?: BotChatParticipant,
 ): BotChatUtterance[] {
   const text = String(msg.text || '')
   if (!text.trim()) return []
+  const speaker = (who: BotChatParticipant | undefined) =>
+    who ? { botName: who.name, botId: who.id, color: who.color } : {}
 
   const headers: { name: string; index: number; end: number }[] = []
   BOT_HEADER_RE.lastIndex = 0
@@ -58,6 +62,7 @@ export function splitGroupBotUtterances(
         text: text.trimEnd(),
         at: msg.at,
         streaming: msg.streaming,
+        ...speaker(carry),
       },
     ]
   }
@@ -72,6 +77,7 @@ export function splitGroupBotUtterances(
         text: lead,
         at: msg.at,
         streaming: false,
+        ...speaker(carry),
       })
     }
   }
@@ -107,6 +113,7 @@ export function projectBotChatMessages(
   const participants = opts?.participants || []
   const group = !!opts?.group
   const out: BotChatUtterance[] = []
+  let lastSpeaker: BotChatParticipant | undefined
 
   for (const msg of messages) {
     if (!msg || HIDDEN_ROLES.has(msg.role)) continue
@@ -134,7 +141,15 @@ export function projectBotChatMessages(
       msg.role === 'plan'
     ) {
       if (group && participants.length >= 2) {
-        out.push(...splitGroupBotUtterances(msg, participants))
+        const parts = splitGroupBotUtterances(msg, participants, lastSpeaker)
+        out.push(...parts)
+        for (let i = parts.length - 1; i >= 0; i--) {
+          const who = participants.find((p) => p.id === parts[i]!.botId)
+          if (who) {
+            lastSpeaker = who
+            break
+          }
+        }
       } else {
         const text = String(msg.text || '')
         if (!text.trim() && !msg.streaming) continue

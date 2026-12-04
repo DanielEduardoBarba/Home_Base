@@ -47,6 +47,7 @@ import {
   getLastCursorRunError,
   getWorkspace,
   listModels,
+  listedModelIds,
   startCursorRun,
   trimAgentError,
 } from "./cursor";
@@ -198,10 +199,7 @@ function defaultDeps(): JobDeps {
 }
 
 async function defaultModelIds(): Promise<string[]> {
-  const listed = (await listModels()) as { models?: Array<{ id?: unknown }> };
-  return (Array.isArray(listed.models) ? listed.models : [])
-    .map((m) => String(m?.id ?? "").trim())
-    .filter(Boolean);
+  return listedModelIds(await listModels());
 }
 
 let deps: JobDeps = defaultDeps();

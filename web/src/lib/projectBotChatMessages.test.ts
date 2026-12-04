@@ -69,4 +69,18 @@ describe('projectBotChatMessages', () => {
     expect(projected[1]!.botId).toBe('1')
     expect(projected[2]!.botId).toBe('2')
   })
+
+  test('group progress without a header stays with the last speaker', () => {
+    const projected = projectBotChatMessages(
+      [
+        msg({ id: 'a', role: 'assistant', text: '**Atlas:**\n\n**Nova:** on it' }),
+        msg({ id: 'b', role: 'assistant', text: 'Tracing the build failure.' }),
+      ],
+      { participants: bots, group: true },
+    )
+    expect(projected).toHaveLength(2)
+    expect(projected[0]!.botName).toBe('Nova')
+    expect(projected[1]!.botName).toBe('Nova')
+    expect(projected[1]!.text).toBe('Tracing the build failure.')
+  })
 })

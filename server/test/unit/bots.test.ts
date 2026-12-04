@@ -137,6 +137,8 @@ describe("Home Base Bots", () => {
     expect(ctx).toContain("=== END FORMAT ===");
     expect(ctx).toContain("**Atlas:**");
     expect(ctx).toContain("**Nova:**");
+    expect(ctx).toContain("=== COLLABORATION ===");
+    expect(ctx).toContain("Atlas leads by default");
   });
 
   test("seatmate Cursor surface strips roster write tools", () => {

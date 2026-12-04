@@ -204,16 +204,28 @@ export function trimAgentError(raw: unknown, max = MAX_AGENT_ERROR_CHARS): strin
   return s;
 }
 
-/** Parse `agent --list-models` / `agent models` text into model ids. */
-export function parseAgentModelsCliOutput(text: string): string[] {
-  const ids: string[] = [];
+/** Parse `agent --list-models` / `agent models` text into `{ id, displayName }`. */
+export function parseAgentModelsCliEntries(
+  text: string,
+): Array<{ id: string; displayName: string }> {
+  const out = new Map<string, string>();
   for (const line of String(text || "").split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || /^available models/i.test(trimmed)) continue;
-    const m = trimmed.match(/^([a-zA-Z0-9][a-zA-Z0-9._-]*)\s+-\s+/);
-    if (m?.[1]) ids.push(m[1]);
+    const m = trimmed.match(/^([a-zA-Z0-9][a-zA-Z0-9._-]*)\s+-\s+(.*)$/);
+    if (!m?.[1] || out.has(m[1])) continue;
+    const name = (m[2] || "")
+      .replace(/[\u200b-\u200d\ufeff]/g, "")
+      .replace(/\s*\((current|default)[^)]*\)\s*$/i, "")
+      .trim();
+    out.set(m[1], name || m[1]);
   }
-  return [...new Set(ids)];
+  return [...out].map(([id, displayName]) => ({ id, displayName }));
+}
+
+/** Parse `agent --list-models` / `agent models` text into model ids. */
+export function parseAgentModelsCliOutput(text: string): string[] {
+  return parseAgentModelsCliEntries(text).map((e) => e.id);
 }
 
 function modelIdsFromListItems(models: unknown[]): string[] {
@@ -234,6 +246,13 @@ function modelIdsFromListItems(models: unknown[]): string[] {
   return [...new Set(ids)];
 }
 
+/** Every id `listModels()` accepts: picker rows, their aliases, and unlisted CLI ids. */
+export function listedModelIds(listed: Record<string, unknown>): string[] {
+  const models = Array.isArray(listed.models) ? (listed.models as unknown[]) : [];
+  const extra = Array.isArray(listed.extraIds) ? listed.extraIds.map(String) : [];
+  return [...new Set([...modelIdsFromListItems(models), ...extra])];
+}
+
 function listModelsFromCli(): Array<{ id: string; displayName: string; description?: string }> {
   const bins = ["agent", "cursor-agent"];
   const argSets = [["--list-models"], ["models"]] as const;
@@ -246,13 +265,13 @@ function listModelsFromCli(): Array<{ id: string; displayName: string; descripti
           env: process.env,
         });
         if (r.status !== 0) continue;
-        const ids = parseAgentModelsCliOutput(
+        const entries = parseAgentModelsCliEntries(
           `${r.stdout || ""}\n${r.stderr || ""}`,
         );
-        if (!ids.length) continue;
-        return ids.map((id) => ({
+        if (!entries.length) continue;
+        return entries.map(({ id, displayName }) => ({
           id,
-          displayName: id,
+          displayName,
           description: id === "auto" ? "Auto model routing" : undefined,
         }));
       } catch {
@@ -308,9 +327,7 @@ export function formatUnknownModelError(
 export async function assertKnownCursorModel(model: string): Promise<void> {
   const id = String(model || "").trim();
   if (!id || id === "auto") return;
-  const listed = await listModels();
-  const models = Array.isArray(listed.models) ? listed.models : [];
-  const ids = modelIdsFromListItems(models as unknown[]);
+  const ids = listedModelIds(await listModels());
   if (!ids.length) return;
   if (!ids.includes("auto")) ids.unshift("auto");
   if (ids.includes(id)) return;
@@ -896,6 +913,7 @@ type ListedModel = {
   id: string;
   displayName: string;
   description?: string;
+  aliases?: string[];
   parameters?: Array<{
     id: string;
     displayName?: string;
@@ -921,6 +939,7 @@ export async function listModels(): Promise<Record<string, unknown>> {
     };
   }
   const byId = new Map<string, ListedModel>();
+  const aliasOwner = new Map<string, string>();
   const add = (
     id: string,
     displayName?: string,
@@ -928,7 +947,7 @@ export async function listModels(): Promise<Record<string, unknown>> {
     extra?: Pick<ListedModel, "parameters" | "variants">,
   ) => {
     const key = String(id || "").trim();
-    if (!key) return;
+    if (!key || aliasOwner.has(key)) return;
     const existing = byId.get(key);
     if (existing) {
       // Prefer richer catalog metadata when a later source has parameters.
@@ -946,6 +965,16 @@ export async function listModels(): Promise<Record<string, unknown>> {
     });
   };
   add("auto", "Auto", "Auto model routing");
+  // Aliases ("opus-5-5", "opus-latest") and CLI variant ids ("claude-opus-5-5-high")
+  // stay valid for runs/validation but must not become extra picker rows —
+  // the base model's parameters already expose effort/fast/context.
+  const addAlias = (ownerId: string, alias: string) => {
+    const a = String(alias || "").trim();
+    if (!a || a === ownerId || byId.has(a) || aliasOwner.has(a)) return;
+    aliasOwner.set(a, ownerId);
+    const owner = byId.get(ownerId);
+    if (owner) owner.aliases = [...(owner.aliases || []), a];
+  };
 
   try {
     const { Cursor } = await import("@cursor/sdk");
@@ -955,13 +984,16 @@ export async function listModels(): Promise<Record<string, unknown>> {
       for (const m of listed) {
         if (!m || typeof m !== "object") continue;
         const item = m as ListedModel & { aliases?: string[] };
-        if (item.id) {
-          add(item.id, item.displayName, item.description, {
-            parameters: item.parameters,
-            variants: item.variants,
-          });
+        if (!item.id) continue;
+        if (item.id === "default") {
+          addAlias("auto", item.id);
+          continue;
         }
-        for (const a of item.aliases || []) add(String(a));
+        add(item.id, item.displayName, item.description, {
+          parameters: item.parameters,
+          variants: item.variants,
+        });
+        for (const a of item.aliases || []) addAlias(item.id, String(a));
       }
     }
   } catch (e) {
@@ -990,8 +1022,20 @@ export async function listModels(): Promise<Record<string, unknown>> {
     appendTrace("warn", `listModels Agent: ${e instanceof Error ? e.message : String(e)}`, "cursor");
   }
 
+  const parameterized = [...byId.values()]
+    .filter((m) => m.parameters?.length)
+    .map((m) => m.id)
+    .sort((a, b) => b.length - a.length);
+  // With an SDK catalog, CLI-only legacy ids ("cursor-grok-4.5-high",
+  // "claude-4.6-opus-high") duplicate catalog models under old names: runnable, not listed.
+  const haveCatalog = parameterized.length > 0;
+  const extraIds: string[] = [];
   for (const m of listModelsFromCli()) {
-    add(m.id, m.displayName, m.description);
+    if (byId.has(m.id) || aliasOwner.has(m.id)) continue;
+    const base = parameterized.find((id) => m.id.startsWith(`${id}-`));
+    if (base) addAlias(base, m.id);
+    else if (haveCatalog) extraIds.push(m.id);
+    else add(m.id, m.displayName, m.description);
   }
 
   if (byId.size <= 1) {
@@ -1002,6 +1046,7 @@ export async function listModels(): Promise<Record<string, unknown>> {
     configured: true,
     default: defaultModel(),
     models: [...byId.values()],
+    extraIds,
   };
 }
 
