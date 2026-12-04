@@ -325,6 +325,61 @@ describe("root cause regression: wiping the chat files alone leaves chats listed
     const f = join(runtime, "chats", `${A}.json`);
     if (existsSync(f)) expect(JSON.parse(readFileSync(f, "utf8")).tabs).toHaveLength(0);
   });
+
+  test("Reset data (softReset) keeps bots.json and bot workspace files", async () => {
+    if (!(await isolated())) return;
+    const { listChatSummaries } = await import("../../src/cursor");
+    const { softReset } = await import("../../src/system_reset");
+    const { existsSync, readFileSync, writeFileSync } = await import("node:fs");
+    const botsPath = join(runtime, "bots.json");
+    const botsBody = `${JSON.stringify({
+      bots: [{ id: "qa-bot", memory: ["prefer short updates"] }],
+      sections: [],
+    }, null, 2)}\n`;
+    writeFileSync(botsPath, botsBody);
+    const accessPath = join(runtime, "home_access.json");
+    writeFileSync(accessPath, '{"widgets":[]}\n');
+    const wsDir = mkdtempSync(join(tmpdir(), "hb-bot-ws-keep-"));
+    const wsFile = join(wsDir, ".homebase-bot-workspace");
+    writeFileSync(wsFile, "keep-me\n");
+    createChat(A, { title: "from-bot", origin: "agent" });
+    expect(listChatSummaries(A).chats).toHaveLength(1);
+    softReset();
+    expect(existsSync(botsPath)).toBe(true);
+    expect(readFileSync(botsPath, "utf8")).toBe(botsBody);
+    expect(existsSync(wsFile)).toBe(true);
+    expect(readFileSync(wsFile, "utf8")).toBe("keep-me\n");
+    expect(existsSync(accessPath)).toBe(false);
+    expect(listChatSummaries(A).chats).toHaveLength(0);
+    try {
+      rmSync(wsDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  });
+});
+
+describe("clear chats leaves Bots memory alone", () => {
+  test("origin=agent chats are still cleared; bots.json is unchanged", async () => {
+    const { existsSync, readFileSync, unlinkSync, writeFileSync } = await import("node:fs");
+    const botsPath = join(runtime, "bots.json");
+    const botsBody = '{\n  "bots": [{ "id": "qa-bot" }]\n}\n';
+    writeFileSync(botsPath, botsBody);
+    createChat(A, { title: "from-bot", origin: "agent" });
+    ageAndDeselect(A);
+    const pv = previewClearChats({ scope: "workspace", projectId: A }, deps());
+    expect(pv.willClear).toBe(1);
+    const r = clearChats({ scope: "workspace", projectId: A, expectedCount: 1 }, deps());
+    expect(r.cleared).toBe(1);
+    expect(titles(A)).toEqual([]);
+    expect(existsSync(botsPath)).toBe(true);
+    expect(readFileSync(botsPath, "utf8")).toBe(botsBody);
+    try {
+      unlinkSync(botsPath);
+    } catch {
+      /* ignore */
+    }
+  });
 });
 
 describe("clear chats: legacy count + unregistered workspaces", () => {

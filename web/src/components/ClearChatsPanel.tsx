@@ -169,9 +169,9 @@ export function ClearChatsPanel() {
           <summary className="text-sm font-semibold cursor-pointer">Permanent — no undo</summary>
           <p className="text-xs mt-1.5 leading-snug" role="note">
             Cleared chats cannot be restored — there is no undo or export. Only chats are removed; files,
-            projects, settings and jobs are never touched. The chat open in this window, chats active in
-            the last 15 minutes, and chats that are running or tied to a running or Recursive job are
-            skipped.
+            projects, settings and jobs are never touched. Includes chats started by Bots; Bots&apos; memory
+            is kept. The chat open in this window, chats active in the last 15 minutes, and chats that
+            are running or tied to a running or Recursive job are skipped.
           </p>
         </details>
 

@@ -741,8 +741,9 @@ export function SettingsTab({
               This permanently deletes all chats in every workspace and stops any in-progress chat
               runs. It does not stop Recursive jobs or other queued jobs. Unlike Clear chats, this
               does not spare the chat that is open or one that was active in the last 15 minutes —
-              every chat is deleted. It also clears Home Access widgets and notifications. Keeps
-              password, PIN, Cursor key, and remote access.
+              every chat is deleted. It also clears Home Access widgets and notifications. Bots
+              (roster, memory and their workspace) are kept. Keeps password, PIN, Cursor key, and
+              remote access.
             </p>
             <div className="flex gap-2">
               <button
@@ -1812,7 +1813,7 @@ export function SettingsTab({
             {cacheMsg && <p className="text-xs text-sky">{cacheMsg}</p>}
             <div className="border-t border-line pt-2.5 space-y-2">
               <p className="text-xs text-mute">
-                Reset data keeps password, PIN, Cursor key, and VPN / tunnel settings.
+                Reset data keeps Bots (roster, memory and their workspace), password, PIN, Cursor key, and VPN / tunnel settings.
               </p>
               <button
                 type="button"

@@ -79,16 +79,15 @@ export function softReset(): { ok: boolean; removed: number } {
   } catch {
     /* ignore */
   }
-  // Home Access widgets + Home Base Bots roster/memory
-  for (const name of ["home_access.json", "bots.json"]) {
-    const p = join(RUNTIME_DIR, name);
-    if (existsSync(p)) {
-      try {
-        unlinkSync(p);
-        removed += 1;
-      } catch {
-        /* ignore */
-      }
+  // Home Access widgets only. Reset data leaves bots.json (roster + memory)
+  // and BOT_WORKSPACES files alone so a Reset cannot destroy Bots.
+  const homeAccess = join(RUNTIME_DIR, "home_access.json");
+  if (existsSync(homeAccess)) {
+    try {
+      unlinkSync(homeAccess);
+      removed += 1;
+    } catch {
+      /* ignore */
     }
   }
   // Notifications
