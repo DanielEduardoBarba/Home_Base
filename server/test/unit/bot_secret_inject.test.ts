@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RUNTIME_DIR } from "../../src/config";
 import { _resetBotsStoreForTests, createBot } from "../../src/bots";
@@ -7,6 +7,8 @@ import {
   _resetBotSecretsForTests,
   botInjectedSecretEnv,
   listBotSecretNames,
+  deleteBotSecret,
+  isReservedBotSecretName,
   normalizeBotSecretName,
   scrubBotSecretValues,
   setBotSecret,
@@ -103,5 +105,37 @@ describe("per-bot secret env injection (1.26)", () => {
     const repo = { content: A_VAL };
     expect(scrubBotTranscriptSecrets("my-repo", repo)).toBe(false);
     expect(repo.content).toBe(A_VAL);
+  });
+
+  test("tool-config env names are refused (QA B2) while plain credential names pass", async () => {
+    const refused = [
+      "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_GLOBAL", "GIT_SSH", "GIT_SSH_COMMAND",
+      "GIT_PROXY_COMMAND", "GIT_EXEC_PATH", "GIT_DIR", "GIT_PAGER", "GIT_ASKPASS", "PERL5OPT", "PERL5LIB", "RUBYOPT",
+      "NODE_PATH", "NODE_OPTIONS", "PAGER", "EDITOR", "VISUAL", "XDG_CONFIG_HOME", "SSH_ASKPASS", "GCONV_PATH",
+      "BASH_FUNC_X", "ZDOTDIR", "PYTHONHOME", "PYTHONPATH", "CURL_HOME", "HTTPS_PROXY", "SSL_CERT_FILE",
+      "NPM_CONFIG_SCRIPT_SHELL", "JAVA_TOOL_OPTIONS", "HOMEBASE_X", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "CURSOR_X",
+    ];
+    for (const n of refused) {
+      expect(isReservedBotSecretName(n)).toBe(true);
+      expect(() => normalizeBotSecretName(n)).toThrow(/reserved/);
+    }
+    for (const n of ["STRIPE_KEY", "GITHUB_TOKEN", "OPENAI_API_KEY", "MAIL_PASS", "GIT_AUTHOR_NAME", "AWS_SECRET_ACCESS_KEY"]) {
+      expect(isReservedBotSecretName(n)).toBe(false);
+      expect(normalizeBotSecretName(n)).toBe(n);
+    }
+  });
+
+  test("a stored secret whose name became reserved is never injected but can still be deleted", async () => {
+    const a = await createBot({ name: "LegacyName" });
+    setBotSecret(a.id, "PLAIN_TOKEN", "plain_token_value_1", { inject: true });
+    // Simulate a row stored before PAGER became reserved.
+    const file = join(RUNTIME_DIR, "bot_secrets.json");
+    const store = JSON.parse(readFileSync(file, "utf8"));
+    store.bots[a.id].PAGER = { ...store.bots[a.id].PLAIN_TOKEN };
+    writeFileSync(file, JSON.stringify(store));
+    const env = botInjectedSecretEnv(a.id);
+    expect(env.PAGER).toBeUndefined();
+    expect(env.PLAIN_TOKEN).toBe("plain_token_value_1");
+    expect(deleteBotSecret(a.id, "PAGER").ok).toBe(true);
   });
 });

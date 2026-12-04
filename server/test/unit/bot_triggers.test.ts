@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createServer, type Server } from "node:net";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -115,6 +115,34 @@ describe("bot event triggers (1.26)", () => {
     expect((await send("push", { ref: "refs/heads/main" }, "d3")).body.reason).toBe("duplicate");
     expect((await send("push", { ref: "refs/heads/main" }, "d4")).body.reason).toBe("cooldown");
     expect(wakes).toHaveLength(1);
+  });
+
+  test("a delivery rejected for cooldown is not remembered: redelivery after cooldown wakes (QA B3)", async () => {
+    const bot = await createBot({ name: "RedeliverBot" });
+    const { trigger, signingSecret } = createBotTrigger(bot.id, { kind: "webhook", wakePrompt: "Go." });
+    const send = (delivery: string) => {
+      const body = JSON.stringify({ n: delivery });
+      return handleBotWebhook(
+        trigger.id,
+        { "x-hub-signature-256": signWebhookBody(signingSecret!, body), "x-github-delivery": delivery },
+        body,
+      );
+    };
+    const t0 = Date.now();
+    try {
+      setSystemTime(new Date(t0));
+      expect((await send("r1")).body.woke).toBe(true);
+      expect((await send("r2")).body.reason).toBe("cooldown");
+      expect(getBotTrigger(trigger.id)!.recentDeliveries).toEqual(["r1"]);
+      setSystemTime(new Date(t0 + getBotTrigger(trigger.id)!.cooldownMs + 1000));
+      const again = await send("r2");
+      expect(again.body.reason).not.toBe("duplicate");
+      expect(again.body.woke).toBe(true);
+      expect((await send("r2")).body.reason).toBe("duplicate");
+      expect(wakes).toHaveLength(2);
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("git poll: baseline never wakes, new SHA wakes once, unchanged does not", async () => {

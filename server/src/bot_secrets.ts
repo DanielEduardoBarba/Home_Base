@@ -53,7 +53,56 @@ const RESERVED = new Set([
   "SSH_AUTH_SOCK",
   "PYTHONPATH",
   "PYTHONSTARTUP",
+  "PYTHONHOME",
+  "PERL5OPT",
+  "PERL5LIB",
+  "RUBYOPT",
+  "RUBYLIB",
+  "NODE_PATH",
+  "NODE_EXTRA_CA_CERTS",
+  "PAGER",
+  "EDITOR",
+  "VISUAL",
+  "SSH_ASKPASS",
+  "SUDO_ASKPASS",
+  "ZDOTDIR",
+  "CURL_HOME",
+  "WGETRC",
+  "INPUTRC",
+  "HISTFILE",
+  "IFS",
+  "PS4",
+  "LESSOPEN",
+  "LESSCLOSE",
+  "GCONV_PATH",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "JAVA_TOOL_OPTIONS",
+  "_JAVA_OPTIONS",
 ]);
+
+/** Prefixes that configure tools the bot's shell runs (git, xdg, npm, bash fns…). */
+const RESERVED_PREFIXES = ["HOMEBASE_", "LD_", "DYLD_", "GIT_", "XDG_", "BASH_FUNC_", "NPM_CONFIG_", "SSH_", "CURSOR_"];
+/** Harmless git identity vars stay allowed despite the GIT_ prefix rule. */
+const GIT_ALLOW = new Set(["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]);
+
+/**
+ * True when a name would change how programs in the bot's run behave (code
+ * loading, config, pagers/editors, proxies, CA bundles) rather than just carry
+ * a credential. Also catches *PATH / *LIB / *OPT(S) / *OPTIONS families.
+ */
+export function isReservedBotSecretName(name: string): boolean {
+  if (RESERVED.has(name)) return true;
+  if (GIT_ALLOW.has(name)) return false;
+  if (RESERVED_PREFIXES.some((p) => name.startsWith(p))) return true;
+  return /(^|_)PATH$|PATH$|LIB$|OPTS?$|OPTIONS$|_HOME$|PROXY$/.test(name);
+}
 
 type SecretRow = { blob: string; updatedAt: number; inject?: boolean };
 type Store = { version: 1; bots: Record<string, Record<string, SecretRow>> };
@@ -97,7 +146,7 @@ export function normalizeBotSecretName(raw: unknown): string {
   if (!BOT_SECRET_NAME_RE.test(name)) {
     throw new HttpError(400, "secret name must look like an env var (A-Z, 0-9, _)");
   }
-  if (RESERVED.has(name) || name.startsWith("HOMEBASE_") || name.startsWith("LD_") || name.startsWith("DYLD_")) {
+  if (isReservedBotSecretName(name)) {
     throw new HttpError(400, `secret name ${name} is reserved`);
   }
   return name;
@@ -169,7 +218,9 @@ export function setBotSecretInject(botId: string, rawName: unknown, inject: bool
 
 export function deleteBotSecret(botId: string, rawName: unknown): { ok: boolean } {
   const id = requireBotId(botId);
-  const name = normalizeBotSecretName(rawName);
+  // Lenient: a secret stored before a name became reserved must stay deletable.
+  const name = String(rawName ?? "").trim();
+  if (!BOT_SECRET_NAME_RE.test(name)) throw new HttpError(400, "invalid secret name");
   const store = readStore();
   const rows = store.bots[id];
   if (!rows?.[name]) return { ok: false };
@@ -200,8 +251,10 @@ export function botInjectedSecretEnv(botId: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, row] of Object.entries(rows)) {
     if (row.inject !== true) continue;
+    // Defense in depth: names reserved after they were stored are never injected.
+    if (isReservedBotSecretName(name)) continue;
     const v = decryptSecret(row.blob);
-    if (v != null) env[name] = v;
+    if (v != null && v.length >= MIN_INJECT_LEN) env[name] = v;
   }
   return env;
 }
@@ -309,6 +362,11 @@ registerExtraValueRedactor(scrubAllInjectedSecretValues);
 
 export type SecretEntry = { name: string; value: string };
 
+/** Every bot's injected entries (fallback when the bot id isn't known yet). */
+export function allInjectedSecretEntries(): SecretEntry[] {
+  return injectedEntries().map((e) => ({ name: e.name, value: e.value }));
+}
+
 export function botSecretEntries(botId: string): SecretEntry[] {
   return injectedEntries()
     .filter((e) => e.botId === botId)
@@ -373,13 +431,25 @@ export class SecretStreamScrubber {
 
 /** Deep-scrubbed copy of an outbound payload (the original is not touched). */
 export function scrubBotPayload<T>(botId: string, payload: T): T {
-  const entries = botSecretEntries(botId);
+  return scrubPayloadWith(botSecretEntries(botId), payload);
+}
+
+export function scrubPayloadWith<T>(entries: SecretEntry[], payload: T): T {
   if (!entries.length || payload == null) return payload;
   if (typeof payload === "string") return scrubEntries(payload, entries) as T;
   if (typeof payload !== "object") return payload;
   const raw = JSON.stringify(payload);
   if (!entries.some((e) => raw.includes(JSON.stringify(e.value).slice(1, -1)))) return payload;
   const copy = JSON.parse(raw) as T;
-  scrubBotSecretsDeep(botId, copy);
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    const rec = node as Record<string, unknown>;
+    for (const k of Object.keys(rec)) {
+      const v = rec[k];
+      if (typeof v === "string") rec[k] = scrubEntries(v, entries);
+      else if (v && typeof v === "object") walk(v);
+    }
+  };
+  walk(copy);
   return copy;
 }

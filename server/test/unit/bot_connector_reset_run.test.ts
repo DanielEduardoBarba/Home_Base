@@ -127,6 +127,8 @@ describeIso("connector removal through the real run path", () => {
       expect(t3[0]!.agentId).not.toBe(firstAgent);
       const notes = tab().messages.filter((m) => m.role === "system" && m.text === CONNECTOR_RESET_NOTE);
       expect(notes).toHaveLength(1);
+      // QA B1: the Bots chat hides system rows without `note`.
+      expect(notes[0]!.note).toBe("info");
       expect(tab().botConnectorSig).toBe("");
       expect(tab().agentId).toBe(t3[0]!.agentId);
 

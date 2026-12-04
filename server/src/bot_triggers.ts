@@ -431,9 +431,6 @@ export async function handleBotWebhook(
   if (delivery && (t.recentDeliveries || []).includes(delivery)) {
     return { status: 200, body: { ok: true, woke: false, reason: "duplicate" } };
   }
-  if (delivery) {
-    patchRuntime(t.id, { recentDeliveries: [...(t.recentDeliveries || []), delivery].slice(-MAX_DELIVERY_IDS) });
-  }
   const ghEvent = (headers["x-github-event"] || "").toLowerCase();
   if (ghEvent === "ping") return { status: 200, body: { ok: true, woke: false, reason: "ping" } };
   if (t.events?.length && !t.events.includes(ghEvent)) {
@@ -453,6 +450,14 @@ export async function handleBotWebhook(
   }
   const fresh = getBotTrigger(t.id) || t;
   const res = await fireBotTrigger(fresh, summarizeWebhook(headers, body));
+  // Remember the delivery only once it actually woke the bot: a delivery
+  // rejected for cooldown (or a failed wake) must stay redeliverable.
+  if (delivery && res.woke) {
+    const latest = getBotTrigger(t.id) || fresh;
+    patchRuntime(t.id, {
+      recentDeliveries: [...(latest.recentDeliveries || []), delivery].slice(-MAX_DELIVERY_IDS),
+    });
+  }
   return { status: 202, body: { ok: true, ...res } };
 }
 

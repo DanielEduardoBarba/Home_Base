@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import * as botSecretsStatic from "./bot_secrets";
 import { AGENTS_PATH, RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "./config";
 import {
   getPolicy,
@@ -586,7 +587,8 @@ export function _setBotSecretScrubberForTests(s: typeof botSecretScrubber): void
   botSecretScrubber = s;
 }
 type BotSecretsMod = typeof import("./bot_secrets");
-let botSecretsMod: BotSecretsMod | null = null;
+// Static import: live-stream scrubbing must work from the very first frame.
+let botSecretsMod: BotSecretsMod | null = botSecretsStatic;
 let findBotForSecrets: ((projectId: string) => { id: string } | null) | null = null;
 const botIdByProject = new Map<string, { botId: string; at: number }>();
 const BOT_ID_CACHE_MS = 5_000;
@@ -607,7 +609,12 @@ export function _botSecretsReadyForTests(): Promise<void> {
 
 /** Bot id + its injected secret entries when this project's stream must be scrubbed. */
 function streamSecretsFor(projectId: string): { botId: string; entries: import("./bot_secrets").SecretEntry[] } | null {
-  if (!String(projectId || "").startsWith("hb-bot-") || !botSecretsMod || !findBotForSecrets) return null;
+  if (!String(projectId || "").startsWith("hb-bot-") || !botSecretsMod) return null;
+  if (!findBotForSecrets) {
+    // Bot lookup not wired yet: scrub with every bot's injected values (safe superset).
+    const all = botSecretsMod.allInjectedSecretEntries();
+    return all.length ? { botId: "", entries: all } : null;
+  }
   // Only positive hits are cached: a bot's chat can broadcast before its
   // profile row is written (create), so a miss must be retried next time.
   // (Short TTL so a deleted/recreated or renamed bot is picked up quickly.)
@@ -632,7 +639,7 @@ function scrubOutbound<T>(projectId: string, payload: T): T {
   const s = streamSecretsFor(projectId);
   if (!s || !botSecretsMod) return payload;
   try {
-    return botSecretsMod.scrubBotPayload(s.botId, payload);
+    return botSecretsMod.scrubPayloadWith(s.entries, payload);
   } catch {
     return payload;
   }
@@ -655,7 +662,8 @@ function scrubChunk(projectId: string, streamKey: string, chunk: string): string
 function scrubText(projectId: string, text: string, snapshot = false): string {
   const s = streamSecretsFor(projectId);
   if (!s || !botSecretsMod) return text;
-  return snapshot ? botSecretsMod.scrubSnapshot(text, s.entries) : botSecretsMod.scrubBotSecretValues(s.botId, text);
+  if (snapshot) return botSecretsMod.scrubSnapshot(text, s.entries);
+  return botSecretsMod.scrubPayloadWith(s.entries, text);
 }
 function dropStreamScrubbers(projectId: string): void {
   const prefix = `${projectId}\u0000`;
@@ -3819,6 +3827,8 @@ async function startRun(
         tab.messages.push({
           id: `hb-connector-reset-${randomBytes(4).toString("hex")}`,
           role: "system",
+          // `note` is what the Bots chat renders; system rows without it are hidden.
+          note: "info",
           text: CONNECTOR_RESET_NOTE,
           at: Date.now(),
         });
