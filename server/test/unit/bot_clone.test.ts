@@ -31,7 +31,7 @@ describe("duplicate bot (1.26)", () => {
       instructions: "Review PRs kindly.",
       model: "claude-opus-5-5",
       chatMode: "ask",
-      skills: { browser: false, vision: true, git: true, notify: true },
+      skills: { browser: false, vision: true },
     });
     setBotSecret(src.id, "GH_TOKEN", SECRET, { inject: true });
     const conn = createBotConnector(src.id, {

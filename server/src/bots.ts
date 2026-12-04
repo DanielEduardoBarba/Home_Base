@@ -23,6 +23,7 @@ import {
   type Project,
 } from "./config";
 import { HttpError } from "./auth";
+import { botSkillFilesPrompt } from "./bot_skill_files";
 import { detectSeatUser } from "./shell_env";
 import { chownSeatUser, ensureSeatOwnedDir, validateWorkspaceName } from "./workspace";
 import {
@@ -59,12 +60,24 @@ export type BotSection = {
   order: number;
 };
 
+/**
+ * Per-bot capability flags. Both are enforced (homebase_tools strips the
+ * matching tools for the bot's runs). 1.26 removed `git` and `notify`: they
+ * were stored but never enforced (the bot's shell can run git regardless).
+ */
 export type BotSkills = {
   browser?: boolean;
   vision?: boolean;
-  git?: boolean;
-  notify?: boolean;
 };
+
+/** Only enforced flags survive; legacy git/notify keys are dropped. */
+export function normalizeBotSkills(raw: unknown, base?: BotSkills): BotSkills {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    browser: o.browser === undefined ? base?.browser !== false : o.browser !== false,
+    vision: o.vision === undefined ? !!base?.vision : o.vision === true,
+  };
+}
 
 export type BotChatMode = "agent" | "ask" | "plan" | "debug";
 
@@ -444,7 +457,7 @@ function ensureBotFolder(slug: string): { path: string; project: Project } {
 }
 
 function publicBot(b: BotProfile): BotProfile {
-  return { ...b, skills: { ...b.skills } };
+  return { ...b, skills: normalizeBotSkills(b.skills) };
 }
 
 export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
@@ -561,13 +574,8 @@ export async function createBot(input: {
     model: input.model ? String(input.model).trim() : undefined,
     chatMode: normalizeBotChatMode(input.chatMode),
     form: normalizeBotPresenceForm(input.form),
-    skills: {
-      // Default on: shared Isolated Chrome is the Bot QA surface.
-      browser: input.skills?.browser !== false,
-      vision: !!input.skills?.vision,
-      git: input.skills?.git !== false,
-      notify: !!input.skills?.notify,
-    },
+    // Default on: shared Isolated Chrome is the Bot QA surface; vision off.
+    skills: normalizeBotSkills(input.skills),
     createdAt: now,
     updatedAt: now,
   };
@@ -639,12 +647,8 @@ export function updateBot(
         : normalizeBotPresenceForm(patch.form);
   }
   if (patch.skills) {
-    bot.skills = {
-      browser: !!patch.skills.browser,
-      vision: !!patch.skills.vision,
-      git: patch.skills.git !== false,
-      notify: !!patch.skills.notify,
-    };
+    // Fields not given keep their current value.
+    bot.skills = normalizeBotSkills(patch.skills, bot.skills);
   }
   bot.updatedAt = Date.now();
   store.bots[idx] = bot;
@@ -1144,8 +1148,9 @@ export function buildBotPromptContext(botId: string): string {
     `- When the operator corrects you or states a standing preference, remember it without being asked. ` +
       `Fix or drop outdated memories with homebase_bot_forget. Your work log is kept for you automatically.`,
     `- Never store secrets, passwords, keys, or payment details. For numbers that change, look them up again.`,
-    `=== SHARED BROWSER ===`,
-    BOT_SHARED_BROWSER_TESTING_NOTE,
+    ...(bot.skills?.browser === false
+      ? [`=== BROWSER ===`, `The shared browser is turned off for you; don't try homebase_browser_* tools.`]
+      : [`=== SHARED BROWSER ===`, BOT_SHARED_BROWSER_TESTING_NOTE]),
     `=== ROUTINES ===`,
     `Recurring or scheduled work: homebase_bot_routine_list/create/update/delete/run. ` +
       `Schedules run on the server without waking a model; an optional http/shell preflight decides wakeWhen. ` +
@@ -1153,6 +1158,7 @@ export function buildBotPromptContext(botId: string): string {
       (collab.selfFollowUps
         ? ` For a one-off check-in later, use homebase_bot_followup.`
         : ``),
+    botSkillFilesPrompt(bot.workspacePath),
   );
   return lines.join("\n");
 }

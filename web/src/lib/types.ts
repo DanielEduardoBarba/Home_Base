@@ -28,11 +28,10 @@ export type BotSection = {
   order: number
 }
 
+/** Enforced per-bot flags (1.26 removed the never-enforced git/notify). */
 export type BotSkills = {
   browser?: boolean
   vision?: boolean
-  git?: boolean
-  notify?: boolean
 }
 
 export type BotChatMode = 'agent' | 'ask' | 'plan' | 'debug'

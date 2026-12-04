@@ -3153,7 +3153,7 @@ app.post("/api/bots", async (c) => {
     chatMode: body.chatMode != null ? String(body.chatMode) : undefined,
     form: body.form != null ? String(body.form) : undefined,
     skills: body.skills as
-      | { browser?: boolean; vision?: boolean; git?: boolean; notify?: boolean }
+      | { browser?: boolean; vision?: boolean }
       | undefined,
   });
   return c.json({ bot });
@@ -3379,7 +3379,7 @@ app.patch("/api/bots/:botId", async (c) => {
           : String(body.form)
         : undefined,
     skills: body.skills as
-      | { browser?: boolean; vision?: boolean; git?: boolean; notify?: boolean }
+      | { browser?: boolean; vision?: boolean }
       | undefined,
   });
   return c.json({ bot });

@@ -2744,6 +2744,11 @@ export function buildHomebaseTools(
             pinned: { type: "boolean" },
             hidden: { type: "boolean" },
             model: { type: "string" },
+            skills: {
+              type: "object",
+              description: "Enforced flags: browser (shared Chrome tools, default on), vision (default off).",
+              properties: { browser: { type: "boolean" }, vision: { type: "boolean" } },
+            },
           },
           required: ["botId"],
         },
@@ -2765,6 +2770,10 @@ export function buildHomebaseTools(
             pinned: typeof args.pinned === "boolean" ? args.pinned : undefined,
             hidden: typeof args.hidden === "boolean" ? args.hidden : undefined,
             model: args.model != null ? String(args.model) : undefined,
+            skills:
+              args.skills && typeof args.skills === "object"
+                ? (args.skills as { browser?: boolean; vision?: boolean })
+                : undefined,
           });
           return jsonBot({ bot });
         },
