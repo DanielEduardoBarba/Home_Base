@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  BOT_LEVEL_DEFAULT,
   BOT_LEVEL_MAX,
   COLLAB_LEVEL_META,
   DEPTH_LEVEL_META,
@@ -13,9 +14,10 @@ import {
 } from "../../src/bot_levels";
 
 describe("bot levels", () => {
-  test("missing or junk levels default to max; values clamp to 1..5", () => {
-    expect(normalizeBotLevel(undefined)).toBe(BOT_LEVEL_MAX);
-    expect(normalizeBotLevel("nope")).toBe(BOT_LEVEL_MAX);
+  test("missing or junk levels default to 3; values clamp to 1..5", () => {
+    expect(BOT_LEVEL_DEFAULT).toBe(3);
+    expect(normalizeBotLevel(undefined)).toBe(BOT_LEVEL_DEFAULT);
+    expect(normalizeBotLevel("nope")).toBe(BOT_LEVEL_DEFAULT);
     expect(normalizeBotLevel(0)).toBe(1);
     expect(normalizeBotLevel(99)).toBe(5);
     expect(normalizeBotLevel("3")).toBe(3);
@@ -45,10 +47,11 @@ describe("bot levels", () => {
     expect(levels[3]!.unpromptedPeers).toBe(true);
     expect(levels[3]!.wrapUp).toBe(true);
 
-    const max = collabPolicy(undefined);
-    expect(max.level).toBe(BOT_LEVEL_MAX);
-    expect(max.name).toBe("Full crew");
-    expect(max.maxCycles).toBe(3);
+    const def = collabPolicy(undefined);
+    expect(def.level).toBe(BOT_LEVEL_DEFAULT);
+    expect(def.name).toBe("Team");
+    expect(collabPolicy(BOT_LEVEL_MAX).name).toBe("Full crew");
+    expect(collabPolicy(BOT_LEVEL_MAX).maxCycles).toBe(3);
   });
 
   test("only the top reasoning depth runs a separate double-check pass", () => {
@@ -61,7 +64,7 @@ describe("bot levels", () => {
     ]);
     expect(depthPolicy(1).effort).toBe("low");
     expect(depthPolicy(5).effort).toBe("max");
-    expect(depthPolicy(undefined).level).toBe(BOT_LEVEL_MAX);
+    expect(depthPolicy(undefined).level).toBe(BOT_LEVEL_DEFAULT);
   });
 
   test("prompt protocols get stricter as the dials go up", () => {

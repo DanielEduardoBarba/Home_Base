@@ -192,20 +192,20 @@ describe("Home Base Bots", () => {
     expect(after.leadBotId).toBeNull();
   });
 
-  test("settings: two independent dials that default to max", async () => {
+  test("settings: two independent dials that default to 3", async () => {
     _resetBotsStoreForTests();
     expect(getBotsSettings()).toEqual({
       defaultModel: "auto",
-      collabLevel: 5,
-      reasoningDepth: 5,
+      collabLevel: 3,
+      reasoningDepth: 3,
     });
     expect(setBotsSettings({ collabLevel: 2 })).toMatchObject({
       collabLevel: 2,
-      reasoningDepth: 5,
-    });
-    expect(setBotsSettings({ reasoningDepth: 3 })).toMatchObject({
-      collabLevel: 2,
       reasoningDepth: 3,
+    });
+    expect(setBotsSettings({ reasoningDepth: 4 })).toMatchObject({
+      collabLevel: 2,
+      reasoningDepth: 4,
     });
     // Out-of-range input clamps; junk leaves the saved value alone.
     expect(setBotsSettings({ collabLevel: 99, reasoningDepth: -4 })).toMatchObject({
@@ -218,11 +218,70 @@ describe("Home Base Bots", () => {
     expect(roster.reasoningDepth).toBe(1);
   });
 
+  test("one-time levelsMigratedV1252 rewrites stored 5→3 once", async () => {
+    const { readFileSync, writeFileSync, existsSync } = await import("node:fs");
+    const { RUNTIME_DIR } = await import("../../src/config");
+    const path = join(RUNTIME_DIR, "bots.json");
+    // Store with prior product default 5/5 and no migration flag.
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        defaultModel: "auto",
+        collabLevel: 5,
+        reasoningDepth: 5,
+        sections: [],
+        bots: [],
+        groups: [],
+        sharedMemory: [],
+        memoryByBotId: {},
+      }) + "\n",
+    );
+    // Fresh read triggers migration.
+    expect(getBotsSettings()).toEqual({
+      defaultModel: "auto",
+      collabLevel: 3,
+      reasoningDepth: 3,
+    });
+    expect(existsSync(path)).toBe(true);
+    const after = JSON.parse(readFileSync(path, "utf8")) as {
+      collabLevel: number;
+      reasoningDepth: number;
+      levelsMigratedV1252?: boolean;
+    };
+    expect(after.collabLevel).toBe(3);
+    expect(after.reasoningDepth).toBe(3);
+    expect(after.levelsMigratedV1252).toBe(true);
+
+    // With the flag set, operator-chosen 5 sticks.
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        defaultModel: "auto",
+        collabLevel: 5,
+        reasoningDepth: 5,
+        levelsMigratedV1252: true,
+        sections: [],
+        bots: [],
+        groups: [],
+        sharedMemory: [],
+        memoryByBotId: {},
+      }) + "\n",
+    );
+    expect(getBotsSettings()).toEqual({
+      defaultModel: "auto",
+      collabLevel: 5,
+      reasoningDepth: 5,
+    });
+  });
+
   test("bot prompt scales with both dials and names the team", async () => {
     _resetBotsStoreForTests();
     const atlas = await createBot({ name: "Atlas", label: "Lead" });
     await createBot({ name: "Nova", label: "Developer" });
     setPrimaryBot(atlas.id);
+    setBotsSettings({ collabLevel: 5, reasoningDepth: 5 });
 
     const max = buildBotPromptContext(atlas.id);
     expect(max).toContain("reasoning depth 5/5: Exhaustive");

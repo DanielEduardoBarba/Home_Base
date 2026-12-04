@@ -10,10 +10,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
@@ -308,7 +309,69 @@ function normalizeSchedule(raw: unknown): BotRoutineSchedule {
   return { kind: "cron", expr };
 }
 
-function normalizePreflight(raw: unknown): BotRoutinePreflight {
+/** True when `candidate` resolves inside `root` (realpath when the path exists). */
+export function pathInsideBotWorkspace(root: string, candidate: string): boolean {
+  const rootAbs = resolve(root);
+  let rootReal = rootAbs;
+  try {
+    if (existsSync(rootAbs)) rootReal = realpathSync(rootAbs);
+  } catch {
+    /* keep rootAbs */
+  }
+  const candAbs = resolve(candidate);
+  let candReal = candAbs;
+  try {
+    if (existsSync(candAbs)) candReal = realpathSync(candAbs);
+  } catch {
+    /* keep candAbs */
+  }
+  const prefix = rootReal.endsWith(sep) ? rootReal : rootReal + sep;
+  return candReal === rootReal || candReal.startsWith(prefix);
+}
+
+/**
+ * Scrubbed env for bot routine shell preflights — built from scratch (allowlist).
+ * Never inherits host secrets (GH_TOKEN, CURSOR_API_KEY, HOMEBASE_*, etc.).
+ */
+export function routineShellEnv(opts: {
+  botId: string;
+  workspacePath: string;
+}): Record<string, string> {
+  const home = resolve(opts.workspacePath);
+  return {
+    PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+    HOME: home,
+    USER: process.env.USER || "bot",
+    LOGNAME: process.env.LOGNAME || process.env.USER || "bot",
+    LANG: process.env.LANG || "C.UTF-8",
+    LC_ALL: process.env.LC_ALL || process.env.LANG || "C.UTF-8",
+    TZ: process.env.TZ || "",
+    TERM: process.env.TERM || "dumb",
+    SHELL: process.env.SHELL || "/bin/bash",
+    HOMEBASE_BOT_ROUTINE: "1",
+    HOMEBASE_BOT_ID: String(opts.botId || ""),
+  };
+}
+
+/**
+ * Resolve shell preflight cwd against the bot workspace. Paths that escape are
+ * ignored (workspace used instead). Never falls back to $HOME or /tmp.
+ */
+export function resolveRoutineShellCwd(
+  workspacePath: string,
+  cwd?: string,
+): string {
+  const ws = resolve(workspacePath);
+  if (!cwd) return ws;
+  const resolved = resolve(ws, cwd);
+  if (!pathInsideBotWorkspace(ws, resolved)) return ws;
+  return resolved;
+}
+
+function normalizePreflight(
+  raw: unknown,
+  workspacePath?: string,
+): BotRoutinePreflight {
   const p = (raw || { type: "none" }) as Record<string, unknown>;
   const type = String(p.type || "none").toLowerCase();
   if (type === "http") {
@@ -332,10 +395,20 @@ function normalizePreflight(raw: unknown): BotRoutinePreflight {
     const command = String(p.command || "").trim();
     if (!command) throw new HttpError(400, "preflight.command required");
     if (command.length > 2000) throw new HttpError(400, "preflight.command too long");
+    let cwd: string | undefined = p.cwd ? String(p.cwd).slice(0, 500) : undefined;
+    if (cwd && workspacePath) {
+      // Absolute cwd outside the bot workspace is rejected at create/update time.
+      if (cwd.startsWith("/") && !pathInsideBotWorkspace(workspacePath, cwd)) {
+        throw new HttpError(
+          400,
+          "preflight.cwd must be inside the bot workspace",
+        );
+      }
+    }
     return {
       type: "shell",
       command,
-      cwd: p.cwd ? String(p.cwd).slice(0, 500) : undefined,
+      cwd,
       expectExitCode:
         p.expectExitCode == null ? 0 : clampInt(p.expectExitCode, -128, 255, 0),
       expectStdoutIncludes: p.expectStdoutIncludes
@@ -389,13 +462,14 @@ export function createBotRoutine(input: {
   model?: string;
   createdBy?: BotRoutine["createdBy"];
 }): BotRoutine {
-  if (!getBot(input.botId)) throw new HttpError(404, "bot not found");
+  const bot = getBot(input.botId);
+  if (!bot) throw new HttpError(404, "bot not found");
   const name = String(input.name || "").trim().slice(0, 80);
   if (!name) throw new HttpError(400, "name required");
   const wakePrompt = String(input.wakePrompt || "").trim();
   if (!wakePrompt) throw new HttpError(400, "wakePrompt required");
   const schedule = normalizeSchedule(input.schedule);
-  const preflight = normalizePreflight(input.preflight);
+  const preflight = normalizePreflight(input.preflight, bot.workspacePath);
   const wakeWhen = normalizeWakeWhen(input.wakeWhen);
   const now = Date.now();
   const routine: BotRoutine = {
@@ -452,7 +526,10 @@ export function updateBotRoutine(
   if (patch.timezone !== undefined) {
     cur.timezone = patch.timezone ? String(patch.timezone).slice(0, 64) : undefined;
   }
-  if (patch.preflight != null) cur.preflight = normalizePreflight(patch.preflight);
+  if (patch.preflight != null) {
+    const bot = getBot(cur.botId);
+    cur.preflight = normalizePreflight(patch.preflight, bot?.workspacePath);
+  }
   if (patch.wakeWhen != null) cur.wakeWhen = normalizeWakeWhen(patch.wakeWhen);
   if (patch.wakePrompt != null) {
     const wp = String(patch.wakePrompt).trim();
@@ -531,17 +608,28 @@ async function runPreflight(
   }
 
   const bot = getBot(botId);
-  const cwd =
-    preflight.cwd && existsSync(preflight.cwd)
-      ? preflight.cwd
-      : bot?.workspacePath || process.env.HOME || "/tmp";
+  const workspacePath = bot?.workspacePath ? resolve(bot.workspacePath) : "";
+  if (!workspacePath || !existsSync(workspacePath)) {
+    return {
+      ok: false,
+      detail: "bot workspace missing — cannot run shell preflight",
+      stdout: "",
+      exitCode: null,
+      status: null,
+    };
+  }
+  const cwd = resolveRoutineShellCwd(workspacePath, preflight.cwd);
+  const env = routineShellEnv({
+    botId: bot?.id || botId,
+    workspacePath,
+  });
   const timeoutMs = preflight.timeoutMs || 15_000;
   const expectExit = preflight.expectExitCode ?? 0;
 
   return await new Promise((resolvePromise) => {
     const child = spawn("bash", ["-lc", preflight.command], {
       cwd,
-      env: { ...process.env, HOMEBASE_BOT_ROUTINE: "1" },
+      env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

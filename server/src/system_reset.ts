@@ -2,6 +2,10 @@
  * Soft / hard wipe of runtime user data.
  * Soft keeps auth, PIN, Cursor key, WG/CF, JWT secret, projects.
  * Hard clears user settings (localhost-gated at the route).
+ *
+ * bots.json and bot_routines.json live under RUNTIME_DIR and are wiped by
+ * hardReset's RUNTIME_DIR wipe (softReset keeps them so Reset data cannot
+ * destroy Bots). hardReset also removes ~/BOT_WORKSPACES (or the env override).
  */
 import {
   existsSync,
@@ -10,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import {
   AUTH_PATH,
   CONFIG_DIR,
@@ -119,13 +123,52 @@ export function softReset(): { ok: boolean; removed: number } {
   return { ok: true, removed };
 }
 
+/**
+ * Remove bot workspace root contents + the root dir itself.
+ * Safety: only delete when basename is BOT_WORKSPACES or the path equals the
+ * HOMEBASE_BOT_WORKSPACES_ROOT override. Never delete "/" or the seat home.
+ */
+function wipeBotWorkspacesRoot(): number {
+  let root: string;
+  try {
+    const { botWorkspacesRoot } = require("./bots") as typeof import("./bots");
+    root = resolve(botWorkspacesRoot());
+  } catch {
+    return 0;
+  }
+  if (!root || root === "/" || root === resolve("/")) return 0;
+  const override = (process.env.HOMEBASE_BOT_WORKSPACES_ROOT || "").trim();
+  const overrideOk = Boolean(override) && resolve(override) === root;
+  const basenameOk = basename(root) === "BOT_WORKSPACES";
+  if (!basenameOk && !overrideOk) return 0;
+  // Refuse to wipe a path that looks like a home directory.
+  try {
+    const { detectSeatUser } = require("./shell_env") as typeof import("./shell_env");
+    const home = resolve(detectSeatUser().home || "");
+    if (home && root === home) return 0;
+  } catch {
+    /* ignore */
+  }
+  if (!existsSync(root)) return 0;
+  let n = wipeDirContents(root);
+  try {
+    rmSync(root, { recursive: true, force: true });
+    n += 1;
+  } catch {
+    /* ignore */
+  }
+  return n;
+}
+
 export function hardReset(): { ok: boolean; removed: number } {
   ensureRuntimeDirs();
   let removed = softReset().removed;
-  // Wipe almost everything under runtime
+  // Wipe almost everything under runtime (includes bots.json + bot_routines.json).
   removed += wipeDirContents(RUNTIME_DIR, new Set(["logs"]));
   // Clear logs contents but keep dir
   removed += wipeDirContents(join(RUNTIME_DIR, "logs"));
+  // Erase everything also removes Bot workspace files on disk.
+  removed += wipeBotWorkspacesRoot();
   clearCursorApiKey();
   clearOnboarding();
   clearLegal();

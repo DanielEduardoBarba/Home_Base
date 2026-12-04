@@ -102,14 +102,15 @@ function LevelDial({
 
 /**
  * Settings → Bots: the default model plus two independent dials — how much
- * bots work together, and how hard each one thinks. Both start at the maximum;
- * lowering either one trades thoroughness for less AI usage.
+ * bots work together, and how hard each one thinks. Both default to 3
+ * (Team / Thorough); max stays 5. Lowering either one trades thoroughness for
+ * less AI usage.
  */
 export function BotsSettings() {
   const [saved, setSaved] = useState<BotsSettingsDto | null>(null)
   const [defaultModel, setDefaultModel] = useState('auto')
-  const [collabLevel, setCollabLevel] = useState(5)
-  const [reasoningDepth, setReasoningDepth] = useState(5)
+  const [collabLevel, setCollabLevel] = useState(3)
+  const [reasoningDepth, setReasoningDepth] = useState(3)
   const [models, setModels] = useState<CursorModel[]>([])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -121,8 +122,8 @@ export function BotsSettings() {
       .then((r) => {
         setSaved(r)
         setDefaultModel(r.defaultModel || 'auto')
-        setCollabLevel(r.collabLevel || 5)
-        setReasoningDepth(r.reasoningDepth || 5)
+        setCollabLevel(r.collabLevel || 3)
+        setReasoningDepth(r.reasoningDepth || 3)
       })
       .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
     void api
@@ -184,9 +185,10 @@ export function BotsSettings() {
   return (
     <div className="space-y-4" data-testid="bots-settings">
       <p className="text-xs text-mute leading-relaxed">
-        Two separate dials shape how your bots behave. Both start at the maximum, because bot work
-        runs on your own AI provider rather than a metered bot allowance. Turn either one down to
-        spend less — they are independent, and only you can change them (a bot cannot).
+        Two separate dials shape how your bots behave. Both default to 3 (Team / Thorough); you can
+        raise them up to 5. Bot work runs on your own AI provider rather than a metered bot
+        allowance. Turn either one down to spend less — they are independent, and only you can
+        change them (a bot cannot).
       </p>
 
       <LevelDial

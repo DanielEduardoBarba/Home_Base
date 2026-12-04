@@ -2948,14 +2948,28 @@ export function buildHomebaseTools(
           );
         },
       };
-      // Seatmates MAY manage routines for themselves or peers (not stripped by SEATMATE_DENIED).
+      // Seatmates MAY manage routines for themselves only (not stripped by SEATMATE_DENIED).
+      // Operator MCP keeps full access across bots; seatmates cannot add shell preflights.
+      const seatmateCaller =
+        surface === "cursor" && isSeatmateProjectId(projectId);
+      const resolveSeatmateBot = async () => {
+        const { findBotByProjectId } = await import("./bots");
+        return findBotByProjectId(projectId);
+      };
+      const isShellPreflight = (raw: unknown): boolean =>
+        String((raw as { type?: unknown } | null | undefined)?.type || "")
+          .toLowerCase() === "shell";
+
       tools.homebase_bot_routine_create = {
         description:
-          "Create a Bot routine: cron/every/daily/hourly/weekly/at schedule, optional http|shell preflight, wakeWhen (always|preflight_ok|preflight_fail|stdout_includes|stdout_not_includes), and wakePrompt. Scheduler never wakes the model unless wakeWhen passes. Bots may create routines for themselves or other bots.",
+          "Create a Bot routine: cron/every/daily/hourly/weekly/at schedule, optional http|shell preflight, wakeWhen (always|preflight_ok|preflight_fail|stdout_includes|stdout_not_includes), and wakePrompt. Scheduler never wakes the model unless wakeWhen passes. Seatmates may only create routines for themselves (botId defaults to self); only the operator (MCP/Web) can add shell preflights.",
         parameters: {
           type: "object",
           properties: {
-            botId: { type: "string" },
+            botId: {
+              type: "string",
+              description: "Target bot. Seatmates: omit to default to self; other botIds refused.",
+            },
             name: { type: "string" },
             enabled: { type: "boolean" },
             schedule: {
@@ -2966,7 +2980,8 @@ export function buildHomebaseTools(
             timezone: { type: "string" },
             preflight: {
               type: "object",
-              description: "type=none|http|shell (+ url/command/expect*)",
+              description:
+                "type=none|http|shell (+ url/command/expect*). Shell preflight is operator-only.",
             },
             wakeWhen: {
               type: "object",
@@ -2976,15 +2991,36 @@ export function buildHomebaseTools(
             mode: { type: "string" },
             model: { type: "string" },
           },
-          required: ["botId", "name", "schedule", "wakePrompt"],
+          required: ["name", "schedule", "wakePrompt"],
         },
         execute: async (args) => {
           const { createBotRoutine } = await import("./bot_routines");
-          const createdBy =
-            surface === "cursor" && isSeatmateProjectId(projectId) ? "bot" : "mcp";
+          const createdBy = seatmateCaller ? "bot" : "mcp";
+          let botId = String(args.botId || "").trim();
+          if (seatmateCaller) {
+            const me = await resolveSeatmateBot();
+            if (!me) return jsonBot({ ok: false, error: "bot not found" });
+            if (!botId) botId = me.id;
+            if (botId !== me.id) {
+              return jsonBot({
+                ok: false,
+                error: "seatmates may only create routines for themselves",
+              });
+            }
+            if (isShellPreflight(args.preflight)) {
+              return jsonBot({
+                ok: false,
+                error:
+                  "only the operator (MCP/Web) can add shell preflights",
+              });
+            }
+          }
+          if (!botId) {
+            return jsonBot({ ok: false, error: "botId required" });
+          }
           return jsonBot(
             createBotRoutine({
-              botId: String(args.botId || ""),
+              botId,
               name: String(args.name || ""),
               enabled: args.enabled !== false,
               schedule: args.schedule,
@@ -3001,7 +3037,7 @@ export function buildHomebaseTools(
       };
       tools.homebase_bot_routine_update = {
         description:
-          "Update a Bot routine (schedule, preflight, wakeWhen, enabled, wakePrompt, …). Seatmates may edit any bot's routines.",
+          "Update a Bot routine (schedule, preflight, wakeWhen, enabled, wakePrompt, …). Seatmates may only update their own routines; only the operator (MCP/Web) can set shell preflights.",
         parameters: {
           type: "object",
           properties: {
@@ -3019,9 +3055,29 @@ export function buildHomebaseTools(
           required: ["routineId"],
         },
         execute: async (args) => {
-          const { updateBotRoutine } = await import("./bot_routines");
+          const { getBotRoutine, updateBotRoutine } = await import("./bot_routines");
+          const routineId = String(args.routineId || "");
+          if (seatmateCaller) {
+            const me = await resolveSeatmateBot();
+            if (!me) return jsonBot({ ok: false, error: "bot not found" });
+            const cur = getBotRoutine(routineId);
+            if (!cur) return jsonBot({ ok: false, error: "routine not found" });
+            if (cur.botId !== me.id) {
+              return jsonBot({
+                ok: false,
+                error: "seatmates may only update their own routines",
+              });
+            }
+            if (isShellPreflight(args.preflight)) {
+              return jsonBot({
+                ok: false,
+                error:
+                  "only the operator (MCP/Web) can add shell preflights",
+              });
+            }
+          }
           return jsonBot(
-            updateBotRoutine(String(args.routineId || ""), {
+            updateBotRoutine(routineId, {
               name: args.name != null ? String(args.name) : undefined,
               enabled: args.enabled != null ? Boolean(args.enabled) : undefined,
               schedule: args.schedule,
@@ -3037,20 +3093,34 @@ export function buildHomebaseTools(
         },
       };
       tools.homebase_bot_routine_delete = {
-        description: "Delete a Bot routine by id.",
+        description:
+          "Delete a Bot routine by id. Seatmates may only delete their own routines.",
         parameters: {
           type: "object",
           properties: { routineId: { type: "string" } },
           required: ["routineId"],
         },
         execute: async (args) => {
-          const { deleteBotRoutine } = await import("./bot_routines");
-          return jsonBot(deleteBotRoutine(String(args.routineId || "")));
+          const { getBotRoutine, deleteBotRoutine } = await import("./bot_routines");
+          const routineId = String(args.routineId || "");
+          if (seatmateCaller) {
+            const me = await resolveSeatmateBot();
+            if (!me) return jsonBot({ ok: false, error: "bot not found" });
+            const cur = getBotRoutine(routineId);
+            if (!cur) return jsonBot({ ok: false, error: "routine not found" });
+            if (cur.botId !== me.id) {
+              return jsonBot({
+                ok: false,
+                error: "seatmates may only delete their own routines",
+              });
+            }
+          }
+          return jsonBot(deleteBotRoutine(routineId));
         },
       };
       tools.homebase_bot_routine_run = {
         description:
-          "Run a Bot routine now (executes preflight; wakes the bot only if wakeWhen matches, unless forceWake=true). Does not wait for the model turn to finish.",
+          "Run a Bot routine now (executes preflight; wakes the bot only if wakeWhen matches, unless forceWake=true). Does not wait for the model turn to finish. Seatmates may only run their own routines.",
         parameters: {
           type: "object",
           properties: {
@@ -3060,9 +3130,22 @@ export function buildHomebaseTools(
           required: ["routineId"],
         },
         execute: async (args) => {
-          const { runBotRoutineNow } = await import("./bot_routines");
+          const { getBotRoutine, runBotRoutineNow } = await import("./bot_routines");
+          const routineId = String(args.routineId || "");
+          if (seatmateCaller) {
+            const me = await resolveSeatmateBot();
+            if (!me) return jsonBot({ ok: false, error: "bot not found" });
+            const cur = getBotRoutine(routineId);
+            if (!cur) return jsonBot({ ok: false, error: "routine not found" });
+            if (cur.botId !== me.id) {
+              return jsonBot({
+                ok: false,
+                error: "seatmates may only run their own routines",
+              });
+            }
+          }
           return jsonBot(
-            await runBotRoutineNow(String(args.routineId || ""), {
+            await runBotRoutineNow(routineId, {
               forceWake: args.forceWake === true,
               source: "mcp",
             }),
@@ -3452,6 +3535,27 @@ export function buildHomebaseTools(
   if (surface === "cursor" && isSeatmateProjectId(projectId)) {
     for (const name of SEATMATE_DENIED_BOT_TOOLS) {
       delete tools[name];
+    }
+    // Enforce per-bot skill flags (browser defaults on; vision defaults off).
+    // require() avoids a static circular import with bots.ts (same pattern as
+    // buildHomebaseAgentContext).
+    try {
+      const { findBotByProjectId } = require("./bots") as typeof import("./bots");
+      const bot = findBotByProjectId(projectId);
+      if (bot) {
+        if (bot.skills?.browser === false) {
+          for (const name of Object.keys(tools)) {
+            if (name.startsWith("homebase_browser_")) delete tools[name];
+          }
+        }
+        if (bot.skills?.vision !== true) {
+          for (const name of Object.keys(tools)) {
+            if (name.startsWith("homebase_vision_")) delete tools[name];
+          }
+        }
+      }
+    } catch {
+      /* bots module optional at boot */
     }
   }
 

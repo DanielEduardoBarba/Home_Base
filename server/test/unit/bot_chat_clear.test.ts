@@ -1,14 +1,21 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const runtime = join(import.meta.dir, "..", "..", "..", ".runtime-test-bot-clear");
-process.env.HOMEBASE_RUNTIME = runtime;
-process.env.HOMEBASE_HOME = runtime;
+/**
+ * Use the bunfig preload RUNTIME_DIR — do not fight config's frozen path by
+ * setting HOMEBASE_RUNTIME after preload. Persist messages through the real
+ * save path so suite order cannot clobber in-memory-only injections.
+ */
+const { RUNTIME_DIR, ensureRuntimeDirs } = await import("../../src/config");
+ensureRuntimeDirs();
 
-mkdirSync(join(runtime, "chats"), { recursive: true });
-
-const { createChat, clearChatHistory, getWorkspace } = await import("../../src/cursor");
+const {
+  createChat,
+  clearChatHistory,
+  getWorkspace,
+  saveChatWorkspace,
+} = await import("../../src/cursor");
 const {
   CLEAR_BOT_MESSAGES_WORD,
   clearBotMessages,
@@ -17,26 +24,27 @@ const {
 const bots = await import("../../src/bots");
 
 const BOT_ID = "bot-clear-test";
+const PROJECT_ID = "hb-bot-clear-test";
 
 function seedBotStore() {
-  const chat = createChat("hb-bot-clear-test", { title: "Manny", origin: "agent" });
-  // Put a couple messages on the tab.
-  const ws = getWorkspace("hb-bot-clear-test");
+  ensureRuntimeDirs();
+  mkdirSync(join(RUNTIME_DIR, "chats"), { recursive: true });
+  const chat = createChat(PROJECT_ID, { title: "Manny", origin: "agent" });
+  const ws = getWorkspace(PROJECT_ID);
   const tab = ws.tabs.find((t) => t.id === chat.id)!;
   tab.messages = [
     { id: "m1", role: "user", text: "hi" },
     { id: "m2", role: "assistant", text: "hello" },
   ];
-  // Persist via another create + clearHistory path: rewrite workspace by clearing then re-adding is hard;
-  // clearChatHistory / getWorkspace use loadWorkspace which already has messages if we save.
-  // Use clearChatHistory's sibling: write bots.json pointing at this chat, then save via clearChatHistory reverse.
-  // Easiest: call clearChatHistory after manually mutating — but need saveWorkspace.
-  // createChat already saved empty; mutate through clearChatHistory after injecting via reset pattern.
+  // Persist via the real save path so disk + memory stay aligned across suites.
+  saveChatWorkspace(PROJECT_ID, { now: true });
+
   writeFileSync(
-    join(runtime, "bots.json"),
+    join(RUNTIME_DIR, "bots.json"),
     JSON.stringify({
       version: 1,
       defaultModel: "auto",
+      levelsMigratedV1252: true,
       sections: [],
       bots: [
         {
@@ -48,8 +56,8 @@ function seedBotStore() {
           instructions: "",
           pinned: false,
           hidden: false,
-          projectId: "hb-bot-clear-test",
-          workspacePath: join(runtime, "ws"),
+          projectId: PROJECT_ID,
+          workspacePath: join(RUNTIME_DIR, "ws-clear-test"),
           primaryChatId: chat.id,
           skills: {},
           createdAt: Date.now(),
@@ -65,16 +73,23 @@ function seedBotStore() {
 }
 
 beforeEach(() => {
-  mkdirSync(join(runtime, "chats"), { recursive: true });
+  ensureRuntimeDirs();
+  mkdirSync(join(RUNTIME_DIR, "chats"), { recursive: true });
 });
 
 afterEach(() => {
+  // Leave preload RUNTIME_DIR intact for other suites; only drop our project chat.
   try {
-    rmSync(runtime, { recursive: true, force: true });
+    const { purgeProjectWorkspace } = require("../../src/cursor") as typeof import("../../src/cursor");
+    purgeProjectWorkspace(PROJECT_ID);
   } catch {
     /* ignore */
   }
-  mkdirSync(join(runtime, "chats"), { recursive: true });
+  try {
+    bots._resetBotsStoreForTests();
+  } catch {
+    /* ignore */
+  }
 });
 
 describe("clearChatHistory", () => {
@@ -86,7 +101,7 @@ describe("clearChatHistory", () => {
       { id: "a", role: "user", text: "one" },
       { id: "b", role: "assistant", text: "two" },
     );
-    // Persist by clearing with 0 then... clearChatHistory reads loadWorkspace which is in-memory.
+    saveChatWorkspace("hb-hist-1", { now: true });
     const r = clearChatHistory("hb-hist-1", chat.id);
     expect(r.found).toBe(true);
     expect(r.messagesCleared).toBe(2);
@@ -100,12 +115,9 @@ describe("clearChatHistory", () => {
 describe("clearBotMessages", () => {
   test("requires the confirm word and keeps bots.json", async () => {
     const chatId = seedBotStore();
-    // Inject messages into the in-memory workspace.
-    const tab = getWorkspace("hb-bot-clear-test").tabs.find((t) => t.id === chatId)!;
-    tab.messages = [
-      { id: "m1", role: "user", text: "hi" },
-      { id: "m2", role: "assistant", text: "yo" },
-    ];
+    // Re-load from disk so we are not relying on a stale in-memory mutation.
+    const tab = getWorkspace(PROJECT_ID).tabs.find((t) => t.id === chatId)!;
+    expect(tab.messages.length).toBeGreaterThanOrEqual(2);
 
     const pv = previewClearBotMessages();
     expect(pv.willClear).toBeGreaterThanOrEqual(1);
@@ -126,7 +138,7 @@ describe("clearBotMessages", () => {
 
     const roster = bots.listBotRoster({ includeHidden: true });
     expect(roster.bots.some((b) => b.id === BOT_ID)).toBe(true);
-    expect(getWorkspace("hb-bot-clear-test").tabs.find((t) => t.id === chatId)?.messages).toEqual(
+    expect(getWorkspace(PROJECT_ID).tabs.find((t) => t.id === chatId)?.messages).toEqual(
       [],
     );
   });

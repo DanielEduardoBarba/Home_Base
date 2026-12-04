@@ -809,7 +809,7 @@ export function SettingsTab({
           title={hardStep === 1 ? 'Erase everything?' : 'Are you sure?'}
         >
             <p className="text-sm text-mute">
-              Removes password, PIN, keys, projects, chats, and remote access. Localhost only.
+              Removes password, PIN, keys, projects, chats, remote access, and all Bots (roster, memory, routines, and their ~/BOT_WORKSPACES files). Localhost only.
             </p>
             {hardStep === 1 && (
               <label className="block space-y-1">

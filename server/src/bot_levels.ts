@@ -1,7 +1,7 @@
 /**
  * Home Base Bots — operator-tunable behavior levels (Settings → Bots).
  *
- * Two independent dials, both 1..5 and both defaulting to the maximum:
+ * Two independent dials, both 1..5 and both defaulting to 3 (Team / Thorough):
  *   - Collaboration: how much seatmates work with each other (handoffs,
  *     unprompted input, peer review, wrap-up, follow-up cycles).
  *   - Reasoning depth: how hard each individual bot thinks and verifies.
@@ -12,8 +12,10 @@
 
 export const BOT_LEVEL_MIN = 1;
 export const BOT_LEVEL_MAX = 5;
+/** Product default for both dials (Team / Thorough). */
+export const BOT_LEVEL_DEFAULT = 3;
 
-export function normalizeBotLevel(raw: unknown, fallback = BOT_LEVEL_MAX): number {
+export function normalizeBotLevel(raw: unknown, fallback = BOT_LEVEL_DEFAULT): number {
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(BOT_LEVEL_MAX, Math.max(BOT_LEVEL_MIN, Math.round(n)));

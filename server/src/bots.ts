@@ -26,6 +26,7 @@ import { HttpError } from "./auth";
 import { detectSeatUser } from "./shell_env";
 import { chownSeatUser, ensureSeatOwnedDir, validateWorkspaceName } from "./workspace";
 import {
+  BOT_LEVEL_DEFAULT,
   BOT_LEVEL_MAX,
   COLLAB_LEVEL_META,
   DEPTH_LEVEL_META,
@@ -159,9 +160,9 @@ export type BotGroup = {
 
 export type BotsSettings = {
   defaultModel: string;
-  /** 1..5 — how much bots work with each other. Default 5 (max). */
+  /** 1..5 — how much bots work with each other. Default 3 (Team). */
   collabLevel: number;
-  /** 1..5 — how hard each bot thinks and verifies. Default 5 (max). */
+  /** 1..5 — how hard each bot thinks and verifies. Default 3 (Thorough). */
   reasoningDepth: number;
 };
 
@@ -171,6 +172,11 @@ type Store = {
   defaultModel?: string;
   collabLevel?: number;
   reasoningDepth?: number;
+  /**
+   * One-time 1.25.2 migration: stored dial values of 5 → 3. After the flag is
+   * set, operator-chosen 5 sticks.
+   */
+  levelsMigratedV1252?: boolean;
   /** The operator's main point of contact; coordinates the other bots. */
   primaryBotId?: string | null;
   sections: BotSection[];
@@ -197,8 +203,9 @@ function emptyStore(): Store {
   return {
     version: 1,
     defaultModel: "auto",
-    collabLevel: BOT_LEVEL_MAX,
-    reasoningDepth: BOT_LEVEL_MAX,
+    collabLevel: BOT_LEVEL_DEFAULT,
+    reasoningDepth: BOT_LEVEL_DEFAULT,
+    levelsMigratedV1252: true,
     primaryBotId: null,
     sections: [],
     bots: [],
@@ -220,12 +227,13 @@ function readStore(): Store {
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<Store>;
     if (!raw || !Array.isArray(raw.bots)) return emptyStore();
-    return {
+    const store: Store = {
       version: 1,
       defaultModel: normalizeDefaultModel(raw.defaultModel),
-      // Missing (older stores) → max, the product default.
+      // Missing (older stores) → BOT_LEVEL_DEFAULT (3).
       collabLevel: normalizeBotLevel(raw.collabLevel),
       reasoningDepth: normalizeBotLevel(raw.reasoningDepth),
+      levelsMigratedV1252: raw.levelsMigratedV1252 === true,
       primaryBotId:
         typeof raw.primaryBotId === "string" && raw.primaryBotId ? raw.primaryBotId : null,
       sections: Array.isArray(raw.sections) ? raw.sections : [],
@@ -241,9 +249,24 @@ function readStore(): Store {
           ? raw.memoryByBotId
           : {},
     };
+    return migrateLevelsV1252(store, raw);
   } catch {
     return emptyStore();
   }
+}
+
+/**
+ * One-time: when levelsMigratedV1252 is absent, rewrite stored 5 → 3 and set the
+ * flag. Never runs again (operator can set 5 afterward and it sticks).
+ */
+function migrateLevelsV1252(store: Store, raw: Partial<Store>): Store {
+  if (store.levelsMigratedV1252) return store;
+  // Only rewrite the literal previous product default (5), not operator 1–4.
+  if (raw.collabLevel === 5) store.collabLevel = BOT_LEVEL_DEFAULT;
+  if (raw.reasoningDepth === 5) store.reasoningDepth = BOT_LEVEL_DEFAULT;
+  store.levelsMigratedV1252 = true;
+  writeStore(store);
+  return store;
 }
 
 /** Settings master: Bots default model (default auto). */
@@ -258,7 +281,7 @@ export function setBotsDefaultModel(model: string): string {
   return store.defaultModel;
 }
 
-/** Settings → Bots: default model + the two behavior dials (both default max). */
+/** Settings → Bots: default model + the two behavior dials (both default 3). */
 export function getBotsSettings(): BotsSettings {
   const store = readStore();
   return {
