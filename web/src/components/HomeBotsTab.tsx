@@ -357,6 +357,14 @@ export function HomeBotsTab({
     )
   }
 
+  const openCreateBot = () => {
+    setDrawer('create')
+    setNewName('')
+    setNewLabel('')
+    setNewInstructions('')
+    setNewSectionId('')
+  }
+
   return (
     <div className="hb-bots h-full flex flex-col min-h-0">
       <header className="hb-bots-topbar">
@@ -365,24 +373,47 @@ export function HomeBotsTab({
           <h1>Bots</h1>
           <p>Persistent seatmates with memory and a dedicated workspace.</p>
         </div>
-        <div className="hb-bots-topbar-actions">
-          <button type="button" className="hb-btn hb-btn-ghost" onClick={() => setDrawer('section')}>
-            Section
-          </button>
-          <button type="button" className="hb-btn hb-btn-ghost" onClick={() => setDrawer('group')}>
-            Group
+        <div className="hb-bots-topbar-actions" role="toolbar" aria-label="Create">
+          <button
+            type="button"
+            className="hb-bots-icon-btn"
+            title="New section"
+            aria-label="New section"
+            onClick={() => {
+              setSectionName('')
+              setDrawer('section')
+            }}
+          >
+            <span className="hb-bots-icon-btn-glyph" aria-hidden>
+              #
+            </span>
           </button>
           <button
             type="button"
-            className="hb-btn hb-btn-primary"
+            className="hb-bots-icon-btn"
+            title="New group"
+            aria-label="New group"
+            disabled={bots.length < 2}
             onClick={() => {
-              setDrawer('create')
-              setNewName('')
-              setNewLabel('')
-              setNewInstructions('')
+              setGroupName('')
+              setGroupBotIds([])
+              setDrawer('group')
             }}
           >
-            New bot
+            <span className="hb-bots-icon-btn-glyph" aria-hidden>
+              ⧉
+            </span>
+          </button>
+          <button
+            type="button"
+            className="hb-bots-icon-btn hb-bots-icon-btn--primary"
+            title="New bot"
+            aria-label="New bot"
+            onClick={openCreateBot}
+          >
+            <span className="hb-bots-icon-btn-glyph" aria-hidden>
+              +
+            </span>
           </button>
         </div>
       </header>
@@ -403,24 +434,51 @@ export function HomeBotsTab({
             {renderSectionBlock(null, sections.length ? 'Unsorted' : 'Seatmates')}
             {!bots.length && !groups.length ? (
               <div className="hb-bots-empty">
-                <p>No bots yet.</p>
+                <p>No bots yet</p>
                 <p className="hb-bots-empty-hint">
-                  Create a seatmate — each gets a folder under {root || '~/BOT_WORKSPACES'}.
+                  Each seatmate gets a folder under {root || '~/BOT_WORKSPACES'}.
                 </p>
+                <button
+                  type="button"
+                  className="hb-bots-empty-cta"
+                  onClick={openCreateBot}
+                  title="New bot"
+                >
+                  <span aria-hidden>+</span> New bot
+                </button>
               </div>
             ) : null}
           </div>
           <div className="hb-bots-sidebar-foot">
+            <button
+              type="button"
+              className="hb-bots-icon-btn hb-bots-icon-btn--primary hb-bots-icon-btn--sm"
+              title="New bot"
+              aria-label="New bot"
+              onClick={openCreateBot}
+            >
+              <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                +
+              </span>
+            </button>
             <label className="hb-bots-check">
               <input
                 type="checkbox"
                 checked={showHidden}
                 onChange={(e) => setShowHidden(e.target.checked)}
               />
-              Show hidden
+              Hidden
             </label>
-            <button type="button" className="hb-btn hb-btn-ghost hb-btn-sm" onClick={() => void refresh()}>
-              Refresh
+            <button
+              type="button"
+              className="hb-bots-icon-btn hb-bots-icon-btn--sm"
+              title="Refresh roster"
+              aria-label="Refresh roster"
+              onClick={() => void refresh()}
+            >
+              <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                ↻
+              </span>
             </button>
           </div>
         </aside>
@@ -443,46 +501,66 @@ export function HomeBotsTab({
                     {selectedBot.workspacePath}
                   </span>
                 </div>
-                <div className="hb-bots-chat-head-actions">
+                <div className="hb-bots-chat-head-actions" role="toolbar" aria-label="Bot actions">
                   <button
                     type="button"
-                    className="hb-btn hb-btn-ghost hb-btn-sm"
+                    className="hb-bots-icon-btn hb-bots-icon-btn--sm"
+                    title="Customize"
+                    aria-label="Customize"
                     onClick={() => openCustomize(selectedBot)}
                   >
-                    Customize
+                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                      ✎
+                    </span>
                   </button>
                   <button
                     type="button"
-                    className="hb-btn hb-btn-ghost hb-btn-sm"
+                    className="hb-bots-icon-btn hb-bots-icon-btn--sm"
+                    title="Memory"
+                    aria-label="Memory"
                     onClick={() => void openMemory(selectedBot)}
                   >
-                    Memory
+                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                      ≡
+                    </span>
                   </button>
                   <button
                     type="button"
-                    className="hb-btn hb-btn-ghost hb-btn-sm"
+                    className={`hb-bots-icon-btn hb-bots-icon-btn--sm${selectedBot.pinned ? ' is-on' : ''}`}
+                    title={selectedBot.pinned ? 'Unpin' : 'Pin'}
+                    aria-label={selectedBot.pinned ? 'Unpin' : 'Pin'}
+                    aria-pressed={selectedBot.pinned}
                     onClick={() =>
                       void api
                         .botUpdate(selectedBot.id, { pinned: !selectedBot.pinned })
                         .then(refresh)
                     }
                   >
-                    {selectedBot.pinned ? 'Unpin' : 'Pin'}
+                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                      ★
+                    </span>
                   </button>
                   <button
                     type="button"
-                    className="hb-btn hb-btn-ghost hb-btn-sm"
+                    className={`hb-bots-icon-btn hb-bots-icon-btn--sm${selectedBot.hidden ? ' is-on' : ''}`}
+                    title={selectedBot.hidden ? 'Unhide' : 'Hide'}
+                    aria-label={selectedBot.hidden ? 'Unhide' : 'Hide'}
+                    aria-pressed={selectedBot.hidden}
                     onClick={() =>
                       void api
                         .botUpdate(selectedBot.id, { hidden: !selectedBot.hidden })
                         .then(refresh)
                     }
                   >
-                    {selectedBot.hidden ? 'Unhide' : 'Hide'}
+                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                      ◐
+                    </span>
                   </button>
                   <button
                     type="button"
-                    className="hb-btn hb-btn-ghost hb-btn-sm hb-btn-danger"
+                    className="hb-bots-icon-btn hb-bots-icon-btn--sm hb-bots-icon-btn--danger"
+                    title="Delete bot"
+                    aria-label="Delete bot"
                     onClick={() => {
                       if (!confirm(`Delete bot “${selectedBot.name}”? Memory is removed.`)) return
                       void api.botDelete(selectedBot.id).then(() => {
@@ -492,7 +570,9 @@ export function HomeBotsTab({
                       })
                     }}
                   >
-                    Delete
+                    <span className="hb-bots-icon-btn-glyph" aria-hidden>
+                      ×
+                    </span>
                   </button>
                 </div>
               </div>
@@ -557,9 +637,17 @@ export function HomeBotsTab({
               <h2>Pick a seatmate</h2>
               <p>
                 Each bot keeps its own memory, instructions, and a private folder under{' '}
-                <code>{root || '~/BOT_WORKSPACES'}</code>. Other MCP clients can drive them with{' '}
-                <code>homebase_bot_*</code> tools.
+                <code>{root || '~/BOT_WORKSPACES'}</code>. Remote agents drive them with{' '}
+                <code>homebase_bot_*</code> MCP tools.
               </p>
+              <button
+                type="button"
+                className="hb-bots-empty-cta"
+                onClick={openCreateBot}
+                title="New bot"
+              >
+                <span aria-hidden>+</span> New bot
+              </button>
             </div>
           )}
         </main>
@@ -626,7 +714,7 @@ export function HomeBotsTab({
                     disabled={busy || !newName.trim()}
                     onClick={() => void createBot()}
                   >
-                    Create
+                    + Create bot
                   </button>
                 </>
               ) : null}
@@ -696,7 +784,7 @@ export function HomeBotsTab({
                     Durable facts for {selectedBot.name}. Secrets stay out of memory.
                   </p>
                   <label className="hb-bots-field">
-                    Add memory
+                    Memory
                     <textarea
                       value={memText}
                       onChange={(e) => setMemText(e.target.value)}
@@ -718,7 +806,7 @@ export function HomeBotsTab({
                     disabled={busy || !memText.trim()}
                     onClick={() => void addMemory()}
                   >
-                    Save memory
+                    + Remember
                   </button>
                   <div className="hb-bots-mem-list">
                     <h3>Shared</h3>
@@ -786,7 +874,7 @@ export function HomeBotsTab({
                     disabled={busy || groupBotIds.length < 2}
                     onClick={() => void createGroup()}
                   >
-                    Create group
+                    + Create group
                   </button>
                 </>
               ) : null}
@@ -807,7 +895,7 @@ export function HomeBotsTab({
                     disabled={busy || !sectionName.trim()}
                     onClick={() => void createSection()}
                   >
-                    Create section
+                    + Create section
                   </button>
                   {sections.length ? (
                     <div className="hb-bots-mem-list">

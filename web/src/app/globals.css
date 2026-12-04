@@ -6224,9 +6224,99 @@ html.hb-view-max .hb-topbar {
 
 .hb-bots-topbar-actions {
   display: flex;
-  gap: 0.4rem;
+  gap: 0.35rem;
   flex-wrap: wrap;
   justify-content: flex-end;
+  align-items: center;
+}
+
+.hb-bots-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.35rem;
+  height: 2.35rem;
+  padding: 0;
+  border-radius: 0.7rem;
+  border: 1px solid var(--hb-line);
+  background: color-mix(in srgb, var(--hb-panel-2) 88%, transparent);
+  color: var(--hb-text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.hb-bots-icon-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--hb-accent) 45%, var(--hb-line));
+  background: color-mix(in srgb, var(--hb-accent) 12%, var(--hb-panel-2));
+  color: var(--hb-accent);
+}
+
+.hb-bots-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.hb-bots-icon-btn--primary {
+  border-color: color-mix(in srgb, var(--hb-accent) 50%, var(--hb-line));
+  background: color-mix(in srgb, var(--hb-accent) 22%, var(--hb-panel-2));
+  color: var(--hb-accent);
+}
+
+.hb-bots-icon-btn--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--hb-accent) 32%, var(--hb-panel-2));
+}
+
+.hb-bots-icon-btn--danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--hb-danger) 50%, var(--hb-line));
+  background: color-mix(in srgb, var(--hb-danger) 14%, var(--hb-panel-2));
+  color: var(--hb-danger);
+}
+
+.hb-bots-icon-btn--sm {
+  width: 1.95rem;
+  height: 1.95rem;
+  border-radius: 0.55rem;
+}
+
+.hb-bots-icon-btn.is-on {
+  border-color: color-mix(in srgb, var(--hb-amber) 50%, var(--hb-line));
+  color: var(--hb-amber);
+  background: color-mix(in srgb, var(--hb-amber) 12%, var(--hb-panel-2));
+}
+
+.hb-bots-icon-btn-glyph {
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.hb-bots-icon-btn--sm .hb-bots-icon-btn-glyph {
+  font-size: 0.95rem;
+}
+
+.hb-bots-empty-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.75rem;
+  padding: 0.55rem 0.9rem;
+  border-radius: 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--hb-accent) 45%, var(--hb-line));
+  background: color-mix(in srgb, var(--hb-accent) 16%, transparent);
+  color: var(--hb-accent);
+  font-size: 0.85rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.hb-bots-empty-cta:hover {
+  background: color-mix(in srgb, var(--hb-accent) 24%, transparent);
+}
+
+.hb-bots-empty-cta span {
+  font-size: 1.1rem;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .hb-bots-error {
@@ -6270,10 +6360,14 @@ html.hb-view-max .hb-topbar {
 .hb-bots-sidebar-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.45rem;
   padding: 0.45rem 0.55rem;
   border-top: 1px solid var(--hb-line);
+}
+
+.hb-bots-sidebar-foot .hb-bots-check {
+  flex: 1;
+  min-width: 0;
 }
 
 .hb-bots-section {
@@ -6478,11 +6572,25 @@ html.hb-view-max .hb-topbar {
   font-size: 0.82rem;
 }
 
-.hb-bots-empty,
+.hb-bots-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  padding: 0.65rem 0.55rem 0.85rem;
+  color: var(--hb-mute);
+  font-size: 0.85rem;
+}
+
+.hb-bots-empty > p {
+  margin: 0;
+}
+
 .hb-bots-empty-hint {
   color: var(--hb-mute);
   font-size: 0.8rem;
   padding: 0.35rem 0.55rem;
+  line-height: 1.4;
 }
 
 .hb-bots-mem-list h3 {
