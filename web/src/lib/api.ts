@@ -2211,6 +2211,11 @@ export const api = {
       `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,
       { method: 'PUT', body: JSON.stringify({ value }) },
     ),
+  botSecretSetInject: (botId: string, name: string, inject: boolean) =>
+    request<{ secret: BotSecretMeta }>(
+      `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,
+      { method: 'PATCH', body: JSON.stringify({ inject }) },
+    ),
   botSecretDelete: (botId: string, name: string) =>
     request<{ ok: boolean }>(
       `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,

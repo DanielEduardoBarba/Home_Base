@@ -10,6 +10,11 @@ export type BotAgentMcpOptions = {
   botId?: string;
   mcpServers?: Record<string, InlineMcpServer>;
   onMcpAuthRequest?: (req: McpAuthRequestLike) => Promise<McpAuthDecisionLike>;
+  /**
+   * 1.26: operator-marked (inject=true) secrets for THIS bot's run env only.
+   * Applied to the bot's own SDK worker process; never logged.
+   */
+  injectedEnv?: Record<string, string>;
 };
 
 export async function botAgentMcpOptions(
@@ -26,11 +31,18 @@ export async function botAgentMcpOptions(
   }
   if (!bot) return {};
   const mcpServers = resolveBotMcpServers(bot.id, { workspacePath: bot.workspacePath });
+  const { botInjectedSecretEnv } = await import("./bot_secrets");
+  const injectedEnv = botInjectedSecretEnv(bot.id);
+  const injectedNames = Object.keys(injectedEnv);
+  if (injectedNames.length) {
+    appendTrace("info", `bot ${bot.id} injected env: ${injectedNames.sort().join(", ")}`, "bots");
+  }
   const names = describeMcpServers(mcpServers);
   if (names) appendTrace("info", `bot ${bot.id} connectors: ${names}`, "bots");
   return {
     botId: bot.id,
     mcpServers,
+    ...(injectedNames.length ? { injectedEnv } : {}),
     onMcpAuthRequest: makeBotMcpAuthHandler({ botId: bot.id, botName: bot.name, chatId }),
   };
 }

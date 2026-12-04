@@ -546,6 +546,7 @@ function loadWorkspace(projectId: string): Workspace {
 
 function saveWorkspaceNow(projectId: string, ws?: Workspace): void {
   const data = ws || loadWorkspace(projectId);
+  scrubBotTranscriptSecrets(projectId, data);
   mkdirSync(join(RUNTIME_DIR, "chats"), { recursive: true });
   const path = chatPath(projectId);
   const tmp = `${path}.${process.pid}.tmp`;
@@ -568,6 +569,39 @@ function saveWorkspaceNow(projectId: string, ws?: Workspace): void {
     spawnSync("setfacl", ["-m", "m::rwx", path], { encoding: "utf8" });
   } catch {
     /* setfacl optional */
+  }
+}
+
+/**
+ * 1.26: a bot can echo an injected secret (e.g. `env` in a shell). Scrub its
+ * values from the transcript in memory before every write so neither the
+ * chat file nor later history/wire reads carry them.
+ */
+let botSecretScrubber:
+  | { findBot: (projectId: string) => { id: string } | null; scrub: (botId: string, v: unknown) => boolean }
+  | null = null;
+export function _setBotSecretScrubberForTests(s: typeof botSecretScrubber): void {
+  botSecretScrubber = s;
+}
+void (async () => {
+  try {
+    const [{ findBotByProjectId }, { scrubBotSecretsDeep }] = await Promise.all([
+      import("./bots"),
+      import("./bot_secrets"),
+    ]);
+    botSecretScrubber ||= { findBot: findBotByProjectId, scrub: scrubBotSecretsDeep };
+  } catch {
+    /* bots optional */
+  }
+})();
+
+export function scrubBotTranscriptSecrets(projectId: string, ws: unknown): boolean {
+  if (!String(projectId || "").startsWith("hb-bot-") || !botSecretScrubber) return false;
+  try {
+    const bot = botSecretScrubber.findBot(projectId);
+    return bot ? botSecretScrubber.scrub(bot.id, ws) : false;
+  } catch {
+    return false;
   }
 }
 
@@ -2115,6 +2149,7 @@ async function createAgentHandle(opts: {
       owner,
       mcpServers: botMcp.mcpServers,
       onMcpAuthRequest: botMcp.onMcpAuthRequest,
+      extraEnv: botMcp.injectedEnv,
     });
     appendTrace(
       "info",
@@ -2124,6 +2159,15 @@ async function createAgentHandle(opts: {
     return { agent: agent as never };
   }
 
+  if (botMcp.injectedEnv) {
+    // In-process runs share homebased's own process.env with every other
+    // run, so per-bot injection is only safe in the owner worker process.
+    appendTrace(
+      "warn",
+      `bot ${botMcp.botId} injected env not applied: run is in-process (no per-bot worker)`,
+      "bots",
+    );
+  }
   const { Agent } = await import("@cursor/sdk");
   const { buildSdkAgentOptions } = await import("./sdk_agent_options");
   const sdkOpts = buildSdkAgentOptions({

@@ -114,9 +114,25 @@ type WorkerSession = {
   kill: () => Promise<void>;
 };
 
+/**
+ * 1.26: merge a bot's injected secrets into a worker env without letting
+ * them shadow anything Home Base itself set (HOME, PATH, HOMEBASE_*, …).
+ */
+export function mergeInjectedEnv(
+  base: Record<string, string>,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(extra || {})) {
+    if (k in out || k.startsWith("HOMEBASE_")) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 async function spawnSdkWorkerSession(
   seat: SeatUser,
-  opts: { probe?: boolean } = {},
+  opts: { probe?: boolean; extraEnv?: Record<string, string> } = {},
 ): Promise<WorkerSession> {
   const inner = resolveSdkWorkerCmd();
   if (opts.probe) inner.push("--probe");
@@ -160,7 +176,7 @@ async function spawnSdkWorkerSession(
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
-    env,
+    env: opts.probe ? env : mergeInjectedEnv(env, opts.extraEnv),
   });
 
   const stdout = proc.stdout as ReadableStream<Uint8Array>;
@@ -256,12 +272,14 @@ export async function createOwnerSdkAgentHandle(opts: {
   /** 1.26: per-bot inline MCP servers (secret values resolved; never logged). */
   mcpServers?: Record<string, InlineMcpServer>;
   onMcpAuthRequest?: (req: McpAuthRequestLike) => Promise<McpAuthDecisionLike | undefined>;
+  /** 1.26: this bot's injected secrets — env of this worker process only. */
+  extraEnv?: Record<string, string>;
 }): Promise<{ agent: AgentHandleLike; childUid: number; childGid: number }> {
   const seat =
     opts.owner && opts.owner.uid > 0
       ? opts.owner
       : resolveProjectOwner(opts.cwd);
-  const session = await spawnSdkWorkerSession(seat, { probe: false });
+  const session = await spawnSdkWorkerSession(seat, { probe: false, extraEnv: opts.extraEnv });
 
   if (session.ready.uid !== seat.uid) {
     await session.kill();

@@ -2,7 +2,7 @@
  * Per-bot secret store (1.26). Values are AES-GCM encrypted with the Home Base
  * secrets vault key and live in .runtime/bot_secrets.json (0600). Only names
  * ever leave this module through the API/UI/tools; values are resolved
- * server-side at run time (connector env/headers).
+ * server-side at run time (connector env/headers, bot run env injection).
  *
  * Operator-only writes (Web GUI + operator MCP). Seatmates never see this.
  */
@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { HttpError } from "./auth";
 import { decryptSecret, encryptSecret } from "./secrets_vault";
+import { registerExtraValueRedactor } from "./redact";
 
 const STORE_PATH = join(RUNTIME_DIR, "bot_secrets.json");
 const MAX_SECRETS_PER_BOT = 64;
@@ -43,12 +44,21 @@ const RESERVED = new Set([
   "LD_PRELOAD",
   "LD_LIBRARY_PATH",
   "NODE_OPTIONS",
+  "TMPDIR",
+  "BASH_ENV",
+  "ENV",
+  "PROMPT_COMMAND",
+  "GIT_SSH_COMMAND",
+  "GIT_ASKPASS",
+  "SSH_AUTH_SOCK",
+  "PYTHONPATH",
+  "PYTHONSTARTUP",
 ]);
 
-type SecretRow = { blob: string; updatedAt: number };
+type SecretRow = { blob: string; updatedAt: number; inject?: boolean };
 type Store = { version: 1; bots: Record<string, Record<string, SecretRow>> };
 
-export type BotSecretMeta = { name: string; updatedAt: number };
+export type BotSecretMeta = { name: string; updatedAt: number; inject: boolean };
 
 function emptyStore(): Store {
   return { version: 1, bots: {} };
@@ -69,6 +79,7 @@ function readStore(): Store {
 }
 
 function writeStore(store: Store): void {
+  injectedCache = null;
   ensureRuntimeDirs();
   mkdirSync(RUNTIME_DIR, { recursive: true });
   const tmp = `${STORE_PATH}.${process.pid}.tmp`;
@@ -86,7 +97,7 @@ export function normalizeBotSecretName(raw: unknown): string {
   if (!BOT_SECRET_NAME_RE.test(name)) {
     throw new HttpError(400, "secret name must look like an env var (A-Z, 0-9, _)");
   }
-  if (RESERVED.has(name) || name.startsWith("HOMEBASE_")) {
+  if (RESERVED.has(name) || name.startsWith("HOMEBASE_") || name.startsWith("LD_") || name.startsWith("DYLD_")) {
     throw new HttpError(400, `secret name ${name} is reserved`);
   }
   return name;
@@ -102,7 +113,7 @@ function requireBotId(botId: string): string {
 export function listBotSecretNames(botId: string): BotSecretMeta[] {
   const rows = readStore().bots[requireBotId(botId)] || {};
   return Object.entries(rows)
-    .map(([name, r]) => ({ name, updatedAt: r.updatedAt }))
+    .map(([name, r]) => ({ name, updatedAt: r.updatedAt, inject: r.inject === true }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -114,6 +125,7 @@ export function setBotSecret(
   botId: string,
   rawName: unknown,
   value: unknown,
+  opts: { inject?: boolean } = {},
 ): BotSecretMeta {
   const id = requireBotId(botId);
   const name = normalizeBotSecretName(rawName);
@@ -125,9 +137,27 @@ export function setBotSecret(
   if (!rows[name] && Object.keys(rows).length >= MAX_SECRETS_PER_BOT) {
     throw new HttpError(400, "too many secrets for this bot");
   }
-  rows[name] = { blob: encryptSecret(plain), updatedAt: Date.now() };
+  const prev = rows[name];
+  rows[name] = {
+    blob: encryptSecret(plain),
+    updatedAt: Date.now(),
+    inject: opts.inject ?? prev?.inject ?? false,
+  };
   writeStore(store);
-  return { name, updatedAt: rows[name]!.updatedAt };
+  return { name, updatedAt: rows[name]!.updatedAt, inject: rows[name]!.inject === true };
+}
+
+/** Toggle whether a secret is injected into the bot's own run environment. */
+export function setBotSecretInject(botId: string, rawName: unknown, inject: boolean): BotSecretMeta {
+  const id = requireBotId(botId);
+  const name = normalizeBotSecretName(rawName);
+  const store = readStore();
+  const row = store.bots[id]?.[name];
+  if (!row) throw new HttpError(404, "secret not found");
+  row.inject = Boolean(inject);
+  row.updatedAt = Date.now();
+  writeStore(store);
+  return { name, updatedAt: row.updatedAt, inject: row.inject };
 }
 
 export function deleteBotSecret(botId: string, rawName: unknown): { ok: boolean } {
@@ -157,6 +187,104 @@ export function resolveBotSecret(botId: string, name: string): string | null {
   return decryptSecret(row.blob);
 }
 
+/** Server-side only: decrypted env for secrets the operator marked inject=true. */
+export function botInjectedSecretEnv(botId: string): Record<string, string> {
+  const rows = readStore().bots[String(botId || "")] || {};
+  const env: Record<string, string> = {};
+  for (const [name, row] of Object.entries(rows)) {
+    if (row.inject !== true) continue;
+    const v = decryptSecret(row.blob);
+    if (v != null) env[name] = v;
+  }
+  return env;
+}
+
 export function _resetBotSecretsForTests(): void {
   writeStore(emptyStore());
 }
+
+
+// ---------------------------------------------------------------------------
+// Injected-value scrubbing (logs + transcripts). Only values the operator
+// marked inject=true can reach a run's environment, so those are the ones a
+// bot could echo back; connector-only secrets never enter the agent's env.
+// ---------------------------------------------------------------------------
+
+/** Values shorter than this are not scrubbed (would mangle ordinary text). */
+export const MIN_SCRUB_LEN = 6;
+
+type InjectedEntry = { botId: string; name: string; value: string };
+let injectedCache: InjectedEntry[] | null = null;
+
+function injectedEntries(): InjectedEntry[] {
+  if (injectedCache) return injectedCache;
+  const out: InjectedEntry[] = [];
+  for (const [botId, rows] of Object.entries(readStore().bots)) {
+    for (const [name, row] of Object.entries(rows || {})) {
+      if (row.inject !== true) continue;
+      const v = decryptSecret(row.blob);
+      if (v && v.length >= MIN_SCRUB_LEN) out.push({ botId, name, value: v });
+    }
+  }
+  // Longest first so a value containing another is replaced whole.
+  out.sort((a, b) => b.value.length - a.value.length);
+  injectedCache = out;
+  return out;
+}
+
+function scrubWith(text: string, entries: InjectedEntry[]): string {
+  let s = text;
+  for (const e of entries) {
+    if (!s.includes(e.value)) continue;
+    s = s.split(e.value).join(`[bot secret ${e.name}]`);
+  }
+  return s;
+}
+
+/** Replace any of this bot's injected secret values in `text`. */
+export function scrubBotSecretValues(botId: string, text: string): string {
+  if (!text) return text;
+  const entries = injectedEntries().filter((e) => e.botId === botId);
+  return entries.length ? scrubWith(text, entries) : text;
+}
+
+/** Replace any bot's injected secret value (used by the global log redactor). */
+export function scrubAllInjectedSecretValues(text: string): string {
+  if (!text) return text;
+  const entries = injectedEntries();
+  return entries.length ? scrubWith(text, entries) : text;
+}
+
+export function botHasInjectedSecrets(botId: string): boolean {
+  return injectedEntries().some((e) => e.botId === botId);
+}
+
+/**
+ * In-place scrub of every string inside a transcript object (tab messages,
+ * tool args/results). Returns true when anything changed.
+ */
+export function scrubBotSecretsDeep(botId: string, value: unknown): boolean {
+  const entries = injectedEntries().filter((e) => e.botId === botId);
+  if (!entries.length) return false;
+  let changed = false;
+  const seen = new Set<object>();
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== "object" || seen.has(node as object)) return;
+    seen.add(node as object);
+    const rec = node as Record<string, unknown>;
+    for (const k of Object.keys(rec)) {
+      const v = rec[k];
+      if (typeof v === "string") {
+        const next = scrubWith(v, entries);
+        if (next !== v) {
+          rec[k] = next;
+          changed = true;
+        }
+      } else if (v && typeof v === "object") walk(v);
+    }
+  };
+  walk(value);
+  return changed;
+}
+
+registerExtraValueRedactor(scrubAllInjectedSecretValues);

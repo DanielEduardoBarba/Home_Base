@@ -193,6 +193,8 @@ try {
   // 1.26: git / email trigger polling (webhooks need no timer).
   const { startBotTriggerScheduler } = await import("./bot_triggers");
   startBotTriggerScheduler();
+  // 1.26: load bot secrets so injected values join the central log redactor.
+  await import("./bot_secrets");
 } catch (e) {
   logWarn(
     `bot routine scheduler failed: ${e instanceof Error ? e.message : String(e)}`,

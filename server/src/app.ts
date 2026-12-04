@@ -3515,8 +3515,24 @@ app.put("/api/bots/:botId/secrets/:name", async (c) => {
   await requireAuth(c);
   const bot = requireBotForConnectors(c.req.param("botId"));
   const { setBotSecret } = await import("./bot_secrets");
-  const body = await readJson<{ value?: string }>(c);
-  return c.json({ secret: setBotSecret(bot.id, c.req.param("name"), body.value) });
+  const body = await readJson<{ value?: string; inject?: boolean }>(c);
+  return c.json({
+    secret: setBotSecret(
+      bot.id,
+      c.req.param("name"),
+      body.value,
+      typeof body.inject === "boolean" ? { inject: body.inject } : {},
+    ),
+  });
+});
+
+// 1.26: operator toggles whether a secret is injected into this bot's run env.
+app.patch("/api/bots/:botId/secrets/:name", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { setBotSecretInject } = await import("./bot_secrets");
+  const body = await readJson<{ inject?: boolean }>(c);
+  return c.json({ secret: setBotSecretInject(bot.id, c.req.param("name"), body.inject === true) });
 });
 
 app.delete("/api/bots/:botId/secrets/:name", async (c) => {

@@ -248,9 +248,19 @@ export function BotConnectorsPanel({ botId }: { botId: string }) {
                 <strong>{s.name}</strong>
                 <span className="hb-bots-row-label">
                   set {new Date(s.updatedAt).toLocaleDateString()}
+                  {s.inject ? ' · in run env' : ''}
                 </span>
               </div>
               <div className="hb-bots-chat-head-actions">
+                <label className="hb-bots-connector-check" title="Expose this secret as an env var in this bot's own runs (scrubbed from logs and chat)">
+                  <input
+                    type="checkbox"
+                    checked={s.inject === true}
+                    disabled={busy}
+                    onChange={(e) => void run(() => api.botSecretSetInject(botId, s.name, e.target.checked))}
+                  />
+                  Run env
+                </label>
                 <button
                   type="button"
                   className="hb-btn hb-btn-ghost hb-btn-sm"

@@ -14,9 +14,26 @@ export function isSensitiveKey(key: string): boolean {
   return SENSITIVE_KEY.test(String(key || ""));
 }
 
+let extraValueRedactor: ((s: string) => string) | null = null;
+
+/**
+ * 1.26: let a store of known secret *values* (bot injected secrets) join the
+ * central redactor without redact.ts importing it (avoids import cycles).
+ */
+export function registerExtraValueRedactor(fn: ((s: string) => string) | null): void {
+  extraValueRedactor = fn;
+}
+
 /** Strip known secret *values* from a string. */
 export function redactSecrets(text: string): string {
   let s = String(text || "");
+  if (extraValueRedactor) {
+    try {
+      s = extraValueRedactor(s);
+    } catch {
+      /* never let redaction break logging */
+    }
+  }
   s = s.replace(
     /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
     "[redacted]",
