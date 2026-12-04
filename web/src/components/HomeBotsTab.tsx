@@ -27,6 +27,10 @@ const BotChatPanel = dynamic(
   { ssr: false },
 )
 
+const FilesTab = dynamic(() => import('./FilesTab').then((m) => m.FilesTab), {
+  ssr: false,
+})
+
 const SIDEBAR_WIDTH_KEY = 'hb-bots-sidebar-width'
 const SELECTION_KEY = 'hb-bots-selection'
 /** Match .hb-bots mobile breakpoint — roster OR full-screen chat (Grok-style). */
@@ -86,25 +90,44 @@ type Selection =
   | { kind: 'bot'; botId: string }
   | { kind: 'group'; groupId: string }
 
-type Drawer = 'none' | 'create' | 'customize' | 'memory' | 'group' | 'section' | 'profile'
+type Drawer = 'none' | 'create' | 'group' | 'section' | 'profile'
+/** Grok-style profile panes — one stable sheet; switch via dropdown (not bottom buttons). */
+type ProfileSection =
+  | 'overview'
+  | 'customize'
+  | 'routines'
+  | 'memory'
+  | 'workspace'
+  | 'control'
+
+const PROFILE_SECTIONS: { id: ProfileSection; label: string }[] = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'customize', label: 'Customize' },
+  { id: 'routines', label: 'Routines' },
+  { id: 'memory', label: 'Memory' },
+  { id: 'workspace', label: 'Workspace' },
+  { id: 'control', label: 'Computer use' },
+]
 
 /**
  * Home Base Bots — roster sidebar (sections + seatmates + groups) and
  * dedicated Cursor chat per bot/group. Unique HB product surface.
  */
 export function HomeBotsTab({
-  projects: _projects,
+  projects,
   onSelect,
   onHome,
+  onGoArea,
   onProjectsMaybeChanged,
 }: {
   projects: Project[]
   onSelect: (id: string) => void
   onHome: () => void
+  /** Jump to Vision / Agent / Settings from Computer use / Workspace. */
+  onGoArea?: (area: 'vision' | 'agent' | 'settings' | 'homework') => void
   /** Called after create/delete so the parent can reload projects.json. */
   onProjectsMaybeChanged?: () => void
 }) {
-  void _projects
   const { unlockAudio } = useNotify()
   const [sections, setSections] = useState<BotSection[]>([])
   const [bots, setBots] = useState<BotProfile[]>([])
@@ -115,6 +138,8 @@ export function HomeBotsTab({
   const [selection, setSelection] = useState<Selection>(() => readStoredSelection())
   const [selectionReady, setSelectionReady] = useState(false)
   const [drawer, setDrawer] = useState<Drawer>('none')
+  const [profileSection, setProfileSection] = useState<ProfileSection>('overview')
+  const [workspaceCopied, setWorkspaceCopied] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [memory, setMemory] = useState<{ bot: BotMemoryItem[]; shared: BotMemoryItem[] } | null>(
@@ -361,7 +386,7 @@ export function HomeBotsTab({
     }
   }
 
-  const openCustomize = (bot: BotProfile) => {
+  const fillCustomizeFields = (bot: BotProfile) => {
     setEditName(bot.name)
     setEditLabel(bot.label || '')
     setEditColor(bot.color)
@@ -371,17 +396,27 @@ export function HomeBotsTab({
     setEditModel(bot.model || 'auto')
     setEditChatMode(normalizeBotChatMode(bot.chatMode))
     setEditForm(bot.form || '')
-    setDrawer('customize')
+  }
+
+  const openCustomize = (bot: BotProfile) => {
+    fillCustomizeFields(bot)
+    applySelection({ kind: 'bot', botId: bot.id })
+    setProfileSection('customize')
+    setDrawer('profile')
     void loadRoutines(bot.id)
   }
 
-  /** Grok-style profile: identity + shortcuts (customize / memory / files / chat). */
-  const openBotProfile = (botId: string) => {
+  /** Grok-style profile sheet: stable shell + section dropdown (customize / routines / …). */
+  const openBotProfile = (botId: string, section: ProfileSection = 'overview') => {
     const bot = bots.find((b) => b.id === botId)
     if (!bot) return
     applySelection({ kind: 'bot', botId: bot.id })
+    fillCustomizeFields(bot)
+    setProfileSection(section)
+    setWorkspaceCopied(false)
     setDrawer('profile')
     void loadRoutines(bot.id)
+    if (section === 'memory') void openMemory(bot, false)
   }
 
   useEffect(() => {
@@ -398,17 +433,54 @@ export function HomeBotsTab({
     }
   }, [selection, bots, groups, botsDefaultModel])
 
-  const openMemory = async (bot: BotProfile) => {
+  const openMemory = async (bot: BotProfile, switchDrawer = true) => {
     try {
       const m = await api.botMemoryList(bot.id)
       setMemory(m)
       setMemText('')
       setMemShared(false)
-      setDrawer('memory')
+      if (switchDrawer) {
+        fillCustomizeFields(bot)
+        applySelection({ kind: 'bot', botId: bot.id })
+        setProfileSection('memory')
+        setDrawer('profile')
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
   }
+
+  const selectProfileSection = (section: ProfileSection) => {
+    setProfileSection(section)
+    setWorkspaceCopied(false)
+    if (section === 'memory' && selectedBot) void openMemory(selectedBot, false)
+    if (section === 'routines' && selectedBot) void loadRoutines(selectedBot.id)
+    if (section === 'customize' && selectedBot) fillCustomizeFields(selectedBot)
+  }
+
+  const copyWorkspacePath = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path)
+      setWorkspaceCopied(true)
+      window.setTimeout(() => setWorkspaceCopied(false), 1600)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const botWorkspaceProject = useMemo((): Project | null => {
+    if (!selectedBot) return null
+    const found = projects.find((p) => p.id === selectedBot.projectId)
+    if (found) return found
+    return {
+      id: selectedBot.projectId,
+      name: selectedBot.name,
+      path: selectedBot.workspacePath,
+      ports: [],
+      actions: [],
+      exists: true,
+    }
+  }, [selectedBot, projects])
 
   const botsBySection = useMemo(() => {
     const map = new Map<string | null, BotProfile[]>()
@@ -479,8 +551,8 @@ export function HomeBotsTab({
         chatMode: editChatMode,
         form: editForm || null,
       })
-      setDrawer('none')
       await refresh()
+      setProfileSection('overview')
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -693,17 +765,13 @@ export function HomeBotsTab({
   const drawerTitle =
     drawer === 'create'
       ? 'New bot'
-      : drawer === 'customize'
-        ? 'Customize'
-        : drawer === 'profile'
-          ? selectedBot?.name || 'Profile'
-          : drawer === 'memory'
-            ? 'Memory'
-            : drawer === 'group'
-              ? 'New group'
-              : drawer === 'section'
-                ? 'New section'
-                : ''
+      : drawer === 'profile'
+        ? selectedBot?.name || 'Profile'
+        : drawer === 'group'
+          ? 'New group'
+          : drawer === 'section'
+            ? 'New section'
+            : ''
 
   const mobileChat = narrow && mobileScene === 'chat' && (selectedBot || selectedGroup)
   const rootClass = [
@@ -933,10 +1001,40 @@ export function HomeBotsTab({
                           role="menuitem"
                           onClick={() => {
                             setBotMenuOpen(false)
+                            openBotProfile(selectedBot.id, 'routines')
+                          }}
+                        >
+                          Routines
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setBotMenuOpen(false)
                             void openMemory(selectedBot)
                           }}
                         >
                           Memory
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setBotMenuOpen(false)
+                            openBotProfile(selectedBot.id, 'workspace')
+                          }}
+                        >
+                          Workspace
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setBotMenuOpen(false)
+                            openBotProfile(selectedBot.id, 'control')
+                          }}
+                        >
+                          Computer use
                         </button>
                         <button
                           type="button"
@@ -1069,7 +1167,7 @@ export function HomeBotsTab({
           onClick={() => setDrawer('none')}
         >
           <div
-            className="hb-bots-modal"
+            className={`hb-bots-modal${drawer === 'profile' ? ' hb-bots-modal--profile' : ''}`}
             role="dialog"
             aria-modal="true"
             aria-label={drawerTitle}
@@ -1087,55 +1185,28 @@ export function HomeBotsTab({
             </div>
             <div className="hb-bots-modal-body">
               {drawer === 'profile' && selectedBot ? (
-                <>
+                <div className="hb-bots-profile-shell">
                   <div className="hb-bots-profile-hero">
                     <BotPresenceBlob
                       id={selectedBot.id}
                       color={selectedBot.color}
                       form={selectedBot.form}
-                      size={72}
+                      size={80}
                     />
-                    <div>
+                    <div className="hb-bots-profile-hero-text">
                       <strong>{selectedBot.name}</strong>
                       {selectedBot.label ? (
                         <p className="hb-bots-row-label">{selectedBot.label}</p>
                       ) : null}
-                      <p className="hb-bots-empty-hint">
-                        {selectedBot.workspacePath}
+                      <p className="hb-bots-profile-meta">
+                        {resolveClientBotModel(selectedBot, botsDefaultModel)} ·{' '}
+                        {normalizeBotChatMode(selectedBot.chatMode)}
+                        {routines.length ? ` · ${routines.length} routines` : ''}
                       </p>
                     </div>
-                  </div>
-                  <p className="hb-bots-profile-bio">
-                    {selectedBot.instructions.trim() || 'No standing instructions yet.'}
-                  </p>
-                  <div className="hb-bots-profile-actions">
                     <button
                       type="button"
-                      className="hb-btn hb-btn-primary"
-                      onClick={() => openCustomize(selectedBot)}
-                    >
-                      Customize
-                    </button>
-                    <button
-                      type="button"
-                      className="hb-btn hb-btn-ghost"
-                      onClick={() => void openMemory(selectedBot)}
-                    >
-                      Memory
-                    </button>
-                    <button
-                      type="button"
-                      className="hb-btn hb-btn-ghost"
-                      onClick={() => {
-                        setDrawer('none')
-                        onSelect(selectedBot.projectId)
-                      }}
-                    >
-                      Open workspace
-                    </button>
-                    <button
-                      type="button"
-                      className="hb-btn hb-btn-ghost"
+                      className="hb-btn hb-btn-primary hb-btn-sm hb-bots-profile-chat-btn"
                       onClick={() => {
                         setDrawer('none')
                         applySelection({ kind: 'bot', botId: selectedBot.id })
@@ -1144,12 +1215,487 @@ export function HomeBotsTab({
                       Chat
                     </button>
                   </div>
-                  <p className="hb-bots-empty-hint">
-                    Routines: {routines.length ? `${routines.length} scheduled` : 'none yet'} · Model{' '}
-                    {resolveClientBotModel(selectedBot, botsDefaultModel)} · Mode{' '}
-                    {normalizeBotChatMode(selectedBot.chatMode)}
-                  </p>
-                </>
+
+                  <label className="hb-bots-field hb-bots-profile-nav">
+                    Section
+                    <select
+                      value={profileSection}
+                      onChange={(e) => selectProfileSection(e.target.value as ProfileSection)}
+                      aria-label="Profile section"
+                    >
+                      {PROFILE_SECTIONS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="hb-bots-profile-pane" data-section={profileSection}>
+                    {profileSection === 'overview' ? (
+                      <>
+                        <p className="hb-bots-profile-bio">
+                          {selectedBot.instructions.trim() || 'No standing instructions yet.'}
+                        </p>
+                        <p className="hb-bots-empty-hint">
+                          Use the section menu for Customize, Routines, Memory, Workspace files, or
+                          Computer use (Vision / Isolated Chrome).
+                        </p>
+                      </>
+                    ) : null}
+
+                    {profileSection === 'customize' ? (
+                      <>
+                        <label className="hb-bots-field">
+                          Name
+                          <input value={editName} onChange={(e) => setEditName(e.target.value)} />
+                        </label>
+                        <label className="hb-bots-field">
+                          Label
+                          <input value={editLabel} onChange={(e) => setEditLabel(e.target.value)} />
+                        </label>
+                        <label className="hb-bots-field">
+                          Color
+                          <input
+                            type="color"
+                            value={editColor}
+                            onChange={(e) => setEditColor(e.target.value)}
+                          />
+                        </label>
+                        <label className="hb-bots-field">
+                          Avatar initials
+                          <input
+                            value={editAvatar}
+                            onChange={(e) => setEditAvatar(e.target.value.slice(0, 4))}
+                            maxLength={4}
+                          />
+                        </label>
+                        <label className="hb-bots-field">
+                          Section
+                          <select
+                            value={editSectionId}
+                            onChange={(e) => setEditSectionId(e.target.value)}
+                          >
+                            <option value="">Unsorted</option>
+                            {sections.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="hb-bots-field">
+                          Standing instructions
+                          <textarea
+                            value={editInstructions}
+                            onChange={(e) => setEditInstructions(e.target.value)}
+                            rows={8}
+                          />
+                        </label>
+                        <label className="hb-bots-field">
+                          Model
+                          <select value={editModel} onChange={(e) => setEditModel(e.target.value)}>
+                            {modelOptions.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.label || m.id}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="hb-bots-field">
+                          Chat mode
+                          <select
+                            value={editChatMode}
+                            onChange={(e) => setEditChatMode(normalizeBotChatMode(e.target.value))}
+                          >
+                            {BOT_CHAT_MODES.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="hb-bots-field">
+                          Character form
+                          <select
+                            value={editForm}
+                            onChange={(e) =>
+                              setEditForm((e.target.value as BotPresenceForm | '') || '')
+                            }
+                          >
+                            <option value="">Auto</option>
+                            {BOT_PRESENCE_FORMS.map((f) => (
+                              <option key={f} value={f}>
+                                {f}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          type="button"
+                          className="hb-btn hb-btn-primary"
+                          disabled={busy}
+                          onClick={() => void saveCustomize()}
+                        >
+                          Save
+                        </button>
+                      </>
+                    ) : null}
+
+                    {profileSection === 'routines' ? (
+                      <>
+                        <p className="hb-bots-empty-hint">
+                          Scheduler runs preflight (http/shell) without waking a model. Wake only when
+                          the condition matches.
+                        </p>
+                        {routines.length ? (
+                          <ul className="hb-bots-routine-list">
+                            {routines.map((r) => (
+                              <li key={r.id}>
+                                <div>
+                                  <strong>{r.name}</strong>
+                                  <span className="hb-bots-row-label">
+                                    {r.enabled ? 'on' : 'off'} · next{' '}
+                                    {r.nextRunAt
+                                      ? new Date(r.nextRunAt).toLocaleString()
+                                      : '—'}
+                                    {r.lastResult
+                                      ? ` · last ${r.lastResult.woke ? 'woke' : 'skip'}`
+                                      : ''}
+                                  </span>
+                                </div>
+                                <div className="hb-bots-chat-head-actions">
+                                  <button
+                                    type="button"
+                                    className="hb-btn hb-btn-ghost hb-btn-sm"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      void (async () => {
+                                        setBusy(true)
+                                        try {
+                                          await api.botRoutineRun(r.id, false)
+                                          await loadRoutines(selectedBot.id)
+                                        } catch (e) {
+                                          setError(e instanceof Error ? e.message : String(e))
+                                        } finally {
+                                          setBusy(false)
+                                        }
+                                      })()
+                                    }}
+                                  >
+                                    Run
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="hb-btn hb-btn-ghost hb-btn-sm"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      void (async () => {
+                                        setBusy(true)
+                                        try {
+                                          await api.botRoutineDelete(r.id)
+                                          await loadRoutines(selectedBot.id)
+                                        } catch (e) {
+                                          setError(e instanceof Error ? e.message : String(e))
+                                        } finally {
+                                          setBusy(false)
+                                        }
+                                      })()
+                                    }}
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="hb-bots-empty-hint">No routines yet.</p>
+                        )}
+                        <label className="hb-bots-field">
+                          Name
+                          <input
+                            value={routineName}
+                            onChange={(e) => setRoutineName(e.target.value)}
+                          />
+                        </label>
+                        <label className="hb-bots-field">
+                          Cron (m h dom mon dow)
+                          <input
+                            value={routineCron}
+                            onChange={(e) => setRoutineCron(e.target.value)}
+                          />
+                        </label>
+                        <label className="hb-bots-field">
+                          Shell preflight
+                          <input
+                            value={routineShell}
+                            onChange={(e) => setRoutineShell(e.target.value)}
+                          />
+                        </label>
+                        <label className="hb-bots-field">
+                          Wake when
+                          <select
+                            value={routineWake}
+                            onChange={(e) => setRoutineWake(e.target.value)}
+                          >
+                            <option value="preflight_fail">preflight fails</option>
+                            <option value="preflight_ok">preflight ok</option>
+                            <option value="always">always</option>
+                          </select>
+                        </label>
+                        <label className="hb-bots-field">
+                          Wake prompt
+                          <textarea
+                            value={routinePrompt}
+                            onChange={(e) => setRoutinePrompt(e.target.value)}
+                            rows={3}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="hb-btn hb-btn-primary"
+                          disabled={busy || !routineName.trim() || !routinePrompt.trim()}
+                          onClick={() => {
+                            void (async () => {
+                              setBusy(true)
+                              try {
+                                await api.botRoutineCreate({
+                                  botId: selectedBot.id,
+                                  name: routineName.trim(),
+                                  schedule: { kind: 'cron', expr: routineCron.trim() },
+                                  preflight: {
+                                    type: 'shell',
+                                    command: routineShell.trim() || 'true',
+                                  },
+                                  wakeWhen: { mode: routineWake },
+                                  wakePrompt: routinePrompt.trim(),
+                                })
+                                await loadRoutines(selectedBot.id)
+                              } catch (e) {
+                                setError(e instanceof Error ? e.message : String(e))
+                              } finally {
+                                setBusy(false)
+                              }
+                            })()
+                          }}
+                        >
+                          + Add routine
+                        </button>
+                      </>
+                    ) : null}
+
+                    {profileSection === 'memory' && memory ? (
+                      <>
+                        <p className="hb-bots-empty-hint">
+                          Durable facts for {selectedBot.name}. Secrets stay out of memory.
+                        </p>
+                        <label className="hb-bots-field">
+                          Memory
+                          <textarea
+                            value={memText}
+                            onChange={(e) => setMemText(e.target.value)}
+                            rows={3}
+                            placeholder="Remember that…"
+                          />
+                        </label>
+                        <label className="hb-bots-check">
+                          <input
+                            type="checkbox"
+                            checked={memShared}
+                            onChange={(e) => setMemShared(e.target.checked)}
+                          />
+                          Shared across all bots
+                        </label>
+                        <button
+                          type="button"
+                          className="hb-btn hb-btn-primary"
+                          disabled={busy || !memText.trim()}
+                          onClick={() => void addMemory()}
+                        >
+                          + Remember
+                        </button>
+                        <div className="hb-bots-mem-list">
+                          <h3>Shared</h3>
+                          {memory.shared.length ? (
+                            memory.shared.map((m) => (
+                              <div key={m.id} className="hb-bots-mem-item">
+                                <span>
+                                  <em>{m.kind}</em> {m.text}
+                                </span>
+                                <button type="button" onClick={() => void forgetMemory(m.id)}>
+                                  Forget
+                                </button>
+                              </div>
+                            ))
+                          ) : (
+                            <p className="hb-bots-empty-hint">None</p>
+                          )}
+                          <h3>This bot</h3>
+                          {memory.bot.length ? (
+                            memory.bot.map((m) => (
+                              <div key={m.id} className="hb-bots-mem-item">
+                                <span>
+                                  <em>{m.kind}</em> {m.text}
+                                </span>
+                                <button type="button" onClick={() => void forgetMemory(m.id)}>
+                                  Forget
+                                </button>
+                              </div>
+                            ))
+                          ) : (
+                            <p className="hb-bots-empty-hint">None</p>
+                          )}
+                        </div>
+                      </>
+                    ) : null}
+                    {profileSection === 'memory' && !memory ? (
+                      <p className="hb-bots-empty-hint">Loading memory…</p>
+                    ) : null}
+
+                    {profileSection === 'workspace' ? (
+                      <>
+                        <div className="hb-bots-profile-workspace-path">
+                          <code>{selectedBot.workspacePath}</code>
+                          <button
+                            type="button"
+                            className="hb-btn hb-btn-ghost hb-btn-sm"
+                            onClick={() => void copyWorkspacePath(selectedBot.workspacePath)}
+                          >
+                            {workspaceCopied ? 'Copied' : 'Copy path'}
+                          </button>
+                        </div>
+                        <p className="hb-bots-empty-hint">
+                          Seatmate folder under BOT_WORKSPACES — browse and edit files here.
+                        </p>
+                        {botWorkspaceProject ? (
+                          <div className="hb-bots-profile-workspace">
+                            <FilesTab
+                              projects={[botWorkspaceProject]}
+                              selectedId={botWorkspaceProject.id}
+                              onSelect={() => {
+                                /* profile embeds a single bot workspace */
+                              }}
+                              embedded
+                            />
+                          </div>
+                        ) : null}
+                      </>
+                    ) : null}
+
+                    {profileSection === 'control' ? (
+                      <>
+                        <p className="hb-bots-empty-hint">
+                          Computer use for this seatmate. Desktop control is Vision; browser takeover
+                          is Isolated Chrome (Browser dock → Take control).
+                        </p>
+                        <div className="hb-bots-profile-control-grid">
+                          <div className="hb-bots-profile-control-card">
+                            <strong>Desktop (Vision)</strong>
+                            <p>
+                              Arm desktop control in Vision, then this bot can drive the seat GUI
+                              with vision tools.
+                            </p>
+                            <button
+                              type="button"
+                              className="hb-btn hb-btn-primary hb-btn-sm"
+                              onClick={() => {
+                                setDrawer('none')
+                                onGoArea?.('vision')
+                              }}
+                            >
+                              Open Vision
+                            </button>
+                          </div>
+                          <div className="hb-bots-profile-control-card">
+                            <strong>Isolated Chrome</strong>
+                            <p>
+                              Shared Home Base browser. Enable in Settings → MCP, then Take control
+                              from the Browser dock on Agent chats.
+                            </p>
+                            <div className="hb-bots-profile-control-actions">
+                              <button
+                                type="button"
+                                className="hb-btn hb-btn-ghost hb-btn-sm"
+                                onClick={() => {
+                                  setDrawer('none')
+                                  onGoArea?.('settings')
+                                }}
+                              >
+                                Open Settings
+                              </button>
+                              <button
+                                type="button"
+                                className="hb-btn hb-btn-ghost hb-btn-sm"
+                                onClick={() => {
+                                  setDrawer('none')
+                                  onGoArea?.('agent')
+                                }}
+                              >
+                                Open Agent
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                        <fieldset className="hb-bots-field">
+                          <legend>Skills for this bot</legend>
+                          <label className="hb-bots-check">
+                            <input
+                              type="checkbox"
+                              checked={!!selectedBot.skills?.vision}
+                              disabled={busy}
+                              onChange={(e) => {
+                                void (async () => {
+                                  setBusy(true)
+                                  try {
+                                    await api.botUpdate(selectedBot.id, {
+                                      skills: {
+                                        ...selectedBot.skills,
+                                        vision: e.target.checked,
+                                      },
+                                    })
+                                    await refresh()
+                                  } catch (err) {
+                                    setError(err instanceof Error ? err.message : String(err))
+                                  } finally {
+                                    setBusy(false)
+                                  }
+                                })()
+                              }}
+                            />
+                            Vision / desktop
+                          </label>
+                          <label className="hb-bots-check">
+                            <input
+                              type="checkbox"
+                              checked={!!selectedBot.skills?.browser}
+                              disabled={busy}
+                              onChange={(e) => {
+                                void (async () => {
+                                  setBusy(true)
+                                  try {
+                                    await api.botUpdate(selectedBot.id, {
+                                      skills: {
+                                        ...selectedBot.skills,
+                                        browser: e.target.checked,
+                                      },
+                                    })
+                                    await refresh()
+                                  } catch (err) {
+                                    setError(err instanceof Error ? err.message : String(err))
+                                  } finally {
+                                    setBusy(false)
+                                  }
+                                })()
+                              }}
+                            />
+                            Isolated Chrome
+                          </label>
+                        </fieldset>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
               ) : null}
 
               {drawer === 'create' ? (
@@ -1236,301 +1782,6 @@ export function HomeBotsTab({
                   >
                     + Create bot
                   </button>
-                </>
-              ) : null}
-
-              {drawer === 'customize' && selectedBot ? (
-                <>
-                  <label className="hb-bots-field">
-                    Name
-                    <input value={editName} onChange={(e) => setEditName(e.target.value)} />
-                  </label>
-                  <label className="hb-bots-field">
-                    Label
-                    <input value={editLabel} onChange={(e) => setEditLabel(e.target.value)} />
-                  </label>
-                  <label className="hb-bots-field">
-                    Color
-                    <input
-                      type="color"
-                      value={editColor}
-                      onChange={(e) => setEditColor(e.target.value)}
-                    />
-                  </label>
-                  <label className="hb-bots-field">
-                    Avatar initials
-                    <input
-                      value={editAvatar}
-                      onChange={(e) => setEditAvatar(e.target.value.slice(0, 4))}
-                      maxLength={4}
-                    />
-                  </label>
-                  <label className="hb-bots-field">
-                    Section
-                    <select
-                      value={editSectionId}
-                      onChange={(e) => setEditSectionId(e.target.value)}
-                    >
-                      <option value="">Unsorted</option>
-                      {sections.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hb-bots-field">
-                    Standing instructions
-                    <textarea
-                      value={editInstructions}
-                      onChange={(e) => setEditInstructions(e.target.value)}
-                      rows={8}
-                    />
-                  </label>
-                  <label className="hb-bots-field">
-                    Model
-                    <select value={editModel} onChange={(e) => setEditModel(e.target.value)}>
-                      {modelOptions.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label || m.id}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hb-bots-field">
-                    Chat mode
-                    <select
-                      value={editChatMode}
-                      onChange={(e) => setEditChatMode(normalizeBotChatMode(e.target.value))}
-                    >
-                      {BOT_CHAT_MODES.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hb-bots-field">
-                    Character form
-                    <select
-                      value={editForm}
-                      onChange={(e) =>
-                        setEditForm((e.target.value as BotPresenceForm | '') || '')
-                      }
-                    >
-                      <option value="">Auto</option>
-                      {BOT_PRESENCE_FORMS.map((f) => (
-                        <option key={f} value={f}>
-                          {f}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    className="hb-btn hb-btn-primary"
-                    disabled={busy}
-                    onClick={() => void saveCustomize()}
-                  >
-                    Save
-                  </button>
-
-                  <hr className="hb-bots-sep" />
-                  <strong>Routines (cron)</strong>
-                  <p className="hb-bots-empty-hint">
-                    Server scheduler runs preflight (http/shell) without waking a model. Wake only
-                    when the condition matches. MCP: homebase_bot_routine_*.
-                  </p>
-                  {routines.length ? (
-                    <ul className="hb-bots-routine-list">
-                      {routines.map((r) => (
-                        <li key={r.id}>
-                          <div>
-                            <strong>{r.name}</strong>
-                            <span className="hb-bots-row-label">
-                              {r.enabled ? 'on' : 'off'} · next{' '}
-                              {r.nextRunAt
-                                ? new Date(r.nextRunAt).toLocaleString()
-                                : '—'}
-                              {r.lastResult
-                                ? ` · last ${r.lastResult.woke ? 'woke' : 'skip'}`
-                                : ''}
-                            </span>
-                          </div>
-                          <div className="hb-bots-chat-head-actions">
-                            <button
-                              type="button"
-                              className="hb-btn hb-btn-ghost hb-btn-sm"
-                              disabled={busy}
-                              onClick={() => {
-                                void (async () => {
-                                  setBusy(true)
-                                  try {
-                                    await api.botRoutineRun(r.id, false)
-                                    await loadRoutines(selectedBot.id)
-                                  } catch (e) {
-                                    setError(e instanceof Error ? e.message : String(e))
-                                  } finally {
-                                    setBusy(false)
-                                  }
-                                })()
-                              }}
-                            >
-                              Run
-                            </button>
-                            <button
-                              type="button"
-                              className="hb-btn hb-btn-ghost hb-btn-sm"
-                              disabled={busy}
-                              onClick={() => {
-                                void (async () => {
-                                  setBusy(true)
-                                  try {
-                                    await api.botRoutineDelete(r.id)
-                                    await loadRoutines(selectedBot.id)
-                                  } catch (e) {
-                                    setError(e instanceof Error ? e.message : String(e))
-                                  } finally {
-                                    setBusy(false)
-                                  }
-                                })()
-                              }}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="hb-bots-empty-hint">No routines yet.</p>
-                  )}
-                  <label className="hb-bots-field">
-                    Name
-                    <input value={routineName} onChange={(e) => setRoutineName(e.target.value)} />
-                  </label>
-                  <label className="hb-bots-field">
-                    Cron (m h dom mon dow)
-                    <input value={routineCron} onChange={(e) => setRoutineCron(e.target.value)} />
-                  </label>
-                  <label className="hb-bots-field">
-                    Shell preflight
-                    <input value={routineShell} onChange={(e) => setRoutineShell(e.target.value)} />
-                  </label>
-                  <label className="hb-bots-field">
-                    Wake when
-                    <select
-                      value={routineWake}
-                      onChange={(e) => setRoutineWake(e.target.value)}
-                    >
-                      <option value="preflight_fail">preflight fails</option>
-                      <option value="preflight_ok">preflight ok</option>
-                      <option value="always">always</option>
-                    </select>
-                  </label>
-                  <label className="hb-bots-field">
-                    Wake prompt
-                    <textarea
-                      value={routinePrompt}
-                      onChange={(e) => setRoutinePrompt(e.target.value)}
-                      rows={3}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="hb-btn hb-btn-primary"
-                    disabled={busy || !routineName.trim() || !routinePrompt.trim()}
-                    onClick={() => {
-                      void (async () => {
-                        setBusy(true)
-                        try {
-                          await api.botRoutineCreate({
-                            botId: selectedBot.id,
-                            name: routineName.trim(),
-                            schedule: { kind: 'cron', expr: routineCron.trim() },
-                            preflight: {
-                              type: 'shell',
-                              command: routineShell.trim() || 'true',
-                            },
-                            wakeWhen: { mode: routineWake },
-                            wakePrompt: routinePrompt.trim(),
-                          })
-                          await loadRoutines(selectedBot.id)
-                        } catch (e) {
-                          setError(e instanceof Error ? e.message : String(e))
-                        } finally {
-                          setBusy(false)
-                        }
-                      })()
-                    }}
-                  >
-                    + Add routine
-                  </button>
-                </>
-              ) : null}
-
-              {drawer === 'memory' && selectedBot && memory ? (
-                <>
-                  <p className="hb-bots-empty-hint">
-                    Durable facts for {selectedBot.name}. Secrets stay out of memory.
-                  </p>
-                  <label className="hb-bots-field">
-                    Memory
-                    <textarea
-                      value={memText}
-                      onChange={(e) => setMemText(e.target.value)}
-                      rows={3}
-                      placeholder="Remember that…"
-                    />
-                  </label>
-                  <label className="hb-bots-check">
-                    <input
-                      type="checkbox"
-                      checked={memShared}
-                      onChange={(e) => setMemShared(e.target.checked)}
-                    />
-                    Shared across all bots
-                  </label>
-                  <button
-                    type="button"
-                    className="hb-btn hb-btn-primary"
-                    disabled={busy || !memText.trim()}
-                    onClick={() => void addMemory()}
-                  >
-                    + Remember
-                  </button>
-                  <div className="hb-bots-mem-list">
-                    <h3>Shared</h3>
-                    {memory.shared.length ? (
-                      memory.shared.map((m) => (
-                        <div key={m.id} className="hb-bots-mem-item">
-                          <span>
-                            <em>{m.kind}</em> {m.text}
-                          </span>
-                          <button type="button" onClick={() => void forgetMemory(m.id)}>
-                            Forget
-                          </button>
-                        </div>
-                      ))
-                    ) : (
-                      <p className="hb-bots-empty-hint">None</p>
-                    )}
-                    <h3>This bot</h3>
-                    {memory.bot.length ? (
-                      memory.bot.map((m) => (
-                        <div key={m.id} className="hb-bots-mem-item">
-                          <span>
-                            <em>{m.kind}</em> {m.text}
-                          </span>
-                          <button type="button" onClick={() => void forgetMemory(m.id)}>
-                            Forget
-                          </button>
-                        </div>
-                      ))
-                    ) : (
-                      <p className="hb-bots-empty-hint">None</p>
-                    )}
-                  </div>
                 </>
               ) : null}
 

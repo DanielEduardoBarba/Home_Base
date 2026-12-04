@@ -6743,6 +6743,131 @@ html.hb-view-max .hb-topbar {
   overflow: hidden;
 }
 
+/* Stable Grok-like profile sheet — size stays put while sections change. */
+.hb-bots-modal--profile {
+  width: min(52rem, calc(100vw - 1.25rem));
+  height: min(92vh, 52rem);
+  max-height: min(92vh, 52rem);
+}
+
+.hb-bots-modal--profile .hb-bots-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding-bottom: 0.85rem;
+}
+
+.hb-bots-profile-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 0.65rem;
+}
+
+.hb-bots-profile-nav {
+  flex-shrink: 0;
+}
+
+.hb-bots-profile-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding-right: 0.15rem;
+}
+
+.hb-bots-profile-hero-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.hb-bots-profile-meta {
+  margin: 0.2rem 0 0;
+  color: var(--hb-mute);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.hb-bots-profile-chat-btn {
+  flex-shrink: 0;
+  align-self: flex-start;
+}
+
+.hb-bots-profile-workspace-path {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.55rem;
+}
+
+.hb-bots-profile-workspace-path code {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  word-break: break-all;
+  color: var(--hb-mute);
+}
+
+.hb-bots-profile-workspace {
+  flex: 1;
+  min-height: 18rem;
+  border: 1px solid var(--hb-line);
+  border-radius: 0.55rem;
+  overflow: hidden;
+  background: var(--hb-bg);
+}
+
+.hb-bots-profile-workspace .hb-files,
+.hb-bots-profile-workspace .hb-files-root {
+  height: 100%;
+  min-height: 18rem;
+}
+
+.hb-bots-profile-control-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.65rem;
+}
+
+.hb-bots-profile-control-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.75rem 0.8rem;
+  border: 1px solid var(--hb-line);
+  border-radius: 0.55rem;
+  background: var(--hb-bg);
+}
+
+.hb-bots-profile-control-card p {
+  margin: 0;
+  color: var(--hb-mute);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.hb-bots-profile-control-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+@media (max-width: 900px) {
+  .hb-bots-modal--profile {
+    width: calc(100vw - 0.75rem);
+    height: min(94vh, 100%);
+    max-height: 94vh;
+  }
+
+  .hb-bots-profile-hero {
+    flex-wrap: wrap;
+  }
+}
+
 .hb-bots-modal-head {
   display: flex;
   align-items: center;
@@ -7166,24 +7291,21 @@ html.hb-view-max .hb-topbar {
   display: flex;
   align-items: center;
   gap: 0.85rem;
-  margin-bottom: 0.75rem;
+  flex-shrink: 0;
 }
 
 .hb-bots-profile-bio {
-  margin: 0 0 0.85rem;
+  margin: 0;
   white-space: pre-wrap;
   font-size: 0.9rem;
   line-height: 1.45;
   color: var(--hb-fg);
-  max-height: 10rem;
-  overflow: auto;
+  max-height: none;
+  overflow: visible;
 }
 
 .hb-bots-profile-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin-bottom: 0.75rem;
+  display: none; /* replaced by section dropdown */
 }
 
 .hb-botchat-identity {

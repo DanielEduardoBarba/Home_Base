@@ -920,6 +920,7 @@ function AuthedApp() {
             projects={projects}
             onSelect={selectProject}
             onHome={() => goArea('home')}
+            onGoArea={(next) => void goArea(next)}
             onProjectsMaybeChanged={() => void refreshProjects()}
           />
         </main>
