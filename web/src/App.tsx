@@ -1,7 +1,7 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AddProjectWizard, type AddProjectResult } from './components/AddProjectWizard'
 import { AppsTab } from './components/AppsTab'
 import { HomeAccessTab } from './components/HomeAccessTab'
@@ -18,6 +18,7 @@ import { PullToRefresh } from './components/PullToRefresh'
 import { StatusChip } from './components/StatusChip'
 import { ToastStack } from './components/ToastStack'
 import { api } from './lib/api'
+import { isBotWorkspaceProject, workProjectsOnly } from './lib/botProjects'
 import { clearSession, hasSession, isSessionValid, migrateLegacyLocalSession, registerSessionPoller, setSession, watchSessionExpiry } from './lib/auth'
 import { LEGAL_DOC_VERSION } from './lib/legalDocs'
 import type { PresentRequest } from './lib/chatTypes'
@@ -383,7 +384,26 @@ function AuthedApp() {
     setMoreOpen(false)
   }, [tab, workItem])
 
-  const activeProject = projects.find((p) => p.id === selectedId) || projects[0]
+  /** Work / Agent picker — never list Home Base Bot seatmate folders. */
+  const workProjects = useMemo(() => workProjectsOnly(projects), [projects])
+
+  // If Work/Agent still has a bot project selected (e.g. after visiting Bots), snap to a real workspace.
+  useEffect(() => {
+    if (area !== 'homework' && area !== 'agent') return
+    if (!selectedId || !projects.length) return
+    const cur = projects.find((p) => p.id === selectedId)
+    if (!isBotWorkspaceProject(cur)) return
+    const next = workProjects[0]?.id
+    if (!next || next === selectedId) return
+    setSelectedId(next)
+    writeLastProjectId(next)
+  }, [area, selectedId, projects, workProjects])
+
+  const activeProject =
+    workProjects.find((p) => p.id === selectedId) ||
+    projects.find((p) => p.id === selectedId) ||
+    workProjects[0] ||
+    projects[0]
 
   const goTab = useCallback(async (id: Tab) => {
     if (id === tab && !notFoundPath) return
@@ -598,7 +618,8 @@ function AuthedApp() {
       if (found) {
         if (found.id !== selectedId) setSelectedId(found.id)
       } else {
-        const next = data.projects[0]?.id || ''
+        const next =
+          workProjectsOnly(data.projects)[0]?.id || data.projects[0]?.id || ''
         setSelectedId(next)
         if (next) writeLastProjectId(next)
       }
@@ -667,7 +688,7 @@ function AuthedApp() {
       <div className="h-full overflow-y-auto">
         {loadError && <p className="hb-page !pb-0 pt-3 text-sm text-danger">{loadError}</p>}
         <AppsTab
-          projects={projects}
+          projects={workProjects}
           selectedId={selectedId}
           onSelect={selectProject}
           onRefresh={refreshProjects}
@@ -690,7 +711,7 @@ function AuthedApp() {
   } else if (tab === 'work') {
     body = (
       <WorkTab
-        projects={projects}
+        projects={workProjects}
         selectedId={selectedId}
         onSelect={selectProject}
         onRefresh={refreshProjects}
@@ -703,7 +724,7 @@ function AuthedApp() {
   } else if (tab === 'shell') {
     body = (
       <ShellTab
-        projects={projects}
+        projects={workProjects}
         selectedId={selectedId}
         onSelect={selectProject}
         attachSessionIds={attachSessionIds}
@@ -712,7 +733,7 @@ function AuthedApp() {
     )
   } else if (tab === 'files') {
     body = (
-      <FilesTab projects={projects} selectedId={selectedId} onSelect={selectProject} />
+      <FilesTab projects={workProjects} selectedId={selectedId} onSelect={selectProject} />
     )
   } else if (tab === 'view') {
     // View is kept mounted below so capture survives tab switches.
@@ -720,7 +741,7 @@ function AuthedApp() {
   } else if (tab === 'cursor') {
     body = (
       <CursorTab
-        projects={projects}
+        projects={workProjects}
         selectedId={selectedId}
         onSelect={selectProject}
         onPresent={presentInWork}
@@ -995,7 +1016,7 @@ function AuthedApp() {
           {showWorkspacePicker ? (
             <>
               <ProjectSelect
-                projects={projects}
+                projects={workProjects}
                 selectedId={selectedId}
                 onSelect={selectProject}
                 className="hb-topbar-picker"
