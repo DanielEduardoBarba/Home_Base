@@ -3401,6 +3401,8 @@ app.delete("/api/bots/:botId", async (c) => {
     await cancelAllBotWorkers(botId);
     const { deleteBotMailbox } = await import("./bot_mailbox");
     deleteBotMailbox(botId);
+    const { deleteBotSpend } = await import("./bot_spend");
+    deleteBotSpend(botId);
   } catch {
     /* ignore */
   }
@@ -3548,6 +3550,30 @@ app.delete("/api/bots/:botId/mailbox", async (c) => {
   const bot = requireBotForConnectors(c.req.param("botId"));
   const { deleteBotMailbox } = await import("./bot_mailbox");
   return c.json(deleteBotMailbox(bot.id));
+});
+
+// 1.26 — per-bot spending cap (operator only).
+app.get("/api/bots/:botId/spend", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { getBotSpend } = await import("./bot_spend");
+  return c.json(getBotSpend(bot.id));
+});
+
+app.put("/api/bots/:botId/spend", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { setBotSpendCap, getBotSpend } = await import("./bot_spend");
+  setBotSpendCap(bot.id, await readJson<Record<string, unknown>>(c));
+  return c.json(getBotSpend(bot.id));
+});
+
+app.post("/api/bots/:botId/spend/resume", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { resetBotSpendWindow, getBotSpend } = await import("./bot_spend");
+  resetBotSpendWindow(bot.id);
+  return c.json(getBotSpend(bot.id));
 });
 
 app.get("/api/bots/:botId/secrets", async (c) => {

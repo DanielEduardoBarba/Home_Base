@@ -2242,6 +2242,17 @@ export const api = {
       `/api/bot-workers/${encodeURIComponent(workerId)}/cancel`,
       { method: 'POST' },
     ),
+  botSpendGet: (botId: string) =>
+    request<import('./botSpendForm').BotSpendState>(`/api/bots/${encodeURIComponent(botId)}/spend`),
+  botSpendSet: (botId: string, body: { period: string; maxTokens: number | null; maxTurns: number | null }) =>
+    request<import('./botSpendForm').BotSpendState>(`/api/bots/${encodeURIComponent(botId)}/spend`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  botSpendResume: (botId: string) =>
+    request<import('./botSpendForm').BotSpendState>(`/api/bots/${encodeURIComponent(botId)}/spend/resume`, {
+      method: 'POST',
+    }),
   botSecretSetInject: (botId: string, name: string, inject: boolean) =>
     request<{ secret: BotSecretMeta }>(
       `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,

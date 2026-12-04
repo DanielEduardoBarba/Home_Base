@@ -1,0 +1,192 @@
+/**
+ * Per-bot spending cap (1.26).
+ *
+ * What we can meter: the Cursor SDK reports token usage on some stream
+ * updates (usage / token-delta events) but never a price, so the cap is in
+ * TOKENS when the SDK reports them and in TURNS (one per started run) as a
+ * proxy that always works. The operator sets either or both per bot for a
+ * day / week / month window. When a bot is at its cap, new runs for it are
+ * not started (chat, routines, triggers, workers alike) and its chat gets one
+ * visible notice per window. A run already in progress is not cut off.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync } from "node:fs";
+import { join } from "node:path";
+import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+import { HttpError } from "./auth";
+
+const STORE_PATH = join(RUNTIME_DIR, "bot_spend.json");
+
+export type SpendPeriod = "day" | "week" | "month";
+export type BotSpendCap = { period: SpendPeriod; maxTokens?: number; maxTurns?: number; updatedAt: number };
+export type BotSpendUsage = { window: string; tokens: number; turns: number; noticeChats?: string[] };
+type Store = { version: 1; caps: Record<string, BotSpendCap>; usage: Record<string, BotSpendUsage> };
+
+function readStore(): Store {
+  ensureRuntimeDirs();
+  if (!existsSync(STORE_PATH)) return { version: 1, caps: {}, usage: {} };
+  try {
+    const raw = JSON.parse(readFileSync(STORE_PATH, "utf8")) as Store;
+    if (raw?.version === 1 && raw.caps && raw.usage) return raw;
+  } catch {
+    /* fallthrough */
+  }
+  return { version: 1, caps: {}, usage: {} };
+}
+
+function writeStore(s: Store): void {
+  mkdirSync(RUNTIME_DIR, { recursive: true });
+  const tmp = `${STORE_PATH}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, STORE_PATH);
+  try {
+    chmodSync(STORE_PATH, 0o600);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Window key in UTC: 2026-12-04 / 2026-W49 / 2026-12. */
+export function spendWindow(period: SpendPeriod, now = Date.now()): string {
+  const d = new Date(now);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  if (period === "month") return `${y}-${m}`;
+  if (period === "day") return `${y}-${m}-${String(d.getUTCDate()).padStart(2, "0")}`;
+  // ISO week
+  const t = new Date(Date.UTC(y, d.getUTCMonth(), d.getUTCDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day);
+  const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  const wk = Math.ceil(((t.getTime() - y0.getTime()) / 86400000 + 1) / 7);
+  return `${t.getUTCFullYear()}-W${String(wk).padStart(2, "0")}`;
+}
+
+function posInt(v: unknown): number | undefined {
+  if (v === null || v === undefined || v === "") return undefined;
+  const n = Math.floor(Number(v));
+  if (!Number.isFinite(n) || n <= 0) throw new HttpError(400, "caps must be positive whole numbers");
+  return n;
+}
+
+export function getBotSpendCap(botId: string): BotSpendCap | null {
+  return readStore().caps[botId] || null;
+}
+
+export function setBotSpendCap(botId: string, input: Record<string, unknown>): BotSpendCap {
+  if (!botId) throw new HttpError(400, "botId required");
+  const period = String(input.period || "day") as SpendPeriod;
+  if (!["day", "week", "month"].includes(period)) throw new HttpError(400, "period must be day, week or month");
+  const maxTokens = posInt(input.maxTokens);
+  const maxTurns = posInt(input.maxTurns);
+  const s = readStore();
+  if (!maxTokens && !maxTurns) {
+    delete s.caps[botId];
+    writeStore(s);
+    return { period, updatedAt: Date.now() };
+  }
+  s.caps[botId] = { period, ...(maxTokens ? { maxTokens } : {}), ...(maxTurns ? { maxTurns } : {}), updatedAt: Date.now() };
+  writeStore(s);
+  return s.caps[botId]!;
+}
+
+function usageFor(s: Store, botId: string, now: number): BotSpendUsage {
+  const cap = s.caps[botId];
+  const window = spendWindow(cap?.period || "day", now);
+  const u = s.usage[botId];
+  if (!u || u.window !== window) {
+    s.usage[botId] = { window, tokens: 0, turns: 0 };
+  }
+  return s.usage[botId]!;
+}
+
+export function getBotSpend(botId: string, now = Date.now()): {
+  cap: BotSpendCap | null;
+  usage: BotSpendUsage;
+  over: boolean;
+  reason: string;
+} {
+  const s = readStore();
+  const usage = { ...usageFor(s, botId, now) };
+  const cap = s.caps[botId] || null;
+  const reason = overReason(cap, usage);
+  return { cap, usage, over: !!reason, reason };
+}
+
+function overReason(cap: BotSpendCap | null, u: BotSpendUsage): string {
+  if (!cap) return "";
+  if (cap.maxTokens && u.tokens >= cap.maxTokens) {
+    return `${u.tokens.toLocaleString("en-US")} of ${cap.maxTokens.toLocaleString("en-US")} tokens this ${cap.period}`;
+  }
+  if (cap.maxTurns && u.turns >= cap.maxTurns) return `${u.turns} of ${cap.maxTurns} turns this ${cap.period}`;
+  return "";
+}
+
+/**
+ * Called when a bot run is about to start. Over the cap → {allowed:false} and
+ * whether this chat should get the (once per window) notice. Otherwise the
+ * turn is counted.
+ */
+export function beginBotTurn(
+  botId: string,
+  chatId: string,
+  now = Date.now(),
+): { allowed: true } | { allowed: false; reason: string; notify: boolean } {
+  const s = readStore();
+  const u = usageFor(s, botId, now);
+  const reason = overReason(s.caps[botId] || null, u);
+  if (reason) {
+    const notified = (u.noticeChats ||= []);
+    const notify = !notified.includes(chatId);
+    if (notify) notified.push(chatId);
+    writeStore(s);
+    return { allowed: false, reason, notify };
+  }
+  u.turns += 1;
+  writeStore(s);
+  return { allowed: true };
+}
+
+/**
+ * Token usage from an SDK stream update (0 when it carries none). Only the
+ * `turn-ended` usage is counted: it is the turn's total, so also counting
+ * `token-delta` / `model-call-completed` would double-count. Per the SDK,
+ * `inputTokens` already includes cache reads/writes, so total = input + output.
+ */
+export function tokensFromUpdate(update: Record<string, unknown>): number {
+  if (String(update?.type || "") !== "turn-ended") return 0;
+  const u = update.usage as Record<string, unknown> | undefined;
+  if (!u || typeof u !== "object") return 0;
+  const n = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
+  return n(u.inputTokens) + n(u.outputTokens);
+}
+
+export function recordBotTokens(botId: string, tokens: number, now = Date.now()): void {
+  if (!(tokens > 0)) return;
+  const s = readStore();
+  usageFor(s, botId, now).tokens += Math.floor(tokens);
+  writeStore(s);
+}
+
+/** Operator "resume": clear this window's counters (the cap itself stays). */
+export function resetBotSpendWindow(botId: string, now = Date.now()): BotSpendUsage {
+  const s = readStore();
+  const cap = s.caps[botId];
+  s.usage[botId] = { window: spendWindow(cap?.period || "day", now), tokens: 0, turns: 0 };
+  writeStore(s);
+  return s.usage[botId]!;
+}
+
+export function deleteBotSpend(botId: string): void {
+  const s = readStore();
+  delete s.caps[botId];
+  delete s.usage[botId];
+  writeStore(s);
+}
+
+export function spendNoticeText(reason: string): string {
+  return `Paused: this bot reached its spending cap (${reason}). New work for it won't start until the operator raises the cap or resumes it in the bot's settings.`;
+}
+
+export function _resetBotSpendForTests(): void {
+  writeStore({ version: 1, caps: {}, usage: {} });
+}

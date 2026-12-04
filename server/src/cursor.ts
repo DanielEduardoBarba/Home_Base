@@ -2275,6 +2275,34 @@ async function createAgentHandle(opts: {
   return { agent: agent as never };
 }
 
+/** 1.26: spending-cap gate for a bot run (null = allowed; the turn is counted). */
+async function botSpendGate(projectId: string, chatId: string): Promise<{ text: string; notify: boolean } | null> {
+  try {
+    const [{ findBotByProjectId }, spend] = await Promise.all([import("./bots"), import("./bot_spend")]);
+    const bot = findBotByProjectId(projectId);
+    if (!bot) return null;
+    const r = spend.beginBotTurn(bot.id, chatId);
+    if (r.allowed) return null;
+    appendTrace("warn", `bot ${bot.id} at spending cap (${r.reason}) — run not started`, "bots");
+    return { text: spend.spendNoticeText(r.reason), notify: r.notify };
+  } catch {
+    return null;
+  }
+}
+
+async function botSpendObserve(projectId: string, update: Record<string, unknown>): Promise<void> {
+  try {
+    const spend = await import("./bot_spend");
+    const tokens = spend.tokensFromUpdate(update);
+    if (!tokens) return;
+    const { findBotByProjectId } = await import("./bots");
+    const bot = findBotByProjectId(projectId);
+    if (bot) spend.recordBotTokens(bot.id, tokens);
+  } catch {
+    /* metering must never break a run */
+  }
+}
+
 let connectorSigImpl: ((projectId: string) => Promise<string | undefined>) | null = null;
 /** Test seam for the connector-change session reset. */
 export function _setBotConnectorSignatureForTests(fn: typeof connectorSigImpl): void {
@@ -3683,6 +3711,35 @@ async function startRun(
     return;
   }
 
+  // 1.26: per-bot spending cap — at the cap, don't start the run.
+  if (isBotProjectId(projectId)) {
+    const blocked = await botSpendGate(projectId, opts.chatId);
+    if (blocked) {
+      if (!opts.skipUserMessage) {
+        tab.messages.push({ id: randomBytes(6).toString("hex"), role: "user", text: prompt, at: Date.now(), source: opts.source || "web" });
+      }
+      if (blocked.notify) {
+        tab.messages.push({
+          id: `hb-spend-cap-${randomBytes(4).toString("hex")}`,
+          role: "system",
+          note: "error",
+          text: blocked.text,
+          at: Date.now(),
+        });
+      }
+      saveWorkspace(projectId);
+      broadcast(projectId, { type: "tab", tab });
+      broadcast(projectId, { type: "error", error: blocked.text, chatId: opts.chatId, recoverable: true });
+      try {
+        opts.onStarted?.();
+      } catch {
+        /* ignore */
+      }
+      emitRunSettled({ projectId, chatId: opts.chatId, outcome: "error", error: "spending cap reached", hasQueued: false });
+      return;
+    }
+  }
+
   if (opts.cwd) tab.cwd = opts.cwd.slice(0, 500);
   if (!opts.keepTabMode) tab.mode = opts.mode;
   tab.model = opts.model;
@@ -3877,6 +3934,7 @@ async function startRun(
         } catch {
           /* ignore */
         }
+        if (isBotProjectId(projectId)) void botSpendObserve(projectId, update);
         const mapped = mapDeltaUpdate(update);
         if (!mapped) return;
         mapped.chatId = opts.chatId;

@@ -26,6 +26,7 @@ import { HomeIconButton } from './HomeGlyph'
 import { BotConnectorsPanel } from './bots/BotConnectorsPanel'
 import { BotTriggersPanel } from './bots/BotTriggersPanel'
 import { BotWorkersPanel } from './bots/BotWorkersPanel'
+import { BotSpendPanel } from './bots/BotSpendPanel'
 import { BotDetailsPanel } from './bots/BotDetailsPanel'
 import { BotPresenceBlob } from './bots/BotPresenceBlob'
 
@@ -2036,10 +2037,13 @@ export function HomeBotsTab({
                     ) : null}
 
                     {profileSection === 'workers' && selectedBot ? (
-                      <BotWorkersPanel
-                        botId={selectedBot.id}
-                        botNames={Object.fromEntries(bots.map((b) => [b.id, b.name]))}
-                      />
+                      <>
+                        <BotWorkersPanel
+                          botId={selectedBot.id}
+                          botNames={Object.fromEntries(bots.map((b) => [b.id, b.name]))}
+                        />
+                        <BotSpendPanel botId={selectedBot.id} />
+                      </>
                     ) : null}
 
                     {profileSection === 'control' ? (

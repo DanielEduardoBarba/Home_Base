@@ -106,6 +106,8 @@ export const SEATMATE_DENIED_BOT_TOOLS = [
   "homebase_bot_worker_cancel",
   "homebase_bot_mailbox_set",
   "homebase_bot_mailbox_clear",
+  "homebase_bot_spend_get",
+  "homebase_bot_spend_set",
 ] as const;
 
 export const HUMAN_ONLY_CAPABILITIES = [
@@ -327,6 +329,8 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_bot_mailbox_clear: "bots",
   homebase_mail_list: "bots",
   homebase_mail_read: "bots",
+  homebase_bot_spend_get: "bots",
+  homebase_bot_spend_set: "bots",
 };
 
 export function normalizeMcpFeatures(
@@ -3254,6 +3258,47 @@ export function buildHomebaseTools(
           const { connectorId, ...input } = args;
           try {
             return jsonBot(updateBotConnector(String(connectorId || ""), input));
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+      // 1.26 — per-bot spending cap (operator only; seatmates denied).
+      tools.homebase_bot_spend_get = {
+        description: "A Bot's spending cap and usage this window (tokens when the SDK reports them, turns always).",
+        parameters: { type: "object", properties: { botId: { type: "string" } }, required: ["botId"] },
+        execute: async (args) => {
+          const { getBotSpend } = await import("./bot_spend");
+          return jsonBot(getBotSpend(String(args.botId || "")));
+        },
+      };
+      tools.homebase_bot_spend_set = {
+        description:
+          "Set a Bot's spending cap: period day|week|month and maxTokens and/or maxTurns (omit both to remove). resume=true clears this window's usage so a paused bot can work again.",
+        parameters: {
+          type: "object",
+          properties: {
+            botId: { type: "string" },
+            period: { type: "string", enum: ["day", "week", "month"] },
+            maxTokens: { type: "number" },
+            maxTurns: { type: "number" },
+            resume: { type: "boolean" },
+          },
+          required: ["botId"],
+        },
+        execute: async (args) => {
+          const { getBot } = await import("./bots");
+          const bot = getBot(String(args.botId || ""));
+          if (!bot) return jsonBot({ ok: false, error: "bot not found" });
+          const spend = await import("./bot_spend");
+          try {
+            if (args.period !== undefined || args.maxTokens !== undefined || args.maxTurns !== undefined) {
+              // Merge: fields not given keep their current value.
+              const cur = spend.getBotSpendCap(bot.id) || {};
+              spend.setBotSpendCap(bot.id, { ...cur, ...args });
+            }
+            if (args.resume === true) spend.resetBotSpendWindow(bot.id);
+            return jsonBot(spend.getBotSpend(bot.id));
           } catch (e) {
             return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
           }

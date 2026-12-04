@@ -9023,3 +9023,11 @@ html.hb-view-max .hb-topbar {
   overflow-wrap: anywhere;
   font-size: 0.85rem;
 }
+
+/* 1.26 — per-bot spending cap */
+.hb-bots-spend { margin-top: 16px; }
+.hb-bots-spend-title { margin: 0 0 4px; font-size: 0.95rem; }
+.hb-bots-spend-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.hb-bots-spend-row label { display: flex; flex-direction: column; gap: 2px; font-size: 0.8rem; }
+.hb-bots-spend-row input { width: 9rem; }
+.hb-bots-spend-over { color: var(--hb-danger, #c0392b); }
