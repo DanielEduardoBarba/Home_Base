@@ -138,7 +138,7 @@ export function HomeDashboard({
           <HomeCard
             tone="bots"
             label="Bots"
-            desc="Seatmates with memory, sections, and ~/BOT_WORKSPACES — MCP-controllable."
+            desc="Your seatmates — chat, memory, and groups."
             onClick={onOpenBots}
             icon={
               <>

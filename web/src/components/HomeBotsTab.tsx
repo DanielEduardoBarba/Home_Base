@@ -13,6 +13,7 @@ import {
 import { useNotify } from '../lib/NotifyContext'
 import type { BotGroup, BotMemoryItem, BotProfile, BotSection, Project } from '../lib/types'
 import { HomeIconButton } from './HomeGlyph'
+import { BotPresenceBlob } from './bots/BotPresenceBlob'
 
 const BotChatPanel = dynamic(
   () => import('./bots/BotChatPanel').then((m) => m.BotChatPanel),
@@ -493,9 +494,14 @@ export function HomeBotsTab({
           setDrawer('none')
         }}
       >
-        <span className="hb-bots-avatar" style={{ background: bot.color }} aria-hidden>
-          {bot.avatar || bot.name.slice(0, 1)}
-        </span>
+        <BotPresenceBlob
+          id={bot.id}
+          color={bot.color}
+          form={bot.form}
+          size={32}
+          streaming={false}
+          phase="idle"
+        />
         <span className="hb-bots-row-text">
           <span className="hb-bots-row-name">
             {bot.pinned ? '· ' : ''}
@@ -789,9 +795,6 @@ export function HomeBotsTab({
                 participants={selectedParticipants}
                 model={sessionModel}
                 chatMode={sessionMode}
-                onModelChange={(m) => void persistSessionModel(m)}
-                onChatModeChange={(m) => void persistSessionMode(m)}
-                modelOptions={modelOptions}
                 presence={{
                   id: selectedBot.id,
                   color: selectedBot.color,
@@ -897,9 +900,6 @@ export function HomeBotsTab({
                 group
                 model={sessionModel}
                 chatMode={sessionMode}
-                onModelChange={setSessionModel}
-                onChatModeChange={setSessionMode}
-                modelOptions={modelOptions}
                 title={selectedGroup.name}
                 subtitle={selectedGroup.botIds
                   .map((id) => bots.find((b) => b.id === id)?.name || id.slice(0, 6))
