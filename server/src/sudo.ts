@@ -217,19 +217,14 @@ function grantSeatAskpassAccess(paths: string[]): void {
     try {
       // Open the mask first so named-user ACL entries become effective.
       // A stuck mask::--- makes u:seat:* show up in getfacl but deny at access time.
-      let r = spawnSync(
+      // Always clear a stuck mask::--- first — named-user entries are inert until
+      // the mask allows them (field failure mode for Chat sudo on seat boxes).
+      spawnSync(setfaclBin, ["-b", path], { encoding: "utf8" });
+      const r = spawnSync(
         setfaclBin,
-        ["-m", `m::${maskPerms}`, "-m", `u:${seatName}:${userPerms}`, path],
+        ["-m", `u:${seatName}:${userPerms}`, "-m", `m::${maskPerms}`, path],
         { encoding: "utf8" },
       );
-      if (r.status !== 0) {
-        spawnSync(setfaclBin, ["-b", path], { encoding: "utf8" });
-        r = spawnSync(
-          setfaclBin,
-          ["-m", `u:${seatName}:${userPerms}`, "-m", `m::${maskPerms}`, path],
-          { encoding: "utf8" },
-        );
-      }
       aclOk = r.status === 0;
     } catch {
       aclOk = false;

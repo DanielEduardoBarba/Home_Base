@@ -271,7 +271,11 @@ have_controlling_tty() {
 # Those sessions still have a PTY /dev/tty — do NOT use a classic TTY password
 # prompt there, or the human never sees the Chat sudo card.
 chat_askpass_ready() {
+  # Need an executable askpass the seat can actually run (ACL mask matters).
   [[ -n "${SUDO_ASKPASS:-}" && -x "${SUDO_ASKPASS}" ]] || return 1
+  local _secret
+  _secret="$(dirname "${SUDO_ASKPASS}")/hook_secret"
+  [[ -r "$_secret" && -s "$_secret" ]] || return 1
   [[ "${SUDO_ASKPASS_REQUIRE:-}" == "1" || "${HOMEBASE_CHAT_SUDO:-}" == "1" ]]
 }
 
@@ -346,22 +350,20 @@ ensure_priv_session() {
   else
     prefer_prod_askpass
     # Work/Chat/agent already inject SUDO_ASKPASS + HOMEBASE_CHAT_SUDO — use card.
-    # Real GNOME Terminal / SSH: classic TTY (do NOT discover checkout askpass).
+    # If askpass is unreadable (ACL mask stuck), fall through to a real TTY when
+    # one exists so bootstrap deploys are not hard-blocked.
+    if ! chat_askpass_ready && [[ "${HOMEBASE_CHAT_SUDO:-}" == "1" || "${SUDO_ASKPASS_REQUIRE:-}" == "1" ]]; then
+      discover_chat_askpass || true
+      prefer_prod_askpass
+    fi
     if chat_askpass_ready; then
       ensure_priv_via_chat_askpass "$why"
-    elif [[ "${HOMEBASE_CHAT_SUDO:-}" == "1" ]]; then
-      discover_chat_askpass || true
-      if chat_askpass_ready; then
-        ensure_priv_via_chat_askpass "$why"
-      else
-        echo "Error: HOMEBASE_CHAT_SUDO=1 but prod askpass missing under /var/lib/homebased/.runtime" >&2
-        exit 1
-      fi
     elif have_controlling_tty; then
       unset SUDO_ASKPASS SUDO_ASKPASS_REQUIRE HOMEBASE_SUDO_FOR HOMEBASE_CHAT_SUDO || true
       echo ""
       echo "  ${C_BOLD}Administrator access${C_RESET} needed (${why})."
       echo "  ${C_DIM}Enter your laptop password — cached for this run.${C_RESET}"
+      echo "  ${C_DIM}(Chat askpass unavailable or ACL blocked — terminal fallback)${C_RESET}"
       echo ""
       if ! sudo -v </dev/tty 2>/dev/tty; then
         echo "  ${C_RED}✗${C_RESET} sudo authentication failed" >&2
@@ -371,11 +373,13 @@ ensure_priv_session() {
       PRIV_MODE="sudo"
     else
       discover_chat_askpass || true
+      prefer_prod_askpass
       if chat_askpass_ready; then
         ensure_priv_via_chat_askpass "$why"
       else
-        echo "Error: no TTY and no sudo askpass — run from a terminal:" >&2
-        echo "    ./build.sh --onboarding" >&2
+        echo "Error: no TTY and no usable sudo askpass under /var/lib/homebased/.runtime" >&2
+        echo "    Fix ACL (setfacl -m m::rx on sudo-askpass) or run from a terminal:" >&2
+        echo "    ./build.sh --deploy" >&2
         exit 1
       fi
     fi
