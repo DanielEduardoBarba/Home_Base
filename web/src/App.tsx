@@ -892,7 +892,7 @@ function AuthedApp() {
         )}
         <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
           <HomeAgentTab
-            projects={projects}
+            projects={workProjects}
             selectedId={selectedId}
             onSelect={selectProject}
             onHome={() => goArea('home')}
