@@ -24,6 +24,7 @@ import type {
 } from '../lib/types'
 import { HomeIconButton } from './HomeGlyph'
 import { BotConnectorsPanel } from './bots/BotConnectorsPanel'
+import { BotTriggersPanel } from './bots/BotTriggersPanel'
 import { BotDetailsPanel } from './bots/BotDetailsPanel'
 import { BotPresenceBlob } from './bots/BotPresenceBlob'
 
@@ -174,6 +175,7 @@ type ProfileSection =
   | 'customize'
   | 'routines'
   | 'connectors'
+  | 'triggers'
   | 'memory'
   | 'workspace'
   | 'control'
@@ -183,6 +185,7 @@ const PROFILE_SECTIONS: { id: ProfileSection; label: string }[] = [
   { id: 'customize', label: 'Customize' },
   { id: 'routines', label: 'Routines' },
   { id: 'connectors', label: 'Connectors' },
+  { id: 'triggers', label: 'Triggers' },
   { id: 'memory', label: 'Memory' },
   { id: 'workspace', label: 'Workspace' },
   { id: 'control', label: 'Computer use' },
@@ -2023,6 +2026,10 @@ export function HomeBotsTab({
 
                     {profileSection === 'connectors' && selectedBot ? (
                       <BotConnectorsPanel botId={selectedBot.id} />
+                    ) : null}
+
+                    {profileSection === 'triggers' && selectedBot ? (
+                      <BotTriggersPanel botId={selectedBot.id} />
                     ) : null}
 
                     {profileSection === 'control' ? (

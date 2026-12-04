@@ -2211,6 +2211,28 @@ export const api = {
       `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,
       { method: 'PUT', body: JSON.stringify({ value }) },
     ),
+  botTriggers: (botId: string) =>
+    request<{ triggers: BotTriggerRow[] }>(`/api/bots/${encodeURIComponent(botId)}/triggers`),
+  botTriggerCreate: (botId: string, body: Record<string, unknown>) =>
+    request<{ trigger: BotTriggerRow; signingSecret?: string }>(
+      `/api/bots/${encodeURIComponent(botId)}/triggers`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  botTriggerUpdate: (botId: string, triggerId: string, body: Record<string, unknown>) =>
+    request<{ trigger: BotTriggerRow }>(
+      `/api/bots/${encodeURIComponent(botId)}/triggers/${encodeURIComponent(triggerId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+    ),
+  botTriggerRotate: (botId: string, triggerId: string) =>
+    request<{ signingSecret: string }>(
+      `/api/bots/${encodeURIComponent(botId)}/triggers/${encodeURIComponent(triggerId)}/rotate`,
+      { method: 'POST' },
+    ),
+  botTriggerDelete: (botId: string, triggerId: string) =>
+    request<{ ok: boolean }>(
+      `/api/bots/${encodeURIComponent(botId)}/triggers/${encodeURIComponent(triggerId)}`,
+      { method: 'DELETE' },
+    ),
   botSecretSetInject: (botId: string, name: string, inject: boolean) =>
     request<{ secret: BotSecretMeta }>(
       `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,
@@ -2283,6 +2305,32 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ticket }),
     }),
+}
+
+/** 1.26 — bot event trigger (webhook signing secret is never part of this row). */
+export type BotTriggerRow = {
+  id: string
+  botId: string
+  name: string
+  kind: 'webhook' | 'git' | 'email'
+  enabled: boolean
+  wakePrompt: string
+  cooldownMs: number
+  events?: string[]
+  branches?: string[]
+  remote?: string
+  ref?: string
+  imapHost?: string
+  imapPort?: number
+  imapUser?: string
+  imapPasswordSecret?: string
+  mailbox?: string
+  pollMs?: number
+  lastFiredAt?: number
+  lastResult?: { at: number; woke: boolean; reason: string }
+  hookPath?: string
+  createdAt: number
+  updatedAt: number
 }
 
 /** 1.26 — per-bot MCP connector (never holds secret values). */

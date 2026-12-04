@@ -8987,3 +8987,21 @@ html.hb-view-max .hb-topbar {
   font-size: 0.8rem;
   white-space: nowrap;
 }
+/* 1.26 — Triggers: one-time secret reveal (wraps long values at 390px). */
+.hb-bots-trigger-reveal {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--hb-amber, #d4a017);
+  border-radius: 8px;
+  min-width: 0;
+}
+.hb-bots-trigger-reveal code {
+  display: block;
+  padding: 0.3rem 0.4rem;
+  border-radius: 6px;
+  background: var(--hb-surface-2, rgba(127, 127, 127, 0.12));
+  user-select: all;
+  word-break: break-all;
+}
