@@ -9,6 +9,20 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
+import {
+  HISTORY_PAGE_TIMEOUT_MS,
+  agentHistoryStep,
+  agentHistoryView,
+} from '../lib/agentHistoryBackfill'
+import {
+  createHistoryBackfillState,
+  historyBackfillBegin,
+  historyBackfillChannelLost,
+  historyBackfillPageArrived,
+  historyBackfillRetryRequested,
+  historyBackfillTimedOut,
+  type BotHistoryBackfillState,
+} from '../lib/botHistoryBackfill'
 import { api, wsUrl } from '../lib/api'
 import { BrowserDock } from './BrowserDock'
 import { ChatMarkdown, copyText } from './ChatMarkdown'
@@ -1104,6 +1118,14 @@ export function ChatPanel({
   const [workspaceReady, setWorkspaceReady] = useState(false)
   const workspaceReadyRef = useRef(false)
   const historyFlight = useRef('')
+  // 1.26: retries + error/Retry for dropped history pages (mirrors Bots).
+  const [historyState, setHistoryState] = useState<BotHistoryBackfillState>(createHistoryBackfillState)
+  const historyChatRef = useRef('')
+  const historyTimers = useRef<number[]>([])
+  const clearHistoryTimers = () => {
+    for (const id of historyTimers.current) window.clearTimeout(id)
+    historyTimers.current = []
+  }
   const pendingPromptRef = useRef<{
     prompt: string
     images: ChatImage[]
@@ -1379,6 +1401,8 @@ export function ChatPanel({
     pendingPromptRef.current = null
     outboxRef.current = []
     historyFlight.current = ''
+    clearHistoryTimers()
+    setHistoryState(createHistoryBackfillState())
     setError('')
     setStreaming(false)
     setPhase('idle', '')
@@ -1962,6 +1986,8 @@ export function ChatPanel({
             const batch = (Array.isArray(msg.messages) ? msg.messages : []) as ChatMsg[]
             const total = Number(msg.total)
             historyFlight.current = ''
+            clearHistoryTimers()
+            setHistoryState(historyBackfillPageArrived)
             const el = listRef.current
             const stick = stickBottom.current
             const prevHeight = el?.scrollHeight ?? 0
@@ -3648,27 +3674,69 @@ export function ChatPanel({
     statusPhasePre === 'sudo'
   const statusNow = useNowTick(statusLivePre)
 
-  // Backfill older messages after the first window is on screen.
+  // Backfill older messages after the first window is on screen. A page that
+  // never comes back is retried twice (1s, 3s backoff), then the bar turns into
+  // "Couldn't load earlier messages" + Retry instead of sticking at N of M.
   useEffect(() => {
     if (!workspaceReady || !active) return
-    const total = active.historyTotal
-    const loaded = countableMessages(active.messages).length
-    if (total == null || loaded >= total) return
-    const oldest = countableMessages(active.messages)[0]
-    if (!oldest?.id) return
-    const key = `${active.id}:${oldest.id}`
-    if (historyFlight.current === key) return
+    if (historyChatRef.current !== active.id) {
+      historyChatRef.current = active.id
+      historyFlight.current = ''
+      clearHistoryTimers()
+      setHistoryState(createHistoryBackfillState())
+      return
+    }
+    const msgs = countableMessages(active.messages)
     const ws = wsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    const step = agentHistoryStep({
+      chatId: active.id,
+      total: active.historyTotal,
+      loaded: msgs.length,
+      oldestId: msgs[0]?.id,
+      flight: historyFlight.current,
+      socketOpen: !!ws && ws.readyState === WebSocket.OPEN,
+      state: historyState,
+    })
+    if (step.kind === 'channel-lost') {
+      historyFlight.current = ''
+      clearHistoryTimers()
+      setHistoryState(historyBackfillChannelLost)
+      return
+    }
+    if (step.kind !== 'request') return
+    const { key } = step
     historyFlight.current = key
-    ws.send(
-      JSON.stringify({ type: 'history', chatId: active.id, beforeId: oldest.id, limit: 40 }),
+    setHistoryState(historyBackfillBegin)
+    const chatId = active.id
+    const beforeId = msgs[0]!.id
+    historyTimers.current.push(
+      window.setTimeout(() => {
+        if (historyFlight.current !== key) return
+        const sock = wsRef.current
+        if (!sock || sock.readyState !== WebSocket.OPEN) {
+          historyFlight.current = ''
+          setHistoryState(historyBackfillChannelLost)
+          return
+        }
+        sock.send(JSON.stringify({ type: 'history', chatId, beforeId, limit: 40 }))
+        historyTimers.current.push(
+          window.setTimeout(() => {
+            if (historyFlight.current !== key) return
+            historyFlight.current = ''
+            setHistoryState(historyBackfillTimedOut)
+          }, HISTORY_PAGE_TIMEOUT_MS),
+        )
+      }, step.delayMs),
     )
-    const timer = window.setTimeout(() => {
-      if (historyFlight.current === key) historyFlight.current = ''
-    }, 8000)
-    return () => window.clearTimeout(timer)
-  }, [workspaceReady, active, connState])
+  }, [workspaceReady, active, connState, historyState])
+
+  useEffect(() => () => clearHistoryTimers(), [])
+
+  const retryHistory = () => {
+    historyFlight.current = ''
+    clearHistoryTimers()
+    setHistoryState(historyBackfillRetryRequested())
+  }
 
   // Home Agent: keep the locked chat selected once the workspace arrives.
   useEffect(() => {
@@ -4099,13 +4167,15 @@ export function ChatPanel({
   const historyTotal = active?.historyTotal
   const historyFromLeft = active?.historyFrom ?? 0
   const openingWorkspace = !workspaceReady
-  const backfilling =
-    workspaceReady &&
-    !!active &&
-    typeof historyTotal === 'number' &&
-    historyTotal > historyLoaded &&
-    historyFromLeft > 0
-  const showChatLoad = openingWorkspace || backfilling
+  const historyView = agentHistoryView({
+    workspaceReady,
+    hasActive: !!active,
+    total: historyTotal,
+    loaded: historyLoaded,
+    from: historyFromLeft,
+    error: historyState.error,
+  })
+  const showChatLoad = openingWorkspace || historyView.showBar
   const shownLoaded =
     typeof historyTotal === 'number' ? Math.min(historyLoaded, historyTotal) : historyLoaded
   const chatLoadPct = openingWorkspace
@@ -4138,6 +4208,14 @@ export function ChatPanel({
         setShowJump(!nearBottom && el.scrollHeight > el.clientHeight + 120)
       }}
     >
+      {historyView.showError && (
+        <div className="hb-chat-load hb-chat-load-error" role="status">
+          <span className="hb-chat-load-label">{historyState.error}</span>
+          <button type="button" className="hb-chat-load-retry" onClick={retryHistory}>
+            Retry
+          </button>
+        </div>
+      )}
       {showChatLoad && (
         <div
           className="hb-chat-load"
