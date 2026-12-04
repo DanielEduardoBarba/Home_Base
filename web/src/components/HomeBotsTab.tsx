@@ -2085,7 +2085,11 @@ export function HomeBotsTab({
                         <BotConnectorsPanel botId={selectedBot.id} />
                         <BotTranscriptGrantsPanel
                           botId={selectedBot.id}
-                          others={bots.filter((b) => b.id !== selectedBot.id).map((b) => ({ id: b.id, name: b.name }))}
+                          botName={selectedBot.name}
+                          side={selectedBot.side}
+                          others={bots
+                            .filter((b) => b.id !== selectedBot.id)
+                            .map((b) => ({ id: b.id, name: b.name, side: b.side }))}
                         />
                       </>
                     ) : null}

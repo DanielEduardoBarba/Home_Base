@@ -9062,3 +9062,4 @@ html.hb-view-max .hb-topbar {
 /* 1.26 — side select */
 .hb-bots-side { display: flex; gap: 6px; align-items: center; }
 .hb-bots-side select { max-width: 100%; min-height: 36px; }
+.hb-bots-cross-side-warn { margin-left: 4px; font-size: 0.75rem; color: var(--hb-warn, #b45309); }

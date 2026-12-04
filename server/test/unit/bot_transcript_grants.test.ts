@@ -10,6 +10,7 @@ import {
   formatTranscript,
   grantTranscriptRead,
   hasTranscriptGrant,
+  isCrossSide,
   listTranscriptGrants,
   readBotTranscript,
   revokeTranscriptRead,
@@ -94,5 +95,61 @@ describe("cross-bot transcript grants", () => {
     deleteBot(b.id);
     deleteBotTranscriptGrants(b.id);
     expect(listTranscriptGrants()).toHaveLength(0);
+  });
+
+  test("one-way: A→B grant never lets B read A; revoke removes only that direction", async () => {
+    const a = await createBot({ name: "OneA" });
+    const b = await createBot({ name: "OneB" });
+    grantTranscriptRead(a.id, b.id);
+    grantTranscriptRead(b.id, a.id);
+    revokeTranscriptRead(a.id, b.id);
+    await expect(readBotTranscript(a.id, b.id)).rejects.toThrow(/hasn't granted/);
+    expect(await readBotTranscript(b.id, a.id)).toContain("Transcript of OneA");
+    expect(revokeTranscriptRead(a.id, b.id).ok).toBe(false); // already gone
+  });
+
+  test("no grant, including a guessed id: unknown ids are 'not found', real ids still refused", async () => {
+    const a = await createBot({ name: "Guesser" });
+    const b = await createBot({ name: "Victim" });
+    await expect(readBotTranscript(a.id, "0123456789abcdef")).rejects.toThrow(/bot not found/);
+    await expect(readBotTranscript(a.id, b.id)).rejects.toThrow(/hasn't granted/);
+    await expect(readBotTranscript(a.id, b.slug)).rejects.toThrow(/hasn't granted/); // slug guess
+    // A grant to some other bot doesn't help.
+    const c = await createBot({ name: "Third" });
+    grantTranscriptRead(a.id, c.id);
+    await expect(readBotTranscript(a.id, b.id)).rejects.toThrow(/hasn't granted/);
+    // A grant held by a different reader doesn't help either.
+    grantTranscriptRead(c.id, b.id);
+    await expect(readBotTranscript(a.id, b.id)).rejects.toThrow(/hasn't granted/);
+  });
+
+  test("cross-side (devcon1 ↔ personal) needs confirmCrossSide; same side / unassigned don't", async () => {
+    expect(isCrossSide("devcon1", "personal")).toBe(true);
+    expect(isCrossSide("personal", "devcon1")).toBe(true);
+    expect(isCrossSide("devcon1", "devcon1")).toBe(false);
+    expect(isCrossSide("unassigned", "personal")).toBe(false);
+    const dev = await createBot({ name: "DevBot", side: "devcon1" });
+    const home = await createBot({ name: "HomeBot", side: "personal" });
+    const dev2 = await createBot({ name: "DevBot2", side: "devcon1" });
+    for (const [r, tg] of [[dev, home], [home, dev]] as const) {
+      expect(() => grantTranscriptRead(r.id, tg.id, { readerSide: r.side, targetSide: tg.side })).toThrow(/confirmCrossSide/);
+      expect(hasTranscriptGrant(r.id, tg.id)).toBe(false);
+      const g = grantTranscriptRead(r.id, tg.id, { readerSide: r.side, targetSide: tg.side, confirmCrossSide: true });
+      expect(g.crossSide).toBe(true);
+    }
+    expect(grantTranscriptRead(dev.id, dev2.id, { readerSide: "devcon1", targetSide: "devcon1" }).crossSide).toBeUndefined();
+  });
+
+  test("operator MCP grant tool enforces the cross-side confirm", async () => {
+    const dev = await createBot({ name: "McpDev", side: "devcon1" });
+    const home = await createBot({ name: "McpHome", side: "personal" });
+    const op = buildHomebaseTools("operator-project", false, { chatId: "c" }, "mcp");
+    const tool = op.homebase_bot_transcript_grant!;
+    expect(tool).toBeDefined();
+    expect(String(await tool.execute({ readerBotId: dev.id, targetBotId: home.id }))).toContain("confirmCrossSide");
+    expect(hasTranscriptGrant(dev.id, home.id)).toBe(false);
+    expect(String(await tool.execute({ readerBotId: dev.id, targetBotId: home.id, confirmCrossSide: true }))).toContain(
+      '"crossSide":true',
+    );
   });
 });

@@ -2258,10 +2258,10 @@ export const api = {
     request<{ grants: Array<{ readerBotId: string; targetBotId: string; createdAt: number }> }>(
       `/api/bots/${encodeURIComponent(botId)}/transcript-grants`,
     ),
-  botTranscriptGrant: (botId: string, targetId: string) =>
+  botTranscriptGrant: (botId: string, targetId: string, confirmCrossSide = false) =>
     request<{ grant: unknown }>(
       `/api/bots/${encodeURIComponent(botId)}/transcript-grants/${encodeURIComponent(targetId)}`,
-      { method: 'PUT' },
+      { method: 'PUT', body: JSON.stringify({ confirmCrossSide }) },
     ),
   botTranscriptRevoke: (botId: string, targetId: string) =>
     request<{ ok: boolean }>(

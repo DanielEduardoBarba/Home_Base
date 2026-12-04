@@ -18,7 +18,14 @@ export const MAX_TRANSCRIPT_MESSAGES = 60;
 export const MAX_TRANSCRIPT_CHARS = 24_000;
 const MAX_MSG_CHARS = 2_000;
 
-export type TranscriptGrant = { readerBotId: string; targetBotId: string; createdAt: number };
+export type TranscriptGrant = { readerBotId: string; targetBotId: string; createdAt: number; crossSide?: boolean };
+
+type Side = string | undefined | null;
+/** DevCon1 ↔ personal (either direction). Unassigned bots don't count as a side. */
+export function isCrossSide(readerSide: Side, targetSide: Side): boolean {
+  const known = (s: Side) => s === "devcon1" || s === "personal";
+  return known(readerSide) && known(targetSide) && readerSide !== targetSide;
+}
 type Store = { version: 1; grants: TranscriptGrant[] };
 
 function readStore(): Store {
@@ -54,13 +61,24 @@ export function hasTranscriptGrant(readerBotId: string, targetBotId: string): bo
   return readStore().grants.some((g) => g.readerBotId === readerBotId && g.targetBotId === targetBotId);
 }
 
-export function grantTranscriptRead(readerBotId: string, targetBotId: string): TranscriptGrant {
+export function grantTranscriptRead(
+  readerBotId: string,
+  targetBotId: string,
+  opts: { readerSide?: Side; targetSide?: Side; confirmCrossSide?: boolean } = {},
+): TranscriptGrant {
   if (!readerBotId || !targetBotId) throw new HttpError(400, "reader and target bots required");
   if (readerBotId === targetBotId) throw new HttpError(400, "a bot already reads its own chat");
+  const crossSide = isCrossSide(opts.readerSide, opts.targetSide);
+  if (crossSide && opts.confirmCrossSide !== true) {
+    throw new HttpError(
+      409,
+      `cross-side grant (${opts.readerSide} reading ${opts.targetSide}) needs an explicit operator confirm (confirmCrossSide: true)`,
+    );
+  }
   const s = readStore();
   const cur = s.grants.find((g) => g.readerBotId === readerBotId && g.targetBotId === targetBotId);
   if (cur) return cur;
-  const g = { readerBotId, targetBotId, createdAt: Date.now() };
+  const g: TranscriptGrant = { readerBotId, targetBotId, createdAt: Date.now(), ...(crossSide ? { crossSide: true } : {}) };
   s.grants.push(g);
   writeStore(s);
   return g;

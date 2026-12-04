@@ -3342,7 +3342,14 @@ export function buildHomebaseTools(
           "Let one Bot (readerBotId) read another Bot's main chat (targetBotId), read-only. List grants by passing only readerBotId.",
         parameters: {
           type: "object",
-          properties: { readerBotId: { type: "string" }, targetBotId: { type: "string" } },
+          properties: {
+            readerBotId: { type: "string" },
+            targetBotId: { type: "string" },
+            confirmCrossSide: {
+              type: "boolean",
+              description: "Required (true) when one bot is DevCon1 and the other personal — only after the operator confirms.",
+            },
+          },
           required: ["readerBotId"],
         },
         execute: async (args) => {
@@ -3354,7 +3361,13 @@ export function buildHomebaseTools(
           const target = getBot(String(args.targetBotId));
           if (!target) return jsonBot({ ok: false, error: "target bot not found" });
           try {
-            return jsonBot({ grant: g.grantTranscriptRead(reader.id, target.id) });
+            return jsonBot({
+              grant: g.grantTranscriptRead(reader.id, target.id, {
+                readerSide: reader.side,
+                targetSide: target.side,
+                confirmCrossSide: args.confirmCrossSide === true,
+              }),
+            });
           } catch (e) {
             return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
           }

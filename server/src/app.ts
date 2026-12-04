@@ -3610,8 +3610,15 @@ app.put("/api/bots/:botId/transcript-grants/:targetId", async (c) => {
   await requireAuth(c);
   const bot = requireBotForConnectors(c.req.param("botId"));
   const target = requireBotForConnectors(c.req.param("targetId"));
+  const body = (await readJson(c).catch(() => ({}))) as Record<string, unknown>;
   const { grantTranscriptRead } = await import("./bot_transcript_grants");
-  return c.json({ grant: grantTranscriptRead(bot.id, target.id) });
+  return c.json({
+    grant: grantTranscriptRead(bot.id, target.id, {
+      readerSide: bot.side,
+      targetSide: target.side,
+      confirmCrossSide: body.confirmCrossSide === true,
+    }),
+  });
 });
 
 app.delete("/api/bots/:botId/transcript-grants/:targetId", async (c) => {
