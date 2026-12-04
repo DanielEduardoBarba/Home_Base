@@ -98,6 +98,10 @@ export const SEATMATE_DENIED_BOT_TOOLS = [
   "homebase_bot_connector_create",
   "homebase_bot_connector_update",
   "homebase_bot_connector_delete",
+  "homebase_bot_trigger_list",
+  "homebase_bot_trigger_create",
+  "homebase_bot_trigger_update",
+  "homebase_bot_trigger_delete",
 ] as const;
 
 export const HUMAN_ONLY_CAPABILITIES = [
@@ -305,6 +309,10 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_bot_connector_create: "bots",
   homebase_bot_connector_update: "bots",
   homebase_bot_connector_delete: "bots",
+  homebase_bot_trigger_list: "bots",
+  homebase_bot_trigger_create: "bots",
+  homebase_bot_trigger_update: "bots",
+  homebase_bot_trigger_delete: "bots",
 };
 
 export function normalizeMcpFeatures(
@@ -3235,6 +3243,98 @@ export function buildHomebaseTools(
           } catch (e) {
             return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
           }
+        },
+      };
+      // 1.26 — bot event triggers (operator MCP only; seatmates denied).
+      tools.homebase_bot_trigger_list = {
+        description:
+          "List a Bot's event triggers (webhook / git / email) with last results. Never returns webhook signing secrets.",
+        parameters: { type: "object", properties: { botId: { type: "string" } }, required: ["botId"] },
+        execute: async (args) => {
+          const { listBotTriggers, toPublicTrigger } = await import("./bot_triggers");
+          return jsonBot({ triggers: listBotTriggers(String(args.botId || "")).map(toPublicTrigger) });
+        },
+      };
+      tools.homebase_bot_trigger_create = {
+        description:
+          "Create a Bot event trigger. kind=webhook (signed POST /hooks/bots/<id>; optional events/branches GitHub filters; returns signingSecret once), git (remote + ref, polled), or email (imapHost/imapUser/imapPasswordSecret NAME, polled; headers only). wakePrompt is required.",
+        parameters: {
+          type: "object",
+          properties: {
+            botId: { type: "string" },
+            name: { type: "string" },
+            kind: { type: "string", enum: ["webhook", "git", "email"] },
+            wakePrompt: { type: "string" },
+            enabled: { type: "boolean" },
+            cooldownMs: { type: "number" },
+            events: { type: "array", items: { type: "string" } },
+            branches: { type: "array", items: { type: "string" } },
+            remote: { type: "string" },
+            ref: { type: "string" },
+            pollMs: { type: "number" },
+            imapHost: { type: "string" },
+            imapPort: { type: "number" },
+            imapTls: { type: "boolean" },
+            imapUser: { type: "string" },
+            imapPasswordSecret: { type: "string" },
+            mailbox: { type: "string" },
+          },
+          required: ["botId", "kind", "wakePrompt"],
+        },
+        execute: async (args) => {
+          const { getBot } = await import("./bots");
+          const bot = getBot(String(args.botId || ""));
+          if (!bot) return jsonBot({ ok: false, error: "bot not found" });
+          const { createBotTrigger } = await import("./bot_triggers");
+          const { botId: _b, ...input } = args;
+          void _b;
+          try {
+            return jsonBot(createBotTrigger(bot.id, input, "mcp"));
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+      tools.homebase_bot_trigger_update = {
+        description: "Update a Bot event trigger by id (kind cannot change).",
+        parameters: {
+          type: "object",
+          properties: {
+            triggerId: { type: "string" },
+            name: { type: "string" },
+            wakePrompt: { type: "string" },
+            enabled: { type: "boolean" },
+            cooldownMs: { type: "number" },
+            events: { type: "array", items: { type: "string" } },
+            branches: { type: "array", items: { type: "string" } },
+            remote: { type: "string" },
+            ref: { type: "string" },
+            pollMs: { type: "number" },
+            imapHost: { type: "string" },
+            imapPort: { type: "number" },
+            imapTls: { type: "boolean" },
+            imapUser: { type: "string" },
+            imapPasswordSecret: { type: "string" },
+            mailbox: { type: "string" },
+          },
+          required: ["triggerId"],
+        },
+        execute: async (args) => {
+          const { updateBotTrigger } = await import("./bot_triggers");
+          const { triggerId, ...input } = args;
+          try {
+            return jsonBot(updateBotTrigger(String(triggerId || ""), input));
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+      tools.homebase_bot_trigger_delete = {
+        description: "Delete a Bot event trigger by id.",
+        parameters: { type: "object", properties: { triggerId: { type: "string" } }, required: ["triggerId"] },
+        execute: async (args) => {
+          const { deleteBotTrigger } = await import("./bot_triggers");
+          return jsonBot(deleteBotTrigger(String(args.triggerId || "")));
         },
       };
       tools.homebase_bot_connector_delete = {

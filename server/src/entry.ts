@@ -190,6 +190,9 @@ try {
   const { startBotRoutineScheduler } = await import("./bot_routines");
   startBotRoutineScheduler();
   logInfo("bot routine scheduler armed", "boot");
+  // 1.26: git / email trigger polling (webhooks need no timer).
+  const { startBotTriggerScheduler } = await import("./bot_triggers");
+  startBotTriggerScheduler();
 } catch (e) {
   logWarn(
     `bot routine scheduler failed: ${e instanceof Error ? e.message : String(e)}`,

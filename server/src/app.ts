@@ -3395,6 +3395,8 @@ app.delete("/api/bots/:botId", async (c) => {
     const { deleteAllBotSecrets } = await import("./bot_secrets");
     deleteAllBotConnectors(botId);
     deleteAllBotSecrets(botId);
+    const { deleteAllBotTriggers } = await import("./bot_triggers");
+    deleteAllBotTriggers(botId);
   } catch {
     /* ignore */
   }
@@ -3443,6 +3445,63 @@ app.delete("/api/bots/:botId/connectors/:connectorId", async (c) => {
   const bot = requireBotForConnectors(c.req.param("botId"));
   const { deleteBotConnector } = await import("./bot_connectors");
   return c.json(deleteBotConnector(c.req.param("connectorId"), bot.id));
+});
+
+// 1.26 — bot event triggers (operator only). Webhook signing secrets are
+// returned once on create/rotate and never again.
+app.get("/api/bots/:botId/triggers", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { listBotTriggers, toPublicTrigger } = await import("./bot_triggers");
+  return c.json({ triggers: listBotTriggers(bot.id).map(toPublicTrigger) });
+});
+
+app.post("/api/bots/:botId/triggers", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { createBotTrigger } = await import("./bot_triggers");
+  const body = await readJson<Record<string, unknown>>(c);
+  return c.json(createBotTrigger(bot.id, body, "human"));
+});
+
+app.patch("/api/bots/:botId/triggers/:triggerId", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { updateBotTrigger } = await import("./bot_triggers");
+  const body = await readJson<Record<string, unknown>>(c);
+  return c.json({ trigger: updateBotTrigger(c.req.param("triggerId"), body, bot.id) });
+});
+
+app.post("/api/bots/:botId/triggers/:triggerId/rotate", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { rotateBotTriggerSecret } = await import("./bot_triggers");
+  return c.json(rotateBotTriggerSecret(c.req.param("triggerId"), bot.id));
+});
+
+app.delete("/api/bots/:botId/triggers/:triggerId", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { deleteBotTrigger } = await import("./bot_triggers");
+  return c.json(deleteBotTrigger(c.req.param("triggerId"), bot.id));
+});
+
+/**
+ * Public, HMAC-signed bot webhook (outside /api so no cookie/CSRF/MCP rules
+ * apply; the per-trigger signature is the only credential).
+ */
+app.post("/hooks/bots/:triggerId", async (c) => {
+  const len = Number(c.req.header("content-length") || 0);
+  if (len > 256_000) return c.json({ ok: false }, 413);
+  const body = await c.req.text();
+  if (body.length > 256_000) return c.json({ ok: false }, 413);
+  const headers: Record<string, string> = {};
+  c.req.raw.headers.forEach((v, k) => {
+    headers[k] = v;
+  });
+  const { handleBotWebhook } = await import("./bot_triggers");
+  const r = await handleBotWebhook(c.req.param("triggerId"), headers, body);
+  return c.json(r.body, r.status as 200);
 });
 
 app.get("/api/bots/:botId/secrets", async (c) => {
