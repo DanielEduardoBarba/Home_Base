@@ -51,6 +51,26 @@ export async function runCursorSdkWorker(): Promise<number> {
   const stdin = Bun.stdin.stream().getReader();
   const buf = { cur: new Uint8Array(0) };
   const pendingTools = new Map<string, PendingTool>();
+  // 1.26: MCP sign-in requests answered by the parent (operator approval cards).
+  const pendingAuth = new Map<string, (d: unknown) => void>();
+  const mcpAuthProxy = async (req: { serverName: string; toolCallId?: string }) => {
+    const authId = `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    return await new Promise<unknown>((resolve) => {
+      pendingAuth.set(authId, resolve);
+      send({
+        type: "mcp_auth_req",
+        authId,
+        serverName: String(req?.serverName || ""),
+        toolCallId: String(req?.toolCallId || ""),
+      });
+      setTimeout(() => {
+        if (pendingAuth.has(authId)) {
+          pendingAuth.delete(authId);
+          resolve({ kind: "rejected", reason: "sign-in request timed out" });
+        }
+      }, 30_000);
+    });
+  };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let agent: any = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -89,6 +109,16 @@ export async function runCursorSdkWorker(): Promise<number> {
         break;
       }
       const type = String(msg.type || "");
+
+      if (type === "mcp_auth_res") {
+        const authId = String(msg.authId || "");
+        const r = pendingAuth.get(authId);
+        if (r) {
+          pendingAuth.delete(authId);
+          r(msg.decision);
+        }
+        continue;
+      }
 
       if (type === "tool_res") {
         const callId = String(msg.callId || "");
@@ -132,23 +162,25 @@ export async function runCursorSdkWorker(): Promise<number> {
               t.inputSchema as Json | undefined,
             );
           }
-          const local = { cwd, customTools };
           const modelSel = modelParams.length ? { id: model, params: modelParams } : { id: model };
-          const sdkMode = mode === "plan" ? "plan" : "agent";
-          const createOpts = {
+          const { buildSdkAgentOptions } = await import("./sdk_agent_options");
+          const mcpServers =
+            msg.mcpServers && typeof msg.mcpServers === "object" && !Array.isArray(msg.mcpServers)
+              ? (msg.mcpServers as never)
+              : undefined;
+          const sdkOpts = buildSdkAgentOptions({
             apiKey,
             model: modelSel,
-            local,
-            mode: sdkMode,
-          };
+            cwd,
+            customTools,
+            mode,
+            mcpServers,
+            onMcpAuthRequest: msg.mcpAuth ? (mcpAuthProxy as never) : undefined,
+          });
+          const createOpts = sdkOpts.create;
           if (agentId) {
             try {
-              agent = await Agent.resume(agentId, {
-                apiKey,
-                model: modelSel,
-                local,
-                mode: sdkMode,
-              } as never);
+              agent = await Agent.resume(agentId, sdkOpts.resume as never);
             } catch {
               agent = await Agent.create(createOpts as never);
             }

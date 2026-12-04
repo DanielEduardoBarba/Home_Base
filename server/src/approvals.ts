@@ -191,3 +191,53 @@ export async function requestApproval(opts: {
     });
   });
 }
+
+/**
+ * Non-blocking operator approval (1.26 MCP sign-in cards). Unlike
+ * requestApproval this never auto-allows (no "auto" policy, no fail-open when
+ * nobody is watching): it only records a pending card and calls `onResolve`
+ * when the operator answers. Times out to deny.
+ */
+export function registerOperatorApproval(
+  opts: { kind: string; tool: string; detail: string; chatId?: string; agentId?: string },
+  onResolve: (allow: boolean) => void,
+  timeoutMs = 30 * 60_000,
+): string {
+  const id = randomBytes(8).toString("hex");
+  const createdAt = Date.now() / 1000;
+  const timer = setTimeout(() => {
+    if (!pending.has(id)) return;
+    pending.delete(id);
+    void import("./cursor")
+      .then(({ broadcastAllCursor }) =>
+        broadcastAllCursor({ type: "approval-resolved", id, timedOut: true }),
+      )
+      .catch(() => undefined);
+    onResolve(false);
+  }, timeoutMs);
+  pending.set(id, {
+    id,
+    kind: opts.kind,
+    tool: opts.tool,
+    detail: opts.detail,
+    agentId: opts.agentId,
+    createdAt,
+    resolve: (r) => onResolve(r.permission === "allow"),
+    timer,
+  });
+  void import("./cursor")
+    .then(({ broadcastAllCursor }) =>
+      broadcastAllCursor({
+        type: "approval",
+        id,
+        kind: opts.kind,
+        tool: opts.tool,
+        detail: opts.detail,
+        chatId: opts.chatId,
+        agentId: opts.agentId,
+        createdAt,
+      }),
+    )
+    .catch(() => undefined);
+  return id;
+}

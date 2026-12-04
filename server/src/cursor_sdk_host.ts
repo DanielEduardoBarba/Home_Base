@@ -2,6 +2,8 @@
  * HB-OWN-02: Spawn Cursor SDK jobs as a setpriv/runuser child of the checkout
  * owner (real uid/gid/groups), not just HOME/USER env on a root process.
  */
+import type { InlineMcpServer } from "./bot_connectors";
+import type { McpAuthDecisionLike, McpAuthRequestLike } from "./bot_connector_auth";
 import { spawn, type Subprocess } from "bun";
 import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -251,6 +253,9 @@ export async function createOwnerSdkAgentHandle(opts: {
   agentId?: string | null;
   tools: Record<string, ToolDef>;
   owner?: SeatUser;
+  /** 1.26: per-bot inline MCP servers (secret values resolved; never logged). */
+  mcpServers?: Record<string, InlineMcpServer>;
+  onMcpAuthRequest?: (req: McpAuthRequestLike) => Promise<McpAuthDecisionLike | undefined>;
 }): Promise<{ agent: AgentHandleLike; childUid: number; childGid: number }> {
   const seat =
     opts.owner && opts.owner.uid > 0
@@ -308,6 +313,10 @@ export async function createOwnerSdkAgentHandle(opts: {
       for (;;) {
         const msg = await session.next();
         const type = String(msg.type || "");
+        if (type === "mcp_auth_req") {
+          session.send(await answerWorkerMcpAuth(msg, opts.onMcpAuthRequest));
+          continue;
+        }
         if (type === "tool_req") {
           const callId = String(msg.callId || "");
           const name = String(msg.name || "");
@@ -406,16 +415,7 @@ export async function createOwnerSdkAgentHandle(opts: {
     });
   };
 
-  const created = await request({
-    type: "create",
-    apiKey: opts.apiKey,
-    cwd: opts.cwd,
-    model: opts.model,
-    ...(opts.modelParams?.length ? { modelParams: opts.modelParams } : {}),
-    mode: opts.mode,
-    agentId: opts.agentId || null,
-    tools: toolMeta,
-  });
+  const created = await request(buildWorkerCreateMessage({ ...opts, toolMeta }));
 
   const agentId =
     created.agentId != null ? String(created.agentId) : undefined;
@@ -462,5 +462,54 @@ export async function createOwnerSdkAgentHandle(opts: {
     agent,
     childUid: session.ready.uid,
     childGid: session.ready.gid,
+  };
+}
+
+/** 1.26: the worker `create` frame (exported for tests). */
+export function buildWorkerCreateMessage(opts: {
+  apiKey: string;
+  cwd: string;
+  model: string;
+  modelParams?: Array<{ id: string; value: string }>;
+  mode: string;
+  agentId?: string | null;
+  toolMeta: Record<string, { description?: string; inputSchema?: Record<string, unknown> }>;
+  mcpServers?: Record<string, InlineMcpServer>;
+  onMcpAuthRequest?: unknown;
+}): Json {
+  const servers =
+    opts.mcpServers && Object.keys(opts.mcpServers).length ? opts.mcpServers : undefined;
+  return {
+    type: "create",
+    apiKey: opts.apiKey,
+    cwd: opts.cwd,
+    model: opts.model,
+    ...(opts.modelParams?.length ? { modelParams: opts.modelParams } : {}),
+    mode: opts.mode,
+    agentId: opts.agentId || null,
+    tools: opts.toolMeta,
+    ...(servers ? { mcpServers: servers as unknown as Json } : {}),
+    mcpAuth: Boolean(opts.onMcpAuthRequest),
+  } as Json;
+}
+
+/** 1.26: answer a worker's MCP sign-in request (default: reject). */
+export async function answerWorkerMcpAuth(
+  msg: Json,
+  handler?: (req: McpAuthRequestLike) => Promise<McpAuthDecisionLike | undefined>,
+): Promise<Json> {
+  const authId = String((msg as { authId?: unknown }).authId || "");
+  const serverName = String((msg as { serverName?: unknown }).serverName || "");
+  const toolCallId = String((msg as { toolCallId?: unknown }).toolCallId || "");
+  let decision: McpAuthDecisionLike | undefined;
+  try {
+    decision = handler ? await handler({ serverName, toolCallId }) : undefined;
+  } catch (e) {
+    decision = { kind: "rejected", reason: e instanceof Error ? e.message : String(e) };
+  }
+  return {
+    type: "mcp_auth_res",
+    authId,
+    decision: (decision || { kind: "rejected", reason: "sign-in not available" }) as unknown as Json,
   };
 }

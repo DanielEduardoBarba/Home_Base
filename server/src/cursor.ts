@@ -2098,6 +2098,9 @@ async function createAgentHandle(opts: {
   // checkout owner (real uid/gid/groups). Keep post-run ownership repair as a
   // backstop for any leftover root-owned files.
   const modelSel = toModelSelection(opts.model || defaultModel(), opts.modelParams);
+  // 1.26: per-bot connectors as inline mcpServers + operator-approved sign-in.
+  const { botAgentMcpOptions } = await import("./bot_mcp_wiring");
+  const botMcp = await botAgentMcpOptions(opts.projectId, opts.chatId);
 
   if (shouldRunSdkAsOwner(opts.cwd)) {
     const owner = resolveProjectOwner(opts.cwd);
@@ -2110,6 +2113,8 @@ async function createAgentHandle(opts: {
       agentId: opts.agentId,
       tools: customTools,
       owner,
+      mcpServers: botMcp.mcpServers,
+      onMcpAuthRequest: botMcp.onMcpAuthRequest,
     });
     appendTrace(
       "info",
@@ -2120,29 +2125,26 @@ async function createAgentHandle(opts: {
   }
 
   const { Agent } = await import("@cursor/sdk");
-  const local = {
-    cwd: opts.cwd,
-    customTools,
-  };
-
-  const sdkMode = opts.mode === "plan" ? "plan" : "agent";
-
-  const createOpts = {
+  const { buildSdkAgentOptions } = await import("./sdk_agent_options");
+  const sdkOpts = buildSdkAgentOptions({
     apiKey,
     model: modelSel,
-    local,
-    mode: sdkMode,
-  } as Parameters<typeof Agent.create>[0];
+    cwd: opts.cwd,
+    customTools,
+    mode: opts.mode,
+    mcpServers: botMcp.mcpServers,
+    onMcpAuthRequest: botMcp.onMcpAuthRequest,
+  });
+
+  const createOpts = sdkOpts.create as Parameters<typeof Agent.create>[0];
 
   let agent: Awaited<ReturnType<typeof Agent.create>>;
   if (opts.agentId) {
     try {
-      agent = await Agent.resume(opts.agentId, {
-        apiKey,
-        model: modelSel,
-        local,
-        mode: sdkMode,
-      } as Parameters<typeof Agent.resume>[1]);
+      agent = await Agent.resume(
+        opts.agentId,
+        sdkOpts.resume as Parameters<typeof Agent.resume>[1],
+      );
     } catch {
       agent = await Agent.create(createOpts);
     }

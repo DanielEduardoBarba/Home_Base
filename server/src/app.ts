@@ -3387,7 +3387,84 @@ app.patch("/api/bots/:botId", async (c) => {
 
 app.delete("/api/bots/:botId", async (c) => {
   await requireAuth(c);
-  return c.json(deleteBot(c.req.param("botId")));
+  const botId = c.req.param("botId");
+  const result = deleteBot(botId);
+  // 1.26: a deleted bot's connectors and secrets go with it.
+  try {
+    const { deleteAllBotConnectors } = await import("./bot_connectors");
+    const { deleteAllBotSecrets } = await import("./bot_secrets");
+    deleteAllBotConnectors(botId);
+    deleteAllBotSecrets(botId);
+  } catch {
+    /* ignore */
+  }
+  return c.json(result);
+});
+
+// 1.26 — per-bot connectors + secret names (Web GUI operator only; MCP Bearer
+// is refused on /api/*). Secret values are write-only: never returned.
+const requireBotForConnectors = (botId: string) => {
+  const bot = getBot(botId);
+  if (!bot) throw new HttpError(404, "bot not found");
+  return bot;
+};
+
+app.get("/api/bots/:botId/connectors", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { listBotConnectors } = await import("./bot_connectors");
+  const { listBotSecretNames } = await import("./bot_secrets");
+  const { pendingMcpAuthFor } = await import("./bot_connector_auth");
+  const connectors = listBotConnectors(bot.id).map((cn) => ({
+    ...cn,
+    authPending: Boolean(pendingMcpAuthFor(bot.id, cn.name)),
+  }));
+  return c.json({ connectors, secrets: listBotSecretNames(bot.id) });
+});
+
+app.post("/api/bots/:botId/connectors", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { createBotConnector } = await import("./bot_connectors");
+  const body = await readJson<Record<string, unknown>>(c);
+  return c.json({ connector: createBotConnector(bot.id, body, "human") });
+});
+
+app.patch("/api/bots/:botId/connectors/:connectorId", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { updateBotConnector } = await import("./bot_connectors");
+  const body = await readJson<Record<string, unknown>>(c);
+  return c.json({ connector: updateBotConnector(c.req.param("connectorId"), body, bot.id) });
+});
+
+app.delete("/api/bots/:botId/connectors/:connectorId", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { deleteBotConnector } = await import("./bot_connectors");
+  return c.json(deleteBotConnector(c.req.param("connectorId"), bot.id));
+});
+
+app.get("/api/bots/:botId/secrets", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { listBotSecretNames } = await import("./bot_secrets");
+  return c.json({ secrets: listBotSecretNames(bot.id) });
+});
+
+app.put("/api/bots/:botId/secrets/:name", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { setBotSecret } = await import("./bot_secrets");
+  const body = await readJson<{ value?: string }>(c);
+  return c.json({ secret: setBotSecret(bot.id, c.req.param("name"), body.value) });
+});
+
+app.delete("/api/bots/:botId/secrets/:name", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { deleteBotSecret } = await import("./bot_secrets");
+  return c.json(deleteBotSecret(bot.id, c.req.param("name")));
 });
 
 /**

@@ -8931,3 +8931,52 @@ html.hb-view-max .hb-topbar {
   font-size: 0.8rem;
   color: var(--hb-danger);
 }
+
+/* 1.26 — bot Connectors section (works at 390px: single column, wrapping rows). */
+.hb-bots-connectors {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.hb-bots-connector-list li {
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.hb-bots-connector-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+.hb-bots-connector-target {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  overflow-wrap: anywhere;
+}
+.hb-bots-connector-warn {
+  color: var(--hb-amber, #d4a017);
+}
+.hb-bots-connector-form {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.hb-bots-connector-form input,
+.hb-bots-connector-form select,
+.hb-bots-connector-form textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.hb-bots-connector-subhead {
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+}
+@media (min-width: 720px) {
+  .hb-bots-secret-form {
+    grid-template-columns: 1fr 1fr auto;
+    align-items: end;
+  }
+}

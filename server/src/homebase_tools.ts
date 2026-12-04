@@ -93,6 +93,11 @@ export const SEATMATE_DENIED_BOT_TOOLS = [
   "homebase_bot_group_create",
   "homebase_bot_group_update",
   "homebase_bot_group_delete",
+  // 1.26: connectors are operator-only (a bot cannot add/edit/see its own).
+  "homebase_bot_connector_list",
+  "homebase_bot_connector_create",
+  "homebase_bot_connector_update",
+  "homebase_bot_connector_delete",
 ] as const;
 
 export const HUMAN_ONLY_CAPABILITIES = [
@@ -296,6 +301,10 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_bot_routine_update: "bots",
   homebase_bot_routine_delete: "bots",
   homebase_bot_routine_run: "bots",
+  homebase_bot_connector_list: "bots",
+  homebase_bot_connector_create: "bots",
+  homebase_bot_connector_update: "bots",
+  homebase_bot_connector_delete: "bots",
 };
 
 export function normalizeMcpFeatures(
@@ -3139,6 +3148,105 @@ export function buildHomebaseTools(
               source: "mcp",
             }),
           );
+        },
+      };
+
+      // 1.26 — per-bot MCP connectors. Operator MCP only (stripped from every
+      // seatmate surface via SEATMATE_DENIED_BOT_TOOLS). Secret VALUES are
+      // never accepted or returned here — the operator sets them in the Web GUI.
+      tools.homebase_bot_connector_list = {
+        description:
+          "List a Bot's MCP connectors (name, transport, command/url, secret NAMES it uses) and the names of its stored secrets. Never returns secret values.",
+        parameters: {
+          type: "object",
+          properties: { botId: { type: "string" } },
+          required: ["botId"],
+        },
+        execute: async (args) => {
+          const { getBot } = await import("./bots");
+          const bot = getBot(String(args.botId || ""));
+          if (!bot) return jsonBot({ ok: false, error: "bot not found" });
+          const { listBotConnectors } = await import("./bot_connectors");
+          const { listBotSecretNames } = await import("./bot_secrets");
+          return jsonBot({
+            connectors: listBotConnectors(bot.id),
+            secrets: listBotSecretNames(bot.id),
+          });
+        },
+      };
+      tools.homebase_bot_connector_create = {
+        description:
+          "Add an MCP connector to a Bot. transport=stdio (command, args, envSecrets=[SECRET_NAME…]) or http (url, headers with ${SECRET_NAME} templates, optional oauthClientId/oauthScopes). Literal secrets are refused; the operator stores values in the Web GUI.",
+        parameters: {
+          type: "object",
+          properties: {
+            botId: { type: "string" },
+            name: { type: "string" },
+            transport: { type: "string", enum: ["stdio", "http"] },
+            enabled: { type: "boolean" },
+            command: { type: "string" },
+            args: { type: "array", items: { type: "string" } },
+            envSecrets: { type: "array", items: { type: "string" } },
+            url: { type: "string" },
+            headers: { type: "object" },
+            oauthClientId: { type: "string" },
+            oauthScopes: { type: "array", items: { type: "string" } },
+          },
+          required: ["botId", "name", "transport"],
+        },
+        execute: async (args) => {
+          const { getBot } = await import("./bots");
+          const bot = getBot(String(args.botId || ""));
+          if (!bot) return jsonBot({ ok: false, error: "bot not found" });
+          const { createBotConnector } = await import("./bot_connectors");
+          const { botId: _b, ...input } = args;
+          void _b;
+          try {
+            return jsonBot(createBotConnector(bot.id, input, "mcp"));
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+      tools.homebase_bot_connector_update = {
+        description: "Update a Bot MCP connector by id (same fields as create).",
+        parameters: {
+          type: "object",
+          properties: {
+            connectorId: { type: "string" },
+            name: { type: "string" },
+            transport: { type: "string", enum: ["stdio", "http"] },
+            enabled: { type: "boolean" },
+            command: { type: "string" },
+            args: { type: "array", items: { type: "string" } },
+            envSecrets: { type: "array", items: { type: "string" } },
+            url: { type: "string" },
+            headers: { type: "object" },
+            oauthClientId: { type: "string" },
+            oauthScopes: { type: "array", items: { type: "string" } },
+          },
+          required: ["connectorId"],
+        },
+        execute: async (args) => {
+          const { updateBotConnector } = await import("./bot_connectors");
+          const { connectorId, ...input } = args;
+          try {
+            return jsonBot(updateBotConnector(String(connectorId || ""), input));
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+      tools.homebase_bot_connector_delete = {
+        description: "Delete a Bot MCP connector by id.",
+        parameters: {
+          type: "object",
+          properties: { connectorId: { type: "string" } },
+          required: ["connectorId"],
+        },
+        execute: async (args) => {
+          const { deleteBotConnector } = await import("./bot_connectors");
+          return jsonBot(deleteBotConnector(String(args.connectorId || "")));
         },
       };
     }

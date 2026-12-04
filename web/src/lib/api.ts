@@ -2186,6 +2186,36 @@ export const api = {
     request<{ ok: boolean }>(`/api/bots/routines/${encodeURIComponent(routineId)}`, {
       method: 'DELETE',
     }),
+  // 1.26 — per-bot connectors + secret names (values are write-only).
+  botConnectors: (botId: string) =>
+    request<{ connectors: BotConnectorRow[]; secrets: BotSecretMeta[] }>(
+      `/api/bots/${encodeURIComponent(botId)}/connectors`,
+    ),
+  botConnectorCreate: (botId: string, body: Record<string, unknown>) =>
+    request<{ connector: BotConnectorRow }>(`/api/bots/${encodeURIComponent(botId)}/connectors`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  botConnectorUpdate: (botId: string, connectorId: string, body: Record<string, unknown>) =>
+    request<{ connector: BotConnectorRow }>(
+      `/api/bots/${encodeURIComponent(botId)}/connectors/${encodeURIComponent(connectorId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+    ),
+  botConnectorDelete: (botId: string, connectorId: string) =>
+    request<{ ok: boolean }>(
+      `/api/bots/${encodeURIComponent(botId)}/connectors/${encodeURIComponent(connectorId)}`,
+      { method: 'DELETE' },
+    ),
+  botSecretSet: (botId: string, name: string, value: string) =>
+    request<{ secret: BotSecretMeta }>(
+      `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,
+      { method: 'PUT', body: JSON.stringify({ value }) },
+    ),
+  botSecretDelete: (botId: string, name: string) =>
+    request<{ ok: boolean }>(
+      `/api/bots/${encodeURIComponent(botId)}/secrets/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
   botRoutineRun: (routineId: string, forceWake?: boolean) =>
     request<{ ok: boolean; woke: boolean; reason: string }>(
       `/api/bots/routines/${encodeURIComponent(routineId)}/run`,
@@ -2249,3 +2279,26 @@ export const api = {
       body: JSON.stringify({ ticket }),
     }),
 }
+
+/** 1.26 — per-bot MCP connector (never holds secret values). */
+export type BotConnectorRow = {
+  id: string
+  botId: string
+  name: string
+  transport: 'stdio' | 'http'
+  enabled: boolean
+  command?: string
+  args?: string[]
+  envSecrets?: string[]
+  url?: string
+  headers?: Record<string, string>
+  oauthClientId?: string
+  oauthScopes?: string[]
+  authApprovedAt?: number
+  authPending?: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export type BotSecretMeta = { name: string; updatedAt: number; inject?: boolean }
+
