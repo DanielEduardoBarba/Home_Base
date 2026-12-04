@@ -22,6 +22,11 @@ export function GlobalSudoGate() {
 
   const pull = useCallback(async () => {
     try {
+      // Agent Chat / Bots already show an in-thread + composer sudo surface.
+      if (typeof document !== 'undefined' && document.querySelector('[data-hb-sudo-local]')) {
+        setOpen(false)
+        return
+      }
       const s = await api.sudoStatus()
       setHasVault(Boolean(s.cached || s.persistent || s.sessionCached))
       if (s.askpassWaiting && s.pending) {

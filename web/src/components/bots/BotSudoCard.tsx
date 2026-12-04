@@ -36,10 +36,16 @@ export function BotSudoCard({
   }
 
   return (
-    <form className="hb-botchat-sudo" onSubmit={submit} role="dialog" aria-label="Sudo">
+    <form
+      className="hb-botchat-sudo"
+      onSubmit={submit}
+      role="dialog"
+      aria-label="Sudo"
+      data-hb-sudo-local="1"
+    >
       <div className="hb-botchat-sudo-head">
         <strong>Sudo</strong>
-        <span>Encrypted · never used without your OK</span>
+        <span>Encrypted · never logged as a chat message</span>
       </div>
       {(prompt.command || prompt.prompt) && (
         <pre className="hb-botchat-sudo-cmd">{prompt.command || prompt.prompt}</pre>

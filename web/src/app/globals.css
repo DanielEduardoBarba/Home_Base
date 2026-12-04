@@ -7211,6 +7211,23 @@ html.hb-view-max .hb-topbar {
   flex: 1;
 }
 
+.hb-botchat-composer.is-sudo {
+  border-top-color: color-mix(in srgb, var(--hb-amber) 45%, var(--hb-line));
+  background: color-mix(in srgb, var(--hb-amber) 8%, var(--hb-panel));
+}
+
+.hb-botchat-input--sudo {
+  -webkit-text-security: disc;
+  font-family: inherit;
+}
+
+.hb-botchat-sudo-composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
 /* —— Global sudo gate (any scene) —— */
 .hb-global-sudo-backdrop {
   position: fixed;

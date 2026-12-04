@@ -3071,6 +3071,42 @@ export function ChatPanel({
     opts?: { prompt?: string; replaceLastUser?: boolean; skipOptimistic?: boolean },
   ) {
     e?.preventDefault()
+    // When sudo is open, the composer is a secure password field — never send as LLM text.
+    if (sudoOpen && !opts?.replaceLastUser) {
+      const pw = (opts?.prompt ?? input).trim()
+      if (!pw) return
+      setSudoPassword(pw)
+      setComposerText('')
+      clearChatDraft(project?.id || '', activeId || '')
+      setSudoBusy(true)
+      pushRunLog('submitting sudo password from composer (not logged)')
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        void api
+          .setSudo(pw, { persistent: sudoRemember })
+          .then(() => {
+            setSudoBusy(false)
+            setSudoOpen(false)
+            setSudoPassword('')
+          })
+          .catch((err) => {
+            setSudoBusy(false)
+            setError(err instanceof Error ? err.message : String(err))
+          })
+        return
+      }
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'sudo',
+          password: pw,
+          persistent: sudoRemember,
+          id: sudoId || undefined,
+          sessionId: sudoSessionId,
+          callId: sudoCallId,
+          chatId: activeIdRef.current,
+        }),
+      )
+      return
+    }
     const images = draftImages
     const contextPaths = draftContext
     let prompt = (opts?.prompt ?? input).trim()
@@ -4351,6 +4387,7 @@ export function ChatPanel({
       {sudoOpen && (
         <form
           onSubmit={submitSudo}
+          data-hb-sudo-local="1"
           className="rounded-xl border border-amber/45 bg-amber/10 px-3 py-2.5 space-y-2 mr-4 hb-chat-enter"
         >
           <div className="flex items-center gap-2 text-xs font-semibold flex-wrap">
@@ -4507,9 +4544,10 @@ export function ChatPanel({
   const composer = (
     <form
       onSubmit={send}
+      data-hb-sudo-local={sudoOpen ? '1' : undefined}
       className={`hb-chat-composer shrink-0 border-t border-line relative ${
         isDock ? 'rounded-b-2xl' : ''
-      }`}
+      }${sudoOpen ? ' is-sudo' : ''}`}
     >
       {settingsOpen && (
         <>
@@ -5039,71 +5077,101 @@ export function ChatPanel({
               onClose={() => setAtMention(null)}
             />
           )}
-          <textarea
-            ref={textareaRef}
-            value={input}
-            onChange={(e) => {
-              const v = e.target.value
-              setComposerText(v)
-              if (editingLast && !v.trim()) setEditingLast(false)
-              syncAtMention(v, e.target.selectionStart ?? v.length)
-            }}
-            onSelect={(e) => {
-              const t = e.currentTarget
-              syncAtMention(t.value, t.selectionStart ?? t.value.length)
-            }}
-            rows={1}
-            placeholder={
-              listening || (isAgent && voiceMode)
-                ? 'Listening… speak in English'
-                : streaming
-                  ? `Steer follow-up (${cwdLabel})…`
-                  : editingLast
-                    ? 'Edit last message…'
-                    : draftImages.length || draftContext.length
-                      ? 'Add a note (optional)…'
-                      : `Message (@ for files · ${cwdLabel})…`
-            }
-            className={`hb-chat-textarea w-full resize-none outline-none focus:border-accent ${
-              listening || (isAgent && voiceMode) ? 'border-accent/60' : 'border-line'
-            }`}
-            enterKeyHint="send"
-            autoComplete="off"
-            onFocus={() => {
-              window.scrollTo(0, 0)
-              requestAnimationFrame(() => window.scrollTo(0, 0))
-            }}
-            onPaste={(e) => {
-              const files = [...e.clipboardData.items]
-                .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
-                .map((it) => it.getAsFile())
-                .filter((f): f is File => !!f)
-              if (files.length) {
-                e.preventDefault()
-                void addDraftFiles(files)
+          {sudoOpen ? (
+            <input
+              type="password"
+              value={input}
+              onChange={(e) => setComposerText(e.target.value)}
+              placeholder={
+                sudoHasVault ? 'Or enter a different sudo password…' : 'sudo password — Send uses it once'
               }
-            }}
-            onKeyDown={(e) => {
-              if (atMention && (e.key === 'Enter' || e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-                // AtMentionPicker handles these in capture phase.
-                return
+              className="hb-chat-textarea w-full outline-none focus:border-accent border-amber/50"
+              enterKeyHint="send"
+              autoComplete="current-password"
+              autoFocus
+              onFocus={() => {
+                window.scrollTo(0, 0)
+                requestAnimationFrame(() => window.scrollTo(0, 0))
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  send(e)
+                }
+              }}
+            />
+          ) : (
+            <textarea
+              ref={textareaRef}
+              value={input}
+              onChange={(e) => {
+                const v = e.target.value
+                setComposerText(v)
+                if (editingLast && !v.trim()) setEditingLast(false)
+                syncAtMention(v, e.target.selectionStart ?? v.length)
+              }}
+              onSelect={(e) => {
+                const t = e.currentTarget
+                syncAtMention(t.value, t.selectionStart ?? t.value.length)
+              }}
+              rows={1}
+              placeholder={
+                listening || (isAgent && voiceMode)
+                  ? 'Listening… speak in English'
+                  : streaming
+                    ? `Steer follow-up (${cwdLabel})…`
+                    : editingLast
+                      ? 'Edit last message…'
+                      : draftImages.length || draftContext.length
+                        ? 'Add a note (optional)…'
+                        : `Message (@ for files · ${cwdLabel})…`
               }
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                if (listening) stopListening()
-                send(e)
-              }
-            }}
-          />
+              className={`hb-chat-textarea w-full resize-none outline-none focus:border-accent ${
+                listening || (isAgent && voiceMode) ? 'border-accent/60' : 'border-line'
+              }`}
+              enterKeyHint="send"
+              autoComplete="off"
+              onFocus={() => {
+                window.scrollTo(0, 0)
+                requestAnimationFrame(() => window.scrollTo(0, 0))
+              }}
+              onPaste={(e) => {
+                const files = [...e.clipboardData.items]
+                  .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+                  .map((it) => it.getAsFile())
+                  .filter((f): f is File => !!f)
+                if (files.length) {
+                  e.preventDefault()
+                  void addDraftFiles(files)
+                }
+              }}
+              onKeyDown={(e) => {
+                if (
+                  atMention &&
+                  (e.key === 'Enter' || e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown')
+                ) {
+                  // AtMentionPicker handles these in capture phase.
+                  return
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  if (listening) stopListening()
+                  send(e)
+                }
+              }}
+            />
+          )}
         </div>
         <div className="hb-chat-compose-actions">
           <button
             type="submit"
             disabled={
-              !connected || (!input.trim() && !draftImages.length && !draftContext.length)
+              sudoOpen
+                ? sudoBusy || !input.trim()
+                : !connected || (!input.trim() && !draftImages.length && !draftContext.length)
             }
             className={`hb-chat-send-btn disabled:opacity-40 border-0 ${
-              isAgent && voiceMode
+              isAgent && voiceMode && !sudoOpen
                 ? 'hb-agent-confirm'
                 : 'hb-btn-primary'
             }`}

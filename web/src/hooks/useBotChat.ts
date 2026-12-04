@@ -441,24 +441,50 @@ export function useBotChat(opts: UseBotChatOpts) {
       const pw = String(password || '')
       if (!pw) return
       setSudoBusy(true)
-      sendWs({
+      const ok = sendWs({
         type: 'sudo',
         password: pw,
         persistent: remember,
         id: sudoPrompt?.id || undefined,
         chatId: chatIdRef.current,
       })
+      if (ok) return
+      // WS down — REST vault still arms askpass for deploy/PTY.
+      void api
+        .setSudo(pw, { persistent: remember })
+        .then(() => {
+          setSudoBusy(false)
+          setSudoPrompt(null)
+          setSudoNote('sudo vaulted via API')
+        })
+        .catch((e) => {
+          setSudoBusy(false)
+          setError(e instanceof Error ? e.message : String(e))
+        })
     },
     [sendWs, sudoPrompt?.id],
   )
 
   const allowSavedSudo = useCallback(() => {
     setSudoBusy(true)
-    sendWs({ type: 'sudo_allow', id: sudoPrompt?.id || undefined })
+    if (sendWs({ type: 'sudo_allow', id: sudoPrompt?.id || undefined })) return
+    void api
+      .allowSudo(sudoPrompt?.id || undefined)
+      .then((r) => {
+        setSudoBusy(false)
+        if (r.ok === false) setError(r.error || 'No saved password')
+        else setSudoPrompt(null)
+      })
+      .catch((e) => {
+        setSudoBusy(false)
+        setError(e instanceof Error ? e.message : String(e))
+      })
   }, [sendWs, sudoPrompt?.id])
 
   const denySudo = useCallback(() => {
-    sendWs({ type: 'sudo_deny', id: sudoPrompt?.id || undefined })
+    if (!sendWs({ type: 'sudo_deny', id: sudoPrompt?.id || undefined })) {
+      void api.denySudo(sudoPrompt?.id || undefined).catch(() => undefined)
+    }
     setSudoPrompt(null)
     setSudoBusy(false)
   }, [sendWs, sudoPrompt?.id])
