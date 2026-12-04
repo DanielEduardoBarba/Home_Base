@@ -179,6 +179,8 @@ export type ChatTab = {
   model?: string;
   mode?: string;
   agentId?: string | null;
+  /** 1.26: connector names the bot's agent session was last opened with. */
+  botConnectorSig?: string;
   running?: boolean;
   updatedAt?: number;
   /**
@@ -2198,6 +2200,17 @@ async function createAgentHandle(opts: {
   return { agent: agent as never };
 }
 
+let connectorSigImpl: ((projectId: string) => Promise<string | undefined>) | null = null;
+/** Test seam for the connector-change session reset. */
+export function _setBotConnectorSignatureForTests(fn: typeof connectorSigImpl): void {
+  connectorSigImpl = fn;
+}
+async function botConnectorSignatureFor(projectId: string): Promise<string | undefined> {
+  if (connectorSigImpl) return connectorSigImpl(projectId);
+  const { botConnectorSignature } = await import("./bot_mcp_wiring");
+  return botConnectorSignature(projectId);
+}
+
 function toolCallName(tc: unknown): string {
   if (!tc || typeof tc !== "object") return "tool";
   const o = tc as Record<string, unknown>;
@@ -3727,7 +3740,28 @@ async function startRun(
         agentId,
       });
 
+    // 1.26: all connectors removed since the last turn → the SDK can't resume
+    // with fewer options, so start fresh on purpose and say so in the chat.
+    const connectorSig = await botConnectorSignatureFor(projectId);
+    if (connectorSig !== undefined) {
+      const { connectorSessionShouldReset, CONNECTOR_RESET_NOTE } = await import("./bot_mcp_wiring");
+      if (connectorSessionShouldReset(tab.botConnectorSig, connectorSig, !!storedId)) {
+        appendTrace("info", `bot chat ${key}: connectors removed — fresh agent session`, "bots");
+        storedId = null;
+        tab.agentId = null;
+        tab.messages.push({
+          id: `hb-connector-reset-${randomBytes(4).toString("hex")}`,
+          role: "system",
+          text: CONNECTOR_RESET_NOTE,
+          at: Date.now(),
+        });
+        saveWorkspace(projectId);
+        broadcast(projectId, { type: "tab", tab });
+      }
+    }
+
     let { agent } = await makeAgent(storedId);
+    if (connectorSig !== undefined) tab.botConnectorSig = connectorSig;
     let agentId =
       (agent as { agentId?: string }).agentId ||
       (agent as { agent_id?: string }).agent_id ||

@@ -46,3 +46,37 @@ export async function botAgentMcpOptions(
     onMcpAuthRequest: makeBotMcpAuthHandler({ botId: bot.id, botName: bot.name, chatId }),
   };
 }
+
+
+/**
+ * 1.26: a stable signature of the connector set a bot run would get ("" when
+ * none). undefined for non-bot projects.
+ */
+export async function botConnectorSignature(projectId: string): Promise<string | undefined> {
+  if (!String(projectId || "").startsWith("hb-bot-")) return undefined;
+  try {
+    const { findBotByProjectId } = await import("./bots");
+    const bot = findBotByProjectId(projectId);
+    if (!bot) return undefined;
+    const servers = resolveBotMcpServers(bot.id, { workspacePath: bot.workspacePath });
+    return Object.keys(servers).sort().join(",");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The SDK refuses a resume that carries fewer options than the original send,
+ * so when a chat that ran with connectors now has none, we start a fresh agent
+ * on purpose (accepted by the operator) and tell the chat why.
+ */
+export function connectorSessionShouldReset(
+  prevSig: string | undefined,
+  nextSig: string | undefined,
+  hasAgentId: boolean,
+): boolean {
+  return hasAgentId && !!prevSig && nextSig === "";
+}
+
+export const CONNECTOR_RESET_NOTE =
+  "Session reset: this bot's connectors changed (all were removed), so it started a fresh session. Its memory and this chat history are kept.";
