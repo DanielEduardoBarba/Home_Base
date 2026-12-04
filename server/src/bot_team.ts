@@ -41,6 +41,7 @@ import {
   type CollabPolicy,
 } from "./bot_levels";
 import { isBotProjectId, stepFromTool, type BotStep } from "./bot_chat_wire";
+import { botPassGate } from "./bot_spend";
 import {
   appendBotWorkLog,
   buildGroupPromptContext,
@@ -1138,7 +1139,20 @@ async function executeTurn(
   }
 
   // Reasoning depth max: an independent double-check before teammates build on it.
-  if (ownWork && depth.verifyPass && !room.stop && !turn.abort.signal.aborted) {
+  // 1.26: the double-check is its own pass — check the spending cap before it,
+  // so a turn that reached the cap is not followed by one more.
+  const capReason = ownWork && depth.verifyPass ? botPassGate(bot.id) : "";
+  if (capReason) {
+    (card.steps || (card.steps = [])).push({
+      id: `verify-cap-${card.id}`,
+      kind: "note",
+      label: `Double-check skipped: spending cap reached (${capReason}).`,
+      status: "done",
+    });
+    saveChatWorkspace(group.projectId, { now: true });
+    roomEvent(group, { type: "room-msg", msg: card });
+  }
+  if (ownWork && depth.verifyPass && !capReason && !room.stop && !turn.abort.signal.aborted) {
     const correction = await runVerify(room, group, bot, turn, card, {
       chatId,
       prompt: VERIFY_PROMPT,

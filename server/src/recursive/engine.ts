@@ -90,6 +90,12 @@ export type EngineDeps = {
    * (e.g. Plan-mode plan steps). Applied before scope/review.
    */
   afterWorkerSeeds?: () => Promise<string[] | void> | string[] | void;
+  /**
+   * 1.26 spending cap: checked before EVERY agent pass (checklist writer,
+   * each worker round, each reviewer). A non-empty reason stops the job
+   * before that pass starts, so a follow-up never pushes a bot past its cap.
+   */
+  spendGate?: (pass: "checklist" | "worker" | "reviewer") => Promise<string | null | undefined> | string | null | undefined;
 };
 
 const REASON_TEXT: Record<ExitReason, string> = {
@@ -244,6 +250,19 @@ export async function runRecursive(input: {
     return false;
   };
   const cancelled = () => Boolean(deps.isCancelled?.());
+  const capReason = async (pass: "checklist" | "worker" | "reviewer"): Promise<string> => {
+    if (!deps.spendGate) return "";
+    try {
+      return String((await deps.spendGate(pass)) || "");
+    } catch {
+      return "";
+    }
+  };
+  const capStop = (pass: string, reason: string) =>
+    finish(
+      { status: "needs_you", reason: "budget_exceeded" },
+      `Stopped before the ${pass} pass: this bot reached its spending cap (${reason}). No further agents were started.`,
+    );
 
   // --- scope baseline (before any agent runs, AFTER the upstream pull) ---
   let baseline: ScopeBaseline = resume?.scopeBaseline ?? { head: "", dirty: {} };
@@ -280,6 +299,8 @@ export async function runRecursive(input: {
   if (resume) {
     checklist = resume.checklist!;
   } else {
+    const capC = await capReason("checklist");
+    if (capC) return capStop("checklist", capC);
     const t0 = now();
     try {
       const out = await deps.roles.writeChecklist({ prompt, profileChecks: o.profileChecks, model: o.checklistModel });
@@ -368,6 +389,8 @@ export async function runRecursive(input: {
       const wPrompt = followUp
         ? buildWorkerFollowUpPrompt({ originalPrompt: prompt, failed: followUp.failed })
         : prompt;
+      const capW = await capReason("worker");
+      if (capW) return capStop("worker", capW);
       const w0 = now();
       let wr: WorkerResult;
       try {
@@ -467,6 +490,8 @@ export async function runRecursive(input: {
     if (openRunnable.length) {
       if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
       if (!resume && overBudget()) return finish({ status: "needs_you", reason: "budget_exceeded" });
+      const capR = await capReason("reviewer");
+      if (capR) return capStop("reviewer", capR);
       let models: string[] = [];
       try {
         models = await deps.availableModels();

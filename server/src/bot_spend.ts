@@ -147,6 +147,25 @@ export function beginBotTurn(
 }
 
 /**
+ * 1.26 — gate for one pass of a multi-pass run (recursive checklist /
+ * worker / reviewer, room double-check). Checked before EACH pass, not only
+ * at run start. `count: true` is for passes that do not go through the chat
+ * run path (which counts its own turn): it counts the pass when allowed.
+ * Returns the cap reason when the pass must not start, else "".
+ */
+export function botPassGate(botId: string, opts: { count?: boolean } = {}, now = Date.now()): string {
+  const s = readStore();
+  const u = usageFor(s, botId, now);
+  const reason = overReason(s.caps[botId] || null, u);
+  if (reason) return reason;
+  if (opts.count) {
+    u.turns += 1;
+    writeStore(s);
+  }
+  return "";
+}
+
+/**
  * Token usage from an SDK stream update (0 when it carries none). Only the
  * `turn-ended` usage is counted: it is the turn's total, so also counting
  * `token-delta` / `model-call-completed` would double-count. Per the SDK,

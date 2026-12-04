@@ -1802,6 +1802,7 @@ function launchRecursiveJob(a: {
           },
           // Baseline AFTER the pull: only the handoff worker pulls, so only then.
           syncUpstream: a.plainWorker ? undefined : syncUpstream,
+          spendGate: (pass) => recursiveSpendGate(job.projectId, pass),
           approveChecklist: (c) =>
             new Promise<Checklist>((resolve, reject) => {
               rs.pendingApproval = { checklist: c, resolve, reject };
@@ -2070,6 +2071,27 @@ function logRecursiveAction(rs: RecursiveRunState, kind: "recheck" | "edit_check
 }
 
 /**
+ * 1.26 spending cap for a bot's recursive job, checked before every pass.
+ * Worker rounds run through the chat run path, which counts the turn itself;
+ * the checklist writer and reviewer are separate agents, so they count here.
+ */
+export async function recursiveSpendGate(projectId: string, pass: "checklist" | "worker" | "reviewer"): Promise<string> {
+  try {
+    const [{ isBotProjectId }, { findBotByProjectId }, { botPassGate }] = await Promise.all([
+      import("./bot_chat_wire"),
+      import("./bots"),
+      import("./bot_spend"),
+    ]);
+    if (!isBotProjectId(projectId)) return "";
+    const bot = findBotByProjectId(projectId);
+    if (!bot) return "";
+    return botPassGate(bot.id, { count: pass !== "worker" });
+  } catch {
+    return "";
+  }
+}
+
+/**
  * "Re-run check": the reviewer ONLY, on the SAME locked checklist and the SAME scope baseline. No checklist
  * writer, no worker. Returns as soon as it started; the job shows running, then the new verdicts.
  */
@@ -2106,6 +2128,7 @@ export function recheckRecursiveJob(jobId: string, projectId?: string): { ok: bo
             rs.report = r;
             persistRecursiveReport(job.id, r);
           },
+          spendGate: (pass) => recursiveSpendGate(job.projectId, pass),
         },
       });
       rs.report = report;

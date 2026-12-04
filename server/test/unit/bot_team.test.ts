@@ -477,6 +477,28 @@ describe("team rooms: each bot is its own agent", () => {
     ]);
   });
 
+  test("spending cap: a turn that reaches the cap is not followed by a double-check pass", async () => {
+    setBotsSettings({ collabLevel: 2, reasoningDepth: 5 });
+    const spend = await import("../../src/bot_spend");
+    spend._resetBotSpendForTests();
+    const { bots, group } = await makeTeam([["Nova", "Developer"], ["Vera", "QA"]]);
+    const nova = bots[0]!;
+    // One turn left: the main pass uses it (counted as the real run path would).
+    spend.setBotSpendCap(nova.id, { period: "day", maxTurns: 1 });
+    const { calls } = useScript((ctx) => {
+      if (!ctx.prompt.startsWith("[Double-check pass")) spend.beginBotTurn(ctx.bot.id, ctx.chatId);
+      return { text: "Patched the parser.", steps: [SHELL_STEP] };
+    });
+    await _roomHumanMessageForTests(group.id, "@Nova patch the parser");
+    await _waitRoomIdleForTests(group.id);
+    expect(calls.map((c) => c.bot)).toEqual(["Nova"]); // no second pass
+    expect(spend.getBotSpend(nova.id).usage.turns).toBe(1); // never past the cap
+    const card = roomMessages(group).find((m) => m.bot?.name === "Nova")!;
+    expect(card.turn?.verified).toBeUndefined();
+    expect(card.steps!.some((s) => s.label.includes("Double-check skipped: spending cap reached"))).toBe(true);
+    spend._resetBotSpendForTests();
+  });
+
   test("a double-check that had to fix something says so in the room", async () => {
     setBotsSettings({ collabLevel: 2, reasoningDepth: 5 });
     const { group } = await makeTeam([["Nova", "Developer"], ["Vera", "QA"]]);
