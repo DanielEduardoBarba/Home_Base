@@ -6815,16 +6815,18 @@ html.hb-view-max .hb-topbar {
 .hb-bots-profile-workspace {
   flex: 1;
   min-height: 18rem;
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--hb-line);
   border-radius: 0.55rem;
   overflow: hidden;
   background: var(--hb-bg);
 }
 
-.hb-bots-profile-workspace .hb-files,
-.hb-bots-profile-workspace .hb-files-root {
+.hb-bots-profile-workspace > * {
+  flex: 1;
+  min-height: 0;
   height: 100%;
-  min-height: 18rem;
 }
 
 .hb-bots-profile-control-grid {
