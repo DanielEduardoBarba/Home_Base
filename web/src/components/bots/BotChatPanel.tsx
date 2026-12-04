@@ -336,7 +336,7 @@ export function BotChatPanel({
             ? phase === 'thinking'
               ? 'thinking…'
               : 'live'
-            : connState === 'open'
+            : connState === 'live'
               ? ''
               : connState}
         </p>

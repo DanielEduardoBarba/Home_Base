@@ -571,12 +571,24 @@ build_web_dist() {
     touch "$web_stamp"
   fi
   reclaim_web_build_dirs
+  HB_STEP="web UI build"
+  local log
+  log="$(mktemp "${TMPDIR:-/tmp}/homebase-web-build.XXXXXX")"
   # Cap worker threads under memory pressure so deploy still works on a busy laptop.
-  (
-    cd web
+  if ! (
+    cd web || exit 1
     export UV_THREADPOOL_SIZE="${UV_THREADPOOL_SIZE:-2}"
     npm run build
-  )
+  ) 2>&1 | tee "$log"; then
+    local where what
+    where="$(grep -m1 -oE '^\./[^ ]+:[0-9]+:[0-9]+' "$log" | sed 's#^\./#web/#' || true)"
+    what="$(grep -m1 -E '(Type error|Error|error TS[0-9]+):' "$log" | sed 's/^[[:space:]]*//' || true)"
+    HB_FAIL_DETAIL="${where:+$where }${what:-see terminal output}"
+    rm -f "$log"
+    echo "Error: web UI build failed" >&2
+    exit 1
+  fi
+  rm -f "$log"
 }
 
 # Soft sudo for --clean (do not abort the whole clean if the user skips the password).
@@ -1428,6 +1440,7 @@ cmd_bin_bun() {
 
   # Compile entry; wrapper/self-test still apply. SPA served from BUNDLE_ROOT/web/dist
   # next to the installed binary (deploy copies web/dist into INSTALL_SHARE).
+  HB_STEP="server binary compile"
   (
     cd "$(bun_server_dir)"
     bun build --compile --outfile "$BIN_PATH" src/entry.ts
@@ -1614,6 +1627,119 @@ ensure_homebased_running_on_exit() {
   fi
   echo "    error: systemctl could not start $SERVICE_NAME — run: systemctl start $SERVICE_NAME" >&2
   return 1
+}
+
+# Deploy/service failures → toast in the running Home Base. POST to the prod
+# instance (loopback + hook_secret); when it is down or predates the endpoint,
+# append to its notifications.jsonl so the UI picks it up on the next poll.
+HB_NOTIFY_ON_FAIL=0
+HB_NOTIFY_WHAT="Deploy"
+HB_STEP=""
+HB_FAIL_DETAIL=""
+
+# Run without ever prompting (safe inside EXIT traps / after sudo expired).
+run_priv_noprompt() {
+  if [[ "$(id -u)" -eq 0 || "${PRIV_MODE}" == "root" ]]; then
+    "$@"
+  elif [[ "${PRIV_MODE}" == "sudo" ]]; then
+    sudo -n "$@"
+  else
+    return 1
+  fi
+}
+
+notify_homebase() {
+  local level="$1" title="$2" body="${3:-}"
+  command -v python3 >/dev/null 2>&1 || return 0
+  refresh_prod_port 2>/dev/null || true
+  local runtime="$HOMEBASE_VAR/.runtime" secret=""
+  if [[ -r "$runtime/hook_secret" ]]; then
+    secret="$(cat "$runtime/hook_secret" 2>/dev/null || true)"
+  else
+    secret="$(run_priv_noprompt cat "$runtime/hook_secret" 2>/dev/null || true)"
+  fi
+  local version branch
+  version="$(cat "$ROOT/VERSION" 2>/dev/null || echo "?")"
+  branch="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")"
+
+  local line
+  line="$(
+    HB_N_SECRET="$secret" HB_N_PORT="$PROD_PORT" HB_N_LEVEL="$level" \
+    HB_N_TITLE="$title" HB_N_BODY="$body" HB_N_VERSION="$version" HB_N_BRANCH="$branch" \
+    HB_N_STEP="$HB_STEP" \
+      python3 - <<'PY' || true
+import json, os, secrets, sys, time, urllib.error, urllib.request
+from datetime import datetime, timezone
+
+e = os.environ
+meta = {"version": e["HB_N_VERSION"], "branch": e["HB_N_BRANCH"], "step": e["HB_N_STEP"]}
+payload = {
+    "title": e["HB_N_TITLE"][:200],
+    "body": e["HB_N_BODY"][:4000],
+    "level": e["HB_N_LEVEL"],
+    "category": "deploy",
+    "meta": meta,
+}
+if e["HB_N_SECRET"]:
+    data = json.dumps({**payload, "secret": e["HB_N_SECRET"]}).encode()
+    url = f"http://127.0.0.1:{e['HB_N_PORT']}/api/internal/notify"
+    for attempt in range(6):
+        try:
+            req = urllib.request.Request(
+                url, data=data, method="POST", headers={"Content-Type": "application/json"}
+            )
+            with urllib.request.urlopen(req, timeout=3) as r:
+                if json.loads(r.read() or b"{}").get("ok"):
+                    sys.exit(0)
+            break
+        except urllib.error.HTTPError:
+            break  # older binary / bad secret: retrying will not help
+        except Exception:
+            time.sleep(2)  # unit may still be (re)starting
+# Fallback: the JSON line for notifications.jsonl on stdout.
+print(json.dumps({
+    "id": secrets.token_hex(16),
+    "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    **payload,
+    "read": False,
+}))
+PY
+  )"
+  [[ -n "$line" ]] || return 0
+  local file="$runtime/notifications.jsonl"
+  if printf '%s\n' "$line" | run_priv_noprompt tee -a "$file" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ -w "$file" ]] && printf '%s\n' "$line" >>"$file" 2>/dev/null; then
+    return 0
+  fi
+  echo "    (could not post failure notification to Home Base)" >&2
+}
+
+notify_deploy_failed() {
+  local rc="$1"
+  local body=""
+  [[ -n "$HB_STEP" ]] && body="Failed during: $HB_STEP"
+  [[ -n "$HB_FAIL_DETAIL" ]] && body="${body:+$body — }$HB_FAIL_DETAIL"
+  if [[ "$rc" -eq 130 || "$rc" -eq 143 ]]; then
+    body="${body:+$body — }interrupted"
+  else
+    body="${body:+$body — }exit $rc"
+  fi
+  if [[ "${HOMEBASED_UNIT_STOPPED}" != "1" && "${INSTALL_USED_BACKUP:-0}" != "1" ]]; then
+    body="$body. Previous version is still running."
+  fi
+  notify_homebase error "$HB_NOTIFY_WHAT failed" "$body"
+}
+
+deploy_on_exit() {
+  local rc=$?
+  _stop_sudo_keepalive || true
+  ensure_homebased_running_on_exit || true
+  if [[ "$rc" -ne 0 && "$HB_NOTIFY_ON_FAIL" == "1" ]]; then
+    HB_NOTIFY_ON_FAIL=0
+    notify_deploy_failed "$rc" || true
+  fi
 }
 
 stop_homebased() {
@@ -1870,7 +1996,12 @@ cmd_service_linux() {
     exit 1
   fi
   ensure_priv_session "homebased service install"
-  trap '_stop_sudo_keepalive; ensure_homebased_running_on_exit' EXIT
+  if [[ "$HB_NOTIFY_ON_FAIL" != "1" ]]; then
+    HB_NOTIFY_ON_FAIL=1
+    HB_NOTIFY_WHAT="Service install"
+  fi
+  HB_STEP="install + restart $SERVICE_NAME"
+  trap deploy_on_exit EXIT
 
   INSTALL_USED_BACKUP=0
   if [[ -x "$BIN_PATH" ]]; then
@@ -1902,12 +2033,14 @@ cmd_service_linux() {
   fi
 
   if ! restart_homebased_service; then
+    HB_FAIL_DETAIL="${HB_FAIL_DETAIL:-$SERVICE_NAME did not come back up (journalctl -u $SERVICE_NAME)}"
     exit 1
   fi
-  trap - EXIT
 
   if [[ "${INSTALL_USED_BACKUP:-0}" == "1" ]] || [[ -f "$INSTALL_SHARE/.running-backup" ]]; then
     echo "    WARNING: running BACKUP binary — new build failed self-test; fix and redeploy" >&2
+    INSTALL_USED_BACKUP=1
+    HB_FAIL_DETAIL="new binary failed self-test; running the BACKUP binary"
     exit 1
   fi
 }
@@ -1971,9 +2104,14 @@ cmd_deploy() {
     return 0
   fi
 
+  HB_NOTIFY_ON_FAIL=1
+  HB_NOTIFY_WHAT="Deploy"
+  HB_STEP="sudo / setup"
+  trap deploy_on_exit EXIT
   hb_step "Build → install → restart ${SERVICE_NAME}"
   # Elevate before bin so reclaiming root-owned dist/web paths only prompts once.
   ensure_priv_session "install / deploy"
+  HB_STEP="build"
   cmd_bin
   # install_binary runs once inside cmd_service (avoid double-install, which
   # would copy the NEW primary over .bak and lose the real previous binary)

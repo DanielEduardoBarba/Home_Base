@@ -177,7 +177,12 @@ import {
 } from "./session_cookie";
 import { mintWsTicket, redeemWsTicket } from "./ws_tickets";
 import { readDailyLogs } from "./logging";
-import { clearRead, listNotifications, markRead } from "./notifications";
+import {
+  clearRead,
+  listNotifications,
+  markRead,
+  pushNotification,
+} from "./notifications";
 import { projectPublic, runAction, stopProject, tailLogs } from "./process";
 import { setCursorOnDemand, startCursorPlanCheckout } from "./cursor_spending";
 import { usageOverview, writePlanOverride } from "./usage_stats";
@@ -1952,6 +1957,64 @@ app.post("/api/internal/sudo-release", async (c) => {
     throw new HttpError(403, "bad secret");
   }
   return c.json(releaseSudoPassword({ id: body.id }));
+});
+
+/** build.sh reports deploy/build failures to the running instance (inbox + toast). */
+app.post("/api/internal/notify", async (c) => {
+  const host = (c.req.header("host") || "").split(":")[0];
+  const peer = clientIp(c);
+  const loopback =
+    peer === "127.0.0.1" ||
+    peer === "::1" ||
+    peer === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "localhost";
+  if (!loopback) {
+    noteSuspiciousRequest({
+      ip: peer,
+      path: "/api/internal/notify",
+      reason: "non-loopback internal notify",
+    });
+    throw new HttpError(403, "localhost only");
+  }
+  const body = z
+    .object({
+      secret: z.string().max(200).optional(),
+      title: z.string().min(1).max(200),
+      body: z.string().max(4000).optional(),
+      level: z.enum(["info", "success", "warn", "error"]).optional(),
+      category: z.string().max(40).optional(),
+      meta: z.record(z.string(), z.unknown()).optional(),
+    })
+    .parse(await readJson(c));
+  if (!verifySecret(String(body.secret || ""))) {
+    noteSuspiciousRequest({
+      ip: peer,
+      path: "/api/internal/notify",
+      reason: "bad hook secret",
+    });
+    throw new HttpError(403, "bad secret");
+  }
+  const level = body.level || "info";
+  const category = body.category || "deploy";
+  const item = pushNotification(body.title, body.body || "", {
+    level,
+    category,
+    meta: body.meta || {},
+  });
+  try {
+    const { desktopNotify } = await import("./desktop_notify");
+    desktopNotify(body.title, body.body || body.title, {
+      urgency: level === "error" || level === "warn" ? "critical" : "normal",
+      replaceKey: `hb-internal-notify:${category}`,
+      dedupeKey: `hb-internal-notify:${category}:${body.title}`,
+      dedupeMs: 15_000,
+      expireMs: 8_000,
+    });
+  } catch {
+    /* desktop notify is best-effort */
+  }
+  return c.json({ ok: true, id: item.id });
 });
 
 app.get("/api/cursor/:projectId/chats", async (c) => {

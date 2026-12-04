@@ -572,28 +572,6 @@ export function HomeBotsTab({
     setNewForm('')
   }
 
-  const persistSessionModel = async (next: string) => {
-    setSessionModel(next)
-    if (selection.kind !== 'bot' || !selectedBot) return
-    try {
-      await api.botUpdate(selectedBot.id, { model: next || 'auto' })
-      await refresh()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
-  }
-
-  const persistSessionMode = async (next: BotChatMode) => {
-    setSessionMode(next)
-    if (selection.kind !== 'bot' || !selectedBot) return
-    try {
-      await api.botUpdate(selectedBot.id, { chatMode: next })
-      await refresh()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
-  }
-
   const selectedParticipants = useMemo(() => {
     if (selectedBot) {
       return [
