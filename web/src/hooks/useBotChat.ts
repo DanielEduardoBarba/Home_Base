@@ -56,6 +56,8 @@ export function useBotChat(opts: UseBotChatOpts) {
   const chatIdRef = useRef(chatId)
   const messagesRef = useRef<ChatMsg[]>([])
   const streamingRef = useRef(false)
+  /** Ignore tab.running=false briefly after send — snapshot can race before the server marks running. */
+  const ignoreIdleUntilRef = useRef(0)
 
   chatIdRef.current = chatId
   messagesRef.current = messages
@@ -76,18 +78,24 @@ export function useBotChat(opts: UseBotChatOpts) {
     if (tab.id !== chatIdRef.current) return
     setMessages((prev) => mergeChatMessages(prev, tab.messages || []))
     const running = !!tab.running
-    setStreaming(running)
     if (running) {
+      setStreaming(true)
       setPhase((p) => (p === 'idle' || p === 'error' ? 'busy' : p))
-    } else {
-      setPhase((p) => (p === 'error' ? p : 'idle'))
+      return
     }
+    // Keep optimistic busy after send until done/cancel or grace expires.
+    if (streamingRef.current && Date.now() < ignoreIdleUntilRef.current) {
+      return
+    }
+    setStreaming(false)
+    setPhase((p) => (p === 'error' ? p : 'idle'))
   }, [])
 
   useEffect(() => {
     setMessages([])
     setStreaming(false)
     setPhase('idle')
+    ignoreIdleUntilRef.current = 0
     setError('')
     setPendingApprovals([])
     setDraft('')
@@ -338,6 +346,7 @@ export function useBotChat(opts: UseBotChatOpts) {
           }
 
           if (msg.type === 'done' || msg.type === 'cancelled') {
+            ignoreIdleUntilRef.current = 0
             setStreaming(false)
             setPhase('idle')
             setMessages((prev) =>
@@ -347,6 +356,7 @@ export function useBotChat(opts: UseBotChatOpts) {
           }
 
           if (msg.type === 'error') {
+            ignoreIdleUntilRef.current = 0
             setStreaming(false)
             setPhase('error')
             setError(String(msg.error || msg.message || 'Run failed'))
@@ -392,6 +402,7 @@ export function useBotChat(opts: UseBotChatOpts) {
       })
       if (ok) {
         setDraft('')
+        ignoreIdleUntilRef.current = Date.now() + 4000
         setStreaming(true)
         setPhase('busy')
         setError('')

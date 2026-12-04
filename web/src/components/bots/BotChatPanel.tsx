@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef } from 'react'
 import { useBotChat } from '../../hooks/useBotChat'
 import type { BotChatMode, BotChatParticipant, BotPresenceForm } from '../../lib/botChatTypes'
+import { botThinkingList } from '../../lib/botThinkingList'
 import { ChatMarkdown } from '../ChatMarkdown'
 import { BotPresenceBlob } from './BotPresenceBlob'
 import { BotSudoCard } from './BotSudoCard'
@@ -103,49 +104,18 @@ export function BotChatPanel({
     : null)
 
   /** Seatmates still "thinking" — group shows everyone who hasn't spoken yet. */
-  const thinkingList = useMemo(() => {
-    if (!streaming) return [] as BotChatParticipant[]
-    if (!(phase === 'thinking' || phase === 'busy' || phase === 'streaming')) {
-      return [] as BotChatParticipant[]
-    }
-
-    const spokenIds = new Set<string>()
-    const spokenNames = new Set<string>()
-    const emptyStreamingIds = new Set<string>()
-    const emptyStreamingNames = new Set<string>()
-    for (const u of utterances) {
-      if (u.kind !== 'bot') continue
-      const nameKey = (u.botName || '').trim().toLowerCase()
-      if (String(u.text || '').trim()) {
-        if (u.botId) spokenIds.add(u.botId)
-        if (nameKey) spokenNames.add(nameKey)
-        continue
-      }
-      // Empty streaming utterance already renders its own inline thinking row.
-      if (u.streaming) {
-        if (u.botId) emptyStreamingIds.add(u.botId)
-        if (nameKey) emptyStreamingNames.add(nameKey)
-      }
-    }
-
-    const pool: BotChatParticipant[] =
-      group || participants.length > 1
-        ? participants
-        : (() => {
-            if (presence) {
-              const one = participantFor(participants, presence.id)
-              if (one) return [one]
-            }
-            return participants.slice(0, 1)
-          })()
-
-    return pool.filter((p) => {
-      const nameKey = p.name.trim().toLowerCase()
-      if (spokenIds.has(p.id) || spokenNames.has(nameKey)) return false
-      if (emptyStreamingIds.has(p.id) || emptyStreamingNames.has(nameKey)) return false
-      return true
-    })
-  }, [streaming, phase, utterances, participants, group, presence?.id])
+  const thinkingList = useMemo(
+    () =>
+      botThinkingList({
+        streaming,
+        phase,
+        utterances,
+        participants,
+        group,
+        presenceId: presence?.id,
+      }),
+    [streaming, phase, utterances, participants, group, presence?.id],
+  )
 
   const showThinkingCards = thinkingList.length > 0
 
