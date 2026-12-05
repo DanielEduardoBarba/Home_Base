@@ -359,6 +359,8 @@ export function BotChatPanel({
   const [emailEdit, setEmailEdit] = useState({ to: '', subject: '', body: '' })
   const [takeOver, setTakeOver] = useState(false)
   const stickRef = useRef(true)
+  /** While opening a chat, ignore spurious onScroll(top) until history has painted. */
+  const openStickUntilRef = useRef(0)
   const anchorRef = useRef<{ firstId: string; height: number }>({ firstId: '', height: 0 })
 
   const blob =
@@ -383,9 +385,23 @@ export function BotChatPanel({
   )
 
   // ---- scrolling: follow the conversation only while the reader is at the bottom ----
+  const scrollToBottomNow = useCallback(() => {
+    const el = listRef.current
+    if (!el) return
+    stickRef.current = true
+    el.scrollTop = el.scrollHeight
+    setAtBottom(true)
+  }, [])
+
   const onScroll = useCallback(() => {
     const el = listRef.current
     if (!el) return
+    // Opening a long chat paints from the top first; ignore that until settle.
+    if (Date.now() < openStickUntilRef.current) {
+      stickRef.current = true
+      setAtBottom(true)
+      return
+    }
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 140
     stickRef.current = near
     setAtBottom(near)
@@ -401,8 +417,11 @@ export function BotChatPanel({
     const el = listRef.current
     if (!el) return
     const prev = anchorRef.current
-    if (stickRef.current) {
+    const opening = Date.now() < openStickUntilRef.current
+    if (stickRef.current || opening) {
+      stickRef.current = true
       el.scrollTop = el.scrollHeight
+      if (opening) setAtBottom(true)
     } else if (prev.firstId && firstId !== prev.firstId && el.scrollHeight > prev.height) {
       // Older history was added above: keep what the reader is looking at in place.
       el.scrollTop += el.scrollHeight - prev.height
@@ -410,21 +429,31 @@ export function BotChatPanel({
     anchorRef.current = { firstId, height: el.scrollHeight }
   }, [tailKey, firstId])
 
-  // A new chat starts at the bottom.
+  // Entering a bot/room chat → land on latest (bottom), same idea as Agent ChatPanel.
   useEffect(() => {
     stickRef.current = true
     setAtBottom(true)
     setReplyTo(null)
     setDraftImages([])
     anchorRef.current = { firstId: '', height: 0 }
-  }, [projectId, chatId])
+    openStickUntilRef.current = Date.now() + 1200
+    const id = window.requestAnimationFrame(() => {
+      scrollToBottomNow()
+      window.requestAnimationFrame(scrollToBottomNow)
+    })
+    return () => window.cancelAnimationFrame(id)
+  }, [projectId, chatId, scrollToBottomNow])
+
+  // History often arrives after the first paint — re-stick once it shows up.
+  useEffect(() => {
+    if (Date.now() >= openStickUntilRef.current) return
+    if (!utterances.length && !historyLoaded) return
+    scrollToBottomNow()
+  }, [utterances.length, historyLoaded, historyDone, scrollToBottomNow])
 
   const jumpToLatest = () => {
-    const el = listRef.current
-    if (!el) return
-    stickRef.current = true
-    setAtBottom(true)
-    el.scrollTop = el.scrollHeight
+    openStickUntilRef.current = 0
+    scrollToBottomNow()
   }
 
   // ---- composer ----
