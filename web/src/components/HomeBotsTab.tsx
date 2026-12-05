@@ -1464,7 +1464,9 @@ export function HomeBotsTab({
                         .join(' · ')
                 }
                 onBack={narrow ? backToRoster : undefined}
-                onOpenBotProfile={openBotProfile}
+                onOpenBotProfile={(botId, section) =>
+                  openBotProfile(botId, (section as ProfileSection | undefined) || 'overview')
+                }
                 browser={browser}
                 browserOpen={browserOpen}
                 onBrowserOpenChange={setBrowserOpen}

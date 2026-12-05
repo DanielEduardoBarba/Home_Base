@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { HttpError } from "./auth";
-import { BOT_SECRET_NAME_RE, resolveBotSecret } from "./bot_secrets";
+import { BOT_SECRET_NAME_RE, listBotSecretNames, resolveBotSecret } from "./bot_secrets";
 import { appendTrace } from "./trace";
 
 const STORE_PATH = join(RUNTIME_DIR, "bot_connectors.json");
@@ -315,6 +315,23 @@ export function setBotConnectorAuthApproved(
   row.updatedAt = Date.now();
   writeStore(store);
   return row;
+}
+
+/** Secret NAMES a connector references (never values). */
+export function requiredSecretNames(
+  c: Pick<BotConnector, "envSecrets" | "headers">,
+): string[] {
+  const need = new Set<string>(c.envSecrets || []);
+  for (const v of Object.values(c.headers || {})) {
+    for (const m of String(v).matchAll(SECRET_REF_RE)) need.add(m[1]!);
+  }
+  return [...need].sort();
+}
+
+/** Names the connector needs that are not yet stored for this bot. */
+export function missingConnectorSecretNames(botId: string, c: BotConnector): string[] {
+  const have = new Set(listBotSecretNames(botId).map((s) => s.name));
+  return requiredSecretNames(c).filter((n) => !have.has(n));
 }
 
 /**

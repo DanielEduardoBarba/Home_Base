@@ -7,6 +7,15 @@ const SECRET_PATH = join(RUNTIME_DIR, "hook_secret");
 
 let policy: "ask" | "auto" = "ask";
 
+/** Safe connector sign-in card fields (names only — never secret values). */
+export type ApprovalConnectorMeta = {
+  botId?: string;
+  connectorId?: string;
+  connectorName?: string;
+  transport?: string;
+  missingSecrets?: string[];
+};
+
 type Pending = {
   id: string;
   kind: string;
@@ -15,7 +24,10 @@ type Pending = {
   command?: string;
   cwd?: string;
   agentId?: string;
+  chatId?: string;
   createdAt: number;
+  /** mcp_auth card metadata (secret names only). */
+  connector?: ApprovalConnectorMeta;
   resolve: (r: {
     permission: string;
     user_message: string;
@@ -61,10 +73,12 @@ export function listPending(): Array<{
   command?: string;
   cwd?: string;
   agentId?: string;
+  chatId?: string;
   createdAt: number;
+  connector?: ApprovalConnectorMeta;
 }> {
   return [...pending.values()].map(
-    ({ id, kind, tool, detail, command, cwd, agentId, createdAt }) => ({
+    ({ id, kind, tool, detail, command, cwd, agentId, chatId, createdAt, connector }) => ({
       id,
       kind,
       tool,
@@ -72,7 +86,9 @@ export function listPending(): Array<{
       command,
       cwd,
       agentId,
+      chatId,
       createdAt,
+      ...(connector ? { connector } : {}),
     }),
   );
 }
@@ -199,12 +215,21 @@ export async function requestApproval(opts: {
  * when the operator answers. Times out to deny.
  */
 export function registerOperatorApproval(
-  opts: { kind: string; tool: string; detail: string; chatId?: string; agentId?: string },
+  opts: {
+    kind: string;
+    tool: string;
+    detail: string;
+    chatId?: string;
+    agentId?: string;
+    /** mcp_auth: connector id/name/transport + missing secret NAMES only. */
+    connector?: ApprovalConnectorMeta;
+  },
   onResolve: (allow: boolean) => void,
   timeoutMs = 30 * 60_000,
 ): string {
   const id = randomBytes(8).toString("hex");
   const createdAt = Date.now() / 1000;
+  const connector = sanitizeConnectorMeta(opts.connector);
   const timer = setTimeout(() => {
     if (!pending.has(id)) return;
     pending.delete(id);
@@ -221,7 +246,9 @@ export function registerOperatorApproval(
     tool: opts.tool,
     detail: opts.detail,
     agentId: opts.agentId,
+    chatId: opts.chatId,
     createdAt,
+    ...(connector ? { connector } : {}),
     resolve: (r) => onResolve(r.permission === "allow"),
     timer,
   });
@@ -236,8 +263,25 @@ export function registerOperatorApproval(
         chatId: opts.chatId,
         agentId: opts.agentId,
         createdAt,
+        ...(connector ? { connector } : {}),
       }),
     )
     .catch(() => undefined);
   return id;
+}
+
+/** Drop anything that is not a safe name/id string list. */
+function sanitizeConnectorMeta(raw: ApprovalConnectorMeta | undefined): ApprovalConnectorMeta | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const missingSecrets = Array.isArray(raw.missingSecrets)
+    ? [...new Set(raw.missingSecrets.map((s) => String(s || "").trim().toUpperCase()).filter(Boolean))]
+    : undefined;
+  const out: ApprovalConnectorMeta = {
+    ...(raw.botId ? { botId: String(raw.botId).slice(0, 64) } : {}),
+    ...(raw.connectorId ? { connectorId: String(raw.connectorId).slice(0, 64) } : {}),
+    ...(raw.connectorName ? { connectorName: String(raw.connectorName).slice(0, 64) } : {}),
+    ...(raw.transport ? { transport: String(raw.transport).slice(0, 16) } : {}),
+    ...(missingSecrets?.length ? { missingSecrets } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
 }

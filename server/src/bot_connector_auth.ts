@@ -9,7 +9,11 @@
  * Nothing is ever auto-approved.
  */
 import { registerOperatorApproval } from "./approvals";
-import { listBotConnectors, setBotConnectorAuthApproved } from "./bot_connectors";
+import {
+  listBotConnectors,
+  missingConnectorSecretNames,
+  setBotConnectorAuthApproved,
+} from "./bot_connectors";
 import { appendTrace } from "./trace";
 
 export type McpAuthDecisionLike = { kind: "approved" } | { kind: "rejected"; reason: string };
@@ -22,6 +26,12 @@ export function pendingMcpAuthFor(botId: string, serverName: string): string | n
   return inflight.get(`${botId}:${serverName}`) || null;
 }
 
+/** Parse `mcp_auth:linear` → `linear` (empty when not an mcp_auth tool). */
+export function mcpAuthServerName(tool: string): string {
+  const m = /^mcp_auth:(.+)$/i.exec(String(tool || "").trim());
+  return m?.[1]?.trim() || "";
+}
+
 export function makeBotMcpAuthHandler(ctx: { botId: string; botName?: string; chatId?: string }) {
   return async (req: McpAuthRequestLike): Promise<McpAuthDecisionLike> => {
     const serverName = String(req?.serverName || "");
@@ -32,12 +42,20 @@ export function makeBotMcpAuthHandler(ctx: { botId: string; botName?: string; ch
     if (conn.authApprovedAt) return { kind: "approved" };
     const key = `${ctx.botId}:${serverName}`;
     if (!inflight.has(key)) {
+      const missingSecrets = missingConnectorSecretNames(ctx.botId, conn);
       const id = registerOperatorApproval(
         {
           kind: "mcp_auth",
           tool: `mcp_auth:${serverName}`,
           detail: `${ctx.botName || "This bot"} asks to sign in to the "${serverName}" connector.`,
           chatId: ctx.chatId,
+          connector: {
+            botId: ctx.botId,
+            connectorId: conn.id,
+            connectorName: conn.name,
+            transport: conn.transport,
+            ...(missingSecrets.length ? { missingSecrets } : {}),
+          },
         },
         (allow) => {
           inflight.delete(key);

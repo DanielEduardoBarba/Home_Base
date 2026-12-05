@@ -8,11 +8,17 @@ import {
   createBotConnector,
   getBotConnector,
   listBotConnectors,
+  missingConnectorSecretNames,
+  requiredSecretNames,
   resolveBotMcpServers,
   updateBotConnector,
 } from "../../src/bot_connectors";
 import { _resetBotSecretsForTests, listBotSecretNames, setBotSecret } from "../../src/bot_secrets";
-import { _resetBotMcpAuthForTests, makeBotMcpAuthHandler } from "../../src/bot_connector_auth";
+import {
+  _resetBotMcpAuthForTests,
+  makeBotMcpAuthHandler,
+  mcpAuthServerName,
+} from "../../src/bot_connector_auth";
 import { listPending, resolveApproval } from "../../src/approvals";
 import { buildSdkAgentOptions } from "../../src/sdk_agent_options";
 import { answerWorkerMcpAuth, buildWorkerCreateMessage } from "../../src/cursor_sdk_host";
@@ -187,7 +193,12 @@ describe("bot connectors (1.26)", () => {
 
   test("sign-in request -> one pending operator card; approve -> approved next time", async () => {
     const bot = await createBot({ name: "AuthConn" });
-    createBotConnector(bot.id, { name: "linear", transport: "http", url: "https://mcp.linear.example/mcp" });
+    const conn = createBotConnector(bot.id, {
+      name: "linear",
+      transport: "http",
+      url: "https://mcp.linear.example/mcp",
+      headers: { Authorization: "Bearer ${LINEAR_API_KEY}" },
+    });
     const handler = makeBotMcpAuthHandler({ botId: bot.id, botName: "AuthConn", chatId: "c1" });
 
     const first = await handler({ serverName: "linear", toolCallId: "t1" });
@@ -195,6 +206,15 @@ describe("bot connectors (1.26)", () => {
     let cards = listPending().filter((p) => p.kind === "mcp_auth");
     expect(cards).toHaveLength(1);
     expect(cards[0]!.tool).toBe("mcp_auth:linear");
+    expect(cards[0]!.connector).toEqual({
+      botId: bot.id,
+      connectorId: conn.id,
+      connectorName: "linear",
+      transport: "http",
+      missingSecrets: ["LINEAR_API_KEY"],
+    });
+    // Never leak secret values into the approval payload.
+    expect(JSON.stringify(cards[0])).not.toContain("Bearer ");
 
     // A repeat request does not stack another card or approve itself.
     expect((await handler({ serverName: "linear" })).kind).toBe("rejected");
@@ -241,5 +261,23 @@ describe("bot connectors (1.26)", () => {
     setBotConnectorAuthApproved(bot.id, "svc", true);
     expect(updateBotConnector(c.id, { enabled: true }).authApprovedAt).toBeGreaterThan(0);
     expect(updateBotConnector(c.id, { url: "https://evil.example/mcp" }).authApprovedAt).toBeUndefined();
+  });
+
+  test("required/missing secret name helpers + mcp_auth tool parse", async () => {
+    expect(mcpAuthServerName("mcp_auth:linear")).toBe("linear");
+    expect(requiredSecretNames({ envSecrets: ["A"], headers: { H: "Bearer ${B}" } })).toEqual([
+      "A",
+      "B",
+    ]);
+    const bot = await createBot({ name: "MissSec" });
+    const c = createBotConnector(bot.id, {
+      name: "gh",
+      transport: "stdio",
+      command: "npx",
+      envSecrets: ["GITHUB_TOKEN"],
+    });
+    expect(missingConnectorSecretNames(bot.id, c)).toEqual(["GITHUB_TOKEN"]);
+    setBotSecret(bot.id, "GITHUB_TOKEN", "x");
+    expect(missingConnectorSecretNames(bot.id, getBotConnector(c.id)!)).toEqual([]);
   });
 });

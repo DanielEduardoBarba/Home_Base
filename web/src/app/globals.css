@@ -7900,6 +7900,17 @@ html.hb-view-max .hb-topbar {
   background: color-mix(in srgb, var(--hb-ok) 8%, var(--hb-panel-2));
 }
 
+/* 1.26.5 — Grok-style Connect / mcp_auth card */
+.hb-botchat-card--connect {
+  border-color: color-mix(in srgb, var(--hb-sky) 50%, var(--hb-line));
+  background: color-mix(in srgb, var(--hb-sky) 10%, var(--hb-panel-2));
+}
+.hb-botchat-connect-secrets {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
 .hb-botchat-card p {
   margin: 0;
   white-space: pre-wrap;
@@ -9083,6 +9094,75 @@ html.hb-view-max .hb-topbar {
   gap: 0.3rem;
   font-size: 0.8rem;
   white-space: nowrap;
+}
+/* 1.26.5 — connector type catalog */
+.hb-bots-connector-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 0;
+}
+.hb-bots-connector-catalog-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.45rem;
+}
+@media (min-width: 560px) {
+  .hb-bots-connector-catalog-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.hb-bots-connector-catalog-tile {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  text-align: left;
+  padding: 0.65rem 0.7rem;
+  border-radius: 0.7rem;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel-2);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.hb-bots-connector-catalog-tile:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--hb-sky) 45%, var(--hb-line));
+}
+.hb-bots-connector-catalog-tile:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.hb-bots-connector-catalog-glyph {
+  flex: 0 0 auto;
+  min-width: 2.1rem;
+  height: 2.1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.45rem;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.hb-bots-connector-catalog-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.hb-bots-connector-catalog-copy strong {
+  font-size: 0.86rem;
+}
+.hb-bots-connector-catalog-copy span {
+  font-size: 0.74rem;
+  color: var(--hb-mute);
+  overflow-wrap: anywhere;
 }
 /* 1.26 — Triggers: one-time secret reveal (wraps long values at 390px). */
 .hb-bots-trigger-reveal {

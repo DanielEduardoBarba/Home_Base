@@ -29,6 +29,7 @@ import { chatImageSrc, type ChatImage } from '../../lib/chatTypes'
 import { ATTACH_ACCEPT, fileSizeLabel, isAllowedAttachment, planDraftFiles, type DraftFile } from '../../lib/botChatFiles'
 import { ChatMarkdown } from '../ChatMarkdown'
 import { BotBrowserViewer, browserStateLabel } from './BotBrowserPanel'
+import { BotMcpAuthCard } from './BotMcpAuthCard'
 import { BotPresenceBlob } from './BotPresenceBlob'
 import { BotSudoCard } from './BotSudoCard'
 
@@ -55,8 +56,8 @@ export type BotChatPanelProps = {
   headActions?: React.ReactNode
   /** Mobile master/detail: back to roster. */
   onBack?: () => void
-  /** Open a bot's profile (customize / files / memory). */
-  onOpenBotProfile?: (botId: string) => void
+  /** Open a bot's profile (customize / files / memory / connectors). */
+  onOpenBotProfile?: (botId: string, section?: 'connectors' | string) => void
   /** The bots' shared virtual browser (watch / take control). */
   browser?: SharedBrowser
   browserOpen?: boolean
@@ -620,7 +621,11 @@ export function BotChatPanel({
       : `${PHASE_LABEL[soloPhase || 'thinking'] || 'working'}…`
 
   const assist = pendingApprovals.find((a) => a.kind === 'browser_assist') || null
-  const otherApprovals = pendingApprovals.filter((a) => a.kind !== 'browser_assist')
+  const mcpAuthApprovals = pendingApprovals.filter((a) => a.kind === 'mcp_auth')
+  const otherApprovals = pendingApprovals.filter(
+    (a) => a.kind !== 'browser_assist' && a.kind !== 'mcp_auth',
+  )
+  const profileBotId = !group && participants[0] ? participants[0].id : undefined
 
   // A new email draft or secret request starts from what the bot proposed.
   useEffect(() => {
@@ -976,6 +981,20 @@ export function BotChatPanel({
             </div>
           </div>
         ) : null}
+
+        {mcpAuthApprovals.map((ap) => (
+          <BotMcpAuthCard
+            key={ap.id}
+            approval={ap}
+            botId={ap.connector?.botId || profileBotId}
+            onResolve={resolveApproval}
+            onOpenConnectors={
+              onOpenBotProfile && (ap.connector?.botId || profileBotId)
+                ? () => onOpenBotProfile(ap.connector?.botId || profileBotId!, 'connectors')
+                : undefined
+            }
+          />
+        ))}
 
         {otherApprovals.map((ap) => {
           const isPrefs = ap.kind === 'bot_run_prefs'

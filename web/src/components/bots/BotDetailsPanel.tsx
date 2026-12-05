@@ -55,7 +55,10 @@ export function BotDetailsPanel({
   settings: BotsSettings | null
   browser: SharedBrowser
   onWatchBrowser: () => void
-  onOpenProfile: (botId: string, section?: 'overview' | 'memory' | 'routines' | 'workspace') => void
+  onOpenProfile: (
+    botId: string,
+    section?: 'overview' | 'memory' | 'routines' | 'workspace' | 'connectors',
+  ) => void
   onSetLead?: (botId: string | null) => void
   onRenameGroup?: (name: string) => void
   onGoSettings?: () => void

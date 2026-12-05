@@ -403,6 +403,19 @@ export function useBotChat(opts: UseBotChatOpts) {
         }
 
         if (type === 'approval') {
+          const rawConn =
+            msg.connector && typeof msg.connector === 'object'
+              ? (msg.connector as Record<string, unknown>)
+              : null
+          const missingSecrets = Array.isArray(rawConn?.missingSecrets)
+            ? [
+                ...new Set(
+                  (rawConn.missingSecrets as unknown[])
+                    .map((s) => String(s || '').trim().toUpperCase())
+                    .filter(Boolean),
+                ),
+              ]
+            : undefined
           const ap: PendingApproval = {
             id: String(msg.id || ''),
             kind: String(msg.kind || 'tool'),
@@ -412,6 +425,17 @@ export function useBotChat(opts: UseBotChatOpts) {
             cwd: msg.cwd ? String(msg.cwd) : undefined,
             chatId: msg.chatId ? String(msg.chatId) : undefined,
             createdAt: typeof msg.createdAt === 'number' ? msg.createdAt : Date.now() / 1000,
+            ...(rawConn
+              ? {
+                  connector: {
+                    botId: rawConn.botId ? String(rawConn.botId) : undefined,
+                    connectorId: rawConn.connectorId ? String(rawConn.connectorId) : undefined,
+                    connectorName: rawConn.connectorName ? String(rawConn.connectorName) : undefined,
+                    transport: rawConn.transport ? String(rawConn.transport) : undefined,
+                    ...(missingSecrets?.length ? { missingSecrets } : {}),
+                  },
+                }
+              : {}),
           }
           if (ap.id) {
             setPendingApprovals((prev) => (prev.some((p) => p.id === ap.id) ? prev : [...prev, ap]))

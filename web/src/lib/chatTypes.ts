@@ -141,6 +141,15 @@ export type LegacyChatMode = ChatMode | 'recursive'
 
 export type ApprovalPolicy = 'ask' | 'auto'
 
+/** Safe mcp_auth card fields (secret NAMES only — never values). */
+export type ApprovalConnectorMeta = {
+  botId?: string
+  connectorId?: string
+  connectorName?: string
+  transport?: string
+  missingSecrets?: string[]
+}
+
 export type PendingApproval = {
   id: string
   kind: string
@@ -150,6 +159,7 @@ export type PendingApproval = {
   cwd?: string
   chatId?: string
   createdAt?: number
+  connector?: ApprovalConnectorMeta
 }
 
 export type ChatTab = {
