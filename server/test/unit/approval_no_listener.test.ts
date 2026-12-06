@@ -18,8 +18,24 @@ if (!process.env.HOMEBASE_RUNTIME) {
 
 const approvals = await import("../../src/approvals");
 const { _failNextParkForTests, listPending, requestApproval, resolveApproval, setPolicy } = approvals;
-const { _resetUnattendedApprovalsForTests, getUnattendedCard, listPendingUnattendedCards, UNATTENDED_HOLD_MS } = await import("../../src/unattended_approvals");
+const {
+  _resetUnattendedApprovalsForTests,
+  _setReleaseLogForTests,
+  _releasedChatsForTests,
+  getUnattendedCard,
+  listPendingUnattendedCards,
+  UNATTENDED_HOLD_MS,
+} = await import("../../src/unattended_approvals");
 const { subscribeCursor } = await import("../../src/cursor");
+const { _resetBotsStoreForTests, createBot, getBot } = await import("../../src/bots");
+import type { BotWorker, BotWorkerRuntime } from "../../src/bot_workers";
+const {
+  _resetBotWorkersForTests,
+  _setBotWorkerCapsForTests,
+  _setBotWorkerRuntimeForTests,
+  getBotWorker,
+  startBotWorker,
+} = await import("../../src/bot_workers");
 const { readFileSync, readdirSync } = await import("node:fs");
 const { RUNTIME_DIR } = await import("../../src/config");
 
@@ -29,6 +45,9 @@ beforeEach(() => {
 });
 afterEach(() => {
   _failNextParkForTests(null);
+  _setReleaseLogForTests(false);
+  _setBotWorkerRuntimeForTests(null);
+  _setBotWorkerCapsForTests(null);
   setPolicy("ask");
 });
 
@@ -130,5 +149,107 @@ describe("ask policy, no Chat listener", () => {
     await ask("bot-t", "Write", "src/bar.ts");
     await ask("bot-t", "Delete", "src/foo.ts");
     expect(listPendingUnattendedCards().filter((c) => c.botId === "bot-t")).toHaveLength(3);
+  });
+});
+
+describe("dedupe from a different chat or run leaves the existing card untouched", () => {
+  test("releases only the new caller's run; old chat, workerId, and notification stay as they were", async () => {
+    _resetBotsStoreForTests();
+    _resetBotWorkersForTests();
+    let n = 0;
+    const cancelledByRuntime: Array<{ projectId: string; chatId: string }> = [];
+    const runtime: BotWorkerRuntime = {
+      getBot: (id) => getBot(id),
+      createChat: () => ({ id: `chat${++n}` }),
+      startRun: async () => undefined,
+      cancelRun: async (projectId, chatId) => {
+        cancelledByRuntime.push({ projectId, chatId });
+        return true;
+      },
+      lastAssistantText: () => "",
+      onSettled: () => () => undefined,
+      wake: async () => undefined,
+      scrub: (_b, t) => t,
+    };
+    _setBotWorkerRuntimeForTests(runtime);
+    _setBotWorkerCapsForTests({ perBot: 2, total: 4 });
+
+    const bot = await createBot({ name: "Dedupe Runner" });
+    const first = await startBotWorker({ botId: bot.id, prompt: "first run", createdBy: "bot" });
+    const second = await startBotWorker({ botId: bot.id, prompt: "second run", createdBy: "bot" });
+    expect(first.chatId).not.toBe(second.chatId);
+    expect(first.status).toBe("running");
+    expect(second.status).toBe("running");
+
+    const cmd = "rm -rf /tmp/hb-dedupe-other-chat";
+    const r1 = await requestApproval({
+      kind: "shell",
+      tool: "Shell",
+      command: cmd,
+      detail: cmd,
+      botId: bot.id,
+      projectId: first.projectId,
+      chatId: first.chatId,
+      workerId: first.id,
+    });
+    expect(r1.permission).toBe("deny");
+    for (let i = 0; i < 20 && getBotWorker(first.id)!.status === "running"; i++) {
+      await new Promise((res) => setTimeout(res, 20));
+    }
+    expect(getBotWorker(first.id)!.status).toBe("waiting_approval");
+    const card = listPendingUnattendedCards().find((c) => c.command === cmd && c.botId === bot.id);
+    expect(card).toBeDefined();
+    const snapshot = {
+      id: card!.id,
+      workerId: card!.workerId,
+      chatId: card!.chatId,
+      projectId: card!.projectId,
+      actionWorkerId: card!.action.workerId,
+      waitingApprovalId: getBotWorker(first.id)!.waitingApprovalId,
+    };
+    expect(snapshot.workerId).toBe(first.id);
+    expect(snapshot.chatId).toBe(first.chatId);
+
+    const { listNotifications } = await import("../../src/notifications");
+    const notesBefore = listNotifications({ limit: 50 }).items.filter(
+      (n) => n.title === "A bot is waiting for your approval" && n.body.includes("hb-dedupe-other-chat"),
+    );
+    expect(notesBefore).toHaveLength(1);
+
+    _setReleaseLogForTests(true);
+    const r2 = await requestApproval({
+      kind: "shell",
+      tool: "Shell",
+      command: cmd,
+      detail: cmd,
+      botId: bot.id,
+      projectId: second.projectId,
+      chatId: second.chatId,
+      workerId: second.id,
+    });
+    expect(r2.permission).toBe("deny");
+    for (let i = 0; i < 20 && getBotWorker(second.id)!.status === "running"; i++) {
+      await new Promise((res) => setTimeout(res, 20));
+    }
+
+    const after = getUnattendedCard(snapshot.id)!;
+    expect(after.workerId).toBe(snapshot.workerId);
+    expect(after.chatId).toBe(snapshot.chatId);
+    expect(after.projectId).toBe(snapshot.projectId);
+    expect(after.action.workerId).toBe(snapshot.actionWorkerId);
+    expect(getBotWorker(first.id)!.status).toBe("waiting_approval");
+    expect(getBotWorker(first.id)!.waitingApprovalId).toBe(snapshot.waitingApprovalId);
+    expect(getBotWorker(second.id)!.status).toBe("cancelled");
+
+    const released = _releasedChatsForTests();
+    expect(released).toEqual([{ projectId: second.projectId, chatId: second.chatId }]);
+    expect(released.some((c) => c.chatId === first.chatId)).toBe(false);
+
+    expect(listPendingUnattendedCards().filter((c) => c.command === cmd && c.botId === bot.id)).toHaveLength(1);
+    const notesAfter = listNotifications({ limit: 50 }).items.filter(
+      (n) => n.title === "A bot is waiting for your approval" && n.body.includes("hb-dedupe-other-chat"),
+    );
+    expect(notesAfter).toHaveLength(1);
+    expect(notesAfter[0]!.id).toBe(notesBefore[0]!.id);
   });
 });

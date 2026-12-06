@@ -467,6 +467,41 @@ export function saveUnattendedCard(input: {
 }
 
 /** Release the run so it does not hold a worker slot or a lock while the card waits. */
+let releaseLog: Array<{ projectId: string; chatId: string }> | null = null;
+/** Tests only: record which chats cancelRun is pointed at by a release. */
+export function _setReleaseLogForTests(on: boolean): void {
+  releaseLog = on ? [] : null;
+}
+export function _releasedChatsForTests(): Array<{ projectId: string; chatId: string }> {
+  return releaseLog ? [...releaseLog] : [];
+}
+function noteReleasedChat(projectId: string, chatId: string): void {
+  releaseLog?.push({ projectId, chatId });
+}
+
+/**
+ * Release only this caller's run (its project/chat). Does not park a worker on a
+ * card, does not patch any card, and does not cancel any other chat.
+ */
+export async function releaseCurrentRun(opts: { projectId?: string; chatId?: string }): Promise<void> {
+  const projectId = opts.projectId;
+  const chatId = opts.chatId;
+  if (!projectId || !chatId) return;
+  try {
+    const workers = await import("./bot_workers");
+    workers.releaseRunningWorker(projectId, chatId);
+    noteReleasedChat(projectId, chatId);
+    const { cancelRun } = await import("./cursor");
+    await cancelRun(projectId, chatId, false);
+  } catch (e) {
+    appendTrace(
+      "warn",
+      `could not release the current run ${projectId}:${chatId}: ${e instanceof Error ? e.message : e}`,
+      "bots",
+    );
+  }
+}
+
 export async function releaseParkedRun(card: UnattendedCard): Promise<void> {
   try {
     if (card.projectId && card.chatId) {
@@ -475,6 +510,7 @@ export async function releaseParkedRun(card: UnattendedCard): Promise<void> {
       if (parked) {
         patchUnattendedCard(card.id, { workerId: parked.id, action: { ...card.action, workerId: parked.id } });
       }
+      noteReleasedChat(card.projectId, card.chatId);
       const { cancelRun } = await import("./cursor");
       await cancelRun(card.projectId, card.chatId, false);
     }

@@ -542,6 +542,18 @@ export async function cancelAllBotWorkers(botId?: string): Promise<number> {
 }
 
 
+/**
+ * Free a running worker's slot without parking it on an approval card (used when a
+ * duplicate ask is folded into an already-pending card for a different chat/run).
+ */
+export function releaseRunningWorker(projectId: string, chatId: string): BotWorker | null {
+  const found = readStore().workers.find(
+    (x) => x.projectId === projectId && x.chatId === chatId && x.status === "running",
+  );
+  if (!found) return null;
+  return patchWorker(found.id, { status: "cancelled", endedAt: Date.now() });
+}
+
 /** Park a running worker so an unattended approval can wait (24h, survives a restart) without holding a slot. */
 export function parkBotWorkerForApproval(projectId: string, chatId: string, approvalId: string): BotWorker | null {
   const found = readStore().workers.find(

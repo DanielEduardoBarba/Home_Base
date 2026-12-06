@@ -7,6 +7,7 @@ import {
   getUnattendedCard,
   listPendingUnattendedCards,
   patchUnattendedCard,
+  releaseCurrentRun,
   releaseParkedRun,
   runUnattendedActionOnce,
   saveUnattendedCard,
@@ -480,8 +481,9 @@ async function parkUnattendedApproval(opts: {
   });
   if (existing) {
     // Same bot, same normalized command or tool call, card still waiting: reuse it.
-    // No new card, no second notification. The caller is still told to wait (deny).
-    void releaseParkedRun(existing);
+    // No new card, no second notification, and do not touch the existing card
+    // (no workerId patch, no cancel of its chat). Release only this caller's run.
+    void releaseCurrentRun({ projectId: opts.projectId, chatId: opts.chatId });
     return {
       permission: "deny",
       user_message: "Waiting for the operator (up to 24 hours) — the run was released so it does not hold a slot",
