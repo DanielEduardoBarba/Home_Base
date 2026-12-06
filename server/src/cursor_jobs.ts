@@ -112,6 +112,17 @@ export type CursorJobCommit = {
   branch?: string;
 };
 
+export type ChecklistItemVerificationVerdict = "done" | "n/a" | "open";
+
+/** Soft human overlay on a checklist item. Append-only; never overwrites the stored reviewer verdict. */
+export type ChecklistItemVerification = {
+  itemId: string;
+  verdict: ChecklistItemVerificationVerdict;
+  verifiedAt: number;
+  verifiedBy: string;
+  evidence: string;
+};
+
 export type CursorJob = {
   id: string;
   projectId: string;
@@ -163,6 +174,11 @@ export type CursorJob = {
    * delete the job; hidden in the jobs list by default.
    */
   dismissedAt?: number;
+  /**
+   * Append-only human verifications of checklist items (done / n/a / open).
+   * Does not change item.verdict or delete records.
+   */
+  itemVerifications?: ChecklistItemVerification[];
   /** Derived for the Work > Apps list — never persisted. Never written as status. */
   resolved?: boolean;
   listLabel?: string;
@@ -436,6 +452,7 @@ function hydrateJobsFromDisk(): void {
           raw.dismissedAt != null && Number(raw.dismissedAt) > 0
             ? Number(raw.dismissedAt)
             : undefined,
+        itemVerifications: parseItemVerifications(raw.itemVerifications),
       };
       // Prefer the dedicated recursive report file when the job JSON lacks it
       // (older persists / restart) so needs_you recursive jobs keep their detail.
@@ -1415,14 +1432,54 @@ function jobCommitHash(job: Pick<CursorJob, "commit">): string {
   return SHA_RE.test(hash) ? hash : "";
 }
 
-/** Unchecked checklist items (anything other than a pass). */
+export function parseItemVerifications(raw: unknown): ChecklistItemVerification[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ChecklistItemVerification[] = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const o = row as Record<string, unknown>;
+    const itemId = String(o.itemId || "").trim().slice(0, 128);
+    const verdict = String(o.verdict || "").trim();
+    const evidence = String(o.evidence || "").trim().slice(0, 4000);
+    const verifiedBy = String(o.verifiedBy || "").trim().slice(0, 128);
+    const verifiedAt = Number(o.verifiedAt);
+    if (!itemId || (verdict !== "done" && verdict !== "n/a" && verdict !== "open")) continue;
+    if (!evidence || !verifiedBy || !Number.isFinite(verifiedAt) || verifiedAt <= 0) continue;
+    out.push({ itemId, verdict, verifiedAt, verifiedBy, evidence });
+  }
+  return out.length ? out : undefined;
+}
+
+export function latestItemVerification(
+  list: ChecklistItemVerification[] | undefined,
+  itemId: string,
+): ChecklistItemVerification | undefined {
+  if (!list?.length) return undefined;
+  const id = String(itemId || "").trim();
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]!.itemId === id) return list[i];
+  }
+  return undefined;
+}
+
+/** Pass, or a later human verification of done / n/a, counts as resolved. */
+export function checklistItemIsResolved(
+  item: { id?: string; verdict?: string },
+  verifications?: ChecklistItemVerification[],
+): boolean {
+  if (String(item.verdict || "").toLowerCase() === "pass") return true;
+  const v = latestItemVerification(verifications, String(item.id || ""));
+  return v?.verdict === "done" || v?.verdict === "n/a";
+}
+
+/** Unchecked checklist items: not a reviewer pass and not verified done/n/a. */
 export function cursorJobOpenItemCount(
-  job: Pick<CursorJob, "recursive">,
+  job: Pick<CursorJob, "recursive" | "itemVerifications">,
 ): number {
   const rec = job.recursive;
   if (!rec) return 0;
   if (Array.isArray(rec.items) && rec.items.length) {
-    return rec.items.filter((it) => String(it.verdict || "").toLowerCase() !== "pass").length;
+    return rec.items.filter((it) => !checklistItemIsResolved(it, job.itemVerifications)).length;
   }
   return Array.isArray(rec.openItems) ? rec.openItems.length : 0;
 }
@@ -1572,8 +1629,20 @@ export function cursorJobListFlags(
 
 function applyCursorJobListFlags(job: CursorJob, all: CursorJob[]): CursorJob {
   const flags = cursorJobListFlags(job, all);
+  const rec = job.recursive;
+  const decorated =
+    rec && Array.isArray(rec.items)
+      ? {
+          ...rec,
+          items: rec.items.map((it) => {
+            const verification = latestItemVerification(job.itemVerifications, it.id);
+            return verification ? { ...it, verification } : it;
+          }),
+        }
+      : rec;
   return {
     ...job,
+    ...(decorated ? { recursive: decorated } : {}),
     resolved: flags.resolved,
     listLabel: flags.listLabel,
     openItemCount: flags.openItemCount,
@@ -1609,6 +1678,63 @@ export function dismissCursorJob(
     jobs.set(job.id, job);
     persistJobsNow();
   }
+  return { ok: true, job: applyCursorJobListFlags(publicJob(job), [...jobs.values()]) };
+}
+
+/**
+ * Append a human verification overlay on one checklist item.
+ * Never deletes records or changes the stored reviewer verdict.
+ * Running / queued jobs are refused. Evidence is required.
+ */
+export function verifyChecklistItem(
+  projectId: string,
+  jobId: string,
+  opts: {
+    itemId: string;
+    verdict: string;
+    evidence: string;
+    verifiedBy: string;
+  },
+): { ok: true; job: CursorJob } | { ok: false; error: string; httpStatus: number } {
+  hydrateJobsFromDisk();
+  const id = String(jobId || "").trim();
+  const pid = String(projectId || "").trim();
+  const job = jobs.get(id);
+  if (!job || job.projectId !== pid) {
+    return { ok: false, error: "Job not found", httpStatus: 404 };
+  }
+  if (isActiveCursorJobStatus(job.status)) {
+    return {
+      ok: false,
+      error: "A running or queued job cannot be verified",
+      httpStatus: 409,
+    };
+  }
+  const itemId = String(opts.itemId || "").trim();
+  const verdict = String(opts.verdict || "").trim();
+  const evidence = String(opts.evidence || "").trim();
+  const verifiedBy = String(opts.verifiedBy || "").trim() || "admin";
+  if (!itemId) return { ok: false, error: "itemId is required", httpStatus: 400 };
+  if (verdict !== "done" && verdict !== "n/a" && verdict !== "open") {
+    return { ok: false, error: "verdict must be done, n/a, or open", httpStatus: 400 };
+  }
+  if (!evidence) {
+    return { ok: false, error: "evidence is required", httpStatus: 400 };
+  }
+  const items = job.recursive?.items;
+  if (!Array.isArray(items) || !items.some((it) => it.id === itemId)) {
+    return { ok: false, error: "Checklist item not found", httpStatus: 404 };
+  }
+  const entry: ChecklistItemVerification = {
+    itemId,
+    verdict,
+    verifiedAt: Date.now(),
+    verifiedBy: verifiedBy.slice(0, 128),
+    evidence: evidence.slice(0, 4000),
+  };
+  job.itemVerifications = [...(job.itemVerifications || []), entry];
+  jobs.set(job.id, job);
+  persistJobsNow();
   return { ok: true, job: applyCursorJobListFlags(publicJob(job), [...jobs.values()]) };
 }
 

@@ -350,6 +350,16 @@ export interface FsEntry {
 /** Recursive mode (Agent + verify-and-fix loop): public view of a job's report. */
 export type RecursiveVerdict = 'pass' | 'fail' | 'unverifiable' | 'unverified'
 
+export type ChecklistItemVerificationVerdict = 'done' | 'n/a' | 'open'
+
+export interface ChecklistItemVerification {
+  itemId: string
+  verdict: ChecklistItemVerificationVerdict
+  verifiedAt: number
+  verifiedBy: string
+  evidence: string
+}
+
 export interface RecursiveItemInfo {
   id: string
   text: string
@@ -357,6 +367,8 @@ export interface RecursiveItemInfo {
   verdict: RecursiveVerdict | string
   evidence: string
   scopeGuard?: boolean
+  /** Latest human overlay; does not replace `verdict`. */
+  verification?: ChecklistItemVerification
 }
 
 export interface RecursiveRoundInfo {
@@ -421,6 +433,7 @@ export interface CursorJobRow {
   mode?: string
   recursive?: RecursiveInfo
   dismissedAt?: number
+  itemVerifications?: ChecklistItemVerification[]
   resolved?: boolean
   listLabel?: string
   openItemCount?: number

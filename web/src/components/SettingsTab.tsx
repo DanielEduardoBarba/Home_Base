@@ -674,7 +674,7 @@ export function SettingsTab({
           },
           {
             id: 'clearBotChats',
-            title: 'Clear Grok bot messages',
+            title: 'Clear Home Base bot messages',
             hint: 'Wipe bot/group history only · bots & groups stay',
             clear: true,
           },
@@ -1971,7 +1971,7 @@ export function SettingsTab({
     return (
       <>
         <SceneShell
-          title="Clear Grok bot messages"
+          title="Clear Home Base bot messages"
           hint="Wipe bot and group message history only. Bots, groups, and memory stay."
           onBack={goHub}
         >

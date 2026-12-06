@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import * as auth from "../../src/auth";
 import { app } from "../../src/app";
 import { upsertProject } from "../../src/config";
+import { createBot, _resetBotsStoreForTests } from "../../src/bots";
 import {
   _holdActiveCursorJobForTests,
   _resetCursorJobsForTests,
@@ -23,6 +24,7 @@ import {
   getCursorJob,
   gitCommitIsAncestor,
   listCursorJobs,
+  verifyChecklistItem,
   type CursorJob,
 } from "../../src/cursor_jobs";
 import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
@@ -395,5 +397,229 @@ describe("POST /api/projects/:projectId/cursor-jobs/:jobId/dismiss", () => {
     expect(running.status).toBe(409);
     expect(getCursorJob("run")?.status).toBe("running");
     expect(getCursorJob("run")?.dismissedAt).toBeUndefined();
+  });
+});
+
+async function forbiddenHumanOnlyCreds(): Promise<string[]> {
+  const bot = await createBot({ name: "qa-jobs-list-auth", isTest: true });
+  const { mintRunHookSecret } = await import("../../src/internal_secrets");
+  const { createBotConnector } = await import("../../src/bot_connectors");
+  const { gateToken } = await import("../../src/connector_gate");
+  const { mintMcpToken } = await import("../../src/mcp_server");
+  const run = mintRunHookSecret({ cwd: bot.workspacePath, botId: bot.id });
+  createBotConnector(bot.id, { name: "gmail", transport: "http", url: "https://gmail.example/mcp" } as never, "human");
+  const gate = gateToken(bot.id, "gmail");
+  const botBearer = mintMcpToken("qa-bot-mcp").token;
+  const adminMcp = mintMcpToken("qa-admin-mcp").token;
+  return [botBearer, run.secret, gate, adminMcp];
+}
+
+describe("verifyChecklistItem overlay", () => {
+  test("done and n/a resolve open items in the label without changing stored verdicts or status", () => {
+    _setCursorJobListFlagCtxForTests(ancestorCtx);
+    const landed = job({
+      id: "1886d14753e5",
+      status: "needs_you",
+      commit: { hash: "2547006", short: "2547006", subject: "1.26.5", dirty: false },
+      recursive: rec([
+        { id: "c1", verdict: "unverifiable", text: "build" },
+        { id: "c2", verdict: "pass", text: "prompt" },
+        { id: "c3", verdict: "unverifiable", text: "tests" },
+        { id: "scope-guard", verdict: "pass", text: "scope" },
+      ]),
+    });
+    _upsertCursorJobForTests(landed);
+    expect(cursorJobOpenItemCount(getCursorJob("1886d14753e5")!)).toBe(2);
+    expect(getCursorJob("1886d14753e5")?.listLabel).toBe("superseded (2 open items)");
+
+    const missing = verifyChecklistItem("demo", "1886d14753e5", {
+      itemId: "c1",
+      verdict: "done",
+      evidence: "",
+      verifiedBy: "admin",
+    });
+    expect(missing).toMatchObject({ ok: false, httpStatus: 400 });
+    expect(getCursorJob("1886d14753e5")?.itemVerifications).toBeUndefined();
+
+    const c1 = verifyChecklistItem("demo", "1886d14753e5", {
+      itemId: "c1",
+      verdict: "done",
+      evidence: "Focused and full unit suites passed at 51973c9.",
+      verifiedBy: "admin",
+    });
+    expect(c1.ok).toBe(true);
+    const c3 = verifyChecklistItem("demo", "1886d14753e5", {
+      itemId: "c3",
+      verdict: "done",
+      evidence: "Duplicate of the tests check; same evidence as c1.",
+      verifiedBy: "admin",
+    });
+    expect(c3.ok).toBe(true);
+    const after = getCursorJob("1886d14753e5")!;
+    expect(after.status).toBe("needs_you");
+    expect(after.listLabel).toBe("done");
+    expect(after.openItemCount).toBe(0);
+    expect(after.recursive?.items.find((i) => i.id === "c1")?.verdict).toBe("unverifiable");
+    expect(after.recursive?.items.find((i) => i.id === "c3")?.verdict).toBe("unverifiable");
+    expect(after.itemVerifications).toHaveLength(2);
+    expect(after.recursive?.items.find((i) => i.id === "c1")?.verification?.verdict).toBe("done");
+    expect(after.recursive?.items.find((i) => i.id === "c1")?.verification?.evidence).toContain("51973c9");
+  });
+
+  test("n/a counts as resolved; open stays open; append-only; running job is refused", () => {
+    _upsertCursorJobForTests(
+      job({
+        id: "need",
+        status: "needs_you",
+        recursive: rec([
+          { id: "c1", verdict: "fail", text: "pin" },
+          { id: "c6", verdict: "unverified", text: "live ui" },
+        ]),
+      }),
+    );
+    expect(
+      verifyChecklistItem("demo", "need", {
+        itemId: "c1",
+        verdict: "n/a",
+        evidence: "VERSION pin is historical.",
+        verifiedBy: "admin",
+      }).ok,
+    ).toBe(true);
+    expect(
+      verifyChecklistItem("demo", "need", {
+        itemId: "c6",
+        verdict: "open",
+        evidence: "Live UI was not observed.",
+        verifiedBy: "admin",
+      }).ok,
+    ).toBe(true);
+    const mid = getCursorJob("need")!;
+    expect(mid.openItemCount).toBe(1);
+    expect(cursorJobListFlags(mid, [mid]).listLabel).toBe("needs you"); // not resolved unless ancestor/etc
+    // append a second verification for c6; first record stays
+    expect(
+      verifyChecklistItem("demo", "need", {
+        itemId: "c6",
+        verdict: "open",
+        evidence: "Still no live sighting.",
+        verifiedBy: "admin",
+      }).ok,
+    ).toBe(true);
+    expect(getCursorJob("need")?.itemVerifications).toHaveLength(3);
+    expect(getCursorJob("need")?.itemVerifications?.[0]?.evidence).toBe("VERSION pin is historical.");
+
+    _upsertCursorJobForTests(job({ id: "run", status: "running", finishedAt: undefined, recursive: rec([{ id: "c1", verdict: "fail", text: "x" }]) }));
+    _holdActiveCursorJobForTests("run");
+    const running = verifyChecklistItem("demo", "run", {
+      itemId: "c1",
+      verdict: "done",
+      evidence: "should not apply",
+      verifiedBy: "admin",
+    });
+    expect(running).toMatchObject({ ok: false, httpStatus: 409 });
+    expect(getCursorJob("run")?.itemVerifications).toBeUndefined();
+  });
+});
+
+describe("human-only dismiss and verify routes", () => {
+  beforeEach(() => {
+    _resetBotsStoreForTests();
+    if (!auth.passwordIsSet()) auth.bootstrapPassword(PASSWORD);
+    upsertProject({ id: "demo", name: "Demo", path: "/tmp/hb-jobs-list-demo", ports: [], actions: [] });
+  });
+
+  afterEach(() => {
+    _resetBotsStoreForTests();
+  });
+
+  test("bot bearer, run hook secret, gate token, and MCP admin token get 401/403 on dismiss and verify", async () => {
+    _upsertCursorJobForTests(
+      job({
+        id: "need",
+        status: "needs_you",
+        recursive: rec([{ id: "c1", verdict: "unverifiable", text: "build" }]),
+      }),
+    );
+    const creds = await forbiddenHumanOnlyCreds();
+    expect(creds).toHaveLength(4);
+    for (const cred of creds) {
+      for (const [path, body] of [
+        ["/api/projects/demo/cursor-jobs/need/dismiss", "{}"],
+        [
+          "/api/projects/demo/cursor-jobs/need/checklist/verify",
+          JSON.stringify({ itemId: "c1", verdict: "done", evidence: "should not apply" }),
+        ],
+      ] as const) {
+        const res = await app.request(path, {
+          method: "POST",
+          body,
+          headers: { "content-type": "application/json", authorization: `Bearer ${cred}` },
+        });
+        expect([401, 403]).toContain(res.status);
+        expect(res.status).not.toBe(503);
+        expect(res.status).not.toBe(200);
+      }
+    }
+    expect(getCursorJob("need")?.dismissedAt).toBeUndefined();
+    expect(getCursorJob("need")?.itemVerifications).toBeUndefined();
+    expect(getCursorJob("need")?.recursive?.items[0]?.verdict).toBe("unverifiable");
+  });
+
+  test("verify requires evidence; an admin session can set a verdict", async () => {
+    _upsertCursorJobForTests(
+      job({
+        id: "need",
+        status: "needs_you",
+        recursive: rec([{ id: "c1", verdict: "unverifiable", text: "build" }]),
+      }),
+    );
+    const session = await auth.issueJwt({ kind: "session", ttl: 3600 });
+    const csrf = "csrf-jobs-verify-token-ok";
+    const jar = `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=${csrf}`;
+    const path = "/api/projects/demo/cursor-jobs/need/checklist/verify";
+
+    const noCsrf = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: jar },
+      body: JSON.stringify({ itemId: "c1", verdict: "done", evidence: "suite passed" }),
+    });
+    expect(noCsrf.status).toBe(403);
+
+    const noEvidence = await app.request(path, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: jar,
+        [CSRF_HEADER]: csrf,
+      },
+      body: JSON.stringify({ itemId: "c1", verdict: "done", evidence: "  " }),
+    });
+    expect(noEvidence.status).toBe(400);
+    expect(getCursorJob("need")?.itemVerifications).toBeUndefined();
+
+    const ok = await app.request(path, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: jar,
+        [CSRF_HEADER]: csrf,
+      },
+      body: JSON.stringify({
+        itemId: "c1",
+        verdict: "done",
+        evidence: "Full server unit suite passed at this SHA.",
+      }),
+    });
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as {
+      ok?: boolean;
+      job?: { status?: string; itemVerifications?: Array<{ verdict: string; verifiedBy: string; evidence: string }> };
+    };
+    expect(body.ok).toBe(true);
+    expect(body.job?.status).toBe("needs_you");
+    expect(body.job?.itemVerifications?.[0]?.verdict).toBe("done");
+    expect(body.job?.itemVerifications?.[0]?.evidence).toContain("unit suite");
+    expect(String(body.job?.itemVerifications?.[0]?.verifiedBy || "")).not.toBe("");
+    expect(getCursorJob("need")?.recursive?.items[0]?.verdict).toBe("unverifiable");
   });
 });

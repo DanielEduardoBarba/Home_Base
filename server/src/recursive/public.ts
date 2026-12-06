@@ -23,7 +23,21 @@ export type RecursivePublic = {
   checklistModel: string;
   reviewerModelNote?: string;
   stub?: boolean;
-  items: Array<{ id: string; text: string; kind: string; verdict: string; evidence: string; scopeGuard?: boolean }>;
+  items: Array<{
+    id: string;
+    text: string;
+    kind: string;
+    verdict: string;
+    evidence: string;
+    scopeGuard?: boolean;
+    verification?: {
+      itemId: string;
+      verdict: "done" | "n/a" | "open";
+      verifiedAt: number;
+      verifiedBy: string;
+      evidence: string;
+    };
+  }>;
   /** Checklist is locked (the worker may start / has started). */
   locked: boolean;
   allowedPaths: string[];

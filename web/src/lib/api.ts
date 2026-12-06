@@ -1617,6 +1617,15 @@ export const api = {
       `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/dismiss`,
       { method: 'POST', body: '{}' },
     ),
+  verifyChecklistItem: (
+    id: string,
+    jobId: string,
+    body: { itemId: string; verdict: 'done' | 'n/a' | 'open'; evidence: string },
+  ) =>
+    request<{ ok: boolean; job?: CursorJobRow; error?: string }>(
+      `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/checklist/verify`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   stop: (id: string) =>
     request<{ killedSessions: string[] }>(`/api/projects/${id}/stop`, { method: 'POST' }),
   fixOwnership: (id: string) =>
