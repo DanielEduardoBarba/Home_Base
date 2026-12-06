@@ -1390,10 +1390,43 @@ ensure_bun_server() {
   fi
   local bun_dir
   bun_dir="$(bun_server_dir)"
-  if [[ ! -d "$bun_dir/node_modules" ]]; then
+  # 1.27: install when node_modules is missing, when package.json / bun.lock changed since the last
+  # install, or when the installed Cursor SDK is older than the pin (a stale shared checkout once
+  # shipped SDK 1.3.1, which never reports per-call usage). Fail the build if it is still wrong.
+  local stamp="$bun_dir/node_modules/.hb-install-stamp"
+  if [[ ! -d "$bun_dir/node_modules" || ! -f "$stamp" \
+        || "$bun_dir/package.json" -nt "$stamp" || "$bun_dir/bun.lock" -nt "$stamp" ]] \
+     || ! sdk_pin_satisfied "$bun_dir"; then
     echo "==> Installing server deps (bun)"
-    (cd "$bun_dir" && bun install)
+    if [[ -f "$bun_dir/bun.lock" ]]; then
+      (cd "$bun_dir" && { bun install --frozen-lockfile || bun install; })
+    else
+      (cd "$bun_dir" && bun install)
+    fi
+    touch "$stamp" 2>/dev/null || true
   fi
+  if ! sdk_pin_satisfied "$bun_dir"; then
+    echo "Error: installed @cursor/sdk $(installed_sdk_version "$bun_dir") is below the pinned $(sdk_pin_min "$bun_dir") — refusing to build (bun install did not fix it)" >&2
+    exit 1
+  fi
+}
+
+# Lowest @cursor/sdk the server/package.json pins (^1.5.5 -> 1.5.5).
+sdk_pin_min() {
+  sed -n 's/.*"@cursor\/sdk": *"[\^~>=]*\([0-9][0-9.]*\)".*/\1/p' "$1/package.json" | head -n1
+}
+
+installed_sdk_version() {
+  sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1/node_modules/@cursor/sdk/package.json" 2>/dev/null | head -n1
+}
+
+# True when the installed SDK is at or above the pin (version sort; empty = not satisfied).
+sdk_pin_satisfied() {
+  local min have
+  min="$(sdk_pin_min "$1")"
+  have="$(installed_sdk_version "$1")"
+  [[ -n "$min" && -n "$have" ]] || return 1
+  [[ "$(printf '%s\n%s\n' "$min" "$have" | sort -V | head -n1)" == "$min" ]]
 }
 
 api_cmd() {

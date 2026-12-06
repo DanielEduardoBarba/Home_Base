@@ -25,6 +25,7 @@ web/dist/
 web/out/
 web/.next/
 bun.lock
+!server/bun.lock
 
 # Packaged binary (copied to /usr/share on --deploy)
 dist/
