@@ -7911,6 +7911,55 @@ html.hb-view-max .hb-topbar {
   gap: 0.45rem;
 }
 
+/* 1.27 — connector-send draft card (works at 390px: fields stack, buttons fill the row) */
+.hb-botchat-card--draft {
+  border-color: color-mix(in srgb, var(--hb-ok) 50%, var(--hb-line));
+  background: color-mix(in srgb, var(--hb-ok) 8%, var(--hb-panel-2));
+  min-width: 0;
+}
+.hb-botchat-draft-fields {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.hb-botchat-draft-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.hb-botchat-draft-field dt {
+  font-size: 0.72rem;
+  color: var(--hb-mute);
+}
+.hb-botchat-draft-field dd {
+  margin: 0;
+  max-height: 11rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel);
+  font-size: 0.86rem;
+}
+@media (max-width: 480px) {
+  .hb-botchat-card--draft {
+    width: 100%;
+    padding: 0.65rem 0.7rem;
+  }
+  .hb-botchat-card--draft .hb-botchat-card-actions {
+    flex-direction: column;
+  }
+  .hb-botchat-card--draft .hb-botchat-card-actions .hb-btn {
+    width: 100%;
+    min-height: 2.75rem;
+  }
+}
+
 .hb-botchat-card p {
   margin: 0;
   white-space: pre-wrap;

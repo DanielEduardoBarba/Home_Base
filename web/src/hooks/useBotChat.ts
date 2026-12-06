@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, wsUrl } from '../lib/api'
+import { parseApprovalDraft } from '../lib/botDraftCard'
 import type { ChatImage, ChatTab, PendingApproval } from '../lib/chatTypes'
 import { filesPrompt, type DraftFile } from '../lib/botChatFiles'
 import type {
@@ -425,6 +426,7 @@ export function useBotChat(opts: UseBotChatOpts) {
             cwd: msg.cwd ? String(msg.cwd) : undefined,
             chatId: msg.chatId ? String(msg.chatId) : undefined,
             createdAt: typeof msg.createdAt === 'number' ? msg.createdAt : Date.now() / 1000,
+            ...(parseApprovalDraft(msg.draft) ? { draft: parseApprovalDraft(msg.draft) } : {}),
             ...(rawConn
               ? {
                   connector: {

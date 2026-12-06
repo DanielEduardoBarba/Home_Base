@@ -1944,6 +1944,17 @@ app.post("/api/internal/hook-approve", async (c) => {
   );
 });
 
+// 1.27 — connector gate: MCP endpoint the bot's agent talks to instead of the
+// raw connector. Loopback/seat peers only, plus a per-bot-connector token.
+app.all("/api/internal/connector-gate/:botId/:connector", async (c) => {
+  const peer = clientIp(c);
+  const { isLocalPeerIp: isSeatLocal } = await import("./presence");
+  const loopback = peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1";
+  if (peer === "unknown" || !(loopback || isSeatLocal(peer))) throw new HttpError(403, "localhost only");
+  const { handleConnectorGateRequest } = await import("./connector_gate");
+  return handleConnectorGateRequest(c.req.param("botId"), c.req.param("connector"), c.req.raw);
+});
+
 /** SUDO_ASKPASS helper notifies Chat that a password is needed for a command. */
 app.post("/api/internal/sudo-prompt", async (c) => {
   const host = (c.req.header("host") || "").split(":")[0];

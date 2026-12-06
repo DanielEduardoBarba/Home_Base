@@ -150,6 +150,17 @@ export type ApprovalConnectorMeta = {
   missingSecrets?: string[]
 }
 
+/** 1.27 — a connector send held as a draft: what exactly would go out. */
+export type ApprovalDraft = {
+  draftId: string
+  botId?: string
+  botName?: string
+  connectorName?: string
+  toolName?: string
+  fields: Array<{ label: string; value: string }>
+  expiresAt?: number
+}
+
 export type PendingApproval = {
   id: string
   kind: string
@@ -160,6 +171,7 @@ export type PendingApproval = {
   chatId?: string
   createdAt?: number
   connector?: ApprovalConnectorMeta
+  draft?: ApprovalDraft
 }
 
 export type ChatTab = {

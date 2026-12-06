@@ -341,7 +341,15 @@ export function missingConnectorSecretNames(botId: string, c: BotConnector): str
  */
 export function resolveBotMcpServers(
   botId: string,
-  opts: { workspacePath?: string } = {},
+  opts: {
+    workspacePath?: string;
+    /**
+     * 1.27: front each gateable connector (not OAuth) with Home Base's draft gate,
+     * so sends need an operator-approved draft. The gate resolves the real
+     * config (and secrets) itself — the agent only gets the gate URL + token.
+     */
+    gate?: (botId: string, connectorName: string) => InlineMcpServer;
+  } = {},
 ): Record<string, InlineMcpServer> {
   const out: Record<string, InlineMcpServer> = {};
   for (const c of listBotConnectors(botId)) {
@@ -362,6 +370,10 @@ export function resolveBotMcpServers(
         appendTrace("warn", `bot connector ${c.name} skipped: missing secret(s) ${missing.join(", ")}`, "bots");
         continue;
       }
+      if (opts.gate) {
+        out[c.name] = opts.gate(botId, c.name);
+        continue;
+      }
       out[c.name] = {
         type: "stdio",
         command: c.command!,
@@ -376,6 +388,10 @@ export function resolveBotMcpServers(
       }
       if (missing.length) {
         appendTrace("warn", `bot connector ${c.name} skipped: missing secret(s) ${missing.join(", ")}`, "bots");
+        continue;
+      }
+      if (opts.gate && !c.oauthClientId) {
+        out[c.name] = opts.gate(botId, c.name);
         continue;
       }
       out[c.name] = {

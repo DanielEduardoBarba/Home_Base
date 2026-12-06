@@ -30,6 +30,7 @@ import { ATTACH_ACCEPT, fileSizeLabel, isAllowedAttachment, planDraftFiles, type
 import { ChatMarkdown } from '../ChatMarkdown'
 import { BotBrowserViewer, browserStateLabel } from './BotBrowserPanel'
 import { BotMcpAuthCard } from './BotMcpAuthCard'
+import { BotDraftCard } from './BotDraftCard'
 import { BotPresenceBlob } from './BotPresenceBlob'
 import { BotSudoCard } from './BotSudoCard'
 
@@ -651,8 +652,12 @@ export function BotChatPanel({
 
   const assist = pendingApprovals.find((a) => a.kind === 'browser_assist') || null
   const mcpAuthApprovals = pendingApprovals.filter((a) => a.kind === 'mcp_auth')
+  const draftApprovals = pendingApprovals.filter((a) => a.kind === 'connector_send' && a.draft)
   const otherApprovals = pendingApprovals.filter(
-    (a) => a.kind !== 'browser_assist' && a.kind !== 'mcp_auth',
+    (a) =>
+      a.kind !== 'browser_assist' &&
+      a.kind !== 'mcp_auth' &&
+      !(a.kind === 'connector_send' && a.draft),
   )
   const profileBotId = !group && participants[0] ? participants[0].id : undefined
 
@@ -1023,6 +1028,10 @@ export function BotChatPanel({
                 : undefined
             }
           />
+        ))}
+
+        {draftApprovals.map((ap) => (
+          <BotDraftCard key={ap.id} approval={ap} onResolve={resolveApproval} />
         ))}
 
         {otherApprovals.map((ap) => {

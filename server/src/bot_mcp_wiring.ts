@@ -30,7 +30,12 @@ export async function botAgentMcpOptions(
     return {};
   }
   if (!bot) return {};
-  const mcpServers = resolveBotMcpServers(bot.id, { workspacePath: bot.workspacePath });
+  const { gateEnabled, gatedServerConfig } = await import("./connector_gate");
+  const mcpServers = resolveBotMcpServers(bot.id, {
+    workspacePath: bot.workspacePath,
+    // 1.27: sends through connectors go through a draft card (OAuth connectors stay direct).
+    ...(gateEnabled() ? { gate: (id: string, name: string) => gatedServerConfig(id, name) } : {}),
+  });
   const { botInjectedSecretEnv } = await import("./bot_secrets");
   const injectedEnv = botInjectedSecretEnv(bot.id);
   const injectedNames = Object.keys(injectedEnv);

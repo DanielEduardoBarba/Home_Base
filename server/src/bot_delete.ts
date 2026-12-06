@@ -16,6 +16,7 @@ export const BOT_DELETE_CLEANUP_STEPS = [
   "workers",
   "mailbox",
   "spend",
+  "connector-gate",
 ] as const;
 
 export async function deleteBotFully(botIdOrName: string): Promise<ReturnType<typeof deleteBot> & { cleanupFailed?: string[] }> {
@@ -39,5 +40,6 @@ export async function deleteBotFully(botIdOrName: string): Promise<ReturnType<ty
   await step("workers", async () => (await import("./bot_workers")).cancelAllBotWorkers(realBotId));
   await step("mailbox", async () => (await import("./bot_mailbox")).deleteBotMailbox(realBotId));
   await step("spend", async () => (await import("./bot_spend")).deleteBotSpend(realBotId));
+  await step("connector-gate", async () => (await import("./connector_gate")).closeGateUpstreams(realBotId));
   return failed.length ? { ...result, cleanupFailed: failed } : result;
 }

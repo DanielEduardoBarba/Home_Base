@@ -50,7 +50,10 @@ describe("bot connectors (1.26)", () => {
 
     const aOpts = await botAgentMcpOptions(a.projectId, "chat-1");
     expect(Object.keys(aOpts.mcpServers || {})).toEqual(["fs"]);
-    expect((aOpts.mcpServers!.fs as { cwd?: string }).cwd).toBe(a.workspacePath);
+    // 1.27: the agent gets Home Base's draft gate, not the raw connector; the raw config keeps its cwd.
+    expect((aOpts.mcpServers!.fs as { type: string; url?: string }).type).toBe("http");
+    expect((aOpts.mcpServers!.fs as { url?: string }).url).toContain(`/api/internal/connector-gate/${a.id}/fs`);
+    expect((resolveBotMcpServers(a.id, { workspacePath: a.workspacePath }).fs as { cwd?: string }).cwd).toBe(a.workspacePath);
     expect(await botAgentMcpOptions("plain-project")).toEqual({});
 
     // Scoped update/delete refuse the other bot's connector id.

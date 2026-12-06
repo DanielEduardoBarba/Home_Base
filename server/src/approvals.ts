@@ -16,6 +16,19 @@ export type ApprovalConnectorMeta = {
   missingSecrets?: string[];
 };
 
+/** 1.27 — an outgoing-send draft shown on a card (what will go out, exactly). */
+export type ApprovalDraftMeta = {
+  draftId: string;
+  botId?: string;
+  botName?: string;
+  connectorName?: string;
+  toolName?: string;
+  /** Labelled values of the draft (To / Subject / Message …), clipped. */
+  fields: Array<{ label: string; value: string }>;
+  /** Epoch ms after which the draft expires (final, never retried). */
+  expiresAt?: number;
+};
+
 type Pending = {
   id: string;
   kind: string;
@@ -28,6 +41,7 @@ type Pending = {
   createdAt: number;
   /** mcp_auth card metadata (secret names only). */
   connector?: ApprovalConnectorMeta;
+  draft?: ApprovalDraftMeta;
   resolve: (r: {
     permission: string;
     user_message: string;
@@ -76,9 +90,10 @@ export function listPending(): Array<{
   chatId?: string;
   createdAt: number;
   connector?: ApprovalConnectorMeta;
+  draft?: ApprovalDraftMeta;
 }> {
   return [...pending.values()].map(
-    ({ id, kind, tool, detail, command, cwd, agentId, chatId, createdAt, connector }) => ({
+    ({ id, kind, tool, detail, command, cwd, agentId, chatId, createdAt, connector, draft }) => ({
       id,
       kind,
       tool,
@@ -89,6 +104,7 @@ export function listPending(): Array<{
       chatId,
       createdAt,
       ...(connector ? { connector } : {}),
+      ...(draft ? { draft } : {}),
     }),
   );
 }
@@ -237,13 +253,17 @@ export function registerOperatorApproval(
     agentId?: string;
     /** mcp_auth: connector id/name/transport + missing secret NAMES only. */
     connector?: ApprovalConnectorMeta;
+    /** connector_send: the draft being approved (shown on the card). */
+    draft?: ApprovalDraftMeta;
   },
-  onResolve: (allow: boolean) => void,
+  /** `reason` is "timeout" when the card expired (final, same as a decline). */
+  onResolve: (allow: boolean, reason?: "timeout") => void,
   timeoutMs = 30 * 60_000,
 ): string {
   const id = randomBytes(8).toString("hex");
   const createdAt = Date.now() / 1000;
   const connector = sanitizeConnectorMeta(opts.connector);
+  const draft = sanitizeDraftMeta(opts.draft, Date.now() + timeoutMs);
   const timer = setTimeout(() => {
     if (!pending.has(id)) return;
     pending.delete(id);
@@ -252,7 +272,7 @@ export function registerOperatorApproval(
         broadcastAllCursor({ type: "approval-resolved", id, timedOut: true }),
       )
       .catch(() => undefined);
-    onResolve(false);
+    onResolve(false, "timeout");
   }, timeoutMs);
   pending.set(id, {
     id,
@@ -263,6 +283,7 @@ export function registerOperatorApproval(
     chatId: opts.chatId,
     createdAt,
     ...(connector ? { connector } : {}),
+    ...(draft ? { draft } : {}),
     resolve: (r) => onResolve(r.permission === "allow"),
     timer,
   });
@@ -278,6 +299,7 @@ export function registerOperatorApproval(
         agentId: opts.agentId,
         createdAt,
         ...(connector ? { connector } : {}),
+        ...(draft ? { draft } : {}),
       }),
     )
     .catch(() => undefined);
@@ -298,4 +320,25 @@ function sanitizeConnectorMeta(raw: ApprovalConnectorMeta | undefined): Approval
     ...(missingSecrets?.length ? { missingSecrets } : {}),
   };
   return Object.keys(out).length ? out : undefined;
+}
+
+const DRAFT_VALUE_MAX = 4000;
+function sanitizeDraftMeta(raw: ApprovalDraftMeta | undefined, expiresAt: number): ApprovalDraftMeta | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const fields = (Array.isArray(raw.fields) ? raw.fields : [])
+    .slice(0, 14)
+    .map((f) => ({
+      label: String(f?.label ?? "").slice(0, 40),
+      value: String(f?.value ?? "").slice(0, DRAFT_VALUE_MAX),
+    }))
+    .filter((f) => f.label);
+  return {
+    draftId: String(raw.draftId || "").slice(0, 40),
+    ...(raw.botId ? { botId: String(raw.botId).slice(0, 64) } : {}),
+    ...(raw.botName ? { botName: String(raw.botName).slice(0, 80) } : {}),
+    ...(raw.connectorName ? { connectorName: String(raw.connectorName).slice(0, 64) } : {}),
+    ...(raw.toolName ? { toolName: String(raw.toolName).slice(0, 96) } : {}),
+    fields,
+    expiresAt,
+  };
 }

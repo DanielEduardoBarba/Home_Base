@@ -67,7 +67,9 @@ export const OPERATING_RULES: ReadonlyArray<{ key: string; text: string }> = [
     text:
       "Send-guard: nothing leaves Home Base (email, messages, posts, forms, purchases, sharing, deleting " +
       "outside your workspace) without the operator's explicit approval for that exact action. Draft it " +
-      "first (homebase_browser_propose_email for email) and wait for the approval card.",
+      "first (homebase_browser_propose_email for email) and wait for the approval card. " +
+      "A send through a connector is held by Home Base as a draft card; say it is waiting, never claim it " +
+      "was sent until you are told it was, and if it is declined or expires that is final: do not retry or reword it.",
   },
   {
     key: "approval",
