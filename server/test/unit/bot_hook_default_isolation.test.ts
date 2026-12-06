@@ -4,13 +4,14 @@
  * Default mode never writes into a repo. Temp dirs only.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const { buildSdkAgentOptions } = await import("../../src/sdk_agent_options");
-const { resolveHookScript, workspaceIsolationProblems } = await import("../../src/bot_hooks");
+const { resolveHookScript, workspaceIsolationProblems, uniqueDisabledPath, installBotHooks } = await import("../../src/bot_hooks");
 const { mintRunHookSecret } = await import("../../src/internal_secrets");
+const gitroot = await import("../../src/bot_hook_gitroot");
 
 let tmp = "";
 const prev = process.env.HB_BOT_HOOK_MODE;
@@ -20,6 +21,7 @@ beforeAll(() => {
 });
 afterAll(() => {
   if (prev !== undefined) process.env.HB_BOT_HOOK_MODE = prev;
+  gitroot._setGitBinForTests(null);
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -108,5 +110,146 @@ describe("default mode isolation", () => {
     const r = inspectSdkAgentHooks(opts.resume);
     expect(r.ok).toBe(false);
     expect(r.problems.join(" ")).toContain("not the bot workspace");
+  });
+});
+
+describe("H9: git lookup cannot fail open", () => {
+  const prevEnv: Record<string, string | undefined> = {};
+  const keys = ["GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_COMMON_DIR"];
+  const save = () => {
+    for (const k of keys) prevEnv[k] = process.env[k];
+  };
+  const restore = () => {
+    for (const k of keys) {
+      if (prevEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = prevEnv[k];
+    }
+    gitroot._setGitBinForTests(null);
+  };
+
+  test("GIT_CEILING_DIRECTORIES must not hide a parent repo: the run is refused and nothing is written", () => {
+    save();
+    try {
+      const parent = join(tmp, "ceil-parent");
+      const ws = join(parent, "bot");
+      mkdirSync(ws, { recursive: true });
+      git(parent);
+      process.env.GIT_CEILING_DIRECTORIES = parent; // would hide the parent from an unsanitized git
+      // stripped env + ancestor walk both see the repo
+      const looked = gitroot.lookupSdkProjectRoot(ws);
+      expect(looked.kind).toBe("repository");
+      if (looked.kind === "repository") expect(looked.root).toBe(parent);
+      expect(workspaceIsolationProblems(ws).join(" ")).toMatch(/git repository root|\.git/);
+      expect(() => build(ws)).toThrow(/BOT_HOOK_REFUSED/);
+      expect(existsSync(join(ws, ".cursor"))).toBe(false);
+      expect(existsSync(join(parent, ".cursor"))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  test("GIT_DIR and GIT_WORK_TREE in the env cannot retarget the lookup; a parent repo still refuses", () => {
+    save();
+    try {
+      const decoy = join(tmp, "decoy-repo");
+      git(decoy);
+      const parent = join(tmp, "dir-parent");
+      const ws = join(parent, "bot");
+      mkdirSync(ws, { recursive: true });
+      git(parent);
+      process.env.GIT_DIR = join(decoy, ".git");
+      process.env.GIT_WORK_TREE = decoy;
+      const looked = gitroot.lookupSdkProjectRoot(ws);
+      expect(looked.kind).toBe("repository");
+      if (looked.kind === "repository") expect(looked.root).toBe(parent); // not the decoy
+      expect(() => build(ws)).toThrow(/BOT_HOOK_REFUSED/);
+      expect(existsSync(join(ws, ".cursor"))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  test("a .git file (gitdir pointer) in an ancestor refuses, even if git would not treat it as a repo", () => {
+    const parent = join(tmp, "pointer-parent");
+    const ws = join(parent, "bot");
+    mkdirSync(ws, { recursive: true });
+    writeFileSync(join(parent, ".git"), "gitdir: /nonexistent/nowhere.git\n");
+    // git often errors or says not a repo for a dangling pointer; the walk must still refuse
+    const problems = workspaceIsolationProblems(ws).join(" ");
+    expect(problems).toContain(".git");
+    expect(() => build(ws)).toThrow(/BOT_HOOK_REFUSED/);
+    expect(existsSync(join(ws, ".cursor"))).toBe(false);
+    expect(readFileSync(join(parent, ".git"), "utf8")).toContain("gitdir:");
+  });
+
+  test("git missing refuses (does not treat the workspace as the root)", () => {
+    gitroot._setGitBinForTests(join(tmp, "no-such-git-binary"));
+    try {
+      const ws = join(tmp, "plain-missing-git");
+      mkdirSync(ws);
+      const looked = gitroot.lookupSdkProjectRoot(ws);
+      expect(looked.kind).toBe("error");
+      expect(() => build(ws)).toThrow(/BOT_HOOK_REFUSED/);
+      expect(existsSync(join(ws, ".cursor"))).toBe(false);
+    } finally {
+      gitroot._setGitBinForTests(null);
+    }
+  });
+
+  test("git exiting with an error (not the clean not-a-repo case) refuses", () => {
+    const shim = join(tmp, "git-boom");
+    writeFileSync(shim, "#!/bin/sh\necho 'fatal: boom from test shim' >&2\nexit 128\n");
+    chmodSync(shim, 0o755);
+    gitroot._setGitBinForTests(shim);
+    try {
+      const ws = join(tmp, "plain-git-error");
+      mkdirSync(ws);
+      const looked = gitroot.lookupSdkProjectRoot(ws);
+      expect(looked.kind).toBe("error");
+      if (looked.kind === "error") expect(looked.reason).toContain("boom from test shim");
+      expect(() => build(ws)).toThrow(/BOT_HOOK_REFUSED/);
+      expect(existsSync(join(ws, ".cursor"))).toBe(false);
+    } finally {
+      gitroot._setGitBinForTests(null);
+    }
+  });
+
+  test("sdkGitEnv drops discovery vars and keeps the SDK's wRt pins", () => {
+    const env = gitroot.sdkGitEnv({
+      PATH: "/usr/bin",
+      HOME: "/home/x",
+      GIT_DIR: "/evil",
+      GIT_WORK_TREE: "/evil",
+      GIT_CEILING_DIRECTORIES: "/home",
+      GIT_CONFIG: "/evil/config",
+    });
+    expect(env.GIT_DIR).toBeUndefined();
+    expect(env.GIT_WORK_TREE).toBeUndefined();
+    expect(env.GIT_CEILING_DIRECTORIES).toBeUndefined();
+    expect(env.GIT_CONFIG).toBeUndefined();
+    expect(env.PATH).toBe("/usr/bin");
+    expect(env.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(env.GIT_PAGER).toBe("cat");
+    expect(env.LC_ALL).toBe("en_US.UTF-8");
+  });
+});
+
+describe("M14: never overwrite *.homebase-disabled", () => {
+  test("a second install keeps the existing aside file and writes a unique suffix", () => {
+    const ws = join(tmp, "m14");
+    mkdirSync(join(ws, ".cursor"), { recursive: true });
+    writeFileSync(join(ws, ".cursor", "mcp.json"), '{"first":true}');
+    const first = hook(ws);
+    buildSdkAgentOptions({ apiKey: "k", model: {}, cwd: ws, customTools: {}, mode: "agent", botRun: true, hook: first });
+    const aside = join(ws, ".cursor", "mcp.json.homebase-disabled");
+    expect(readFileSync(aside, "utf8")).toBe('{"first":true}');
+    // a bot (or a later run) writes mcp.json again, and the aside file is still there
+    writeFileSync(join(ws, ".cursor", "mcp.json"), '{"second":true}');
+    const second = hook(ws);
+    buildSdkAgentOptions({ apiKey: "k", model: {}, cwd: ws, customTools: {}, mode: "agent", botRun: true, hook: second });
+    expect(readFileSync(aside, "utf8")).toBe('{"first":true}'); // not overwritten
+    expect(readFileSync(join(ws, ".cursor", "mcp.json.homebase-disabled.2"), "utf8")).toBe('{"second":true}');
+    expect(existsSync(join(ws, ".cursor", "mcp.json"))).toBe(false);
+    expect(uniqueDisabledPath(join(ws, ".cursor", "mcp.json"))).toBe(join(ws, ".cursor", "mcp.json.homebase-disabled.3"));
   });
 });

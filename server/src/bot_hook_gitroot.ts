@@ -26,6 +26,7 @@ import {
   fchownSync,
   existsSync,
   lstatSync,
+  realpathSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -60,20 +61,147 @@ function backupBase(): string {
   return process.env.HB_BOT_HOOK_BACKUP_DIR || join(RUNTIME_DIR, "bot_hook_backups");
 }
 
-/** Same lookup as the SDK's I1: `git rev-parse --show-toplevel` from the cwd, else the cwd. */
-export function sdkProjectRoot(cwd: string): string {
-  try {
-    // safe.directory=*: the SDK worker runs as the folder's owner and sees the repo even when
-    // homebased (root) would hit "dubious ownership"; check what the worker will see.
-    const r = Bun.spawnSync(["git", "-c", "safe.directory=*", "rev-parse", "--show-toplevel"], { cwd, stdout: "pipe", stderr: "pipe" });
-    if (r.exitCode === 0) {
-      const top = new TextDecoder().decode(r.stdout).trim();
-      if (top) return resolve(top);
-    }
-  } catch {
-    /* not a repo / git missing */
+/**
+ * Environment for the same `git rev-parse --show-toplevel` the SDK's I1 runs
+ * (bundled/index.js: I1 → QCr → G1.exec → aZe → o4().exec).
+ *
+ * The executor passes `env: wRt` into i4/gRt, and hRt then builds
+ * `{...process.env, LC_ALL, LANG, GIT_PAGER: "cat", ...wRt, LANGUAGE: "en"}`
+ * (hRt around the wRt assignment). wRt itself is:
+ *   GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH=1, GIT_TERMINAL_PROMPT=0,
+ *   GIT_ASKPASS="", GIT_SSH_COMMAND="ssh -o BatchMode=yes", GCM_INTERACTIVE=Never,
+ *   GIT_EDITOR=":", GIT_SEQUENCE_EDITOR=":", GIT_OPTIONAL_LOCKS=0,
+ *   GIT_LFS_SKIP_SMUDGE=1, GIT_CONFIG=undefined
+ * It does NOT pin GIT_DIR, GIT_WORK_TREE or GIT_CEILING_DIRECTORIES, so a merge
+ * that left those in would fail open (Ops: GIT_CEILING_DIRECTORIES hid a parent
+ * repo from our check while `env -i git rev-parse` still found it). We start
+ * from the same merge, then drop those discovery/override vars. PATH/HOME stay
+ * so git can run. `-c safe.directory=*` is on the command line so a root
+ * homebased sees the same repo the owner-run worker will.
+ */
+const GIT_DISCOVERY_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_INDEX_FILE",
+  "GIT_PREFIX",
+] as const;
+
+export function sdkGitEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (v === undefined) continue;
+    env[k] = v;
   }
-  return resolve(cwd);
+  Object.assign(env, {
+    LC_ALL: "en_US.UTF-8",
+    LANG: "en_US.UTF-8",
+    LANGUAGE: "en",
+    GIT_PAGER: "cat",
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ASKPASS: "",
+    GIT_SSH_COMMAND: "ssh -o BatchMode=yes",
+    GCM_INTERACTIVE: "Never",
+    GIT_EDITOR: ":",
+    GIT_SEQUENCE_EDITOR: ":",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_LFS_SKIP_SMUDGE: "1",
+  });
+  delete env.GIT_CONFIG;
+  for (const k of GIT_DISCOVERY_VARS) delete env[k];
+  return env;
+}
+
+/** Only this exact "not a repo" case is treated as "the workspace is the root". Anything else is a refusal. */
+export const GIT_NOT_A_REPO_RE = /fatal:\s+not a git repository \(or any of the parent directories\): \.git\s*$/im;
+
+export type SdkRootLookup =
+  | { kind: "repository"; root: string }
+  | { kind: "none" }
+  | { kind: "error"; reason: string };
+
+/** Override the git binary (tests only). */
+let gitBinOverride: string | null = null;
+export function _setGitBinForTests(path: string | null): void {
+  gitBinOverride = path;
+}
+
+/**
+ * The SDK's I1 lookup, but fail-closed: a nonzero exit other than the clean
+ * "not a git repository" case, a missing git, a timeout, or empty stdout is an
+ * error (I1/QCr would swallow those as kind:"none" and use the cwd).
+ */
+export function lookupSdkProjectRoot(cwd: string): SdkRootLookup {
+  const git = gitBinOverride || "git";
+  let r: { exitCode: number | null; stdout: Uint8Array | string; stderr: Uint8Array | string; success: boolean; error?: unknown };
+  try {
+    r = Bun.spawnSync([git, "-c", "safe.directory=*", "rev-parse", "--show-toplevel"], {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: sdkGitEnv(),
+      timeout: 8_000,
+    });
+  } catch (e) {
+    return { kind: "error", reason: `git rev-parse could not be started: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  const stdout = (typeof r.stdout === "string" ? r.stdout : new TextDecoder().decode(r.stdout)).trim();
+  const stderr = (typeof r.stderr === "string" ? r.stderr : new TextDecoder().decode(r.stderr)).trim();
+  if (r.exitCode === 0) {
+    if (stdout) return { kind: "repository", root: resolve(stdout) };
+    return { kind: "error", reason: "git rev-parse --show-toplevel exited 0 but printed no root" };
+  }
+  // Bun uses exitCode 1 + error when the binary is missing; git itself uses 128 for "not a repo".
+  if (r.exitCode === 128 && GIT_NOT_A_REPO_RE.test(stderr)) return { kind: "none" };
+  const why = stderr || (r.exitCode == null ? "git timed out or was killed" : `git exited ${r.exitCode}`);
+  return { kind: "error", reason: `git rev-parse failed (${why})` };
+}
+
+/** Same lookup as the SDK's I1, but errors throw (never silently treated as "cwd is the root"). */
+export function sdkProjectRoot(cwd: string): string {
+  const r = lookupSdkProjectRoot(cwd);
+  if (r.kind === "repository") return r.root;
+  if (r.kind === "none") return resolve(cwd);
+  throw new GitrootHookError(r.reason);
+}
+
+/**
+ * Independent of git: walk from the workspace up to / and refuse if any ancestor
+ * contains a .git (directory, file/gitdir pointer, or symlink). The workspace's
+ * own .git is allowed (the workspace is its own repo root).
+ */
+export function ancestorGitProblems(cwd: string): string[] {
+  const starts = new Set<string>([resolve(cwd)]);
+  try {
+    starts.add(realpathSync(cwd));
+  } catch {
+    /* unresolvable: still walk the unresolved path */
+  }
+  for (const start of starts) {
+    let dir = start;
+    for (;;) {
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+      const marker = join(dir, ".git");
+      try {
+        const st = lstatSync(marker);
+        if (st.isDirectory() || st.isFile() || st.isSymbolicLink()) {
+          return [`an ancestor of the workspace contains a .git at ${marker}; the hook written in the workspace would not load`];
+        }
+      } catch {
+        /* no .git here */
+      }
+    }
+  }
+  return [];
 }
 
 /** Refuse if `p` or any part between `root` and `p` (inclusive) is a symlink. Missing tail parts are fine. */

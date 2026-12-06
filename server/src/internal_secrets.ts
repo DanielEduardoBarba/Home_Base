@@ -17,7 +17,8 @@ import { removeOwnerRunSecret, writeOwnerRunSecret, type RunSecretOwner } from "
 const ADMIN_PATH = join(RUNTIME_DIR, "hook_secret");
 const GATE_PATH = join(RUNTIME_DIR, "gate_secret");
 const RUN_DIR = join(RUNTIME_DIR, "hook_run_secrets");
-const RUN_TTL_MS = 24 * 60 * 60 * 1000;
+/** A few hours: a hung run that skipped cleanup must not leave a usable secret overnight. */
+export const RUN_TTL_MS = 4 * 60 * 60 * 1000;
 
 export function ensureAdminSecret(): string {
   ensureRuntimeDirs();
@@ -189,20 +190,31 @@ export function runSecretIdFromFile(file: string): string {
 }
 
 /** Boot: drop expired records and their raw files (including per-user ones). */
-export function sweepRunHookSecrets(now = Date.now()): number {
+/**
+ * Drop run secrets that have no live run (ids in `liveIds`) or that have expired.
+ * At boot there are no live runs, so pass an empty set to drop every leftover.
+ */
+export function sweepRunHookSecrets(now = Date.now(), liveIds: Iterable<string> = []): number {
   if (!existsSync(RUN_DIR)) return 0;
+  const live = new Set(liveIds);
   let n = 0;
-  for (const name of readdirSync(RUN_DIR)) {
-    if (!name.endsWith(".json")) continue;
-    try {
-      const rec = JSON.parse(readFileSync(join(RUN_DIR, name), "utf8")) as RunHookAuth;
-      if (!rec?.expiresAt || rec.expiresAt <= now) {
-        revokeRunHookSecret(name.slice(0, -5));
-        n++;
+  const names = readdirSync(RUN_DIR);
+  const ids = new Set<string>();
+  for (const name of names) {
+    if (name.endsWith(".json")) ids.add(name.slice(0, -5));
+    else if (/^[a-f0-9]{16,64}$/.test(name)) ids.add(name);
+  }
+  for (const id of ids) {
+    if (live.has(id)) {
+      try {
+        const rec = JSON.parse(readFileSync(runFile(id), "utf8")) as RunHookAuth;
+        if (rec?.expiresAt && rec.expiresAt > now) continue;
+      } catch {
+        /* unreadable or missing record: drop */
       }
-    } catch {
-      /* unreadable record: leave it */
     }
+    revokeRunHookSecret(id);
+    n++;
   }
   return n;
 }

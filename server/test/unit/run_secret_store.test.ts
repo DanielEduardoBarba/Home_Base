@@ -109,8 +109,7 @@ describe("per-user run secret", () => {
       expect([path, res.status]).toEqual([path, 403]);
     }
     const gate = await fetch(`${base}/api/internal/connector-gate/${botId}/gmail`, { method: "POST", headers: { [GATE_HEADER]: m.secret, "content-type": "application/json" }, body: "{}" });
-    expect(gate.status).not.toBe(200);
-    expect([401, 403, 404]).toContain(gate.status);
+    expect(gate.status).toBe(403);
     secrets.revokeRunHookSecret(m.id);
   });
 
@@ -126,8 +125,25 @@ describe("per-user run secret", () => {
   test("boot sweep drops an expired record and its per-user file", () => {
     const m = secrets.mintRunHookSecret({ cwd: ws, botId, owner: owner(), ttlMs: 1 });
     expect(existsSync(m.file)).toBe(true);
-    expect(secrets.sweepRunHookSecrets(Date.now() + 1000)).toBeGreaterThanOrEqual(1);
+    expect(secrets.sweepRunHookSecrets(Date.now() + 1000, [m.id])).toBeGreaterThanOrEqual(1);
     expect(existsSync(m.file)).toBe(false);
+  });
+
+  test("TTL is a few hours, not 24h; boot sweep (no live runs) drops a still-valid secret; a live id is kept", () => {
+    expect(secrets.RUN_TTL_MS).toBe(4 * 60 * 60 * 1000);
+    expect(secrets.RUN_TTL_MS).toBeLessThan(24 * 60 * 60 * 1000);
+    const live = secrets.mintRunHookSecret({ cwd: ws, botId, owner: owner() });
+    const orphan = secrets.mintRunHookSecret({ cwd: ws, botId, owner: owner() });
+    expect(orphan.expiresAt - orphan.createdAt).toBe(secrets.RUN_TTL_MS);
+    expect(secrets.sweepRunHookSecrets(Date.now(), [live.id])).toBeGreaterThanOrEqual(1);
+    expect(existsSync(live.file)).toBe(true);
+    expect(secrets.verifyRunHookSecret(live.secret)?.id).toBe(live.id);
+    expect(existsSync(orphan.file)).toBe(false);
+    expect(secrets.verifyRunHookSecret(orphan.secret)).toBeNull();
+    // boot: no live runs → every leftover is dropped
+    expect(secrets.sweepRunHookSecrets(Date.now(), [])).toBeGreaterThanOrEqual(1);
+    expect(existsSync(live.file)).toBe(false);
+    expect(secrets.verifyRunHookSecret(live.secret)).toBeNull();
   });
 
   test("a symlinked ~/.homebase is refused; nothing is written through it", () => {

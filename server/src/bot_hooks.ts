@@ -22,7 +22,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { mintRunHookSecret } from "./internal_secrets";
-import { sdkProjectRoot } from "./bot_hook_gitroot";
+import { ancestorGitProblems, lookupSdkProjectRoot } from "./bot_hook_gitroot";
 
 export type BotHookConfig = {
   /** Absolute path of hb-hook-approve. */
@@ -121,11 +121,38 @@ export function workspaceIsolationProblems(cwd: string): string[] {
   } catch {
     /* missing workspace: nothing to compare */
   }
-  const root = sdkProjectRoot(real);
-  if (resolve(root) !== resolve(real)) {
-    problems.push(`the git repository root the SDK would use is ${root}, not the bot workspace ${real}; the hook would not load (a repo was created or planted above the workspace)`);
+  const looked = lookupSdkProjectRoot(real);
+  if (looked.kind === "error") {
+    problems.push(looked.reason);
+  } else if (looked.kind === "repository" && resolve(looked.root) !== resolve(real)) {
+    problems.push(`the git repository root the SDK would use is ${looked.root}, not the bot workspace ${real}; the hook would not load (a repo was created or planted above the workspace)`);
   }
+  // Independent of git: a .git in any ancestor (dir, file, or symlink) is a refusal.
+  // The workspace's own .git is allowed (root == workspace).
+  problems.push(...ancestorGitProblems(cwd));
   return problems;
+}
+
+/**
+ * M14: never overwrite an existing `*.homebase-disabled`. First unused path of
+ * `<p>.homebase-disabled`, then `<p>.homebase-disabled.2`, `.3`, …
+ */
+export function uniqueDisabledPath(p: string): string {
+  const taken = (f: string): boolean => {
+    try {
+      lstatSync(f);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const base = `${p}.homebase-disabled`;
+  if (!taken(base)) return base;
+  for (let i = 2; i < 10_000; i++) {
+    const cand = `${p}.homebase-disabled.${i}`;
+    if (!taken(cand)) return cand;
+  }
+  throw new BotHookError(`cannot move ${p} aside without overwriting an existing .homebase-disabled file`);
 }
 
 /** Write `<cwd>/.cursor/hooks.json` and move project MCP config aside. The per-run secret lives outside the workspace. */
@@ -157,12 +184,12 @@ export function installBotHooks(cwd: string, cfg: BotHookConfig): { hooksPath: s
   const movedAside: string[] = [];
   for (const p of [join(dir, "mcp.json"), join(cwd, ".mcp.json")]) {
     if (!existsSync(p)) continue;
-    const dest = `${p}.homebase-disabled`;
+    const dest = uniqueDisabledPath(p);
     try {
       renameSync(p, dest);
-      movedAside.push(p);
-    } catch {
-      /* leave it; the run is still hooked */
+      movedAside.push(dest);
+    } catch (e) {
+      throw new BotHookError(`could not move ${p} aside to ${dest}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   return { hooksPath, movedAside };
