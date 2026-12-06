@@ -3447,6 +3447,8 @@ app.delete("/api/bots/:botId", async (c) => {
   try {
     const { deleteBotTranscriptGrants } = await import("./bot_transcript_grants");
     deleteBotTranscriptGrants(realBotId);
+    const { deleteBotTasks } = await import("./bot_tasks");
+    deleteBotTasks(realBotId);
   } catch {
     /* ignore */
   }

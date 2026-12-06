@@ -4,6 +4,7 @@
  * branding). State: .runtime/bots.json. Workspaces: ~/BOT_WORKSPACES/<slug>/.
  */
 import { operatingRulesBlock } from "./bot_operating_rules";
+import { botTasksPromptBlock } from "./bot_tasks";
 import {
   chmodSync,
   existsSync,
@@ -42,7 +43,13 @@ import {
 export const BOT_WORKSPACE_MARKER = ".homebase-bot-workspace";
 export const BOT_WORKSPACE_TOMBSTONE = ".homebase-bot-removed";
 
-export type BotMemoryKind = "preference" | "rule" | "fact" | "work_log";
+/** 1.27: workstream (ongoing project state) and entity (people, orgs, accounts) join the typed kinds. */
+export type BotMemoryKind = "preference" | "rule" | "fact" | "work_log" | "workstream" | "entity";
+export const LASTING_MEMORY_KINDS = ["rule", "preference", "fact", "workstream", "entity"] as const;
+export function normalizeMemoryKind(raw: unknown, fallback: BotMemoryKind = "fact"): BotMemoryKind {
+  const k = String(raw || "").toLowerCase();
+  return (LASTING_MEMORY_KINDS as readonly string[]).includes(k) || k === "work_log" ? (k as BotMemoryKind) : fallback;
+}
 
 export type BotMemoryItem = {
   id: string;
@@ -914,13 +921,7 @@ export function addBotMemory(input: {
   const text = String(input.text || "").trim();
   if (!text) throw new HttpError(400, "text required");
   if (text.length > 2000) throw new HttpError(400, "memory text too long (max 2000)");
-  const kind: BotMemoryKind =
-    input.kind === "preference" ||
-    input.kind === "rule" ||
-    input.kind === "fact" ||
-    input.kind === "work_log"
-      ? input.kind
-      : "fact";
+  const kind: BotMemoryKind = normalizeMemoryKind(input.kind);
   const now = Date.now();
   const item: BotMemoryItem = {
     id: newId(6),
@@ -1294,8 +1295,10 @@ export function buildBotPromptContext(botId: string): string {
     ...collabSoloLines(collab.level).map((l) => `- ${l}`),
     `=== MEMORY ===`,
     `- You decide what is worth remembering. Save lasting rules, preferences, and facts with ` +
-      `homebase_bot_remember (kind: rule | preference | fact; shared:true only for facts about ` +
-      `the operator that every bot should know, like their name or time zone).`,
+      `homebase_bot_remember (kind: rule | preference | fact | workstream | entity; shared:true only for facts about ` +
+      `the operator that every bot should know, like their name or time zone). workstream = the state of an ongoing ` +
+      `project; entity = a person, company or account you deal with.`,
+    `- Recall before you ask: homebase_bot_memory_search finds older memories and your full work log by keyword.`,
     `- When the operator corrects you or states a standing preference, remember it without being asked. ` +
       `Fix or drop outdated memories with homebase_bot_forget. Your work log is kept for you automatically.`,
     `- Never store secrets, passwords, keys, or payment details. For numbers that change, look them up again.`,
@@ -1310,6 +1313,7 @@ export function buildBotPromptContext(botId: string): string {
         ? ` For a one-off check-in later, use homebase_bot_followup.`
         : ``),
     botSkillFilesPrompt(bot.workspacePath),
+    botTasksPromptBlock(bot.id),
   );
   return lines.join("\n");
 }

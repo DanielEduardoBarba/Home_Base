@@ -10,7 +10,7 @@ export type AppArea =
   | 'contingency'
   | 'settings'
 
-export type BotMemoryKind = 'preference' | 'rule' | 'fact' | 'work_log'
+export type BotMemoryKind = 'preference' | 'rule' | 'fact' | 'work_log' | 'workstream' | 'entity'
 
 export type BotMemoryItem = {
   id: string
