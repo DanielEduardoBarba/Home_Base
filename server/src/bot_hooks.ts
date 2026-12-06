@@ -152,6 +152,28 @@ const health: BotHookHealth = {
 export function getBotHookHealth(): BotHookHealth {
   return { ...health, problems: [...health.problems], events: [...health.events], settingSources: [...health.settingSources] };
 }
+/**
+ * What public endpoints (/api/health, /api/version) show: status only, no file
+ * paths or problem text (those can name the script, secret dir or workspace).
+ */
+export type BotHookPublicStatus = {
+  ok: boolean | null;
+  checkedAt: number | null;
+  source: "boot" | "run" | null;
+  hookScriptFound: boolean;
+  problemCount: number;
+  runsRefused: number;
+};
+export function getBotHookPublicStatus(): BotHookPublicStatus {
+  return {
+    ok: health.ok,
+    checkedAt: health.checkedAt,
+    source: health.source,
+    hookScriptFound: Boolean(health.hookScript),
+    problemCount: health.problems.length,
+    runsRefused: health.runsRefused,
+  };
+}
 export function recordBotHookResult(ok: boolean, problems: string[], source: "boot" | "run"): void {
   health.ok = ok;
   health.problems = problems.slice(0, 8);

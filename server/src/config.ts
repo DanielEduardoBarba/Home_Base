@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -116,6 +117,27 @@ export function ensureRuntimeDirs(): void {
       /* ignore */
     }
   }
+  // 1.27: the runtime folder holds secrets — owner-only (0700), and the secret files 0600,
+  // also for installs created before this (default umask gave 0755 / 0644).
+  for (const d of [RUNTIME_DIR, SECURITY_DIR]) {
+    try {
+      if ((statSync(d).mode & 0o077) !== 0) chmodSync(d, 0o700);
+    } catch {
+      /* best effort */
+    }
+  }
+  for (const f of RUNTIME_SECRET_FILES()) {
+    try {
+      if ((statSync(f).mode & 0o077) !== 0) chmodSync(f, 0o600);
+    } catch {
+      /* missing */
+    }
+  }
+}
+
+/** Secret files under RUNTIME_DIR kept at 0600. */
+export function RUNTIME_SECRET_FILES(): string[] {
+  return [JWT_SECRET_PATH, AUTH_PATH, join(RUNTIME_DIR, "hook_secret"), join(RUNTIME_DIR, "gate_secret")];
 }
 
 export type PortDef = {

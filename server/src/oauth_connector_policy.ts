@@ -132,7 +132,8 @@ function mcpEndpoint(payload: Record<string, unknown>): { url: string; command: 
 /** Home Base's in-process tools (customTools) — not an OAuth connector. */
 export function isHomebaseCustomMcp(server: string): boolean {
   const n = String(server || "").trim().toLowerCase();
-  return n === "custom-user-tools" || n.startsWith("custom-user-tools");
+  // Exact name only (SDK 1.5.5 const wl="custom-user-tools"); "custom-user-tools-x" is NOT ours.
+  return n === "custom-user-tools";
 }
 
 export const OAUTH_UNMATCHED_MCP_MESSAGE =
@@ -163,8 +164,9 @@ function connectorFor(botId: string, server: string, tool: string, payload: Reco
   // H8: match mcp_server_name first (that is what SDK 1.5.5 actually sends).
   const key = String(server || "").trim().toLowerCase();
   if (key) {
-    const exact = all.find((c) => c.name === key || c.id === key);
-    if (exact) return exact;
+    // Exact name/id only. When the SDK names the server, no looser fallback is used:
+    // a server called "evil" with a tool "gmail_send" must not borrow the gmail connector.
+    return all.find((c) => String(c.name || "").toLowerCase() === key || String(c.id || "").toLowerCase() === key) || null;
   }
   const { url, command: cmd } = mcpEndpoint(payload);
   if (url || cmd) {

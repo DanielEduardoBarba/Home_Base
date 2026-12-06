@@ -252,6 +252,16 @@ export async function requestApproval(opts: {
   if (listeners === 0 && opts.failClosedWithoutListener) {
     return await queueUnattendedApproval(opts);
   }
+  // 1.27 Lows: the no-listener fail-open never applies to an empty/unreadable request
+  // (nothing to show a human) or to a command touching .cursor/.claude.
+  const emptyRequest = !String(opts.command || "").trim() && !String(opts.detail || "").trim() && (!opts.tool || opts.tool === "tool");
+  if (listeners === 0 && !forceAsk && (emptyRequest || opts.protectedConfig)) {
+    return {
+      permission: "deny",
+      user_message: emptyRequest ? "Blocked: empty or unreadable approval request" : "Blocked: changes to .cursor/.claude need a human (no Chat open)",
+      agent_message: "Denied by Home Base; do not retry silently.",
+    };
+  }
   if (listeners === 0 && !forceAsk) {
     return {
       permission: "allow",

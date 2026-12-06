@@ -17,6 +17,10 @@ SECRET_CANDIDATES = (
 )
 
 
+class SecretUnreadable(Exception):
+    pass
+
+
 def _read_secret() -> str:
     env = os.environ.get("HOMEBASE_HOOK_SECRET", "").strip()
     if env:
@@ -24,12 +28,17 @@ def _read_secret() -> str:
     # Bot runs: Home Base writes a 0600 file next to the project hooks.json.
     sf = os.environ.get("HOMEBASE_HOOK_SECRET_FILE", "").strip()
     if sf:
+        # A bot run names its own per-run secret. If it cannot be read, fail closed
+        # with the cause; never fall back to the admin key paths.
         try:
             val = open(sf, encoding="utf-8").read().strip()
-            if val:
-                return val
-        except OSError:
-            pass
+        except OSError as e:
+            raise SecretUnreadable(
+                f"cannot read the run secret file {sf} as uid {os.getuid()} ({e.strerror or e})"
+            )
+        if not val:
+            raise SecretUnreadable(f"the run secret file {sf} is empty")
+        return val
     home = os.environ.get("HOMEBASE_HOME", "").strip()
     paths = []
     if home:
@@ -70,7 +79,16 @@ def main() -> int:
         sys.stdout.flush()
         return 0
 
-    secret = _read_secret()
+    try:
+        secret = _read_secret()
+    except SecretUnreadable as e:
+        sys.stdout.write(json.dumps({
+            "permission": "deny",
+            "user_message": f"Blocked: Home Base hook {e}",
+            "agent_message": "Blocked: the approval hook cannot read its run secret (Home Base setup problem); do not retry.",
+        }))
+        sys.stdout.flush()
+        return 0
     port = os.environ.get("HOMEBASE_PORT", "8888").strip() or "8888"
     url = os.environ.get("HOMEBASE_HOOK_URL", "").strip() or (
         f"http://127.0.0.1:{port}/api/internal/hook-approve"

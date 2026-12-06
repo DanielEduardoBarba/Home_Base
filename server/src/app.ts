@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { getBotHookHealth } from "./bot_hooks";
+import { getBotHookPublicStatus } from "./bot_hooks";
 import { z } from "zod";
 import {
   appPinStatus,
@@ -366,7 +366,7 @@ app.get("/api/health", (c) => {
     /** Boolean only: HOMEBASE_CALLBACK_AUTH is still set in the environment. */
     callbackAuthEnvSet: callbackAuthEnvSet(),
     /** 1.27: read-only; is the approval hook registered in the options bot runs get? */
-    botApprovalHook: getBotHookHealth(),
+    botApprovalHook: getBotHookPublicStatus(),
     ...access,
   });
 });
@@ -387,7 +387,7 @@ app.post("/api/server/identity", async (c) => {
 });
 
 app.get("/api/version", (c) =>
-  c.json({ version: readVersion(), backup: isBackupBinary(), botApprovalHook: getBotHookHealth(), ...readBuildInfo() }),
+  c.json({ version: readVersion(), backup: isBackupBinary(), botApprovalHook: getBotHookPublicStatus(), ...readBuildInfo() }),
 );
 
 /** Public: SPA polls during deploy / restart (no auth — bar must work on Login too). */
