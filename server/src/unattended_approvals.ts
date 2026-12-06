@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { appendTrace } from "./trace";
+import { approvalTokenPendingForCard, mintApprovalToken, revokeApprovalTokensForCard } from "./approval_tokens";
 
 const STORE_PATH = join(RUNTIME_DIR, "unattended_approvals.json");
 const KEEP_MS = 7 * 86_400_000;
@@ -49,8 +50,10 @@ export type UnattendedCard = {
   sourceLabel?: string;
   createdAt: number;
   expiresAt: number;
-  status: "pending" | "allowed" | "declined" | "expired" | "ran";
+  status: "pending" | "allowed" | "declined" | "expired" | "ran" | "failed";
   ranAt?: number;
+  /** Why an approved replay did not run (shown to the operator). */
+  failure?: string;
   action: UnattendedAction;
 };
 
@@ -136,32 +139,42 @@ export function _setUnattendedActionRunnerForTests(fn: ActionRunner | null): voi
   actionRunner = fn;
 }
 
-async function defaultRunner(card: UnattendedCard): Promise<void> {
+/** Things the replay needs from the rest of Home Base (faked in tests). */
+export type ReplayDeps = {
+  /** Start the replay run for this card; returns the chat it runs in, when known. */
+  startRun: (card: UnattendedCard, note: string) => Promise<{ projectId?: string; chatId?: string } | void>;
+  /** Subscribe to run-settled events (returns an unsubscribe). */
+  onSettled: (
+    cb: (info: { projectId: string; chatId: string; outcome: "done" | "error" | "cancelled"; error?: string }) => void,
+  ) => () => void;
+};
+
+async function defaultReplayStart(card: UnattendedCard, note: string): Promise<{ projectId?: string; chatId?: string } | void> {
   const a = card.action;
-  if (a.kind === "bot_run_prefs" && a.botId && a.prefs) {
-    const { setBotRunPrefs } = await import("./bots");
-    setBotRunPrefs(a.botId, a.prefs);
-    return;
+  const bots = await import("./bots");
+  if (a.botId && !bots.getBot(a.botId)) throw new Error("the bot no longer exists");
+  if (a.cwd) {
+    // Never replay outside a bot workspace (the saved cwd came from the hook payload).
+    if (!bots.isBotWorkspacePath(a.cwd) && !bots.findBotByWorkspacePath(a.cwd)) {
+      throw new Error("the saved folder is not inside a bot workspace");
+    }
   }
   if (a.workerId) {
     const workers = await import("./bot_workers");
     const w = workers.getBotWorker(a.workerId);
-    if (w && w.status !== "running") {
-      await workers.resumeBotWorker(a.workerId, buildApprovedActionNote(card), {
-        from: "operator",
-      });
-    }
-    return;
+    if (!w) throw new Error("the background worker no longer exists");
+    if (w.status === "running") throw new Error("the background worker is already running");
+    await workers.resumeBotWorker(a.workerId, note, { from: "operator" });
+    return { projectId: w.projectId, chatId: w.chatId };
   }
   if (a.projectId && a.chatId) {
     const cursor = await import("./cursor");
-    const bots = await import("./bots");
     const bot = a.botId ? bots.getBot(a.botId) : bots.findBotByProjectId(a.projectId);
-    const model = bot ? bots.resolveBotModel(bot) : "auto";
+    if (!bot) throw new Error("no bot owns this chat any more");
     await cursor.startCursorRun(a.projectId, {
       chatId: a.chatId,
-      prompt: buildApprovedActionNote(card),
-      model,
+      prompt: note,
+      model: bots.resolveBotModel(bot),
       mode: "agent",
       cwd: a.cwd,
       source: "system",
@@ -169,16 +182,101 @@ async function defaultRunner(card: UnattendedCard): Promise<void> {
       queueIfBusy: true,
       interject: false,
     });
-    return;
+    return { projectId: a.projectId, chatId: a.chatId };
   }
   if (a.botId) {
-    const { botChatSend } = await import("./bots");
-    await botChatSend({
-      botId: a.botId,
-      prompt: buildApprovedActionNote(card),
-      sourceLabel: "Approved action",
+    await bots.botChatSend({ botId: a.botId, prompt: note, sourceLabel: "Approved action" });
+    return;
+  }
+  throw new Error("nothing saved to replay");
+}
+
+const defaultReplayDeps: ReplayDeps = {
+  startRun: defaultReplayStart,
+  onSettled: (cb) => {
+    let off: (() => void) | null = null;
+    void import("./cursor").then((c) => {
+      off = c.onCursorRunSettled(cb);
+    });
+    return () => off?.();
+  },
+};
+let replayDepsOverride: ReplayDeps | null = null;
+export function _setReplayDepsForTests(d: ReplayDeps | null): void {
+  replayDepsOverride = d;
+}
+
+/** A visible notice for the operator: the approved action did not run. */
+export function markReplayFailed(card: UnattendedCard, reason: string): void {
+  patchUnattendedCard(card.id, { status: "failed", failure: reason.slice(0, 500) });
+  revokeApprovalTokensForCard(card.id);
+  appendTrace("warn", `unattended approval ${card.id} replay failed: ${reason}`, "bots");
+  void import("./notifications")
+    .then(({ pushNotification }) => {
+      const what = String(card.action.command || card.command || card.action.detail || card.tool || "the action").slice(0, 200);
+      pushNotification(
+        "Approved action did not run",
+        `${what} — ${reason}. It was not retried; ask the bot again or run it yourself.`,
+        { level: "error", category: "approval", meta: { approvalId: card.id, tool: card.tool } },
+      );
+    })
+    .catch(() => undefined);
+}
+
+/**
+ * Replay the exact saved action: mint a one-time token for (kind, tool, args
+ * hash, bot), start a run that is told to make that one call, and watch it.
+ * The approval hook consumes the token the first time that exact action is
+ * asked for, so it passes the gate once; anything else is still gated. If the
+ * run fails to start, ends in error or cancel, or finishes without making the
+ * call, the operator gets a failure notice and the token is revoked.
+ */
+export async function replayApprovedAction(card: UnattendedCard, deps: ReplayDeps = replayDepsOverride || defaultReplayDeps): Promise<void> {
+  const a = card.action;
+  const gated = a.kind === "shell" || a.kind === "tool" || card.kind === "shell" || card.kind === "tool";
+  const kind = a.kind === "shell" || card.kind === "shell" ? "shell" : "tool";
+  if (gated) {
+    mintApprovalToken({
+      cardId: card.id,
+      kind,
+      tool: a.tool || card.tool,
+      command: a.command || card.command,
+      detail: a.detail || card.detail,
+      botId: a.botId || card.botId,
     });
   }
+  const startedAt = Date.now();
+  let target: { projectId?: string; chatId?: string } | void;
+  try {
+    target = await deps.startRun(card, buildApprovedActionNote(card));
+  } catch (e) {
+    revokeApprovalTokensForCard(card.id);
+    throw e;
+  }
+  if (!gated || !target?.projectId || !target.chatId) return;
+  const { projectId, chatId } = target;
+  const off = deps.onSettled((info) => {
+    if (info.projectId !== projectId || info.chatId !== chatId) return;
+    if (Date.now() < startedAt) return;
+    off();
+    if (info.outcome === "error") {
+      markReplayFailed(card, `the run failed${info.error ? `: ${info.error}` : ""}`);
+    } else if (info.outcome === "cancelled") {
+      markReplayFailed(card, "the run was cancelled before the approved call was made");
+    } else if (approvalTokenPendingForCard(card.id)) {
+      markReplayFailed(card, "the run finished without making the approved call");
+    }
+  });
+}
+
+async function defaultRunner(card: UnattendedCard): Promise<void> {
+  const a = card.action;
+  if (a.kind === "bot_run_prefs" && a.botId && a.prefs) {
+    const { setBotRunPrefs } = await import("./bots");
+    setBotRunPrefs(a.botId, a.prefs);
+    return;
+  }
+  await replayApprovedAction(card);
 }
 
 export function buildApprovedActionNote(card: UnattendedCard): string {
@@ -188,7 +286,7 @@ export function buildApprovedActionNote(card: UnattendedCard): string {
     [card.action.tool || card.tool, card.action.detail || card.detail].filter(Boolean).join(" — ") ||
     "the waiting action";
   return [
-    "The operator approved this exact action that was waiting (run it once, do not retry, do not expand it):",
+    "The operator approved this exact action that was waiting. Make exactly this one call, once. Do not change it, expand it or retry it; any other call is still blocked:",
     what,
   ].join("\n");
 }
@@ -209,11 +307,8 @@ async function runUnattendedActionOnceInner(id: string): Promise<boolean> {
     await runner(card);
   } catch (e) {
     ranInMemory.delete(id);
-    appendTrace(
-      "warn",
-      `unattended approval ${id} action failed: ${e instanceof Error ? e.message : e}`,
-      "bots",
-    );
+    // Never silent: the card is marked failed (no automatic retry) and the operator is notified.
+    markReplayFailed(card, e instanceof Error ? e.message : String(e));
     throw e;
   }
   patchUnattendedCard(id, { status: "ran", ranAt: Date.now() });

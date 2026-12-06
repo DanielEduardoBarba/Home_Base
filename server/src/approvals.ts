@@ -12,6 +12,7 @@ import {
   unattendedHoldMs,
   type UnattendedCard,
 } from "./unattended_approvals";
+import { consumeApprovalToken } from "./approval_tokens";
 
 const SECRET_PATH = join(RUNTIME_DIR, "hook_secret");
 
@@ -215,6 +216,24 @@ export async function requestApproval(opts: {
   // Mode switches + browser login assists must always get an explicit human OK.
   const forceAsk =
     opts.kind === "mode_switch" || opts.kind === "browser_assist";
+
+  // 1.27 (H4): a one-time token minted when the operator approved this exact action.
+  if (!forceAsk && (opts.kind === "shell" || opts.kind === "tool")) {
+    const hit = consumeApprovalToken({
+      kind: opts.kind,
+      tool: opts.tool,
+      command: opts.command,
+      detail: opts.detail,
+      botId: opts.botId,
+    });
+    if (hit) {
+      return {
+        permission: "allow",
+        user_message: "Approved by the operator (one time)",
+        agent_message: "Allowed once — the operator approved this exact action",
+      };
+    }
+  }
 
   if (policy === "auto" && !forceAsk) {
     return {
