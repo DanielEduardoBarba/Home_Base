@@ -223,7 +223,7 @@ export function CursorJobsPanel({
 
   return (
     <section className="hb-surface p-3.5 sm:p-4 space-y-3 min-w-0">
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h2 className="hb-label mb-0">Cursor jobs</h2>
           <p className="text-[11px] text-mute mt-1 leading-relaxed">
@@ -231,7 +231,7 @@ export function CursorJobsPanel({
             Jobs whose commit already landed on the deployed build are under Past jobs.
           </p>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:justify-end sm:shrink-0">
           {past.length > 0 && (
             <button
               type="button"
