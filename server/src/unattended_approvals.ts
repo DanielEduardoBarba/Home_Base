@@ -386,6 +386,32 @@ async function runUnattendedActionOnceInner(id: string): Promise<boolean> {
   return true;
 }
 
+/** Bot + normalized command, or bot + tool call when there is no command. */
+export function parkedAskDedupeKey(input: {
+  botId?: string;
+  command?: string;
+  tool?: string;
+  detail?: string;
+}): string {
+  const bot = String(input.botId || "").trim();
+  const cmd = String(input.command || "").trim().replace(/\s+/g, " ");
+  if (cmd) return `${bot}\ncmd:${cmd}`;
+  const tool = String(input.tool || "tool").trim().replace(/\s+/g, " ");
+  const detail = String(input.detail || "").trim().replace(/\s+/g, " ");
+  return `${bot}\ntool:${tool}\n${detail}`;
+}
+
+/** A still-pending parked card for the same bot and the same normalized ask, if any. */
+export function findPendingParkedAsk(input: {
+  botId?: string;
+  command?: string;
+  tool?: string;
+  detail?: string;
+}): UnattendedCard | undefined {
+  const key = parkedAskDedupeKey(input);
+  return listPendingUnattendedCards().find((c) => parkedAskDedupeKey(c) === key);
+}
+
 export function saveUnattendedCard(input: {
   kind: string;
   tool: string;

@@ -5,7 +5,7 @@
  * running anything) if `git` under the worker PATH is not the trusted one.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -209,6 +209,52 @@ describe("env-injected git config is stripped", () => {
       expect(env.GIT_CONFIG_KEY_9).toBeUndefined();
     } finally {
       keys.forEach((k, i) => (old[i] === undefined ? delete process.env[k] : (process.env[k] = old[i])));
+    }
+  });
+});
+
+describe("trusted-bin self-heal warning", () => {
+  test("logs a warning once per heal, naming the reason, and is quiet when already healthy", () => {
+    const t = tg.ensureTrustedGit();
+    const warns: string[] = [];
+    const orig = console.error;
+    console.error = ((...args: unknown[]) => {
+      warns.push(args.map(String).join(" "));
+    }) as typeof console.error;
+    try {
+      // already healthy: no heal, no warning
+      tg.ensureTrustedGit();
+      expect(warns.some((w) => w.includes("trusted-bin self-healed"))).toBe(false);
+
+      unlinkSync(t.gitLink);
+      tg.ensureTrustedGit();
+      const missing = warns.filter((w) => w.includes("trusted-bin self-healed:") && w.includes("git link missing"));
+      expect(missing).toHaveLength(1);
+
+      // second call after the heal is quiet
+      const n = warns.length;
+      tg.ensureTrustedGit();
+      expect(warns.length).toBe(n);
+
+      // wrong target is a new heal, with that reason
+      unlinkSync(t.gitLink);
+      symlinkSync("/tmp/not-git", t.gitLink);
+      tg.ensureTrustedGit();
+      const wrong = warns.filter((w) => w.includes("trusted-bin self-healed:") && w.includes("git link pointed at"));
+      expect(wrong).toHaveLength(1);
+
+      // missing directory
+      rmSync(t.dir, { recursive: true, force: true });
+      tg.ensureTrustedGit();
+      const dirMissing = warns.filter((w) => w.includes("trusted-bin self-healed:") && w.includes("directory missing"));
+      expect(dirMissing).toHaveLength(1);
+      // creating the dir also recreates the link — that is a second, separate heal
+      const linkFromDir = warns.filter((w) => w.includes("trusted-bin self-healed:") && w.includes("git link missing"));
+      expect(linkFromDir.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      console.error = orig;
+      // leave the dir healthy for later tests
+      tg.ensureTrustedGit();
     }
   });
 });

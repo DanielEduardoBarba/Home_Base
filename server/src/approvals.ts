@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import {
+  findPendingParkedAsk,
   getUnattendedCard,
   listPendingUnattendedCards,
   patchUnattendedCard,
@@ -470,6 +471,25 @@ async function parkUnattendedApproval(opts: {
     } catch {
       /* ignore */
     }
+  }
+  const existing = findPendingParkedAsk({
+    botId,
+    command: opts.command,
+    tool: opts.tool,
+    detail: opts.detail,
+  });
+  if (existing) {
+    // Same bot, same normalized command or tool call, card still waiting: reuse it.
+    // No new card, no second notification. The caller is still told to wait (deny).
+    void releaseParkedRun(existing);
+    return {
+      permission: "deny",
+      user_message: "Waiting for the operator (up to 24 hours) — the run was released so it does not hold a slot",
+      agent_message:
+        "This action is waiting for the operator for up to 24 hours (the card survives a Home Base restart). " +
+        "Do not retry it or work around it. If they approve, Home Base will resume and run that exact action once; " +
+        "if they decline or it expires, that is final. Tell them what you needed.",
+    };
   }
   const card = saveUnattendedCard({
     kind: opts.kind,

@@ -17,6 +17,7 @@
 import { accessSync, chmodSync, constants as FS, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { logWarn } from "./console_log";
 
 /** Fixed locations only: never searched through PATH. */
 export const SYSTEM_GIT_CANDIDATES = ["/usr/bin/git", "/usr/local/bin/git", "/bin/git", "/opt/homebrew/bin/git"] as const;
@@ -86,6 +87,11 @@ function within(parent: string, child: string): boolean {
  * group or other, owned by someone other than root or this process's uid, under
  * a home dir, or `git` there not a symlink to the system git.
  */
+
+function noteTrustedBinHeal(reason: string): void {
+  logWarn(`trusted-bin self-healed: ${reason}`, "trusted-git");
+}
+
 export function ensureTrustedGit(): TrustedGit {
   const target = resolveSystemGit();
   if (!target) throw new TrustedGitError(`no system git found in ${SYSTEM_GIT_CANDIDATES.join(", ")}`);
@@ -105,6 +111,7 @@ export function ensureTrustedGit(): TrustedGit {
       mkdirSync(dir, { recursive: true, mode: 0o755 });
       chmodSync(dir, 0o755);
       st = lstatSync(dir);
+      noteTrustedBinHeal(`directory missing, created ${dir}`);
     } catch (e) {
       throw new TrustedGitError(`cannot create trusted git dir ${dir}: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -112,9 +119,14 @@ export function ensureTrustedGit(): TrustedGit {
   if (st.isSymbolicLink() || !st.isDirectory()) throw new TrustedGitError(`trusted git dir ${dir} is not a plain directory`);
   // The entry: (re)create only when we are allowed to write here.
   let linkOk = false;
+  let linkReason = "git link missing";
   try {
-    linkOk = lstatSync(gitLink).isSymbolicLink() && readlinkSync(gitLink) === target;
+    const lst = lstatSync(gitLink);
+    if (!lst.isSymbolicLink()) linkReason = "git link is not a symlink";
+    else if (readlinkSync(gitLink) !== target) linkReason = `git link pointed at ${readlinkSync(gitLink)}, not ${target}`;
+    else linkOk = true;
   } catch {
+    linkReason = "git link missing";
     linkOk = false;
   }
   if (!linkOk) {
@@ -126,6 +138,7 @@ export function ensureTrustedGit(): TrustedGit {
       }
       symlinkSync(target, gitLink);
       linkOk = readlinkSync(gitLink) === target;
+      if (linkOk) noteTrustedBinHeal(linkReason);
     } catch (e) {
       throw new TrustedGitError(`trusted git ${gitLink} is missing or wrong and cannot be fixed here: ${e instanceof Error ? e.message : String(e)}`);
     }

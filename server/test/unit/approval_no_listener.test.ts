@@ -18,7 +18,7 @@ if (!process.env.HOMEBASE_RUNTIME) {
 
 const approvals = await import("../../src/approvals");
 const { _failNextParkForTests, listPending, requestApproval, resolveApproval, setPolicy } = approvals;
-const { _resetUnattendedApprovalsForTests, getUnattendedCard } = await import("../../src/unattended_approvals");
+const { _resetUnattendedApprovalsForTests, getUnattendedCard, listPendingUnattendedCards, UNATTENDED_HOLD_MS } = await import("../../src/unattended_approvals");
 const { subscribeCursor } = await import("../../src/cursor");
 const { readFileSync, readdirSync } = await import("node:fs");
 const { RUNTIME_DIR } = await import("../../src/config");
@@ -41,7 +41,8 @@ describe("ask policy, no Chat listener", () => {
     expect(card).toBeDefined();
     const saved = getUnattendedCard(card!.id);
     expect(saved?.status).toBe("pending");
-    expect(saved!.expiresAt - saved!.createdAt).toBeGreaterThanOrEqual(23.9 * 3600_000);
+    // createdAt is unix seconds; expiresAt is epoch ms. Compare a 24h hold in milliseconds.
+    expect(saved!.expiresAt - saved!.createdAt * 1000).toBe(UNATTENDED_HOLD_MS);
     // really on disk
     const files = readdirSync(RUNTIME_DIR).filter((f) => /unattended/.test(f));
     expect(files.length).toBeGreaterThan(0);
@@ -80,5 +81,54 @@ describe("ask policy, no Chat listener", () => {
     } finally {
       unsub();
     }
+  });
+
+  test("identical retries reuse one pending card and notify once; a new command or bot gets its own card", async () => {
+    const { listNotifications } = await import("../../src/notifications");
+    const cmd = "rm -rf /tmp/hb-dedupe-unique-xyz";
+    const waiting = (r: { permission: string }) => expect(r.permission).toBe("deny");
+    for (let i = 0; i < 200; i++) {
+      waiting(await requestApproval({ kind: "shell", tool: "Shell", command: cmd, detail: cmd, botId: "bot-a" }));
+    }
+    // whitespace-normalized command is the same ask
+    waiting(await requestApproval({ kind: "shell", tool: "Shell", command: "rm  -rf   /tmp/hb-dedupe-unique-xyz", detail: cmd, botId: "bot-a" }));
+    const same = listPendingUnattendedCards().filter((c) => c.command && c.command.includes("hb-dedupe-unique-xyz") && c.botId === "bot-a");
+    expect(same).toHaveLength(1);
+    const notes = listNotifications({ limit: 100 }).items.filter(
+      (n) => n.title === "A bot is waiting for your approval" && n.body.includes("hb-dedupe-unique-xyz"),
+    );
+    expect(notes).toHaveLength(1);
+
+    waiting(await requestApproval({ kind: "shell", tool: "Shell", command: "echo other-cmd", detail: "echo other-cmd", botId: "bot-a" }));
+    waiting(await requestApproval({ kind: "shell", tool: "Shell", command: cmd, detail: cmd, botId: "bot-b" }));
+    const pending = listPendingUnattendedCards();
+    expect(pending.filter((c) => c.botId === "bot-a" && c.command === "echo other-cmd")).toHaveLength(1);
+    expect(pending.filter((c) => c.botId === "bot-b" && (c.command || "").includes("hb-dedupe-unique-xyz"))).toHaveLength(1);
+    expect(pending.filter((c) => (c.command || "").includes("hb-dedupe-unique-xyz") || c.command === "echo other-cmd")).toHaveLength(3);
+
+    // once the card is declined, a new ask creates a new card (and a new notification)
+    const id = same[0]!.id;
+    expect(resolveApproval(id, false)).toBe(true);
+    waiting(await requestApproval({ kind: "shell", tool: "Shell", command: cmd, detail: cmd, botId: "bot-a" }));
+    const again = listPendingUnattendedCards().filter((c) => c.botId === "bot-a" && (c.command || "").includes("hb-dedupe-unique-xyz"));
+    expect(again).toHaveLength(1);
+    expect(again[0]!.id).not.toBe(id);
+    expect(
+      listNotifications({ limit: 100 }).items.filter(
+        (n) => n.title === "A bot is waiting for your approval" && n.body.includes("hb-dedupe-unique-xyz") && n.meta?.approvalId === again[0]!.id,
+      ).length,
+    ).toBe(1);
+  });
+
+  test("a tool call with no command is deduped by bot plus the normalized tool call", async () => {
+    const ask = (bot: string, tool: string, detail: string) =>
+      requestApproval({ kind: "tool", tool, detail, botId: bot });
+    await ask("bot-t", "Write", "src/foo.ts");
+    await ask("bot-t", "Write", "src/foo.ts");
+    await ask("bot-t", "Write", "  src/foo.ts  ");
+    expect(listPendingUnattendedCards().filter((c) => c.botId === "bot-t" && c.tool === "Write" && c.detail.includes("foo.ts"))).toHaveLength(1);
+    await ask("bot-t", "Write", "src/bar.ts");
+    await ask("bot-t", "Delete", "src/foo.ts");
+    expect(listPendingUnattendedCards().filter((c) => c.botId === "bot-t")).toHaveLength(3);
   });
 });
