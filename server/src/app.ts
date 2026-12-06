@@ -1929,11 +1929,15 @@ app.post("/api/internal/hook-approve", async (c) => {
   );
   const command = String(payload.command || "");
   const hookCwd = String(payload.cwd || "");
-  const { isBotWorkspacePath } = await import("./bots");
+  const { isBotWorkspacePath, findBotByWorkspacePath } = await import("./bots");
   // 1.27: OAuth connector writes are blocked by default (they can't use the draft card).
   const { decideOauthConnectorHook } = await import("./oauth_connector_policy");
   const oauth = decideOauthConnectorHook({ event, tool, command, cwd: hookCwd, payload });
   if (oauth) return c.json(oauth);
+  const agentId = String(payload.agent_id || payload.agentId || "");
+  const { lookupLiveRunForHook, isUnattendedBotRun } = await import("./cursor");
+  const run = lookupLiveRunForHook({ cwd: hookCwd, agentId });
+  const unattended = isUnattendedBotRun(run) || (isBotWorkspacePath(hookCwd) && !(run && String(run.source || "") === "web"));
   return c.json(
     await requestApproval({
       kind: event.toLowerCase().includes("shell") ? "shell" : "tool",
@@ -1941,9 +1945,13 @@ app.post("/api/internal/hook-approve", async (c) => {
       detail: command || tool,
       command,
       cwd: hookCwd,
-      agentId: String(payload.agent_id || payload.agentId || ""),
-      // 1.27: a bot's run fails closed when nobody is watching.
+      agentId,
       failClosedWithoutListener: isBotWorkspacePath(hookCwd),
+      unattended,
+      projectId: run?.projectId,
+      chatId: run?.chatId,
+      botId: findBotByWorkspacePath(hookCwd)?.id,
+      sourceLabel: run?.sourceLabel,
     }),
   );
 });

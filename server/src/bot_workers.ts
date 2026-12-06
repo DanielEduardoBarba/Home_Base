@@ -19,7 +19,7 @@ const KEEP_FINISHED_PER_BOT = 30;
 const MAX_PROMPT = 8_000;
 const MAX_SUMMARY = 2_000;
 
-export type BotWorkerStatus = "running" | "done" | "error" | "cancelled";
+export type BotWorkerStatus = "running" | "done" | "error" | "cancelled" | "waiting_approval";
 
 export type BotWorker = {
   id: string;
@@ -39,6 +39,8 @@ export type BotWorker = {
   steerPending?: boolean;
   steers?: number;
   resumes?: number;
+  /** 1.27: parked while an unattended approval card waits (does not hold a running slot). */
+  waitingApprovalId?: string;
 };
 
 type Store = { version: 1; workers: BotWorker[] };
@@ -384,6 +386,10 @@ export async function settleWorkerRun(info: {
 export async function cancelBotWorker(id: string, scopeBotId?: string): Promise<BotWorker> {
   const w = getBotWorker(id, scopeBotId);
   if (!w) throw new HttpError(404, "worker not found");
+  if (w.status === "waiting_approval") {
+    patchWorker(w.id, { status: "cancelled", endedAt: Date.now(), waitingApprovalId: undefined });
+    return getBotWorker(w.id)!;
+  }
   if (w.status !== "running") return w;
   const r = await rt();
   patchWorker(w.id, { status: "cancelled", endedAt: Date.now() });
@@ -412,7 +418,7 @@ export function buildWorkerSteerPrompt(from: "bot" | "operator", text: string): 
 
 export function buildWorkerResumePrompt(w: BotWorker, note: string): string {
   return [
-    `Resume this background task: "${w.title}". It ${w.status === "done" ? "finished" : w.status === "cancelled" ? "was stopped" : `stopped with an error${w.error ? ` (${w.error})` : ""}`}.`,
+    `Resume this background task: "${w.title}". It ${w.status === "done" ? "finished" : w.status === "cancelled" ? "was stopped" : w.status === "waiting_approval" ? "was paused waiting for the operator's approval" : `stopped with an error${w.error ? ` (${w.error})` : ""}`}.`,
     "Your earlier work and messages are above in this chat — pick up where it left off; don't redo finished steps.",
     ...(note ? ["", "Extra direction:", note] : []),
     "",
@@ -512,6 +518,7 @@ export async function resumeBotWorker(
       error: undefined,
       woke: undefined,
       steerPending: false,
+      waitingApprovalId: undefined,
       resumes: (w.resumes || 0) + 1,
     });
     appendTrace("info", `worker ${w.id} resumed (${opts.from})`, "bots");
@@ -534,6 +541,21 @@ export async function cancelAllBotWorkers(botId?: string): Promise<number> {
   return n;
 }
 
+
+/** Park a running worker so an unattended approval can wait (24h, survives a restart) without holding a slot. */
+export function parkBotWorkerForApproval(projectId: string, chatId: string, approvalId: string): BotWorker | null {
+  const found = readStore().workers.find(
+    (x) => x.projectId === projectId && x.chatId === chatId && x.status === "running",
+  );
+  if (!found) return null;
+  return patchWorker(found.id, {
+    status: "waiting_approval",
+    waitingApprovalId: approvalId,
+    endedAt: Date.now(),
+    steerPending: false,
+  });
+}
+
 /** Boot: runs don't survive a restart, so mark leftovers as interrupted. */
 export function recoverBotWorkersOnBoot(): number {
   const store = readStore();
@@ -545,6 +567,7 @@ export function recoverBotWorkersOnBoot(): number {
       w.endedAt = Date.now();
       n++;
     }
+    // waiting_approval is on disk and must survive a restart (the card does too).
   }
   if (n) writeStore(store);
   return n;
@@ -553,6 +576,12 @@ export function recoverBotWorkersOnBoot(): number {
 /** Subscribe to run-settled events at boot so finished workers report back. */
 export async function startBotWorkerWatcher(): Promise<void> {
   recoverBotWorkersOnBoot();
+  try {
+    const { hydrateUnattendedApprovals } = await import("./approvals");
+    hydrateUnattendedApprovals();
+  } catch {
+    /* ignore */
+  }
   await rt();
 }
 

@@ -262,6 +262,71 @@ function sessionKey(projectId: string, chatId: string): string {
   return `${projectId}::${chatId}`;
 }
 
+/** 1.27: who started a live bot run — used to tell a 24h unattended hold from a 560s live-chat wait. */
+export type LiveRunMeta = {
+  projectId: string;
+  chatId: string;
+  source?: string;
+  sourceLabel?: string;
+  cwd?: string;
+  agentId?: string;
+};
+const liveRunMeta = new Map<string, LiveRunMeta>();
+
+export function recordLiveRunMeta(projectId: string, chatId: string, meta: Omit<LiveRunMeta, "projectId" | "chatId">): void {
+  const key = sessionKey(projectId, chatId);
+  const prev = liveRunMeta.get(key);
+  liveRunMeta.set(key, { ...prev, ...meta, projectId, chatId });
+}
+
+export function clearLiveRunMeta(projectId: string, chatId: string): void {
+  liveRunMeta.delete(sessionKey(projectId, chatId));
+}
+
+export function lookupLiveRunForHook(q: { cwd?: string; agentId?: string }): LiveRunMeta | null {
+  const cwd = String(q.cwd || "").trim();
+  const agentId = String(q.agentId || "").trim();
+  const rows = [...liveRunMeta.values()];
+  if (agentId) {
+    const hit = rows.find((r) => r.agentId && r.agentId === agentId);
+    if (hit) return hit;
+    for (const r of rows) {
+      const tab = loadWorkspace(r.projectId).tabs.find((t) => t.id === r.chatId);
+      if (tab?.agentId === agentId) return r;
+    }
+  }
+  if (cwd) {
+    const abs = cwd;
+    const hits = rows.filter((r) => r.cwd && (abs === r.cwd || abs.startsWith(`${r.cwd}/`)));
+    if (hits.length === 1) return hits[0]!;
+    if (hits.length > 1) return hits.sort((a, b) => (b.cwd || "").length - (a.cwd || "").length)[0]!;
+  }
+  return null;
+}
+
+/** Routines, triggers, workers and MCP starts are unattended; operator chats (source "web") are live. */
+export function isUnattendedBotRun(meta: { source?: string; sourceLabel?: string; projectId?: string; chatId?: string } | null): boolean {
+  if (!meta) return false;
+  if (meta.projectId && meta.chatId) {
+    try {
+      // lazy: bot_workers imports cursor
+      const { isBotWorkerChat } = require("./bot_workers") as { isBotWorkerChat: (p: string, c: string) => boolean };
+      if (isBotWorkerChat(meta.projectId, meta.chatId)) return true;
+    } catch {
+      /* ignore */
+    }
+  }
+  const src = String(meta.source || "").toLowerCase();
+  if (src === "mcp" || src === "system") return true;
+  const label = String(meta.sourceLabel || "");
+  if (/routine|\bcron\b|^Trigger\b|Background worker|^MCP$/i.test(label)) return true;
+  return false;
+}
+
+export function _resetLiveRunMetaForTests(): void {
+  liveRunMeta.clear();
+}
+
 /** Live for the UI: an agent run on this chat, or an orchestrator holding it busy. */
 function chatBusy(key: string): boolean {
   return running.has(key) || externalRunning.has(key);
@@ -315,6 +380,7 @@ export function onCursorRunSettled(cb: (info: CursorRunSettled) => void): () => 
 }
 
 function emitRunSettled(info: CursorRunSettled): void {
+  if (!info.hasQueued) clearLiveRunMeta(info.projectId, info.chatId);
   for (const cb of runSettledListeners) {
     try {
       cb(info);
@@ -3885,6 +3951,12 @@ async function startRun(
   else runRecursivePhase.delete(key);
   tab.running = true;
   tab.updatedAt = Date.now();
+  recordLiveRunMeta(projectId, opts.chatId, {
+    source: opts.source,
+    sourceLabel: opts.sourceLabel,
+    cwd: opts.cwd || tab.cwd || "",
+    agentId: tab.agentId || undefined,
+  });
   saveWorkspace(projectId);
   broadcast(projectId, { type: "tab", tab });
   broadcast(projectId, { type: "run", chatId: opts.chatId, model: opts.model });

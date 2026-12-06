@@ -2,6 +2,16 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+import {
+  getUnattendedCard,
+  listPendingUnattendedCards,
+  patchUnattendedCard,
+  releaseParkedRun,
+  runUnattendedActionOnce,
+  saveUnattendedCard,
+  unattendedHoldMs,
+  type UnattendedCard,
+} from "./unattended_approvals";
 
 const SECRET_PATH = join(RUNTIME_DIR, "hook_secret");
 
@@ -73,6 +83,8 @@ type Pending = {
   /** mcp_auth card metadata (secret names only). */
   connector?: ApprovalConnectorMeta;
   draft?: ApprovalDraftMeta;
+  unattended?: boolean;
+  expiresAt?: number;
   resolve: (r: {
     permission: string;
     user_message: string;
@@ -123,9 +135,12 @@ export function listPending(): Array<{
   createdAt: number;
   connector?: ApprovalConnectorMeta;
   draft?: ApprovalDraftMeta;
+  unattended?: boolean;
+  expiresAt?: number;
 }> {
+  ensureHydrated();
   return [...pending.values()].map(
-    ({ id, kind, tool, detail, command, cwd, agentId, chatId, createdAt, connector, draft }) => ({
+    ({ id, kind, tool, detail, command, cwd, agentId, chatId, createdAt, connector, draft, unattended, expiresAt }) => ({
       id,
       kind,
       tool,
@@ -137,28 +152,42 @@ export function listPending(): Array<{
       createdAt,
       ...(connector ? { connector } : {}),
       ...(draft ? { draft } : {}),
+      ...(unattended ? { unattended: true, expiresAt } : {}),
     }),
   );
 }
 
 export function resolveApproval(id: string, allow: boolean): boolean {
+  ensureHydrated();
   const p = pending.get(id);
-  if (!p) return false;
-  clearTimeout(p.timer);
-  pending.delete(id);
-  p.resolve(
-    allow
-      ? {
-          permission: "allow",
-          user_message: "Allowed in Home Base Chat",
-          agent_message: "Allowed",
-        }
-      : {
-          permission: "deny",
-          user_message: "Denied in Home Base Chat",
-          agent_message: "Denied by user",
-        },
-  );
+  const stored = getUnattendedCard(id);
+  if (!p && !stored) return false;
+  if (stored && stored.status !== "pending") return false;
+  if (p) {
+    clearTimeout(p.timer);
+    pending.delete(id);
+    p.resolve(
+      allow
+        ? {
+            permission: "allow",
+            user_message: "Allowed in Home Base Chat",
+            agent_message: "Allowed",
+          }
+        : {
+            permission: "deny",
+            user_message: "Denied in Home Base Chat",
+            agent_message: "Denied by user",
+          },
+    );
+  }
+  if (stored) {
+    if (!allow) {
+      patchUnattendedCard(id, { status: "declined" });
+      return true;
+    }
+    patchUnattendedCard(id, { status: "allowed" });
+    void runUnattendedActionOnce(id).catch(() => undefined);
+  }
   return true;
 }
 
@@ -175,6 +204,13 @@ export async function requestApproval(opts: {
    * instead of auto-allowed (Agent chat keeps the old fail-open behaviour).
    */
   failClosedWithoutListener?: boolean;
+  /** 1.27: a routine / trigger / worker / MCP start — 24h card, no process held. */
+  unattended?: boolean;
+  projectId?: string;
+  chatId?: string;
+  botId?: string;
+  workerId?: string;
+  sourceLabel?: string;
 }): Promise<{ permission: string; user_message: string; agent_message: string }> {
   // Mode switches + browser login assists must always get an explicit human OK.
   const forceAsk =
@@ -186,6 +222,10 @@ export async function requestApproval(opts: {
       user_message: "Auto-run tools enabled",
       agent_message: "Auto-run tools enabled",
     };
+  }
+
+  if (opts.unattended && !forceAsk) {
+    return await parkUnattendedApproval(opts);
   }
 
   // Lazy import avoids circular init with cursor.ts
@@ -349,6 +389,157 @@ async function queueUnattendedApproval(opts: {
       timer,
     });
   });
+}
+
+
+/**
+ * 1.27 — unattended (routine, trigger, worker, MCP start): write the card and
+ * the exact action to disk, keep it pending 24 hours (survives a restart),
+ * release the current run so it does not hold a worker slot, and return at
+ * once. Approving resumes or reruns that action once; decline or expiry is final.
+ */
+async function parkUnattendedApproval(opts: {
+  kind: string;
+  tool: string;
+  detail: string;
+  command?: string;
+  cwd?: string;
+  agentId?: string;
+  chatId?: string;
+  projectId?: string;
+  botId?: string;
+  workerId?: string;
+  sourceLabel?: string;
+}): Promise<{ permission: string; user_message: string; agent_message: string }> {
+  let botId = opts.botId;
+  if (!botId && opts.cwd) {
+    try {
+      const { findBotByWorkspacePath } = await import("./bots");
+      botId = findBotByWorkspacePath(opts.cwd)?.id;
+    } catch {
+      /* ignore */
+    }
+  }
+  const card = saveUnattendedCard({
+    kind: opts.kind,
+    tool: opts.tool,
+    detail: opts.detail,
+    command: opts.command,
+    cwd: opts.cwd,
+    agentId: opts.agentId,
+    chatId: opts.chatId,
+    projectId: opts.projectId,
+    botId,
+    workerId: opts.workerId,
+    sourceLabel: opts.sourceLabel,
+  });
+  attachPersistedCard(card);
+  try {
+    const { broadcastAllCursor } = await import("./cursor");
+    broadcastAllCursor({
+      type: "approval",
+      id: card.id,
+      kind: card.kind,
+      tool: card.tool,
+      detail: card.detail,
+      command: card.command,
+      cwd: card.cwd,
+      agentId: card.agentId,
+      chatId: card.chatId,
+      createdAt: card.createdAt,
+      unattended: true,
+      expiresAt: card.expiresAt,
+    });
+  } catch {
+    /* ignore */
+  }
+  try {
+    const { pushNotification } = await import("./notifications");
+    const what = String(opts.command || opts.detail || opts.tool || "an action").slice(0, 200);
+    pushNotification(
+      "A bot is waiting for your approval",
+      `${what} — open Home Base to approve or decline. This stays pending for 24 hours and survives a restart. Approving runs it once; declining or expiry is final.`,
+      { level: "warn", category: "approval", meta: { approvalId: card.id, tool: opts.tool } },
+    );
+  } catch {
+    /* ignore */
+  }
+  void releaseParkedRun(card);
+  return {
+    permission: "deny",
+    user_message: "Waiting for the operator (up to 24 hours) — the run was released so it does not hold a slot",
+    agent_message:
+      "This action is waiting for the operator for up to 24 hours (the card survives a Home Base restart). " +
+      "Do not retry it or work around it. If they approve, Home Base will resume and run that exact action once; " +
+      "if they decline or it expires, that is final. Tell them what you needed.",
+  };
+}
+
+function attachPersistedCard(card: UnattendedCard): void {
+  if (pending.has(card.id) || card.status !== "pending") return;
+  const remain = Math.max(1, card.expiresAt - Date.now());
+  const timer = setTimeout(() => {
+    if (!pending.delete(card.id)) return;
+    const latest = getUnattendedCard(card.id);
+    if (latest && latest.status === "pending") patchUnattendedCard(card.id, { status: "expired" });
+    void import("./cursor")
+      .then(({ broadcastAllCursor }) => broadcastAllCursor({ type: "approval-resolved", id: card.id, timedOut: true }))
+      .catch(() => undefined);
+    void import("./notifications")
+      .then(({ pushNotification }) =>
+        pushNotification(
+          "A bot's approval expired",
+          `${String(card.command || card.detail || card.tool).slice(0, 200)} was not answered in 24 hours and was denied. That is final.`,
+          { level: "error", category: "approval", meta: { approvalId: card.id, tool: card.tool } },
+        ),
+      )
+      .catch(() => undefined);
+  }, remain);
+  (timer as { unref?: () => void }).unref?.();
+  pending.set(card.id, {
+    id: card.id,
+    kind: card.kind,
+    tool: card.tool,
+    detail: card.detail,
+    command: card.command,
+    cwd: card.cwd,
+    agentId: card.agentId,
+    chatId: card.chatId,
+    createdAt: card.createdAt,
+    unattended: true,
+    expiresAt: card.expiresAt,
+    resolve: () => undefined, // no in-process waiter; approve/decline only mutates the store and runs the action
+    timer,
+  });
+}
+
+let hydrated = false;
+function ensureHydrated(): void {
+  if (hydrated) return;
+  hydrated = true;
+  hydrateUnattendedApprovals();
+}
+
+/** Re-read pending 24h cards from disk (as after a restart) and put them back in the in-memory list. */
+export function hydrateUnattendedApprovals(): void {
+  hydrated = true;
+  for (const [id, p] of [...pending.entries()]) {
+    if (p.unattended) {
+      clearTimeout(p.timer);
+      pending.delete(id);
+    }
+  }
+  for (const card of listPendingUnattendedCards()) attachPersistedCard(card);
+}
+
+/** Test seam: drop in-memory pending state and rehydrate from the store, like a process restart. */
+export function _reloadUnattendedApprovalsForTests(): void {
+  for (const [id, p] of [...pending.entries()]) {
+    clearTimeout(p.timer);
+    pending.delete(id);
+  }
+  hydrated = false;
+  hydrateUnattendedApprovals();
 }
 
 /**
