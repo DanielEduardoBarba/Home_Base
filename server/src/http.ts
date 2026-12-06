@@ -98,28 +98,105 @@ export function cookieSecure(c: Context): boolean {
   return requestIsHttps(c);
 }
 
+/** Default ports so `https://host` matches `https://host:443`. */
+function originPort(protocol: string, port: string): string {
+  if (port) return port;
+  return protocol === "https:" ? "443" : "80";
+}
+
 /**
- * Browser Origin must match this request's host. `ws:`/`wss:` are treated as
- * `http:`/`https:` so a page at https://host can open wss://host. Missing
- * Origin (non-browser clients) is allowed.
+ * Canonical http(s) origin (host + port). `ws:`/`wss:` map to `http:`/`https:`.
+ * Returns null for `null`, non-http(s) schemes, or an unparseable value.
  */
-export function requestOriginAllowed(req: Request): boolean {
-  const origin = (req.headers.get("origin") || "").trim();
-  if (!origin) return true;
+function canonicalizeOrigin(value: string): { protocol: string; host: string; port: string } | null {
+  const raw = String(value || "").trim();
+  if (!raw || raw.toLowerCase() === "null") return null;
+  try {
+    const u = new URL(raw);
+    let protocol = u.protocol;
+    if (protocol === "ws:") protocol = "http:";
+    if (protocol === "wss:") protocol = "https:";
+    if (protocol !== "http:" && protocol !== "https:") return null;
+    const host = (u.hostname || "").toLowerCase();
+    if (!host) return null;
+    if (u.username || u.password) return null;
+    return { protocol, host, port: originPort(protocol, u.port) };
+  } catch {
+    return null;
+  }
+}
+
+function originsMatch(a: string, b: string): boolean {
+  const left = canonicalizeOrigin(a);
+  const right = canonicalizeOrigin(b);
+  if (!left || !right) return false;
+  return left.protocol === right.protocol && left.host === right.host && left.port === right.port;
+}
+
+/**
+ * Public origin advertised by a trusted proxy (X-Forwarded-Proto/Host).
+ * Ignored unless `socket` is in HOMEBASE_TRUSTED_PROXIES — same trust rule as
+ * requestIsHttps. First hop only; unsafe host strings are rejected.
+ */
+function forwardedPublicOrigin(req: Request, socket: string): string | null {
+  if (!socket || socket === "unknown" || !isTrustedProxyIp(socket)) return null;
+  const proto = ((req.headers.get("x-forwarded-proto") || "").split(",")[0] || "")
+    .trim()
+    .toLowerCase();
+  const host = ((req.headers.get("x-forwarded-host") || "").split(",")[0] || "").trim();
+  if ((proto !== "http" && proto !== "https") || !host) return null;
+  if (/[\s\/@?#]/.test(host) || host.includes("..")) return null;
+  try {
+    const u = new URL(`${proto}://${host}`);
+    if (u.username || u.password) return null;
+    if (u.pathname && u.pathname !== "/") return null;
+    if (u.search || u.hash) return null;
+    if (u.protocol !== `${proto}:`) return null;
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return null;
+  }
+}
+
+function originFromRequestUrl(req: Request): string | null {
   try {
     const url = new URL(req.url);
     let protocol = url.protocol;
     if (protocol === "ws:") protocol = "http:";
     if (protocol === "wss:") protocol = "https:";
-    return origin === `${protocol}//${url.host}`;
+    if (protocol !== "http:" && protocol !== "https:") return null;
+    return `${protocol}//${url.host}`;
   } catch {
-    return true;
+    return null;
   }
+}
+
+/**
+ * Browser Origin must match this request's host. `ws:`/`wss:` are treated as
+ * `http:`/`https:` so a page at https://host can open wss://host. Missing
+ * Origin (non-browser clients) is allowed. The literal Origin `null` is not.
+ *
+ * When the peer is in HOMEBASE_TRUSTED_PROXIES, the expected origin comes
+ * from X-Forwarded-Proto and X-Forwarded-Host (TLS-proxied / tunnel UI).
+ * Otherwise those headers are ignored and `req.url` is used — spoofed
+ * forwarded headers from an untrusted peer must not widen the check.
+ *
+ * `peerIp` is the verified socket address (Bun's requestIP). If omitted,
+ * X-Homebase-Peer on the request is used (REST after withPeerIp).
+ */
+export function requestOriginAllowed(req: Request, peerIp?: string): boolean {
+  const origin = (req.headers.get("origin") || "").trim();
+  if (!origin) return true;
+  const socket = normalizeIp(peerIp || req.headers.get(PEER_IP_HEADER) || "");
+  const expected = forwardedPublicOrigin(req, socket) || originFromRequestUrl(req);
+  if (!expected) return false;
+  return originsMatch(origin, expected);
 }
 
 /** Browser requests with a mismatched Origin are rejected. Non-browser (no Origin) is allowed. */
 export function assertSameOrigin(c: Context): void {
-  if (requestOriginAllowed(c.req.raw)) return;
+  const socket = normalizeIp(c.req.header(PEER_IP_HEADER) || "");
+  if (requestOriginAllowed(c.req.raw, socket || undefined)) return;
   throw new HttpError(403, {
     code: "csrf_origin",
     message: "Request origin does not match this server",

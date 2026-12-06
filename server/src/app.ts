@@ -339,7 +339,10 @@ app.use("/api/*", async (c, next) => {
 /** Double-submit CSRF for cookie-authenticated state changes. Bearer clients skip. */
 app.use("/api/*", async (c, next) => {
   const hasBearer = Boolean(bearerFromHeader(c.req.header("authorization")));
-  if (csrfRequired(c, hasBearer)) assertCsrf(c);
+  if (csrfRequired(c, hasBearer)) {
+    assertSameOrigin(c);
+    assertCsrf(c);
+  }
   await next();
 });
 

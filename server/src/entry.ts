@@ -341,7 +341,7 @@ function handleFetch(
   const peer = peerFromServer(srv, req);
   const url = new URL(req.url);
   if (url.pathname.startsWith("/ws/")) {
-    if (!requestOriginAllowed(req)) {
+    if (!requestOriginAllowed(req, peer)) {
       logWarn("websocket origin rejected", {
         source: "ws",
         fields: { ip: peer, path: url.pathname },
