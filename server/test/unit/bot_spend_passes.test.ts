@@ -50,11 +50,13 @@ describe("cap boundary (pure)", () => {
   });
 
   test("token cap: over the cap after a pass blocks the next pass", () => {
+    process.env.HOMEBASE_BOT_MIN_PASS_TOKENS = "1";
     spend.setBotSpendCap("b", { period: "day", maxTokens: 1000 });
     expect(spend.botPassGate("b")).toBe("");
     spend.recordBotTokens("b", 1200); // a pass in progress is not cut off ...
     expect(spend.botPassGate("b")).toContain("1,200 of 1,000 tokens"); // ... but nothing follows it
     expect(spend.beginBotTurn("b", "c").allowed).toBe(false);
+    delete process.env.HOMEBASE_BOT_MIN_PASS_TOKENS;
   });
 
   test("no cap: gates always allow", () => {
@@ -158,12 +160,79 @@ describe("cap boundary is stated plainly", () => {
     const { readFileSync } = await import("node:fs");
     expect(spend.SPEND_CAP_BOUNDARY_NOTE).toContain("checked before each pass");
     expect(spend.SPEND_CAP_BOUNDARY_NOTE).toContain("A turn cap is exact.");
-    expect(spend.SPEND_CAP_BOUNDARY_NOTE).toContain("A token cap can be exceeded by up to one pass that is already running");
+    expect(spend.SPEND_CAP_BOUNDARY_NOTE).toContain("a running pass is stopped as soon as the cap is reached");
     const src = readFileSync(join(import.meta.dir, "../../src/homebase_tools.ts"), "utf8");
     expect(src.match(/\$\{SPEND_CAP_NOTE\}/g)?.length).toBe(2); // spend_get + spend_set descriptions
     const app = readFileSync(join(import.meta.dir, "../../src/app.ts"), "utf8");
     expect(app.match(/note: SPEND_CAP_BOUNDARY_NOTE/g)?.length).toBe(2); // GET + PUT /spend
     const web = readFileSync(join(import.meta.dir, "../../../web/src/lib/botSpendForm.ts"), "utf8");
     expect(web).toContain(spend.SPEND_CAP_BOUNDARY_NOTE);
+  });
+});
+
+describe("1.27 token cap: per model call, overshoot within 10%", () => {
+  beforeEach(() => {
+    spend._resetBotSpendForTests();
+    spend._resetBotSpendEstimatesForTests();
+    delete process.env.HOMEBASE_BOT_MIN_PASS_TOKENS;
+  });
+  const call = (input: number, output: number) => ({ type: "model-call-completed", modelCallId: "m", usage: { inputTokens: input, outputTokens: output, cacheReadTokens: 0, cacheWriteTokens: 0 } });
+  const ended = (input: number, output: number) => ({ type: "turn-ended", usage: { inputTokens: input, outputTokens: output, cacheReadTokens: 0, cacheWriteTokens: 0 } });
+
+  /** Simulate a run of model calls of `size` tokens; stop when told to cancel. */
+  function simulate(botId: string, size: number, maxCalls = 50): number {
+    for (let i = 0; i < maxCalls; i++) {
+      const r = spend.observeBotUsage(botId, "p:c", call(size - 200, 200));
+      if (r.cancel) break;
+    }
+    return spend.getBotSpend(botId).usage.tokens;
+  }
+
+  test("a pass is refused before it starts when less than one model call is left (QA: 1,000 cap ran to 16,840)", () => {
+    spend.setBotSpendCap("b", { period: "day", maxTokens: 1000 });
+    const g = spend.getBotSpend("b");
+    expect(g.over).toBe(true);
+    expect(g.reason).toContain("less than one model call");
+    expect(spend.beginBotTurn("b", "c").allowed).toBe(false);
+    expect(spend.botPassGate("b")).toContain("1,000 left");
+    expect(spend.getBotSpend("b").usage.tokens).toBe(0); // nothing spent
+  });
+
+  test("a running pass is cancelled before the next call would pass the cap (QA: 20,000 cap ran to 59,733)", () => {
+    spend.setBotSpendCap("b", { period: "day", maxTokens: 20_000 });
+    expect(spend.beginBotTurn("b", "c").allowed).toBe(true);
+    const used = simulate("b", 8_000);
+    expect(used).toBeLessThanOrEqual(20_000 * 1.1);
+    expect(used).toBe(16_000); // two calls, the third (~8k) would have passed 20k
+    expect(spend.botPassGate("b")).toContain("less than one model call");
+  });
+
+  test("overshoot stays within 10% across call sizes and caps", () => {
+    for (const cap of [20_000, 50_000, 100_000]) {
+      for (const size of [3_000, 9_000, 15_000]) {
+        spend._resetBotSpendForTests();
+        spend._resetBotSpendEstimatesForTests();
+        spend.setBotSpendCap("b", { period: "day", maxTokens: cap });
+        if (!spend.beginBotTurn("b", "c").allowed) continue;
+        const used = simulate("b", size);
+        expect(used).toBeLessThanOrEqual(cap * 1.1);
+      }
+    }
+  });
+
+  test("turn-ended only adds what the model calls did not already count", () => {
+    spend.setBotSpendCap("b", { period: "day", maxTokens: 1_000_000 });
+    spend.observeBotUsage("b", "p:c", call(9_000, 1_000));
+    spend.observeBotUsage("b", "p:c", call(9_500, 500));
+    spend.observeBotUsage("b", "p:c", ended(18_500, 2_000)); // total 20,500 vs 20,000 counted
+    expect(spend.getBotSpend("b").usage.tokens).toBe(20_500);
+    spend.observeBotUsage("b", "p:d", ended(1_000, 0)); // no per-call events: the total counts once
+    expect(spend.getBotSpend("b").usage.tokens).toBe(21_500);
+  });
+
+  test("the estimate follows the bot's observed call size", () => {
+    expect(spend.botCallEstimate("b")).toBe(8_000);
+    spend.observeBotUsage("b", "p:c", call(29_000, 1_000));
+    expect(spend.botCallEstimate("b")).toBe(30_000);
   });
 });

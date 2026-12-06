@@ -2350,14 +2350,21 @@ async function botSpendGate(projectId: string, chatId: string): Promise<{ text: 
   }
 }
 
-async function botSpendObserve(projectId: string, update: Record<string, unknown>): Promise<void> {
+async function botSpendObserve(projectId: string, chatId: string, update: Record<string, unknown>): Promise<void> {
   try {
+    const type = String(update?.type || "");
+    if (type !== "model-call-completed" && type !== "turn-ended") return;
     const spend = await import("./bot_spend");
-    const tokens = spend.tokensFromUpdate(update);
-    if (!tokens) return;
     const { findBotByProjectId } = await import("./bots");
     const bot = findBotByProjectId(projectId);
-    if (bot) spend.recordBotTokens(bot.id, tokens);
+    if (!bot) return;
+    // 1.27: per-model-call metering; stop the running pass at the cap.
+    const r = spend.observeBotUsage(bot.id, `${projectId}:${chatId}`, update);
+    if (!r.cancel) return;
+    appendTrace("warn", `bot ${bot.id} reached its token cap mid-run (${r.reason}) — run stopped`, "bots");
+    const text = spend.spendNoticeText(r.reason);
+    broadcast(projectId, { type: "error", error: text, chatId, recoverable: true });
+    void cancelRun(projectId, chatId, false).catch(() => undefined);
   } catch {
     /* metering must never break a run */
   }
@@ -3998,7 +4005,7 @@ async function startRun(
         } catch {
           /* ignore */
         }
-        if (isBotProjectId(projectId)) void botSpendObserve(projectId, update);
+        if (isBotProjectId(projectId)) void botSpendObserve(projectId, opts.chatId, update);
         const mapped = mapDeltaUpdate(update);
         if (!mapped) return;
         mapped.chatId = opts.chatId;

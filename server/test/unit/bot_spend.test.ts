@@ -13,6 +13,8 @@ const runtime = mkdtempSync(join(tmpdir(), "hb-spend-rt-"));
 const botRoot = mkdtempSync(join(tmpdir(), "hb-spend-ws-"));
 const projectsPath = join(runtime, "projects.json");
 process.env.HOMEBASE_RUNTIME = runtime;
+// 1.26 semantics in this file: no "less than one model call" refusal (1.27 tests cover that).
+process.env.HOMEBASE_BOT_MIN_PASS_TOKENS = "1";
 process.env.HOMEBASE_BOT_WORKSPACES_ROOT = botRoot;
 process.env.HOMEBASE_PROJECTS = projectsPath;
 writeFileSync(projectsPath, '{"projects":[]}\n');

@@ -16,9 +16,6 @@ import { HttpError } from "./auth";
 
 const STORE_PATH = join(RUNTIME_DIR, "bot_spend.json");
 
-/** Plain statement of how exact the cap is (UI, API and MCP say the same). */
-export const SPEND_CAP_BOUNDARY_NOTE =
-  "The cap is checked before each pass (each run, double-check, worker, reviewer). A turn cap is exact. A token cap can be exceeded by up to one pass that is already running, because a running pass is not cut off.";
 
 export type SpendPeriod = "day" | "week" | "month";
 export type BotSpendCap = { period: SpendPeriod; maxTokens?: number; maxTurns?: number; updatedAt: number };
@@ -112,12 +109,46 @@ export function getBotSpend(botId: string, now = Date.now()): {
   const s = readStore();
   const usage = { ...usageFor(s, botId, now) };
   const cap = s.caps[botId] || null;
-  const reason = overReason(cap, usage);
+  const reason = overReason(cap, usage, botId);
   return { cap, usage, over: !!reason, reason };
 }
 
-function overReason(cap: BotSpendCap | null, u: BotSpendUsage): string {
+/**
+ * 1.27 — token caps are enforced per model call, not per pass. The Cursor SDK
+ * has no max-tokens option, so instead: (1) a pass is refused before it starts
+ * when the allowance left is below one model call (MIN or the bot's observed
+ * average call); (2) every model call's usage is counted as it completes, and
+ * the running pass is cancelled when the cap is reached or the next call
+ * would pass it. Overshoot is then bounded by a single model call.
+ */
+export function minPassTokens(): number {
+  const n = Math.floor(Number(process.env.HOMEBASE_BOT_MIN_PASS_TOKENS));
+  return Number.isFinite(n) && n > 0 ? n : 8_000;
+}
+const callEstimate = new Map<string, number>();
+const runCounted = new Map<string, number>();
+
+/** Expected size of this bot's next model call (EMA of observed calls; MIN until seen). */
+export function botCallEstimate(botId: string): number {
+  return Math.max(minPassTokens(), Math.round(callEstimate.get(botId) || 0));
+}
+
+/** Plain statement of how exact the cap is (UI, API and MCP say the same). */
+export const SPEND_CAP_BOUNDARY_NOTE =
+  "The cap is checked before each pass (each run, double-check, worker, reviewer). A turn cap is exact. " +
+  "Token caps are counted per model call: a pass does not start when less than about one model call is left " +
+  "(a single call can be tens of thousands of tokens, mostly the prompt), and a running pass is stopped as soon " +
+  "as the cap is reached or its next call would pass it — so a token cap is exceeded by at most part of one model call.";
+
+function overReason(cap: BotSpendCap | null, u: BotSpendUsage, botId?: string): string {
   if (!cap) return "";
+  if (cap.maxTokens && botId && u.tokens < cap.maxTokens) {
+    const left = cap.maxTokens - u.tokens;
+    const need = botCallEstimate(botId);
+    if (left < need) {
+      return `${u.tokens.toLocaleString("en-US")} of ${cap.maxTokens.toLocaleString("en-US")} tokens this ${cap.period} — ${left.toLocaleString("en-US")} left, less than one model call (~${need.toLocaleString("en-US")})`;
+    }
+  }
   if (cap.maxTokens && u.tokens >= cap.maxTokens) {
     return `${u.tokens.toLocaleString("en-US")} of ${cap.maxTokens.toLocaleString("en-US")} tokens this ${cap.period}`;
   }
@@ -137,7 +168,7 @@ export function beginBotTurn(
 ): { allowed: true } | { allowed: false; reason: string; notify: boolean } {
   const s = readStore();
   const u = usageFor(s, botId, now);
-  const reason = overReason(s.caps[botId] || null, u);
+  const reason = overReason(s.caps[botId] || null, u, botId);
   if (reason) {
     const notified = (u.noticeChats ||= []);
     const notify = !notified.includes(chatId);
@@ -160,7 +191,7 @@ export function beginBotTurn(
 export function botPassGate(botId: string, opts: { count?: boolean } = {}, now = Date.now()): string {
   const s = readStore();
   const u = usageFor(s, botId, now);
-  const reason = overReason(s.caps[botId] || null, u);
+  const reason = overReason(s.caps[botId] || null, u, botId);
   if (reason) return reason;
   if (opts.count) {
     u.turns += 1;
@@ -181,6 +212,56 @@ export function tokensFromUpdate(update: Record<string, unknown>): number {
   if (!u || typeof u !== "object") return 0;
   const n = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
   return n(u.inputTokens) + n(u.outputTokens);
+}
+
+/**
+ * 1.27 — live metering for one run (`runKey` = project:chat). Counts each
+ * model call as it completes, reconciles with the turn total at turn end, and
+ * says when the running pass must be cancelled to hold the token cap.
+ */
+export function observeBotUsage(
+  botId: string,
+  runKey: string,
+  update: Record<string, unknown>,
+  now = Date.now(),
+): { cancel: boolean; reason: string } {
+  const type = String(update?.type || "");
+  const n = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
+  const usage = update?.usage as Record<string, unknown> | undefined;
+  const total = usage && typeof usage === "object" ? n(usage.inputTokens) + n(usage.outputTokens) : 0;
+  if (type === "model-call-completed") {
+    if (!total) return { cancel: false, reason: "" };
+    runCounted.set(runKey, (runCounted.get(runKey) || 0) + total);
+    const prev = callEstimate.get(botId);
+    callEstimate.set(botId, prev ? prev * 0.7 + total * 0.3 : total);
+    recordBotTokens(botId, total, now);
+    const s = readStore();
+    const cap = s.caps[botId];
+    if (!cap?.maxTokens) return { cancel: false, reason: "" };
+    const used = usageFor(s, botId, now).tokens;
+    if (used >= cap.maxTokens) {
+      return { cancel: true, reason: `${used.toLocaleString("en-US")} of ${cap.maxTokens.toLocaleString("en-US")} tokens this ${cap.period}` };
+    }
+    const next = botCallEstimate(botId);
+    if (used + next > cap.maxTokens) {
+      return {
+        cancel: true,
+        reason: `${used.toLocaleString("en-US")} of ${cap.maxTokens.toLocaleString("en-US")} tokens this ${cap.period}; the next model call (~${next.toLocaleString("en-US")}) would pass it`,
+      };
+    }
+    return { cancel: false, reason: "" };
+  }
+  if (type === "turn-ended") {
+    const counted = runCounted.get(runKey) || 0;
+    runCounted.delete(runKey);
+    if (total > counted) recordBotTokens(botId, total - counted, now);
+  }
+  return { cancel: false, reason: "" };
+}
+
+export function _resetBotSpendEstimatesForTests(): void {
+  callEstimate.clear();
+  runCounted.clear();
 }
 
 export function recordBotTokens(botId: string, tokens: number, now = Date.now()): void {

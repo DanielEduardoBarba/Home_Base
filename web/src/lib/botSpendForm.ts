@@ -42,4 +42,4 @@ export function spendSummary(s: BotSpendState | null): string {
 
 /** Same wording as the server's SPEND_CAP_BOUNDARY_NOTE. */
 export const SPEND_CAP_BOUNDARY_NOTE =
-  'The cap is checked before each pass (each run, double-check, worker, reviewer). A turn cap is exact. A token cap can be exceeded by up to one pass that is already running, because a running pass is not cut off.'
+  'The cap is checked before each pass (each run, double-check, worker, reviewer). A turn cap is exact. Token caps are counted per model call: a pass does not start when less than about one model call is left (a single call can be tens of thousands of tokens, mostly the prompt), and a running pass is stopped as soon as the cap is reached or its next call would pass it — so a token cap is exceeded by at most part of one model call.'
