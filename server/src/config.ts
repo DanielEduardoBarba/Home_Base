@@ -705,6 +705,27 @@ export function readVersion(): string {
   return "0.0.0";
 }
 
+/** 1.27 — build stamp written by build.sh (commit, build time, deploy time); nulls when absent. */
+export function readBuildInfo(): { commit: string | null; builtAt: string | null; deployedAt: string | null } {
+  for (const p of [join(BUNDLE_ROOT, "BUILD_INFO"), join(ROOT, "BUILD_INFO"), "/usr/share/homebased/BUILD_INFO"]) {
+    try {
+      if (!existsSync(p)) continue;
+      const raw = JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>;
+      const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+      const commit = s(raw.commit);
+      return {
+        commit: commit && /^[0-9a-f]{7,40}$/.test(commit) ? commit : null,
+        builtAt: s(raw.builtAt),
+        deployedAt: s(raw.deployedAt),
+      };
+    } catch {
+      /* continue */
+    }
+  }
+  const env = (process.env.HOMEBASE_COMMIT || "").trim();
+  return { commit: /^[0-9a-f]{7,40}$/.test(env) ? env : null, builtAt: null, deployedAt: null };
+}
+
 export function isBackupBinary(): boolean {
   return process.env.HOMEBASE_RUNNING_BACKUP === "1";
 }

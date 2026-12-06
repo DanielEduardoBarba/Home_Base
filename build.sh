@@ -495,6 +495,8 @@ secure_install_ownership() {
     [[ -e $(printf %q "$INSTALL_BIN_BAK") ]] && chmod 755 $(printf %q "$INSTALL_BIN_BAK")
     [[ -e $(printf %q "$INSTALL_WRAPPER") ]] && chmod 755 $(printf %q "$INSTALL_WRAPPER")
     [[ -e $(printf %q "$INSTALL_SHARE/VERSION") ]] && chmod 644 $(printf %q "$INSTALL_SHARE/VERSION")
+    [[ -e $(printf %q "$INSTALL_SHARE/BUILD_INFO") ]] && chmod 644 $(printf %q "$INSTALL_SHARE/BUILD_INFO")
+    true
   "
 }
 
@@ -1628,6 +1630,7 @@ cmd_bin_bun() {
   rm -rf "$BIN_OUT_DIR/web/dist"
   cp -a "$ROOT/web/dist" "$BIN_OUT_DIR/web/dist"
   cp -f "$ROOT/VERSION" "$BIN_OUT_DIR/VERSION"
+  write_build_info "$BIN_OUT_DIR/BUILD_INFO"
   claim_dist_to_workspace
   echo "==> Binary ready: $BIN_PATH ($(du -h "$BIN_PATH" | cut -f1)) [Bun]"
 }
@@ -2052,10 +2055,13 @@ restart_homebased_service() {
     run_priv timeout 5 journalctl -u "$SERVICE_NAME" -n 40 --no-pager >&2 || true
     return 1
   fi
-  if wait_for_listen "$PROD_PORT"; then
-    echo "==> $SERVICE_NAME active — http://localhost:${PROD_PORT}/"
+  # 1.27: startup can take longer than 10s — wait (up to HB_RESTART_WAIT_SECS, default 90)
+  # until /api/version answers with the VERSION + commit we just installed.
+  if wait_for_new_version "$PROD_PORT"; then
+    echo "==> $SERVICE_NAME active — http://localhost:${PROD_PORT}/ ($HB_VERSION_SEEN)"
   else
-    echo "Error: nothing listening on :$PROD_PORT after restart" >&2
+    echo "Error: $SERVICE_NAME did not come back with the new build: $HB_VERSION_WAIT_DETAIL" >&2
+    HB_FAIL_DETAIL="$HB_VERSION_WAIT_DETAIL"
     run_priv timeout 5 journalctl -u "$SERVICE_NAME" -n 40 --no-pager >&2 || true
     return 1
   fi
@@ -2122,6 +2128,9 @@ install_binary() {
     if [[ -f "$INSTALL_SHARE/VERSION" ]]; then
       run_priv cp -f "$INSTALL_SHARE/VERSION" "$INSTALL_SHARE/VERSION.bak"
     fi
+    if [[ -f "$INSTALL_SHARE/BUILD_INFO" ]]; then
+      run_priv cp -f "$INSTALL_SHARE/BUILD_INFO" "$INSTALL_SHARE/BUILD_INFO.bak"
+    fi
   else
     echo "    no previous binary — first install (no .bak yet)"
   fi
@@ -2132,6 +2141,7 @@ install_binary() {
   run_priv mv -f "${INSTALL_BIN_REAL}.new" "$INSTALL_BIN_REAL"
   run_priv cp "$VERSION_FILE" "$INSTALL_SHARE/VERSION" 2>/dev/null || \
     run_priv bash -c "printf '%s\n' $(printf %q "$ver") > $(printf %q "$INSTALL_SHARE/VERSION")"
+  install_build_info || true
   run_priv rm -f "$INSTALL_SHARE/.running-backup"
 
   # Bun compile does not embed SPA — install web/dist + presets beside the binary.
@@ -2207,6 +2217,9 @@ install_binary() {
       if [[ -f "$INSTALL_SHARE/VERSION.bak" ]]; then
         run_priv cp -f "$INSTALL_SHARE/VERSION.bak" "$INSTALL_SHARE/VERSION"
       fi
+      if [[ -f "$INSTALL_SHARE/BUILD_INFO.bak" ]]; then
+        run_priv cp -f "$INSTALL_SHARE/BUILD_INFO.bak" "$INSTALL_SHARE/BUILD_INFO"
+      fi
       run_priv bash -c "echo 1 > $(printf %q "$INSTALL_SHARE/.running-backup")"
       secure_install_ownership
       INSTALL_USED_BACKUP=1
@@ -2228,6 +2241,73 @@ port_is_listening() {
   if command -v lsof >/dev/null 2>&1; then
     lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1
     return $?
+  fi
+  return 1
+}
+
+# 1.27 — build stamp for /api/version: commit + build time (deploy time added at install).
+write_build_info() {
+  local out="$1" commit built
+  commit="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "")"
+  built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"commit":%s,"builtAt":"%s"}\n' "$( [[ -n "$commit" ]] && printf '"%s"' "$commit" || printf 'null')" "$built" >"$out"
+}
+
+install_build_info() {
+  local src="$BIN_OUT_DIR/BUILD_INFO" commit built deployed tmp
+  commit="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "")"
+  built=""
+  if [[ -f "$src" ]]; then
+    commit="$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$src" | head -n1)"
+    built="$(sed -n 's/.*"builtAt":"\([^"]*\)".*/\1/p' "$src" | head -n1)"
+  fi
+  deployed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  tmp="$(mktemp)"
+  printf '{"commit":%s,"builtAt":%s,"deployedAt":"%s"}\n' \
+    "$( [[ -n "$commit" ]] && printf '"%s"' "$commit" || printf 'null')" \
+    "$( [[ -n "$built" ]] && printf '"%s"' "$built" || printf 'null')" \
+    "$deployed" >"$tmp"
+  run_priv cp -f "$tmp" "$INSTALL_SHARE/BUILD_INFO"
+  run_priv chmod 644 "$INSTALL_SHARE/BUILD_INFO" || true
+  rm -f "$tmp"
+  HB_EXPECT_COMMIT="$commit"
+}
+
+# Poll /api/version until it reports the expected VERSION (and commit when known).
+# Sets HB_VERSION_SEEN on success, HB_VERSION_WAIT_DETAIL on failure (what actually happened).
+# A BACKUP binary answering is accepted here: the caller's self-test restore path reports it.
+wait_for_new_version() {
+  local port="$1" want_ver want_commit secs body ver commit backup i
+  want_ver="$(head -n1 "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]')"
+  want_commit="${HB_EXPECT_COMMIT:-}"
+  secs="${HB_RESTART_WAIT_SECS:-90}"
+  HB_VERSION_SEEN=""
+  HB_VERSION_WAIT_DETAIL=""
+  body=""
+  for ((i = 0; i < secs * 2; i++)); do
+    body="$(curl -fsS --max-time 2 "http://127.0.0.1:${port}/api/version" 2>/dev/null || true)"
+    if [[ -n "$body" ]]; then
+      ver="$(printf '%s' "$body" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
+      commit="$(printf '%s' "$body" | sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p')"
+      backup="$(printf '%s' "$body" | sed -n 's/.*"backup":\(true\|false\).*/\1/p')"
+      if [[ "$backup" == "true" ]]; then
+        HB_VERSION_SEEN="BACKUP binary v${ver:-?}"
+        return 0
+      fi
+      if [[ "$ver" == "$want_ver" && ( -z "$want_commit" || "$commit" == "$want_commit" ) ]]; then
+        HB_VERSION_SEEN="v${ver}${commit:+ @ ${commit:0:7}}"
+        return 0
+      fi
+    fi
+    sleep 0.5
+  done
+  local active="not running" listening="nothing listening on :${port}"
+  if run_priv timeout 3 systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then active="running"; fi
+  if port_is_listening "$port"; then listening="listening on :${port}"; fi
+  if [[ -z "$body" ]]; then
+    HB_VERSION_WAIT_DETAIL="timed out after ${secs}s waiting for /api/version (process ${active}, ${listening})"
+  else
+    HB_VERSION_WAIT_DETAIL="timed out after ${secs}s: /api/version reports v${ver:-?}${commit:+ @ ${commit:0:7}}, expected v${want_ver}${want_commit:+ @ ${want_commit:0:7}} (process ${active})"
   fi
   return 1
 }
