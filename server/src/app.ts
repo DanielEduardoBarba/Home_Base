@@ -27,6 +27,7 @@ import {
   getPolicy,
   listPending,
   requestApproval,
+  resolveApproval,
   setPolicy,
   verifySecret,
 } from "./approvals";
@@ -1895,15 +1896,34 @@ app.get("/api/cursor/models", async (c) => {
   return c.json(await listModels());
 });
 
-app.get("/api/cursor/approvals", async (c) => {
+async function requireHumanApprovalsAuth(c: import("hono").Context): Promise<void> {
+  const token = bearerFromHeader(c.req.header("authorization"));
+  if (token) {
+    const { forbiddenMcpBearerReason } = await import("./mcp_admin");
+    const why = forbiddenMcpBearerReason(token);
+    if (why) throw new HttpError(403, { message: why, code: "forbidden" });
+  }
   await requireAuth(c);
+}
+
+app.get("/api/cursor/approvals", async (c) => {
+  await requireHumanApprovalsAuth(c);
   return c.json({ policy: getPolicy(), pending: listPending() });
 });
 
 app.post("/api/cursor/approvals/policy", async (c) => {
-  await requireAuth(c);
+  await requireHumanApprovalsAuth(c);
   const body = z.object({ policy: z.string() }).parse(await readJson(c));
   return c.json({ policy: setPolicy(body.policy) });
+});
+
+app.post("/api/cursor/approvals/:id", async (c) => {
+  await requireHumanApprovalsAuth(c);
+  const body = z.object({ allow: z.boolean() }).parse(await readJson(c));
+  const id = c.req.param("id");
+  const ok = resolveApproval(id, body.allow);
+  if (!ok) throw new HttpError(404, "approval not found");
+  return c.json({ ok: true, id, allow: body.allow });
 });
 
 app.post("/api/internal/hook-approve", async (c) => {

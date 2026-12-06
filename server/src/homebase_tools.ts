@@ -3123,7 +3123,7 @@ export function buildHomebaseTools(
           "Dispatch a message into a Home Base Bot's primary chat (starts a Cursor agent run in that bot's workspace). " +
           "Use from another MCP client (e.g. remote Grok over VPN) to control a seatmate. " +
           "Optional mode/model apply to this run only (do not persist). " +
-          "Returns immediately with status started; poll the chat or use a Cursor job webhook for long work.",
+          "Returns once the run has started (status started), or status error if start failed (no model, no key, spawn failure, hook refused). Poll the chat or use a Cursor job webhook for long work.",
         parameters: {
           type: "object",
           properties: {

@@ -1564,9 +1564,20 @@ export function buildGroupPromptContext(groupId: string, forBotId?: string): str
   return lines.join("\n");
 }
 
+/** Tests only: stub startCursorRun so start failures can be exercised without the SDK. */
+type StartCursorRunFn = (
+  projectId: string,
+  opts: Record<string, unknown>,
+) => Promise<void>;
+let startCursorRunForTests: StartCursorRunFn | null = null;
+export function _setStartCursorRunForTests(fn: StartCursorRunFn | null): void {
+  startCursorRunForTests = fn;
+}
+
 /**
  * Dispatch a message into a bot's primary chat (MCP / API control).
- * Returns immediately after the Cursor run is started.
+ * Returns once the run has started, or with status "error" if start failed
+ * (no model, no key, spawn failure, BOT_HOOK_REFUSED, …).
  */
 export async function botChatSend(input: {
   botId: string;
@@ -1621,37 +1632,64 @@ export async function botChatSend(input: {
     }
   }
 
+  const { scrubSecretShapes } = await import("./bot_chat_read");
+  const { appendChatStartFailure } = await import("./cursor");
+  const fail = (raw: string) => {
+    const error = scrubSecretShapes(raw || "Run failed to start");
+    appendChatStartFailure(bot.projectId, chatId, error);
+    return {
+      ok: false as const,
+      botId: bot.id,
+      projectId: bot.projectId,
+      chatId,
+      status: "error" as const,
+      error,
+      model,
+      mode,
+    };
+  };
+
+  if (!model) return fail("No model is configured");
+
   try {
     // The bot's persona/memory is injected by the run itself (wrapPrompt), so
     // only the controller's words land in the transcript. Queue behind any
     // in-flight work instead of cancelling it — a routine or remote controller
     // must not wipe out what the bot is doing for the operator.
     const { resolveBotModelParams } = await import("./bot_team");
-    const started = startCursorRun(bot.projectId, {
+    const startOpts = {
       chatId,
       prompt,
       model,
       modelParams: await resolveBotModelParams(model),
       mode,
       cwd: bot.workspacePath,
-      source: "mcp",
+      source: "mcp" as const,
       sourceLabel: input.sourceLabel || "MCP",
       queueIfBusy: true,
       interject: false,
-    });
-    // Detached: the caller gets "started" right away; failures surface in the chat.
-    void started.catch(() => undefined);
-  } catch (e) {
-    return {
-      ok: false,
-      botId: bot.id,
-      projectId: bot.projectId,
-      chatId,
-      status: "error",
-      error: e instanceof Error ? e.message : String(e),
-      model,
-      mode,
     };
+    const startResult = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      let settled = false;
+      const done = (r: { ok: boolean; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        resolve(r);
+      };
+      const run = startCursorRunForTests
+        ? startCursorRunForTests(bot.projectId, { ...startOpts, onStartResult: done })
+        : startCursorRun(bot.projectId, { ...startOpts, onStartResult: done });
+      void run.then(
+        () => done({ ok: true }),
+        (e) => {
+          const msg = e instanceof Error ? e.message : String(e);
+          if (!settled) done({ ok: false, error: msg });
+        },
+      );
+    });
+    if (!startResult.ok) return fail(startResult.error || "Run failed to start");
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : String(e));
   }
 
   const waitMs = Math.min(Math.max(Number(input.waitMs) || 0, 0), 120_000);

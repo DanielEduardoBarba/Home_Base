@@ -20,7 +20,7 @@ import {
   verifyMcpBearerToken,
 } from "./mcp_server";
 import { isLocalPeerIp, upsertPresence } from "./presence";
-import { forbiddenMcpBearerReason } from "./mcp_admin";
+import { forbiddenMcpBearerReason, forbiddenAdminReadToolArgs } from "./mcp_admin";
 
 function createOpsMcpServer(ctx: {
   actorId: string;
@@ -119,6 +119,33 @@ function createOpsMcpServer(ctx: {
   return server;
 }
 
+
+function jsonRpcMessages(body: string): Array<Record<string, unknown>> {
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (Array.isArray(parsed)) return parsed.filter((m) => m && typeof m === "object") as Array<Record<string, unknown>>;
+    if (parsed && typeof parsed === "object") return [parsed as Record<string, unknown>];
+  } catch {
+    /* not JSON */
+  }
+  return [];
+}
+
+/** Peek a JSON-RPC body for a run secret / bot token slipped into an admin-only read tool. */
+function forbiddenToolCallInBody(body: string): string | null {
+  for (const msg of jsonRpcMessages(body)) {
+    const method = String(msg.method || "");
+    if (method !== "tools/call") continue;
+    const params = (msg.params && typeof msg.params === "object" ? msg.params : {}) as Record<string, unknown>;
+    const args = (params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
+      ? params.arguments
+      : {}) as Record<string, unknown>;
+    const why = forbiddenAdminReadToolArgs(String(params.name || ""), args);
+    if (why) return why;
+  }
+  return null;
+}
+
 export async function handleMcpHttp(c: Context): Promise<Response> {
   if (!mcpServerEnabled()) {
     return c.json({ detail: "Not found" }, 404);
@@ -176,6 +203,21 @@ export async function handleMcpHttp(c: Context): Promise<Response> {
   }
 
   const peerIp = ip === "unknown" ? undefined : ip;
+  let incoming = c.req.raw;
+  if (incoming.method !== "GET" && incoming.method !== "HEAD") {
+    const bodyText = await incoming.text();
+    incoming = new Request(incoming, { body: bodyText });
+    const slipped = forbiddenToolCallInBody(bodyText);
+    if (slipped) {
+      return new Response(JSON.stringify({ detail: { message: slipped, code: "forbidden" } }), {
+        status: 403,
+        headers: {
+          "content-type": "application/json",
+          "www-authenticate": 'Bearer realm="homebase-mcp"',
+        },
+      });
+    }
+  }
   const server = createOpsMcpServer({
     actorId: actor.id,
     actorLabel: actor.label || "MCP",
@@ -193,7 +235,7 @@ export async function handleMcpHttp(c: Context): Promise<Response> {
         actorLabel: actor.label || "MCP",
         peerIp,
       },
-      () => transport.handleRequest(c.req.raw),
+      () => transport.handleRequest(incoming),
     );
   } finally {
     try {

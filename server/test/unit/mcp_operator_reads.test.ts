@@ -109,6 +109,34 @@ describe("operator read tools: admin MCP only, scrub, read-only", () => {
     }
   });
 
+  test("a slipped run secret or gate token in admin-read tool args is HTTP 403, not a 200 tool error", async () => {
+    const { app } = await import("../../src/app");
+    const { mintMcpToken } = await import("../../src/mcp_server");
+    const { mintRunHookSecret } = await import("../../src/internal_secrets");
+    const { createBotConnector } = await import("../../src/bot_connectors");
+    const { gateToken } = await import("../../src/connector_gate");
+    const bot = await createBot({ name: "qa-arg-403", isTest: true });
+    const admin = mintMcpToken("qa-admin-mcp");
+    const run = mintRunHookSecret({ cwd: bot.workspacePath, botId: bot.id });
+    createBotConnector(bot.id, { name: "notes", transport: "http", url: "https://notes.example/mcp" } as never, "human");
+    const gate = gateToken(bot.id, "notes");
+    for (const cred of [run.secret, gate]) {
+      const res = await app.request("http://127.0.0.1/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${admin.token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "homebase_bot_approvals_list", arguments: { secret: cred } },
+        }),
+      });
+      expect(res.status).toBe(403);
+      const body = (await res.json()) as { detail?: { code?: string } };
+      expect(body.detail?.code).toBe("forbidden");
+    }
+  });
+
   test("card commands/details and chat text go through scrubSecretShapes", async () => {
     const bot = await createBot({ name: "qa-scrub", isTest: true });
     const leak = "sk-abcdefghijklmnopqrstuvwx";

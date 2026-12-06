@@ -45,3 +45,17 @@ export function requireAdminMcp(args?: Record<string, unknown>): void {
     throw new HttpError(403, "admin MCP token required");
   }
 }
+
+/** Operator read tools that must not accept a run secret or bot token in args. */
+export const ADMIN_MCP_ONLY_TOOLS = new Set(["homebase_bot_chat_read", "homebase_bot_approvals_list"]);
+
+/** If this tools/call slipped a run hook secret or bot token into args, why (else null). */
+export function forbiddenAdminReadToolArgs(
+  name: string,
+  args: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!ADMIN_MCP_ONLY_TOOLS.has(String(name || ""))) return null;
+  const slipped = args && (args.secret ?? args.token ?? args.authorization ?? args.bearer);
+  if (typeof slipped !== "string") return null;
+  return forbiddenMcpBearerReason(slipped);
+}

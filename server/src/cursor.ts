@@ -3755,6 +3755,52 @@ export async function handleCursorMessage(
 }
 
 /** Public entry for MCP / automation job handoff (same as internal chat send). */
+export type CursorRunStartResult = { ok: true } | { ok: false; error: string };
+
+/** Record a start failure on the chat so bot_chat_read (and the UI) can see it. */
+export function appendChatStartFailure(projectId: string, chatId: string, message: string): void {
+  let text = String(message || "Run failed to start");
+  try {
+    const { scrubSecretShapes } = require("./bot_chat_read") as typeof import("./bot_chat_read");
+    text = scrubSecretShapes(text);
+  } catch {
+    /* still record the message */
+  }
+  text = text.slice(0, 2000);
+  if (!projectId || !chatId || !text) return;
+  try {
+    const ws = loadWorkspace(projectId);
+    let tab = ws.tabs.find((t) => t.id === chatId);
+    if (!tab) {
+      tab = {
+        id: chatId,
+        title: "New chat",
+        cwd: "",
+        messages: [],
+        mode: "agent",
+        running: false,
+        updatedAt: Date.now(),
+      };
+      ws.tabs.push(tab);
+    }
+    const last = tab.messages[tab.messages.length - 1];
+    if (last?.role === "system" && last.note === "error" && String(last.text || "") === text) return;
+    tab.messages.push({
+      id: `hb-start-fail-${randomBytes(4).toString("hex")}`,
+      role: "system",
+      note: "error",
+      text,
+      at: Date.now(),
+    });
+    tab.updatedAt = Date.now();
+    saveWorkspace(projectId);
+    broadcast(projectId, { type: "tab", tab });
+    broadcast(projectId, { type: "error", error: text, chatId, recoverable: true });
+  } catch {
+    /* never break the caller */
+  }
+}
+
 export async function startCursorRun(
   projectId: string,
   opts: {
@@ -3789,6 +3835,12 @@ export async function startCursorRun(
     userMeta?: ChatUserMeta;
     /** Skip the done/error inbox notification (orchestrated turns report once, as a team). */
     quiet?: boolean;
+    /**
+     * Fired once the run has started (agent created or queued) or when start
+     * failed (no key, no model, spawn failure, BOT_HOOK_REFUSED, …). The
+     * run promise itself still settles only when the turn finishes.
+     */
+    onStartResult?: (result: CursorRunStartResult) => void;
   },
 ): Promise<void> {
   return startRun(projectId, opts);
@@ -3858,6 +3910,7 @@ async function startRun(
     interject?: boolean;
     userMeta?: ChatUserMeta;
     quiet?: boolean;
+    onStartResult?: (result: CursorRunStartResult) => void;
   },
 ): Promise<void> {
   const images = opts.images || [];
@@ -3875,13 +3928,30 @@ async function startRun(
         ? "Please review the attached file."
         : `Please review the ${contextPaths.length} attached paths.`;
   }
-  if (!prompt) return;
+  let startNotified = false;
+  const notifyStart = (result: CursorRunStartResult) => {
+    if (startNotified) return;
+    startNotified = true;
+    if (!result.ok) {
+      appendChatStartFailure(projectId, opts.chatId, result.error);
+    }
+    try {
+      opts.onStartResult?.(result);
+    } catch {
+      /* botChatSend waiters must not break the run */
+    }
+  };
+  if (!prompt) {
+    notifyStart({ ok: false, error: "empty prompt" });
+    return;
+  }
   if (!cursorConfigured()) {
-    broadcast(projectId, {
-      type: "error",
-      error: "Cursor API key not set — add it in Settings or onboarding",
-      chatId: opts.chatId,
-    });
+    const error = "Cursor API key not set — add it in Settings or onboarding";
+    notifyStart({ ok: false, error });
+    return;
+  }
+  if (!String(opts.model || "").trim()) {
+    notifyStart({ ok: false, error: "No model is configured" });
     return;
   }
 
@@ -3943,6 +4013,7 @@ async function startRun(
       } catch {
         /* kickoff waiters must not break the queue */
       }
+      notifyStart({ ok: true });
       return;
     }
     broadcast(projectId, {
@@ -3979,6 +4050,7 @@ async function startRun(
       } catch {
         /* ignore */
       }
+      notifyStart({ ok: false, error: blocked.text || "spending cap reached" });
       emitRunSettled({ projectId, chatId: opts.chatId, outcome: "error", error: "spending cap reached", hasQueued: false });
       return;
     }
@@ -4146,6 +4218,7 @@ async function startRun(
     }
 
     let { agent } = await makeAgent(storedId);
+    notifyStart({ ok: true });
     if (connectorSig !== undefined) tab.botConnectorSig = connectorSig;
     let agentId =
       (agent as { agentId?: string }).agentId ||
@@ -4668,6 +4741,7 @@ async function startRun(
     const publicErr = busy
       ? "Agent had a stuck run — cleared locks; press Stop if it persists, then send again."
       : trimAgentError(err) || err;
+    if (!startNotified) notifyStart({ ok: false, error: publicErr });
     outcome = "error";
     outcomeError = publicErr;
     setLastCursorRunError(key, publicErr);

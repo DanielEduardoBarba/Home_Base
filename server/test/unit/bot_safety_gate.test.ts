@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { _reloadApprovalPolicyForTests, _setUnattendedWaitForTests, listPending, requestApproval, resolveApproval, setPolicy } from "../../src/approvals";
+import { _reloadApprovalPolicyForTests, listPending, requestApproval, resolveApproval, setPolicy } from "../../src/approvals";
 import { botWorkspacesRoot, isBotWorkspacePath } from "../../src/bots";
 import { UNTRUSTED_OUTPUT_NOTE, UNTRUSTED_WEB_NOTE, buildHomebaseTools } from "../../src/homebase_tools";
 
