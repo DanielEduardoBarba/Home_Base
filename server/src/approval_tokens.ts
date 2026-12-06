@@ -65,7 +65,9 @@ export function mintApprovalToken(input: {
   botId?: string;
   now?: number;
   ttlMs?: number;
-}): ApprovalToken {
+}): ApprovalToken | null {
+  // 1.27: no bot, no token (a bot-less token would match any bot).
+  if (!input.botId) return null;
   const now = input.now ?? Date.now();
   const t: ApprovalToken = {
     id: randomBytes(12).toString("hex"),
@@ -94,7 +96,9 @@ export function consumeApprovalToken(a: {
   const all = read();
   const hash = approvalArgsHash(a);
   const live = all.filter((x) => x.expiresAt > now);
-  const i = live.findIndex((x) => x.argsHash === hash && (!x.botId || x.botId === (a.botId || "")));
+  // 1.27: a token is bound to one bot; a token (or a caller) without a botId never matches.
+  const caller = String(a.botId || "");
+  const i = caller ? live.findIndex((x) => x.argsHash === hash && !!x.botId && x.botId === caller) : -1;
   if (i < 0) {
     if (live.length !== all.length) write(live);
     return null;

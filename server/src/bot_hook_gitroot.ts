@@ -112,7 +112,7 @@ type Manifest = {
 
 /** Files we back up and change: root hooks.json, root mcp.json, and the cwd's mcp.json (project MCP layer). */
 function managedFor(root: string, cwd: string): string[] {
-  const list = [join(".cursor", "hooks.json"), join(".cursor", "mcp.json")];
+  const list = [join(".cursor", "hooks.json"), join(".cursor", "mcp.json"), join(".claude", "settings.json"), join(".claude", "settings.local.json")];
   const cwdMcp = relative(root, join(resolve(cwd), ".cursor", "mcp.json"));
   if (!cwdMcp.startsWith("..") && !list.includes(cwdMcp)) list.push(cwdMcp);
   return list;
@@ -250,7 +250,7 @@ export function acquireGitrootHooks(cwd: string, hooksJson: string, holder: stri
         assertNoSymlink(root, hooksPath);
         writeNoFollow(hooksPath, hooksJson, 0o644, owner);
         for (const f of files) {
-          if (!f.rel.endsWith("mcp.json") || !f.existed) continue;
+          if (f.rel.endsWith("hooks.json") || !f.existed) continue; // mcp.json + .claude settings
           const mcp = join(root, f.rel);
           assertNoSymlink(root, mcp);
           unlinkSync(mcp); // backed up above; restored after the run
@@ -265,7 +265,7 @@ export function acquireGitrootHooks(cwd: string, hooksJson: string, holder: stri
       assertNoSymlink(root, hooksPath);
       const got = readNoFollow(hooksPath);
       if (createHash("sha256").update(got).digest("hex") !== sha) throw new Error("content differs");
-      for (const f of m.files) if (f.rel.endsWith("mcp.json") && existsSync(join(root, f.rel))) throw new Error(`project ${f.rel} reappeared`);
+      for (const f of m.files) if (!f.rel.endsWith("hooks.json") && existsSync(join(root, f.rel))) throw new Error(`project ${f.rel} reappeared`);
     } catch (e) {
       if (!m.holders.length) restoreFromManifest(dir, m);
       throw e instanceof GitrootHookError ? e : new GitrootHookError(`hook at the SDK project root ${root} is not ours (${e instanceof Error ? e.message : String(e)})`);

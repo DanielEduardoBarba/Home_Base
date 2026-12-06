@@ -1925,7 +1925,12 @@ app.post("/api/internal/hook-approve", async (c) => {
   const { verifyRunHookSecret } = await import("./internal_secrets");
   const runAuth = verifyRunHookSecret(String(body.secret || ""));
   if (!runAuth) throw new HttpError(403, "bad secret");
-  const payload = body.payload || {};
+  // 1.27 Lows: unparseable or unknown payloads are denied before any policy runs.
+  const guard = await import("./hook_payload_guard");
+  const invalid = guard.validateHookRequest(body.event, body.payload);
+  if (invalid) return c.json(invalid);
+  const payload = body.payload as Record<string, unknown>;
+  if (String(body.event) === "preToolUse") return c.json(guard.decidePreToolUse(payload));
   const wsRoots = Array.isArray(payload.workspace_roots) ? payload.workspace_roots : [];
   if (!payload.cwd && typeof wsRoots[0] === "string") payload.cwd = wsRoots[0];
   const event = String(body.event || "");
@@ -1978,8 +1983,11 @@ app.post("/api/internal/hook-approve", async (c) => {
       unattended,
       projectId: run?.projectId,
       chatId: run?.chatId,
-      botId: findBotByWorkspacePath(hookCwd)?.id,
+      // The bot bound to the run secret wins over a cwd taken from the payload.
+      botId: runAuth.botId || findBotByWorkspacePath(hookCwd)?.id,
       sourceLabel: run?.sourceLabel,
+      // 1.27 Lows: commands that touch .cursor/.claude are never auto-allowed.
+      protectedConfig: guard.touchesProtectedConfig(command),
     }),
   );
 });

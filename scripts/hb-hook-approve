@@ -57,9 +57,18 @@ def _read_secret() -> str:
 def main() -> int:
     raw = sys.stdin.read()
     try:
-        payload = json.loads(raw) if raw.strip() else {}
+        payload = json.loads(raw) if raw.strip() else None
     except json.JSONDecodeError:
-        payload = {}
+        payload = None
+    if not isinstance(payload, dict):
+        # 1.27: an empty or unparseable hook payload is denied, never guessed at.
+        sys.stdout.write(json.dumps({
+            "permission": "deny",
+            "user_message": "Blocked: the hook payload could not be read",
+            "agent_message": "Blocked by Home Base (unreadable hook payload); do not retry silently.",
+        }))
+        sys.stdout.flush()
+        return 0
 
     secret = _read_secret()
     port = os.environ.get("HOMEBASE_PORT", "8888").strip() or "8888"

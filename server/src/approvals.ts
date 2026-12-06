@@ -189,6 +189,8 @@ export async function requestApproval(opts: {
   failClosedWithoutListener?: boolean;
   /** 1.27: a routine / trigger / worker / MCP start — 24h card, no process held. */
   unattended?: boolean;
+  /** 1.27 Lows: the command touches .cursor/ or .claude/ — never auto-allowed (a human decides). */
+  protectedConfig?: boolean;
   projectId?: string;
   chatId?: string;
   botId?: string;
@@ -223,7 +225,7 @@ export async function requestApproval(opts: {
     }
   }
 
-  if (policy === "auto" && !forceAsk) {
+  if (policy === "auto" && !forceAsk && !opts.protectedConfig) {
     return {
       permission: "allow",
       user_message: "Auto-run tools enabled",

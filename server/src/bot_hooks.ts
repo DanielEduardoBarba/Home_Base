@@ -41,7 +41,14 @@ export type BotHookConfig = {
   mode?: "gitroot";
 };
 
-export const BOT_HOOK_EVENTS = ["beforeShellExecution", "beforeMCPExecution"] as const;
+/**
+ * preToolUse (1.27 Lows): file-tool writes into .cursor/ or .claude/ are denied
+ * (those folders hold the hook, MCP and rules config the SDK loads).
+ */
+export const BOT_HOOK_EVENTS = ["beforeShellExecution", "beforeMCPExecution", "preToolUse"] as const;
+
+/** `.claude` files the SDK project layer reads hooks from (index.js:2752). */
+export const CLAUDE_SETTINGS_FILES = [".claude/settings.json", ".claude/settings.local.json"] as const;
 export const BOT_HOOK_TIMEOUT_SECS = 600;
 
 /** Where hb-hook-approve is installed (build.sh) or lives in a checkout. */
@@ -202,6 +209,12 @@ export function inspectBotHookFiles(cwd: string): { problems: string[]; hooksPat
   }
   for (const p of [join(cwd, ".cursor", "mcp.json"), join(cwd, ".mcp.json")]) {
     if (existsSync(p)) problems.push(`project MCP config still present: ${p}`);
+  }
+  // 1.27 Lows: a planted .claude settings file could add hook commands that run
+  // on every event (code outside the gate). Refuse rather than load it.
+  for (const rel of CLAUDE_SETTINGS_FILES) {
+    const p = join(cwd, rel);
+    if (existsSync(p)) problems.push(`project .claude settings present (hooks there would run unapproved): ${p}`);
   }
   return { problems, ...(doc ? { hooksPath } : {}) };
 }
