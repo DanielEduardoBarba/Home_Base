@@ -420,32 +420,56 @@ export function buildWorkerResumePrompt(w: BotWorker, note: string): string {
   ].join("\n");
 }
 
+/**
+ * Idempotency guard: steer / resume claim a worker synchronously (before any await) and hold
+ * the claim until they finish, so two concurrent calls cannot both pass the status and cap
+ * checks, start the same work twice, or overwrite each other's counters.
+ */
+const inFlight = new Set<string>();
+function claim(id: string, what: string): () => void {
+  if (inFlight.has(id)) throw new HttpError(409, `worker is already being ${what} — wait for that to finish`);
+  inFlight.add(id);
+  return () => inFlight.delete(id);
+}
+export function _resetBotWorkerClaimsForTests(): void {
+  inFlight.clear();
+}
+
 /** Interject a message into a running worker (it stops the current turn and continues with it). */
 export async function steerBotWorker(
   id: string,
   text: unknown,
   opts: { scopeBotId?: string; from: "bot" | "operator" },
 ): Promise<BotWorker> {
-  const w = getBotWorker(id, opts.scopeBotId);
-  if (!w) throw new HttpError(404, "worker not found");
-  if (w.status !== "running") throw new HttpError(409, `worker is ${w.status} — use resume to restart it`);
+  const w0 = getBotWorker(id, opts.scopeBotId);
+  if (!w0) throw new HttpError(404, "worker not found");
+  if (w0.status !== "running") throw new HttpError(409, `worker is ${w0.status} — use resume to restart it`);
   const msg = String(text ?? "").trim();
   if (!msg) throw new HttpError(400, "message required");
   if (msg.length > MAX_STEER) throw new HttpError(400, `message too long (max ${MAX_STEER})`);
-  if ((w.steers || 0) >= MAX_STEERS_PER_WORKER) {
-    throw new HttpError(429, `this worker was already steered ${MAX_STEERS_PER_WORKER} times — cancel and start a new one`);
-  }
-  const r = await rt();
-  if (!r.steerRun) throw new HttpError(501, "steering is not available");
-  patchWorker(w.id, { steerPending: true, steers: (w.steers || 0) + 1 });
+  const release = claim(w0.id, "steered");
   try {
-    await r.steerRun(w, buildWorkerSteerPrompt(opts.from, msg));
-  } catch (e) {
-    patchWorker(w.id, { steerPending: false });
-    throw e;
+    const r = await rt();
+    if (!r.steerRun) throw new HttpError(501, "steering is not available");
+    // Re-read after the await: status and the counter may have changed.
+    const w = getBotWorker(id, opts.scopeBotId);
+    if (!w) throw new HttpError(404, "worker not found");
+    if (w.status !== "running") throw new HttpError(409, `worker is ${w.status} — use resume to restart it`);
+    if ((w.steers || 0) >= MAX_STEERS_PER_WORKER) {
+      throw new HttpError(429, `this worker was already steered ${MAX_STEERS_PER_WORKER} times — cancel and start a new one`);
+    }
+    patchWorker(w.id, { steerPending: true, steers: (w.steers || 0) + 1 });
+    try {
+      await r.steerRun(w, buildWorkerSteerPrompt(opts.from, msg));
+    } catch (e) {
+      patchWorker(w.id, { steerPending: false });
+      throw e;
+    }
+    appendTrace("info", `worker ${w.id} steered (${opts.from})`, "bots");
+    return getBotWorker(w.id)!;
+  } finally {
+    release();
   }
-  appendTrace("info", `worker ${w.id} steered (${opts.from})`, "bots");
-  return getBotWorker(w.id)!;
 }
 
 /** Restart a finished / stopped / failed worker in the same chat (same caps as a new worker). */
@@ -454,41 +478,50 @@ export async function resumeBotWorker(
   note: unknown,
   opts: { scopeBotId?: string; from: "bot" | "operator"; fromChatId?: string },
 ): Promise<BotWorker> {
-  const w = getBotWorker(id, opts.scopeBotId);
-  if (!w) throw new HttpError(404, "worker not found");
-  if (w.status === "running") throw new HttpError(409, "worker is still running — steer it instead");
-  if (opts.fromChatId && isBotWorkerChat(w.projectId, opts.fromChatId)) {
+  const w0 = getBotWorker(id, opts.scopeBotId);
+  if (!w0) throw new HttpError(404, "worker not found");
+  if (w0.status === "running") throw new HttpError(409, "worker is still running — steer it instead");
+  if (opts.fromChatId && isBotWorkerChat(w0.projectId, opts.fromChatId)) {
     throw new HttpError(400, "background workers cannot resume workers");
-  }
-  if ((w.resumes || 0) >= MAX_RESUMES_PER_WORKER) {
-    throw new HttpError(429, `this worker was already resumed ${MAX_RESUMES_PER_WORKER} times — start a new one`);
   }
   const extra = String(note ?? "").trim();
   if (extra.length > MAX_STEER) throw new HttpError(400, `note too long (max ${MAX_STEER})`);
-  const r = await rt();
-  if (!r.getBot(w.botId)) throw new HttpError(404, "bot not found");
-  const caps = await botWorkerCaps();
-  const running = readStore().workers.filter((x) => x.status === "running");
-  if (running.filter((x) => x.botId === w.botId).length >= caps.perBot) {
-    throw new HttpError(429, `this bot already has ${caps.perBot} background worker(s) running`);
+  const release = claim(w0.id, "resumed");
+  try {
+    const r = await rt();
+    const caps = await botWorkerCaps();
+    // Everything from here to the status patch is synchronous: re-read and decide on fresh state.
+    const w = getBotWorker(id, opts.scopeBotId);
+    if (!w) throw new HttpError(404, "worker not found");
+    if (w.status === "running") throw new HttpError(409, "worker is still running — steer it instead");
+    if ((w.resumes || 0) >= MAX_RESUMES_PER_WORKER) {
+      throw new HttpError(429, `this worker was already resumed ${MAX_RESUMES_PER_WORKER} times — start a new one`);
+    }
+    if (!r.getBot(w.botId)) throw new HttpError(404, "bot not found");
+    const running = readStore().workers.filter((x) => x.status === "running");
+    if (running.filter((x) => x.botId === w.botId).length >= caps.perBot) {
+      throw new HttpError(429, `this bot already has ${caps.perBot} background worker(s) running`);
+    }
+    if (running.length >= caps.total) {
+      throw new HttpError(429, `Home Base is at its limit of ${caps.total} background workers`);
+    }
+    const prompt = buildWorkerResumePrompt(w, extra);
+    patchWorker(w.id, {
+      status: "running",
+      endedAt: undefined,
+      error: undefined,
+      woke: undefined,
+      steerPending: false,
+      resumes: (w.resumes || 0) + 1,
+    });
+    appendTrace("info", `worker ${w.id} resumed (${opts.from})`, "bots");
+    void r.startRun(getBotWorker(w.id)!, prompt).catch((e) =>
+      settleWorkerRun({ projectId: w.projectId, chatId: w.chatId, outcome: "error", error: e instanceof Error ? e.message : String(e) }),
+    );
+    return getBotWorker(w.id)!;
+  } finally {
+    release();
   }
-  if (running.length >= caps.total) {
-    throw new HttpError(429, `Home Base is at its limit of ${caps.total} background workers`);
-  }
-  const prompt = buildWorkerResumePrompt(w, extra);
-  patchWorker(w.id, {
-    status: "running",
-    endedAt: undefined,
-    error: undefined,
-    woke: undefined,
-    steerPending: false,
-    resumes: (w.resumes || 0) + 1,
-  });
-  appendTrace("info", `worker ${w.id} resumed (${opts.from})`, "bots");
-  void r.startRun(getBotWorker(w.id)!, prompt).catch((e) =>
-    settleWorkerRun({ projectId: w.projectId, chatId: w.chatId, outcome: "error", error: e instanceof Error ? e.message : String(e) }),
-  );
-  return getBotWorker(w.id)!;
 }
 
 export async function cancelAllBotWorkers(botId?: string): Promise<number> {

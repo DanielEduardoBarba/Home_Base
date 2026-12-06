@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { _resetBotsStoreForTests, createBot, getBot } from "../../src/bots";
 import {
+
+  _resetBotWorkerClaimsForTests,
   _resetBotWorkersForTests,
   _setBotWorkerCapsForTests,
   _setBotWorkerRuntimeForTests,
@@ -60,6 +62,7 @@ describe("worker steer + resume", () => {
   beforeEach(() => {
     _resetBotsStoreForTests();
     _resetBotWorkersForTests();
+    _resetBotWorkerClaimsForTests();
     f = fakeRuntime();
     _setBotWorkerRuntimeForTests(f.r);
     _setBotWorkerCapsForTests({ perBot: 1, total: 2 });
@@ -123,6 +126,71 @@ describe("worker steer + resume", () => {
     }
     await f.settle({ projectId: w.projectId, chatId: w.chatId, outcome: "done" });
     await expect(resumeBotWorker(w.id, "", { scopeBotId: bot.id, from: "bot" })).rejects.toThrow(/already resumed/);
+  });
+
+  test("concurrent resumes start the work ONCE and count it once (idempotency guard)", async () => {
+    const bot = await createBot({ name: "Racer" });
+    _setBotWorkerCapsForTests({ perBot: 5, total: 9 });
+    const w = await startBotWorker({ botId: bot.id, prompt: "x", createdBy: "bot" });
+    await f.settle({ projectId: w.projectId, chatId: w.chatId, outcome: "done" });
+    const startsBefore = f.started.length;
+    const results = await Promise.allSettled(
+      [1, 2, 3, 4].map(() => resumeBotWorker(w.id, "go", { scopeBotId: bot.id, from: "bot" })),
+    );
+    expect(results.filter((r) => r.status === "fulfilled").length).toBe(1);
+    expect(results.filter((r) => r.status === "rejected").length).toBe(3);
+    expect(f.started.length - startsBefore).toBe(1); // the run started once
+    expect(getBotWorker(w.id)!.resumes).toBe(1); // counted once, not lost
+    // the guard is released: the worker can be resumed again after it stops
+    await f.settle({ projectId: w.projectId, chatId: w.chatId, outcome: "done" });
+    await resumeBotWorker(w.id, "", { scopeBotId: bot.id, from: "bot" });
+    expect(getBotWorker(w.id)!.resumes).toBe(2);
+  });
+
+  test("concurrent resumes cannot bypass the resume limit", async () => {
+    const bot = await createBot({ name: "Capper" });
+    _setBotWorkerCapsForTests({ perBot: 5, total: 9 });
+    const w = await startBotWorker({ botId: bot.id, prompt: "x", createdBy: "bot" });
+    for (let i = 0; i < MAX_RESUMES_PER_WORKER - 1; i++) {
+      await f.settle({ projectId: w.projectId, chatId: w.chatId, outcome: "done" });
+      await resumeBotWorker(w.id, "", { scopeBotId: bot.id, from: "bot" });
+    }
+    await f.settle({ projectId: w.projectId, chatId: w.chatId, outcome: "done" });
+    // one resume left; two race for it
+    const results = await Promise.allSettled(
+      [1, 2].map(() => resumeBotWorker(w.id, "", { scopeBotId: bot.id, from: "bot" })),
+    );
+    expect(results.filter((r) => r.status === "fulfilled").length).toBe(1);
+    expect(getBotWorker(w.id)!.resumes).toBe(MAX_RESUMES_PER_WORKER);
+  });
+
+  test("concurrent steers: one at a time, every accepted steer is counted, and a stale read cannot reset the counter", async () => {
+    const bot = await createBot({ name: "Steery" });
+    const w = await startBotWorker({ botId: bot.id, prompt: "x", createdBy: "bot" });
+    const results = await Promise.allSettled(
+      ["a", "b", "c"].map((m) => steerBotWorker(w.id, m, { scopeBotId: bot.id, from: "bot" })),
+    );
+    expect(results.filter((r) => r.status === "fulfilled").length).toBe(1);
+    expect(f.steered.length).toBe(1);
+    expect(getBotWorker(w.id)!.steers).toBe(1);
+    // released afterwards; sequential steers still work and keep counting
+    await steerBotWorker(w.id, "d", { scopeBotId: bot.id, from: "bot" });
+    expect(getBotWorker(w.id)!.steers).toBe(2);
+    expect(f.steered.length).toBe(2);
+  });
+
+  test("steer and resume racing on one worker: only the one that fits the state wins", async () => {
+    const bot = await createBot({ name: "Mixer" });
+    _setBotWorkerCapsForTests({ perBot: 5, total: 9 });
+    const w = await startBotWorker({ botId: bot.id, prompt: "x", createdBy: "bot" });
+    // running: resume is refused outright, steer works
+    const [s, r] = await Promise.allSettled([
+      steerBotWorker(w.id, "go", { scopeBotId: bot.id, from: "bot" }),
+      resumeBotWorker(w.id, "", { scopeBotId: bot.id, from: "bot" }),
+    ]);
+    expect(s.status).toBe("fulfilled");
+    expect(r.status).toBe("rejected");
+    expect(f.started.length).toBe(1); // only the original start
   });
 
   test("tools: seat steer/resume exist for bots; operator versions are operator-only", async () => {
