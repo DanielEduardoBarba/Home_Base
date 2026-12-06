@@ -20,6 +20,7 @@ import {
   verifyMcpBearerToken,
 } from "./mcp_server";
 import { isLocalPeerIp, upsertPresence } from "./presence";
+import { forbiddenMcpBearerReason } from "./mcp_admin";
 
 function createOpsMcpServer(ctx: {
   actorId: string;
@@ -127,6 +128,16 @@ export async function handleMcpHttp(c: Context): Promise<Response> {
   const token = bearerFromHeader(c.req.header("authorization"));
   const ip = clientIp(c);
   const userAgent = clientUserAgent(c);
+  const forbidden = forbiddenMcpBearerReason(token);
+  if (forbidden) {
+    return new Response(JSON.stringify({ detail: { message: forbidden, code: "forbidden" } }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "www-authenticate": 'Bearer realm="homebase-mcp"',
+      },
+    });
+  }
   let actor: { id: string; label: string };
   try {
     actor = verifyMcpBearerToken(token, ip, { ip, userAgent, path: "/mcp" });

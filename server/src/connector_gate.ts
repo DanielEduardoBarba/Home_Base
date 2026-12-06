@@ -96,6 +96,24 @@ export function verifyGateToken(botId: string, connector: string, provided: stri
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/** True when `provided` is a connector-gate token for any current bot connector (a "bot token"). */
+export function isAnyGateToken(provided: string): boolean {
+  const raw = String(provided || "").trim();
+  if (!/^[0-9a-f]{64}$/i.test(raw)) return false;
+  try {
+    const { listBotRoster } = require("./bots") as { listBotRoster: (opts?: { includeHidden?: boolean }) => { bots: Array<{ id: string }> } };
+    const { listBotConnectors } = require("./bot_connectors") as { listBotConnectors: (botId: string) => Array<{ name: string }> };
+    for (const b of listBotRoster({ includeHidden: true }).bots) {
+      for (const c of listBotConnectors(b.id)) {
+        if (c?.name && verifyGateToken(b.id, c.name, raw)) return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function gateBaseUrl(): string {
   const h = bindHost();
   const host = !h || h === "0.0.0.0" || h === "::" ? "127.0.0.1" : h;

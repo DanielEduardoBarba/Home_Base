@@ -527,6 +527,14 @@ export function _resetUnattendedApprovalsForTests(): void {
   writeStore({ version: 1, cards: [] });
   ranInMemory.clear();
   holdOverride = null;
+  // Keep the in-memory pending map in sync (attached 24h cards would otherwise
+  // outlive the emptied store and be found first by listPending()).
+  try {
+    const { hydrateUnattendedApprovals } = require("./approvals") as { hydrateUnattendedApprovals: () => void };
+    hydrateUnattendedApprovals();
+  } catch {
+    /* approvals may not be loaded yet */
+  }
 }
 
 /** Drop in-memory action-once guards (the disk store is the source of truth after a restart). */

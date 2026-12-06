@@ -256,18 +256,20 @@ describe("a parked worker does not hold a slot and can be resumed after a restar
 });
 
 describe("live chats still wait 560s in-process (nobody watching, fail-closed)", () => {
-  test("a non-unattended fail-closed ask still queues a short in-process wait", async () => {
+  test("a non-unattended fail-closed ask with no UI parks a 24h card (does not hang in-process)", async () => {
     setPolicy("ask");
-    const { _setUnattendedWaitForTests } = await import("../../src/approvals");
-    _setUnattendedWaitForTests(40);
-    const expired = await requestApproval({
+    const r = await requestApproval({
       kind: "shell",
       tool: "Shell",
       detail: "from a live chat",
+      command: "from a live chat",
       failClosedWithoutListener: true,
     });
-    expect(expired.permission).toBe("deny");
-    expect(expired.agent_message).toContain("expired");
-    _setUnattendedWaitForTests(null);
+    expect(r.permission).toBe("deny");
+    expect(r.agent_message).toContain("24 hours");
+    const { listPendingUnattendedCards, UNATTENDED_HOLD_MS, getUnattendedCard } = await import("../../src/unattended_approvals");
+    const card = listPendingUnattendedCards().find((c) => c.detail === "from a live chat");
+    expect(card).toBeDefined();
+    expect(getUnattendedCard(card!.id)!.expiresAt - card!.createdAt * 1000).toBe(UNATTENDED_HOLD_MS);
   });
 });

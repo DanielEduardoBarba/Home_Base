@@ -352,6 +352,12 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_bot_transcript_grant: "bots",
   homebase_bot_transcript_revoke: "bots",
   homebase_bot_transcript_read: "bots",
+  // 1.27.1: were defined in buildHomebaseTools but missing here, so MCP listed
+  // nothing (or docs advertised them) and /mcp returned "Unknown tool".
+  homebase_bot_chat_read: "bots",
+  homebase_models_list: "bots",
+  homebase_room_post: "bots",
+  homebase_bot_approvals_list: "bots",
 };
 
 export function normalizeMcpFeatures(
@@ -2795,6 +2801,19 @@ export function buildHomebaseTools(
         }
       },
     };
+    tools.homebase_bot_approvals_list = {
+      description:
+        "Operator read-only: parked and pending approval cards (id, bot, command or tool, state, createdAt, expiresAt, chat). " +
+        "Does not approve, decline, or replay. Secrets in commands and details are redacted. Admin MCP token only.",
+      parameters: {
+        type: "object",
+        properties: {},
+      },
+      execute: async (args) => {
+        const { listParkedAndPendingApprovals } = await import("./approvals");
+        return jsonBot({ ok: true, cards: listParkedAndPendingApprovals() });
+      },
+    };
     tools.homebase_models_list = {
       description: "Read-only: the models Home Base can run (from the Cursor SDK), plus the Bots default model.",
       parameters: { type: "object", properties: {} },
@@ -4522,11 +4541,24 @@ export function mcpToolCatalog(features?: McpFeatures): {
 }
 
 /** MCP surface tools after feature filtering. */
+const ADMIN_MCP_ONLY = new Set(["homebase_bot_chat_read", "homebase_bot_approvals_list"]);
+
 export function buildMcpTools(
   features?: McpFeatures,
 ): Record<string, HomebaseToolDef> {
-  return filterToolsByMcpFeatures(
+  const tools = filterToolsByMcpFeatures(
     buildHomebaseTools("", false, {}, "mcp"),
     normalizeMcpFeatures(features),
   );
+  for (const name of ADMIN_MCP_ONLY) {
+    const def = tools[name];
+    if (!def) continue;
+    const inner = def.execute;
+    def.execute = async (args) => {
+      const { requireAdminMcp } = await import("./mcp_admin");
+      requireAdminMcp(args);
+      return inner(args);
+    };
+  }
+  return tools;
 }

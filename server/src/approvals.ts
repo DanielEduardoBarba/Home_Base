@@ -176,6 +176,73 @@ export function resolveApproval(id: string, allow: boolean): boolean {
   return true;
 }
 
+
+/** Parked (24h on-disk) and still-pending live cards, for the operator MCP read tool. */
+export function listParkedAndPendingApprovals(): Array<{
+  id: string;
+  bot: string | null;
+  botId?: string;
+  command: string;
+  tool: string;
+  detail: string;
+  state: string;
+  createdAt: number;
+  expiresAt: number | null;
+  chatId?: string;
+  projectId?: string;
+}> {
+  const { scrubSecretShapes } = require("./bot_chat_read") as typeof import("./bot_chat_read");
+  const { getBot } = require("./bots") as typeof import("./bots");
+  const scrub = (v: unknown) => scrubSecretShapes(String(v || ""));
+  const out: Array<{
+    id: string;
+    bot: string | null;
+    botId?: string;
+    command: string;
+    tool: string;
+    detail: string;
+    state: string;
+    createdAt: number;
+    expiresAt: number | null;
+    chatId?: string;
+    projectId?: string;
+  }> = [];
+  const seen = new Set<string>();
+  const add = (c: {
+    id: string;
+    botId?: string;
+    command?: string;
+    tool?: string;
+    detail?: string;
+    status?: string;
+    createdAt: number;
+    expiresAt?: number;
+    chatId?: string;
+    projectId?: string;
+  }) => {
+    if (seen.has(c.id)) return;
+    seen.add(c.id);
+    const botId = c.botId;
+    const bot = botId ? getBot(botId) : undefined;
+    out.push({
+      id: c.id,
+      bot: bot?.name ?? (botId || null),
+      ...(botId ? { botId } : {}),
+      command: scrub(c.command || ""),
+      tool: scrub(c.tool || "tool"),
+      detail: scrub(c.detail || ""),
+      state: c.status || "pending",
+      createdAt: c.createdAt,
+      expiresAt: c.expiresAt ?? null,
+      ...(c.chatId ? { chatId: c.chatId } : {}),
+      ...(c.projectId ? { projectId: c.projectId } : {}),
+    });
+  };
+  for (const c of listPendingUnattendedCards()) add(c);
+  for (const c of listPending()) add({ ...c, status: "pending" });
+  return out;
+}
+
 /** Ask Chat UI when listeners exist; auto-allow when policy is auto or nobody is watching. */
 export async function requestApproval(opts: {
   kind: string;
@@ -251,9 +318,9 @@ export async function requestApproval(opts: {
     }
   }
   const listeners = cursorSubscriberCount() + browserViewers;
-  if (listeners === 0 && opts.failClosedWithoutListener) {
-    return await queueUnattendedApproval(opts);
-  }
+  // 1.27.1: a bot ask with nobody watching parks a 24h on-disk card (same as the
+  // no-UI "ask" path). The old in-process ~560s wait looked like a hang: no disk
+  // card, and session_output cannot see Cursor chats.
   // 1.27 Lows: the no-listener fail-open never applies to an empty/unreadable request
   // (nothing to show a human) or to a command touching .cursor/.claude.
   const emptyRequest = !String(opts.command || "").trim() && !String(opts.detail || "").trim() && (!opts.tool || opts.tool === "tool");
