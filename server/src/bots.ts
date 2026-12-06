@@ -498,6 +498,21 @@ function pickColor(index: number): string {
 }
 
 /** 1.27 — true when a path is a bot's workspace (or inside one). */
+export function findBotByWorkspacePath(p: string): BotProfile | null {
+  const raw = String(p || "").trim();
+  if (!raw) return null;
+  const abs = resolve(raw);
+  let best: BotProfile | null = null;
+  for (const b of readStore().bots) {
+    const root = resolve(b.workspacePath || "");
+    if (!root) continue;
+    if (abs === root || abs.startsWith(`${root}/`)) {
+      if (!best || root.length > (best.workspacePath || "").length) best = b;
+    }
+  }
+  return best ? publicBot(best) : null;
+}
+
 export function isBotWorkspacePath(p: string): boolean {
   const raw = String(p || "").trim();
   if (!raw) return false;

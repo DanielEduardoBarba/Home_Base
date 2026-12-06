@@ -19,6 +19,7 @@ import {
   parseSecretNames,
   type ConnectorDraft,
 } from '../../lib/botConnectorForm'
+import { OAUTH_WRITE_BLOCK_NOTE } from '../../lib/oauthWriteBlockNote'
 
 type Mode = 'browse' | 'guided' | 'custom'
 
@@ -89,6 +90,7 @@ export function BotConnectorsPanel({ botId }: { botId: string }) {
         MCP servers only this bot can use. Secrets are stored encrypted on this server and never
         shown again; connectors refer to them by name. Bots cannot change their own connectors.
       </p>
+      <p className="hb-bots-empty-hint hb-bots-oauth-write-note">{OAUTH_WRITE_BLOCK_NOTE}</p>
       {error ? <p className="hb-bots-error" role="alert">{error}</p> : null}
 
       {connectors.length ? (
@@ -114,6 +116,21 @@ export function BotConnectorsPanel({ botId }: { botId: string }) {
                       Missing secret{missing.length === 1 ? '' : 's'}: {missing.join(', ')} (skipped
                       until added)
                     </span>
+                  ) : null}
+                  {c.oauthClientId ? (
+                    <label className="hb-bots-oauth-write-allow">
+                      <input
+                        type="checkbox"
+                        checked={!!c.allowOauthWrites}
+                        disabled={busy}
+                        onChange={() =>
+                          void run(() =>
+                            api.botConnectorUpdate(botId, c.id, { allowOauthWrites: !c.allowOauthWrites }),
+                          )
+                        }
+                      />
+                      Allow send, write and post tools on this OAuth connector
+                    </label>
                   ) : null}
                 </div>
                 <div className="hb-bots-chat-head-actions">

@@ -75,6 +75,7 @@ export async function duplicateBot(
         headers: c.headers,
         oauthClientId: c.oauthClientId,
         oauthScopes: c.oauthScopes,
+        allowOauthWrites: c.allowOauthWrites,
       },
       "human",
     );

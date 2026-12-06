@@ -1930,6 +1930,10 @@ app.post("/api/internal/hook-approve", async (c) => {
   const command = String(payload.command || "");
   const hookCwd = String(payload.cwd || "");
   const { isBotWorkspacePath } = await import("./bots");
+  // 1.27: OAuth connector writes are blocked by default (they can't use the draft card).
+  const { decideOauthConnectorHook } = await import("./oauth_connector_policy");
+  const oauth = decideOauthConnectorHook({ event, tool, command, cwd: hookCwd, payload });
+  if (oauth) return c.json(oauth);
   return c.json(
     await requestApproval({
       kind: event.toLowerCase().includes("shell") ? "shell" : "tool",

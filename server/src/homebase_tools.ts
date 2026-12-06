@@ -45,6 +45,7 @@ import {
 } from "./vision";
 import { wireguardStatus } from "./wireguard";
 import { SPEND_CAP_BOUNDARY_NOTE as SPEND_CAP_NOTE } from "./bot_spend";
+import { OAUTH_WRITE_BLOCK_NOTE } from "./oauth_connector_policy";
 
 const CONTEXT_MARKER = "[Home Base context]";
 
@@ -3368,7 +3369,7 @@ export function buildHomebaseTools(
       // never accepted or returned here — the operator sets them in the Web GUI.
       tools.homebase_bot_connector_list = {
         description:
-          "List a Bot's MCP connectors (name, transport, command/url, secret NAMES it uses) and the names of its stored secrets. Never returns secret values.",
+          `List a Bot's MCP connectors (name, transport, command/url, secret NAMES it uses) and the names of its stored secrets. Never returns secret values. ${OAUTH_WRITE_BLOCK_NOTE}`,
         parameters: {
           type: "object",
           properties: { botId: { type: "string" } },
@@ -3388,7 +3389,7 @@ export function buildHomebaseTools(
       };
       tools.homebase_bot_connector_create = {
         description:
-          "Add an MCP connector to a Bot. transport=stdio (command, args, envSecrets=[SECRET_NAME…]) or http (url, headers with ${SECRET_NAME} templates, optional oauthClientId/oauthScopes). Literal secrets are refused; the operator stores values in the Web GUI.",
+          `Add an MCP connector to a Bot. transport=stdio (command, args, envSecrets=[SECRET_NAME…]) or http (url, headers with \${SECRET_NAME} templates, optional oauthClientId/oauthScopes, allowOauthWrites for OAuth). Literal secrets are refused; the operator stores values in the Web GUI. ${OAUTH_WRITE_BLOCK_NOTE}`,
         parameters: {
           type: "object",
           properties: {
@@ -3403,6 +3404,7 @@ export function buildHomebaseTools(
             headers: { type: "object" },
             oauthClientId: { type: "string" },
             oauthScopes: { type: "array", items: { type: "string" } },
+            allowOauthWrites: { type: "boolean" },
           },
           required: ["botId", "name", "transport"],
         },
@@ -3421,7 +3423,7 @@ export function buildHomebaseTools(
         },
       };
       tools.homebase_bot_connector_update = {
-        description: "Update a Bot MCP connector by id (same fields as create).",
+        description: `Update a Bot MCP connector by id (same fields as create, including allowOauthWrites). ${OAUTH_WRITE_BLOCK_NOTE}`,
         parameters: {
           type: "object",
           properties: {
@@ -3436,6 +3438,7 @@ export function buildHomebaseTools(
             headers: { type: "object" },
             oauthClientId: { type: "string" },
             oauthScopes: { type: "array", items: { type: "string" } },
+            allowOauthWrites: { type: "boolean" },
           },
           required: ["connectorId"],
         },

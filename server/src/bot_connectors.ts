@@ -53,6 +53,11 @@ export type BotConnector = {
   /** http: OAuth client id (public identifier, not a secret). */
   oauthClientId?: string;
   oauthScopes?: string[];
+  /**
+   * 1.27: operator explicitly allows send/write/post tools on this OAuth
+   * connector (they still cannot use the draft-card path). Default off.
+   */
+  allowOauthWrites?: boolean;
   /** Operator approved an MCP sign-in request for this connector. */
   authApprovedAt?: number;
   createdAt: number;
@@ -163,6 +168,7 @@ type ConnectorInput = {
   headers?: unknown;
   oauthClientId?: unknown;
   oauthScopes?: unknown;
+  allowOauthWrites?: unknown;
   /** Literal env / secret values are refused outright. */
   env?: unknown;
 };
@@ -190,8 +196,12 @@ function applyFields(
   if (input.oauthClientId !== undefined) {
     const id = String(input.oauthClientId ?? "").trim().slice(0, 300);
     next.oauthClientId = id || undefined;
+    if (!next.oauthClientId) delete next.allowOauthWrites;
   }
   if (input.oauthScopes !== undefined) next.oauthScopes = cleanStrList(input.oauthScopes, 32, 200);
+  if (input.allowOauthWrites !== undefined) {
+    next.allowOauthWrites = Boolean(input.allowOauthWrites) || undefined;
+  }
 
   if (next.transport === "stdio") {
     if (!next.command) throw new HttpError(400, "stdio connector needs a command");
@@ -199,6 +209,7 @@ function applyFields(
     delete next.headers;
     delete next.oauthClientId;
     delete next.oauthScopes;
+    delete next.allowOauthWrites;
   } else {
     if (!/^https?:\/\//i.test(next.url || "")) throw new HttpError(400, "http connector needs an http(s) url");
     delete next.command;

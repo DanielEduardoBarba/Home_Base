@@ -69,7 +69,10 @@ export const OPERATING_RULES: ReadonlyArray<{ key: string; text: string }> = [
       "outside your workspace) without the operator's explicit approval for that exact action. Draft it " +
       "first (homebase_browser_propose_email for email) and wait for the approval card. " +
       "A send through a connector is held by Home Base as a draft card; say it is waiting, never claim it " +
-      "was sent until you are told it was, and if it is declined or expires that is final: do not retry or reword it.",
+      "was sent until you are told it was, and if it is declined or expires that is final: do not retry or reword it. " +
+      "OAuth connectors are the exception: Home Base cannot put their send/write/post tools on a draft card, so those " +
+      "calls are blocked unless the operator has explicitly allowed writes on that connector. If a call is blocked, " +
+      "do not retry it; offer a draft in chat (who, what, and the exact wording) and wait.",
   },
   {
     key: "approval",

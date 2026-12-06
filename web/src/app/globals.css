@@ -9309,3 +9309,7 @@ html.hb-view-max .hb-topbar {
   .hb-botchat-mic { width: 44px; height: 44px; }
   .hb-botchat-readaloud { min-height: 44px; }
 }
+
+.hb-bots-oauth-write-note { overflow-wrap: anywhere; }
+.hb-bots-oauth-write-allow { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; font-size: 0.85rem; overflow-wrap: anywhere; }
+.hb-bots-oauth-write-allow input { margin-top: 3px; flex-shrink: 0; }

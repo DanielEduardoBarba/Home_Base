@@ -2393,6 +2393,7 @@ export type BotConnectorRow = {
   headers?: Record<string, string>
   oauthClientId?: string
   oauthScopes?: string[]
+  allowOauthWrites?: boolean
   authApprovedAt?: number
   authPending?: boolean
   createdAt: number
