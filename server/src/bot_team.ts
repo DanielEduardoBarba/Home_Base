@@ -883,6 +883,19 @@ function wakeLines(wakes: Wake[], bot: BotProfile, isLead: boolean): string[] {
   return out;
 }
 
+/**
+ * 1.27 — room etiquette (Grok Bot parity): the lead answers for the room,
+ * others stay silent unless addressed or they add something different, and
+ * every turn that is not [[pass]] ends with who owns the next step.
+ */
+export const ROOM_HANDOFF_LINES: string[] = [
+  "The lead speaks for the room. If you are not the lead and were not addressed, stay silent ([[pass]]) " +
+    "unless you have something new or you disagree.",
+  "End every message (anything but [[pass]]) with one last line: `Next: <owner> — <what wakes them>`, " +
+    "for example `Next: Vera — reviews when my PR is pushed` or `Next: operator — decide on the price`. " +
+    "Write `Next: none — done` when nothing is left.",
+];
+
 export function buildRoomTurnPrompt(input: {
   group: BotGroup;
   bot: BotProfile;
@@ -914,6 +927,7 @@ export function buildRoomTurnPrompt(input: {
     `- For long work you may post a short progress line with homebase_team_post. ` +
       `Ask the operator in the room when you need a decision only they can make.`,
     `- Keep messages short and concrete, the way you would in a team chat.`,
+    ...ROOM_HANDOFF_LINES.map((l) => `- ${l}`),
     ``,
     `Thinking standard (reasoning depth ${depth.level}/${BOT_LEVEL_MAX}: ${depth.name}):`,
     ...depthProtocolLines(depth.level).map((l) => `- ${l}`),

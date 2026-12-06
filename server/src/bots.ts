@@ -3,6 +3,7 @@
  * roster sections, and MCP control. Unique Home Base product (not third-party
  * branding). State: .runtime/bots.json. Workspaces: ~/BOT_WORKSPACES/<slug>/.
  */
+import { operatingRulesBlock } from "./bot_operating_rules";
 import {
   chmodSync,
   existsSync,
@@ -1252,6 +1253,7 @@ export function buildBotPromptContext(botId: string): string {
     );
   }
 
+  lines.push(...operatingRulesBlock());
   lines.push(
     `=== HOW YOU WORK (reasoning depth ${depth.level}/${BOT_LEVEL_MAX}: ${depth.name}) ===`,
     ...depthProtocolLines(depth.level).map((l) => `- ${l}`),
