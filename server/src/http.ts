@@ -98,23 +98,32 @@ export function cookieSecure(c: Context): boolean {
   return requestIsHttps(c);
 }
 
+/**
+ * Browser Origin must match this request's host. `ws:`/`wss:` are treated as
+ * `http:`/`https:` so a page at https://host can open wss://host. Missing
+ * Origin (non-browser clients) is allowed.
+ */
+export function requestOriginAllowed(req: Request): boolean {
+  const origin = (req.headers.get("origin") || "").trim();
+  if (!origin) return true;
+  try {
+    const url = new URL(req.url);
+    let protocol = url.protocol;
+    if (protocol === "ws:") protocol = "http:";
+    if (protocol === "wss:") protocol = "https:";
+    return origin === `${protocol}//${url.host}`;
+  } catch {
+    return true;
+  }
+}
+
 /** Browser requests with a mismatched Origin are rejected. Non-browser (no Origin) is allowed. */
 export function assertSameOrigin(c: Context): void {
-  const origin = (c.req.header("origin") || "").trim();
-  if (!origin) return;
-  let expected = "";
-  try {
-    const url = new URL(c.req.url);
-    expected = `${url.protocol}//${url.host}`;
-  } catch {
-    return;
-  }
-  if (origin !== expected) {
-    throw new HttpError(403, {
-      code: "csrf_origin",
-      message: "Request origin does not match this server",
-    });
-  }
+  if (requestOriginAllowed(c.req.raw)) return;
+  throw new HttpError(403, {
+    code: "csrf_origin",
+    message: "Request origin does not match this server",
+  });
 }
 
 export function clientIpFields(c: Context): Record<string, unknown> {

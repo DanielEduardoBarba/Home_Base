@@ -27,7 +27,6 @@ import {
   getPolicy,
   listPending,
   requestApproval,
-  resolveApproval,
   setPolicy,
   verifySecret,
 } from "./approvals";
@@ -1915,15 +1914,6 @@ app.post("/api/cursor/approvals/policy", async (c) => {
   await requireHumanApprovalsAuth(c);
   const body = z.object({ policy: z.string() }).parse(await readJson(c));
   return c.json({ policy: setPolicy(body.policy) });
-});
-
-app.post("/api/cursor/approvals/:id", async (c) => {
-  await requireHumanApprovalsAuth(c);
-  const body = z.object({ allow: z.boolean() }).parse(await readJson(c));
-  const id = c.req.param("id");
-  const ok = resolveApproval(id, body.allow);
-  if (!ok) throw new HttpError(404, "approval not found");
-  return c.json({ ok: true, id, allow: body.allow });
 });
 
 app.post("/api/internal/hook-approve", async (c) => {

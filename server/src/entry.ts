@@ -10,7 +10,7 @@ import {
 import { logError, logInfo, logWarn } from "./console_log";
 import { compactLargeChats, flushAllChatWorkspaces, subscribeCursor } from "./cursor";
 import { formatGeo, geoCached, normalizeIp, warmGeo } from "./geo";
-import { PEER_IP_HEADER } from "./http";
+import { PEER_IP_HEADER, requestOriginAllowed } from "./http";
 import {
   attachSubscriber,
   detachSubscriber,
@@ -341,6 +341,13 @@ function handleFetch(
   const peer = peerFromServer(srv, req);
   const url = new URL(req.url);
   if (url.pathname.startsWith("/ws/")) {
+    if (!requestOriginAllowed(req)) {
+      logWarn("websocket origin rejected", {
+        source: "ws",
+        fields: { ip: peer, path: url.pathname },
+      });
+      return new Response("Forbidden origin", { status: 403 });
+    }
     const upgraded = srv.upgrade(req, {
       data: { url, headers: req.headers, peerIp: peer },
     });
