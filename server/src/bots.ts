@@ -484,6 +484,15 @@ function pickColor(index: number): string {
   return DEFAULT_COLORS[index % DEFAULT_COLORS.length]!;
 }
 
+/** 1.27 — true when a path is a bot's workspace (or inside one). */
+export function isBotWorkspacePath(p: string): boolean {
+  const raw = String(p || "").trim();
+  if (!raw) return false;
+  const root = resolve(botWorkspacesRoot());
+  const abs = resolve(raw);
+  return abs.startsWith(`${root}/`);
+}
+
 export function botWorkspacesRoot(): string {
   const override = (process.env.HOMEBASE_BOT_WORKSPACES_ROOT || "").trim();
   if (override) return resolve(override);

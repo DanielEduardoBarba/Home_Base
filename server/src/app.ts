@@ -1927,14 +1927,18 @@ app.post("/api/internal/hook-approve", async (c) => {
       (event.toLowerCase().includes("shell") ? "Shell" : "tool"),
   );
   const command = String(payload.command || "");
+  const hookCwd = String(payload.cwd || "");
+  const { isBotWorkspacePath } = await import("./bots");
   return c.json(
     await requestApproval({
       kind: event.toLowerCase().includes("shell") ? "shell" : "tool",
       tool,
       detail: command || tool,
       command,
-      cwd: String(payload.cwd || ""),
+      cwd: hookCwd,
       agentId: String(payload.agent_id || payload.agentId || ""),
+      // 1.27: a bot's run fails closed when nobody is watching.
+      failClosedWithoutListener: isBotWorkspacePath(hookCwd),
     }),
   );
 });

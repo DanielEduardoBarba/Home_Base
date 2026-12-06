@@ -122,6 +122,11 @@ export async function requestApproval(opts: {
   command?: string;
   cwd?: string;
   agentId?: string;
+  /**
+   * 1.27 — bot runs fail CLOSED: with nobody watching, the ask is denied
+   * instead of auto-allowed (Agent chat keeps the old fail-open behaviour).
+   */
+  failClosedWithoutListener?: boolean;
 }): Promise<{ permission: string; user_message: string; agent_message: string }> {
   // Mode switches + browser login assists must always get an explicit human OK.
   const forceAsk =
@@ -147,6 +152,15 @@ export async function requestApproval(opts: {
     }
   }
   const listeners = cursorSubscriberCount() + browserViewers;
+  if (listeners === 0 && opts.failClosedWithoutListener) {
+    return {
+      permission: "deny",
+      user_message: "Nobody is watching Home Base — denied (bot actions fail closed)",
+      agent_message:
+        "Denied: the operator is not watching, and bot actions that need approval fail closed. " +
+        "Say what you need approved and ask again when the operator is back.",
+    };
+  }
   if (listeners === 0 && !forceAsk) {
     return {
       permission: "allow",
