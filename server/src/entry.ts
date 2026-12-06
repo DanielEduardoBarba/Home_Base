@@ -199,6 +199,9 @@ try {
   const { startBotWorkerWatcher } = await import("./bot_workers");
   await startBotWorkerWatcher();
   // 1.27 (B1): prove the approval hook is registered in the options bot runs get.
+  // Drop expired run secrets (and any per-user copies) left by earlier runs.
+  const { sweepRunHookSecrets } = await import("./internal_secrets");
+  sweepRunHookSecrets();
   // H4: settle approved replays a restart cut off, and re-push undelivered failure notices.
   const { recoverReplayingCards } = await import("./unattended_approvals");
   const rr = recoverReplayingCards();

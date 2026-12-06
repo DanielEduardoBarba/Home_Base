@@ -2341,6 +2341,17 @@ async function createAgentHandleInner(opts: {
   // 1.27 (B1): bot runs register Home Base's approval hook (project layer, isolated hooks.json).
   const { botHookConfigFor, buildBotHooksJson, BotHookError } = await import("./bot_hooks");
   const hookCfg = await botHookConfigFor(opts.projectId, opts.cwd);
+  if (hookCfg.hook?.secretFile) {
+    // Removed when the run ends (releaseGitrootHooksFor), so a finished run's secret does not linger.
+    const { runSecretIdFromFile } = await import("./internal_secrets");
+    const id = runSecretIdFromFile(hookCfg.hook.secretFile);
+    if (id) {
+      const k = runGitrootKey(opts.projectId, opts.chatId);
+      const set = runSecretIds.get(k) || new Set<string>();
+      set.add(id);
+      runSecretIds.set(k, set);
+    }
+  }
   const botRun = hookCfg.botRun;
   let botHook = hookCfg.hook;
   // Option (c), only with HB_BOT_HOOK_MODE=gitroot (default off): hooks.json at the
@@ -2428,8 +2439,22 @@ function runGitrootKey(projectId: string, chatId: string | undefined): string {
   return `${projectId}:${chatId || "main"}`;
 }
 
-/** Restore the SDK-root hooks.json/mcp.json after a run (no-op with the flag off). */
+/** Run-secret ids minted for a run (a re-create in the same run adds more). */
+const runSecretIds = new Map<string, Set<string>>();
+
+/** End of a run: restore SDK-root files (flag on) and delete this run's hook secrets. */
 async function releaseGitrootHooksFor(projectId: string, chatId: string | undefined): Promise<void> {
+  try {
+    const k = runGitrootKey(projectId, chatId);
+    const ids = runSecretIds.get(k);
+    runSecretIds.delete(k);
+    if (ids?.size) {
+      const { revokeRunHookSecret } = await import("./internal_secrets");
+      for (const id of ids) revokeRunHookSecret(id);
+    }
+  } catch (e) {
+    appendTrace("error", `run secret cleanup failed: ${e instanceof Error ? e.message : String(e)}`, "bots");
+  }
   try {
     const { releaseRunLease } = await import("./bot_hook_gitroot");
     const problems = releaseRunLease(runGitrootKey(projectId, chatId));

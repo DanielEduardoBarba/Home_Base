@@ -305,7 +305,16 @@ export async function botHookConfigFor(
   if (!command) return { botRun: true, hook: null };
   const { mintRunHookSecret } = await import("./internal_secrets");
   const { bindPort } = await import("./config");
-  const minted = mintRunHookSecret({ cwd, botId: bot?.id });
+  // The hook runs as the SDK worker's user. When homebased is root and the workspace owner is
+  // another user, the secret goes in that user's own folder (a root-only .runtime would be unreadable).
+  const { shouldRunSdkAsOwner } = await import("./cursor_sdk_host");
+  const { resolveProjectOwner } = await import("./project_owner");
+  const owner = shouldRunSdkAsOwner(cwd) ? resolveProjectOwner(cwd) : null;
+  const minted = mintRunHookSecret({
+    cwd,
+    botId: bot?.id,
+    ...(owner ? { owner: { uid: owner.uid, gid: owner.gid, name: owner.name, home: owner.home } } : {}),
+  });
   return {
     botRun: true,
     hook: {

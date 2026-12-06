@@ -12,6 +12,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+import { removeOwnerRunSecret, writeOwnerRunSecret, type RunSecretOwner } from "./run_secret_store";
 
 const ADMIN_PATH = join(RUNTIME_DIR, "hook_secret");
 const GATE_PATH = join(RUNTIME_DIR, "gate_secret");
@@ -69,6 +70,8 @@ export type RunHookAuth = {
   botId?: string;
   createdAt: number;
   expiresAt: number;
+  /** Set when the raw secret file lives in the worker user's own folder (removed when the run ends). */
+  owner?: RunSecretOwner;
 };
 
 function runFile(id: string): string {
@@ -81,7 +84,18 @@ function safeEqualHex(a: string, b: string): boolean {
   return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
 }
 
-export function mintRunHookSecret(input: { cwd: string; botId?: string; now?: number; ttlMs?: number }): RunHookAuth {
+export function mintRunHookSecret(input: {
+  cwd: string;
+  botId?: string;
+  now?: number;
+  ttlMs?: number;
+  /**
+   * The user the SDK worker (and so hb-hook-approve) runs as. With it, the raw secret
+   * is stored under that user's ~/.homebase/run-secrets (0700, file 0600), not in the
+   * root-only .runtime. The verifying record always stays in .runtime.
+   */
+  owner?: RunSecretOwner;
+}): RunHookAuth {
   ensureRuntimeDirs();
   mkdirSync(RUN_DIR, { recursive: true });
   try {
@@ -96,19 +110,21 @@ export function mintRunHookSecret(input: { cwd: string; botId?: string; now?: nu
   if (secret === ensureAdminSecret() || secret === ensureGateSecret()) {
     return mintRunHookSecret(input);
   }
+  const ownerFile = input.owner ? writeOwnerRunSecret(input.owner, id, secret) : "";
   const rec: RunHookAuth = {
     id,
     secret,
-    file: join(RUN_DIR, id), // raw secret only — hb-hook-approve reads this verbatim
+    file: ownerFile || join(RUN_DIR, id), // raw secret only — hb-hook-approve reads this verbatim
+    ...(input.owner ? { owner: { uid: input.owner.uid, gid: input.owner.gid, name: input.owner.name, home: input.owner.home } } : {}),
     cwd: resolve(input.cwd),
     ...(input.botId ? { botId: input.botId } : {}),
     createdAt: now,
     expiresAt: now + (input.ttlMs ?? RUN_TTL_MS),
   };
-  writeFileSync(rec.file, rec.secret, { mode: 0o600 });
+  if (!ownerFile) writeFileSync(rec.file, rec.secret, { mode: 0o600 });
   writeFileSync(runFile(id), JSON.stringify({ ...rec, file: rec.file }) + "\n", { mode: 0o600 });
   try {
-    chmodSync(rec.file, 0o600);
+    if (!ownerFile) chmodSync(rec.file, 0o600);
     chmodSync(runFile(id), 0o600);
   } catch {
     /* best effort */
@@ -148,12 +164,47 @@ export function verifyRunHookSecret(provided: string): RunHookAuth | null {
   return null;
 }
 
+/** End of a run: drop the verifying record and the raw secret file (also the per-user one). */
 export function revokeRunHookSecret(id: string): void {
+  if (!/^[a-f0-9]{16,64}$/.test(id)) return;
   try {
-    unlinkSync(runFile(id));
+    const rec = JSON.parse(readFileSync(runFile(id), "utf8")) as RunHookAuth;
+    if (rec?.owner && rec.file) removeOwnerRunSecret(rec.owner, rec.file);
   } catch {
-    /* ignore */
+    /* no record */
   }
+  for (const p of [runFile(id), join(RUN_DIR, id)]) {
+    try {
+      unlinkSync(p);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/** The id inside a run secret file path (…/<id>), or "". */
+export function runSecretIdFromFile(file: string): string {
+  const base = String(file || "").split("/").pop() || "";
+  return /^[a-f0-9]{16,64}$/.test(base) ? base : "";
+}
+
+/** Boot: drop expired records and their raw files (including per-user ones). */
+export function sweepRunHookSecrets(now = Date.now()): number {
+  if (!existsSync(RUN_DIR)) return 0;
+  let n = 0;
+  for (const name of readdirSync(RUN_DIR)) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const rec = JSON.parse(readFileSync(join(RUN_DIR, name), "utf8")) as RunHookAuth;
+      if (!rec?.expiresAt || rec.expiresAt <= now) {
+        revokeRunHookSecret(name.slice(0, -5));
+        n++;
+      }
+    } catch {
+      /* unreadable record: leave it */
+    }
+  }
+  return n;
 }
 
 export function revokeRunHookSecretsForCwd(cwd: string): void {
@@ -163,7 +214,7 @@ export function revokeRunHookSecretsForCwd(cwd: string): void {
     if (!name.endsWith(".json")) continue;
     try {
       const rec = JSON.parse(readFileSync(join(RUN_DIR, name), "utf8")) as RunHookAuth;
-      if (rec?.cwd && resolve(rec.cwd) === abs) unlinkSync(join(RUN_DIR, name));
+      if (rec?.cwd && resolve(rec.cwd) === abs) revokeRunHookSecret(name.slice(0, -5));
     } catch {
       /* ignore */
     }
