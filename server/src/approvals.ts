@@ -5,7 +5,38 @@ import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 
 const SECRET_PATH = join(RUNTIME_DIR, "hook_secret");
 
-let policy: "ask" | "auto" = "ask";
+const POLICY_PATH = join(RUNTIME_DIR, "approval_policy.json");
+
+/** 1.27: the ask/auto setting lives on disk, so a restart or deploy doesn't silently flip it back to "ask". */
+function loadPolicy(): "ask" | "auto" {
+  try {
+    if (existsSync(POLICY_PATH)) {
+      const raw = JSON.parse(readFileSync(POLICY_PATH, "utf8")) as { policy?: unknown };
+      if (raw?.policy === "auto") return "auto";
+    }
+  } catch {
+    /* default */
+  }
+  return "ask";
+}
+
+let policy: "ask" | "auto" = loadPolicy();
+
+function savePolicy(p: "ask" | "auto"): void {
+  try {
+    ensureRuntimeDirs();
+    mkdirSync(RUNTIME_DIR, { recursive: true });
+    writeFileSync(POLICY_PATH, JSON.stringify({ policy: p, savedAt: new Date().toISOString() }) + "\n", { mode: 0o600 });
+  } catch {
+    /* in-memory still applies */
+  }
+}
+
+/** Test hook: re-read the saved policy, as after a restart. */
+export function _reloadApprovalPolicyForTests(): "ask" | "auto" {
+  policy = loadPolicy();
+  return policy;
+}
 
 /** Safe connector sign-in card fields (names only — never secret values). */
 export type ApprovalConnectorMeta = {
@@ -76,6 +107,7 @@ export function getPolicy(): "ask" | "auto" {
 
 export function setPolicy(p: string): "ask" | "auto" {
   policy = p === "auto" ? "auto" : "ask";
+  savePolicy(policy);
   return policy;
 }
 
@@ -169,13 +201,7 @@ export async function requestApproval(opts: {
   }
   const listeners = cursorSubscriberCount() + browserViewers;
   if (listeners === 0 && opts.failClosedWithoutListener) {
-    return {
-      permission: "deny",
-      user_message: "Nobody is watching Home Base — denied (bot actions fail closed)",
-      agent_message:
-        "Denied: the operator is not watching, and bot actions that need approval fail closed. " +
-        "Say what you need approved and ask again when the operator is back.",
-    };
+    return await queueUnattendedApproval(opts);
   }
   if (listeners === 0 && !forceAsk) {
     return {
@@ -233,6 +259,93 @@ export async function requestApproval(opts: {
       agentId: opts.agentId,
       createdAt,
       resolve,
+      timer,
+    });
+  });
+}
+
+let unattendedWaitOverride: number | null = null;
+export function _setUnattendedWaitForTests(ms: number | null): void {
+  unattendedWaitOverride = ms;
+}
+/** How long an unattended bot ask waits for the operator (the hook script gives up at ~590s). */
+export function unattendedWaitMs(): number {
+  if (unattendedWaitOverride != null) return unattendedWaitOverride;
+  const n = Math.floor(Number(process.env.HOMEBASE_UNATTENDED_APPROVAL_WAIT_MS));
+  return Number.isFinite(n) && n > 0 ? Math.min(580_000, Math.max(1_000, n)) : 560_000;
+}
+
+/**
+ * 1.27 — a bot (routine, trigger, worker, MCP-driven or chat run) needs an
+ * approval while nobody has Home Base open. Never denied silently: a pending
+ * card is queued (it shows the moment the operator opens Home Base), the
+ * operator is notified, and the run waits. Answer, decline or expiry is final.
+ */
+async function queueUnattendedApproval(opts: {
+  kind: string;
+  tool: string;
+  detail: string;
+  command?: string;
+  cwd?: string;
+  agentId?: string;
+}): Promise<{ permission: string; user_message: string; agent_message: string }> {
+  const id = randomBytes(8).toString("hex");
+  const createdAt = Date.now() / 1000;
+  const waitMs = unattendedWaitMs();
+  const what = String(opts.command || opts.detail || opts.tool || "an action").slice(0, 200);
+  const notify = async (title: string, body: string, level: string) => {
+    try {
+      const { pushNotification } = await import("./notifications");
+      pushNotification(title, body, { level, category: "approval", meta: { approvalId: id, tool: opts.tool } });
+    } catch {
+      /* ignore */
+    }
+  };
+  const { broadcastAllCursor } = await import("./cursor");
+  broadcastAllCursor({
+    type: "approval",
+    id,
+    kind: opts.kind || "tool",
+    tool: opts.tool || "tool",
+    detail: opts.detail || "",
+    command: opts.command,
+    cwd: opts.cwd,
+    agentId: opts.agentId,
+    createdAt,
+    unattended: true,
+  });
+  void notify("A bot is waiting for your approval", `${what} — open Home Base to approve or decline. It waits ${Math.round(waitMs / 60_000)} min, then expires (final).`, "warn");
+  return await new Promise((resolve) => {
+    const timer = setTimeout(async () => {
+      if (!pending.delete(id)) return;
+      broadcastAllCursor({ type: "approval-resolved", id, timedOut: true });
+      await notify("A bot's approval expired", `${what} was not answered in time and was denied. That is final; the bot was told.`, "error");
+      resolve({
+        permission: "deny",
+        user_message: "Approval expired while nobody was watching — denied",
+        agent_message:
+          "Denied: the operator did not answer in time, so this expired. That is final: do not retry it. " +
+          "Tell the operator what you needed and let them decide.",
+      });
+    }, waitMs);
+    pending.set(id, {
+      id,
+      kind: String(opts.kind || "tool"),
+      tool: String(opts.tool || "tool"),
+      detail: String(opts.detail || ""),
+      command: opts.command,
+      cwd: opts.cwd,
+      agentId: opts.agentId,
+      createdAt,
+      resolve: (r) =>
+        resolve(
+          r.permission === "allow"
+            ? r
+            : {
+                ...r,
+                agent_message: "Denied by the operator. That is final: do not retry it or work around it. Tell them what you could not do.",
+              },
+        ),
       timer,
     });
   });
