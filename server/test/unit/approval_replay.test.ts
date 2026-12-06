@@ -27,6 +27,9 @@ const {
   _setReplayDepsForTests,
   _setUnattendedActionRunnerForTests,
   getUnattendedCard,
+  patchUnattendedCard,
+  recoverReplayingCards,
+  runUnattendedActionOnce,
 } = await import("../../src/unattended_approvals");
 const { _resetApprovalTokensForTests, approvalArgsHash, consumeApprovalToken, mintApprovalToken } = await import(
   "../../src/approval_tokens"
@@ -103,7 +106,8 @@ describe("one-time approval token", () => {
     expect(f.started).toHaveLength(1);
     expect(f.started[0]).toContain("rm -rf build");
     expect(f.started[0]).toContain("any other call is still blocked");
-    expect(getUnattendedCard(id)?.status).toBe("ran");
+    // H4: not "ran" until the call is made and the run finishes
+    expect(getUnattendedCard(id)?.status).toBe("replaying");
 
     // the replayed run makes the call: the gate passes once
     const first = await ask("rm -rf build");
@@ -221,6 +225,75 @@ describe("a failed replay is reported", () => {
     const id = await parkAndApprove("ls");
     f.listeners[0]!({ projectId: "p9", chatId: "c9", outcome: "error", error: "other" });
     await tick();
-    expect(getUnattendedCard(id)?.status).toBe("ran");
+    expect(getUnattendedCard(id)?.status).toBe("replaying");
+  });
+});
+
+describe("H4: outcome is saved and survives a restart", () => {
+  const failures = () =>
+    listNotifications({ limit: 50 }).items.filter((i) => i.title === "Approved action did not run");
+  test("the in-flight replay and its chat are on disk", async () => {
+    const f = fakeDeps();
+    _setReplayDepsForTests(f.deps);
+    const id = await parkAndApprove("make test");
+    _reloadUnattendedApprovalsForTests();
+    const c = getUnattendedCard(id)!;
+    expect(c.status).toBe("replaying");
+    expect(c.replayTarget).toEqual({ projectId: "p1", chatId: "c1" });
+    expect(c.replayStartedAt).toBeGreaterThan(0);
+  });
+
+  test("the call is recorded when the gate consumes the token", async () => {
+    const f = fakeDeps();
+    _setReplayDepsForTests(f.deps);
+    const id = await parkAndApprove("make lint");
+    expect((await ask("make lint")).permission).toBe("allow");
+    _reloadUnattendedApprovalsForTests();
+    expect(getUnattendedCard(id)?.calledAt).toBeGreaterThan(0);
+    expect(getUnattendedCard(id)?.status).toBe("replaying");
+  });
+
+  test("restart before the call: failed, token revoked, notice pushed; not replayed again", async () => {
+    const before = failures().length;
+    const f = fakeDeps();
+    _setReplayDepsForTests(f.deps);
+    const id = await parkAndApprove("make deploy-preview");
+    _reloadUnattendedApprovalsForTests(); // "restart": the in-memory watcher is gone
+    _clearUnattendedActionMemoryForTests();
+    const r = recoverReplayingCards();
+    expect(r.failed).toContain(id);
+    await tick();
+    const c = getUnattendedCard(id)!;
+    expect(c.status).toBe("failed");
+    expect(c.failure).toContain("restarted before the approved call");
+    expect(c.notifiedAt).toBeGreaterThan(0);
+    expect(failures().length).toBe(before + 1);
+    expect((await ask("make deploy-preview")).permission).toBe("deny");
+    expect(await runUnattendedActionOnce(id)).toBe(false);
+    expect(f.started).toHaveLength(1);
+  });
+
+  test("restart after the call was allowed: failed with 'result is unknown'", async () => {
+    const f = fakeDeps();
+    _setReplayDepsForTests(f.deps);
+    const id = await parkAndApprove("make bench");
+    expect((await ask("make bench")).permission).toBe("allow");
+    recoverReplayingCards();
+    await tick();
+    expect(getUnattendedCard(id)?.failure).toContain("result is unknown");
+  });
+
+  test("a saved failure whose notice was never delivered is re-pushed at boot", async () => {
+    const f = fakeDeps();
+    _setReplayDepsForTests(f.deps);
+    const id = await parkAndApprove("make docs");
+    patchUnattendedCard(id, { status: "failed", failure: "the run failed: x", notifiedAt: undefined });
+    const before = failures().length;
+    const r = recoverReplayingCards();
+    expect(r.renotified).toContain(id);
+    await tick();
+    expect(failures().length).toBe(before + 1);
+    expect(getUnattendedCard(id)?.notifiedAt).toBeGreaterThan(0);
+    expect(recoverReplayingCards().renotified).not.toContain(id);
   });
 });

@@ -50,8 +50,16 @@ export type UnattendedCard = {
   sourceLabel?: string;
   createdAt: number;
   expiresAt: number;
-  status: "pending" | "allowed" | "declined" | "expired" | "ran" | "failed";
+  status: "pending" | "allowed" | "declined" | "expired" | "replaying" | "ran" | "failed";
   ranAt?: number;
+  /** H4: replay started; "ran" is set only once the approved call was made and the run finished. */
+  replayStartedAt?: number;
+  /** H4: the chat the replay runs in (persisted so a restart can settle the card). */
+  replayTarget?: { projectId: string; chatId: string };
+  /** H4: when the hook consumed the one-time token (the approved call was allowed). */
+  calledAt?: number;
+  /** H4: when the "did not run" notice was pushed (re-pushed at boot if missing). */
+  notifiedAt?: number;
   /** Why an approved replay did not run (shown to the operator). */
   failure?: string;
   action: UnattendedAction;
@@ -127,7 +135,9 @@ export function unattendedHoldMs(): number {
   return Number.isFinite(n) && n > 0 ? n : UNATTENDED_HOLD_MS;
 }
 
-export type ActionRunner = (card: UnattendedCard) => Promise<void> | void;
+/** `watching: true` = a gated replay is in flight; the watcher sets "ran" or "failed" later. */
+export type ReplayStarted = { watching: boolean };
+export type ActionRunner = (card: UnattendedCard) => Promise<void | ReplayStarted> | void | ReplayStarted;
 let actionRunner: ActionRunner | null = null;
 const ranInMemory = new Set<string>();
 let lastRun: Promise<boolean> | null = null;
@@ -208,19 +218,67 @@ export function _setReplayDepsForTests(d: ReplayDeps | null): void {
 
 /** A visible notice for the operator: the approved action did not run. */
 export function markReplayFailed(card: UnattendedCard, reason: string): void {
+  // Saved first (on disk), so the outcome survives a restart even if the notice is lost.
   patchUnattendedCard(card.id, { status: "failed", failure: reason.slice(0, 500) });
   revokeApprovalTokensForCard(card.id);
   appendTrace("warn", `unattended approval ${card.id} replay failed: ${reason}`, "bots");
-  void import("./notifications")
-    .then(({ pushNotification }) => {
-      const what = String(card.action.command || card.command || card.action.detail || card.tool || "the action").slice(0, 200);
-      pushNotification(
-        "Approved action did not run",
-        `${what} — ${reason}. It was not retried; ask the bot again or run it yourself.`,
-        { level: "error", category: "approval", meta: { approvalId: card.id, tool: card.tool } },
-      );
-    })
-    .catch(() => undefined);
+  void pushFailureNotice(card.id).catch(() => undefined);
+}
+
+async function pushFailureNotice(id: string): Promise<void> {
+  const card = getUnattendedCard(id);
+  if (!card || card.status !== "failed" || card.notifiedAt) return;
+  const { pushNotification } = await import("./notifications");
+  const what = String(card.action.command || card.command || card.action.detail || card.tool || "the action").slice(0, 200);
+  pushNotification(
+    "Approved action did not run",
+    `${what} — ${card.failure || "unknown reason"}. It was not retried; ask the bot again or run it yourself.`,
+    { level: "error", category: "approval", meta: { approvalId: card.id, tool: card.tool } },
+  );
+  patchUnattendedCard(id, { notifiedAt: Date.now() });
+}
+
+/** H4: the approved call was made and its run finished. */
+function markReplayRan(id: string): void {
+  const c = getUnattendedCard(id);
+  if (!c || c.status === "failed" || c.status === "ran") return;
+  patchUnattendedCard(id, { status: "ran", ranAt: Date.now() });
+}
+
+/**
+ * H4: called by the approval gate when it consumes a card's one-time token.
+ * With no chat to watch (bot chat send), the call being allowed is the last
+ * thing Home Base can see, so the card is settled as "ran" there.
+ */
+export function noteApprovedCallMade(cardId: string): void {
+  const c = getUnattendedCard(cardId);
+  if (!c) return;
+  patchUnattendedCard(cardId, { calledAt: Date.now() });
+  if (c.status === "replaying" && !c.replayTarget) markReplayRan(cardId);
+}
+
+/**
+ * H4 boot step: the in-memory run watcher does not survive a restart, and the
+ * replay run does not either. Settle every card left "replaying" as failed
+ * (saying whether the call had been allowed), and re-push any failure notice
+ * that was saved but not delivered.
+ */
+export function recoverReplayingCards(now = Date.now()): { failed: string[]; renotified: string[] } {
+  const failed: string[] = [];
+  const renotified: string[] = [];
+  for (const c of readStore().cards) {
+    if (c.status === "replaying") {
+      const reason = c.calledAt
+        ? `Home Base restarted while it was running; the approved call was allowed at ${new Date(c.calledAt).toISOString()} but its result is unknown`
+        : "Home Base restarted before the approved call was made";
+      markReplayFailed(c, reason);
+      failed.push(c.id);
+    } else if (c.status === "failed" && !c.notifiedAt && now - c.createdAt * 1000 < UNATTENDED_HOLD_MS * 2) {
+      void pushFailureNotice(c.id).catch(() => undefined);
+      renotified.push(c.id);
+    }
+  }
+  return { failed, renotified };
 }
 
 /**
@@ -231,7 +289,7 @@ export function markReplayFailed(card: UnattendedCard, reason: string): void {
  * run fails to start, ends in error or cancel, or finishes without making the
  * call, the operator gets a failure notice and the token is revoked.
  */
-export async function replayApprovedAction(card: UnattendedCard, deps: ReplayDeps = replayDepsOverride || defaultReplayDeps): Promise<void> {
+export async function replayApprovedAction(card: UnattendedCard, deps: ReplayDeps = replayDepsOverride || defaultReplayDeps): Promise<ReplayStarted> {
   const a = card.action;
   const gated = a.kind === "shell" || a.kind === "tool" || card.kind === "shell" || card.kind === "tool";
   const kind = a.kind === "shell" || card.kind === "shell" ? "shell" : "tool";
@@ -253,30 +311,39 @@ export async function replayApprovedAction(card: UnattendedCard, deps: ReplayDep
     revokeApprovalTokensForCard(card.id);
     throw e;
   }
-  if (!gated || !target?.projectId || !target.chatId) return;
+  if (!gated) return { watching: false };
+  if (!target?.projectId || !target.chatId) {
+    // No chat to watch: settled as "ran" when the gate consumes the token (noteApprovedCallMade).
+    return { watching: true };
+  }
   const { projectId, chatId } = target;
+  patchUnattendedCard(card.id, { replayTarget: { projectId, chatId } });
   const off = deps.onSettled((info) => {
     if (info.projectId !== projectId || info.chatId !== chatId) return;
     if (Date.now() < startedAt) return;
     off();
+    const called = Boolean(getUnattendedCard(card.id)?.calledAt) || !approvalTokenPendingForCard(card.id);
     if (info.outcome === "error") {
-      markReplayFailed(card, `the run failed${info.error ? `: ${info.error}` : ""}`);
+      markReplayFailed(card, `the run failed${info.error ? `: ${info.error}` : ""}${called ? " (after the approved call was allowed)" : ""}`);
     } else if (info.outcome === "cancelled") {
-      markReplayFailed(card, "the run was cancelled before the approved call was made");
-    } else if (approvalTokenPendingForCard(card.id)) {
+      markReplayFailed(card, called ? "the run was cancelled after the approved call was allowed; its result is unknown" : "the run was cancelled before the approved call was made");
+    } else if (!called) {
       markReplayFailed(card, "the run finished without making the approved call");
+    } else {
+      markReplayRan(card.id);
     }
   });
+  return { watching: true };
 }
 
-async function defaultRunner(card: UnattendedCard): Promise<void> {
+async function defaultRunner(card: UnattendedCard): Promise<ReplayStarted> {
   const a = card.action;
   if (a.kind === "bot_run_prefs" && a.botId && a.prefs) {
     const { setBotRunPrefs } = await import("./bots");
     setBotRunPrefs(a.botId, a.prefs);
-    return;
+    return { watching: false };
   }
-  await replayApprovedAction(card);
+  return await replayApprovedAction(card);
 }
 
 export function buildApprovedActionNote(card: UnattendedCard): string {
@@ -302,16 +369,20 @@ async function runUnattendedActionOnceInner(id: string): Promise<boolean> {
   if (!card || (card.status !== "allowed" && card.status !== "pending")) return false;
   if (card.ranAt) return false;
   ranInMemory.add(id);
+  // Persisted before the run starts: a second approve (or a restart) cannot replay it again.
+  patchUnattendedCard(id, { status: "replaying", replayStartedAt: Date.now() });
+  let started: void | ReplayStarted;
   try {
     const runner = actionRunner || defaultRunner;
-    await runner(card);
+    started = await runner(card);
   } catch (e) {
     ranInMemory.delete(id);
     // Never silent: the card is marked failed (no automatic retry) and the operator is notified.
     markReplayFailed(card, e instanceof Error ? e.message : String(e));
     throw e;
   }
-  patchUnattendedCard(id, { status: "ran", ranAt: Date.now() });
+  // H4: a gated replay is "ran" only once the call was made and the run finished (watcher).
+  if (!started || !started.watching) markReplayRan(id);
   return true;
 }
 

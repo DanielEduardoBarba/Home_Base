@@ -245,7 +245,8 @@ describe("a parked worker does not hold a slot and can be resumed after a restar
     expect(last.w.id).toBe(w.id);
     expect(last.prompt).toContain("ls /secrets");
     expect(last.prompt).toContain("exactly this one call");
-    expect(getUnattendedCard(id)?.status).toBe("ran");
+    // H4: "ran" only after the call is made and the run settles; in flight it is "replaying"
+    expect(getUnattendedCard(id)?.status).toBe("replaying");
     // approve again does not start a second resume
     const started = f.started.length;
     expect(resolveApproval(id, true)).toBe(false);

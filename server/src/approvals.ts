@@ -209,6 +209,12 @@ export async function requestApproval(opts: {
       botId: opts.botId,
     });
     if (hit) {
+      try {
+        const { noteApprovedCallMade } = await import("./unattended_approvals");
+        noteApprovedCallMade(hit.cardId);
+      } catch {
+        /* the allow stands; the card settles when the run does */
+      }
       return {
         permission: "allow",
         user_message: "Approved by the operator (one time)",

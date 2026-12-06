@@ -199,6 +199,10 @@ try {
   const { startBotWorkerWatcher } = await import("./bot_workers");
   await startBotWorkerWatcher();
   // 1.27 (B1): prove the approval hook is registered in the options bot runs get.
+  // H4: settle approved replays a restart cut off, and re-push undelivered failure notices.
+  const { recoverReplayingCards } = await import("./unattended_approvals");
+  const rr = recoverReplayingCards();
+  if (rr.failed.length) logWarn(`approved replays cut off by restart: ${rr.failed.join(", ")}`, "boot");
   // Option (c): put back any repo-root hooks.json/mcp.json a crash left behind (no-op when none).
   const { recoverGitrootHooks } = await import("./bot_hook_gitroot");
   const rec = recoverGitrootHooks();
