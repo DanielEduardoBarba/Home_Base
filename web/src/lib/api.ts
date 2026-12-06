@@ -2035,7 +2035,7 @@ export const api = {
     }>(`/api/bots${includeHidden ? '?includeHidden=1' : ''}`),
   botsSettings: () => request<BotsSettings>('/api/bots/settings'),
   botsSettingsPatch: (
-    body: Partial<{ defaultModel: string; collabLevel: number; reasoningDepth: number }>,
+    body: Partial<{ defaultModel: string; collabLevel: number; reasoningDepth: number; verifyFromDepth3: boolean }>,
   ) =>
     request<BotsSettings>('/api/bots/settings', {
       method: 'PATCH',

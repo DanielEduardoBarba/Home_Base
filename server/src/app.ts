@@ -3143,6 +3143,7 @@ app.patch("/api/bots/settings", async (c) => {
     defaultModel: body.defaultModel != null ? String(body.defaultModel) : undefined,
     collabLevel: body.collabLevel != null ? body.collabLevel : undefined,
     reasoningDepth: body.reasoningDepth != null ? body.reasoningDepth : undefined,
+    verifyFromDepth3: typeof body.verifyFromDepth3 === "boolean" ? body.verifyFromDepth3 : undefined,
   });
   return c.json({ ...settings, levels: getBotsLevelMeta() });
 });

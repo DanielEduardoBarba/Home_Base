@@ -230,6 +230,11 @@ export type BotsSettings = {
   collabLevel: number;
   /** 1..5 — how hard each bot thinks and verifies. Default 3 (Thorough). */
   reasoningDepth: number;
+  /**
+   * 1.27 — run the independent double-check pass from depth 3 up (normally
+   * depth 5 only). Off by default; the operator decides.
+   */
+  verifyFromDepth3: boolean;
 };
 
 type Store = {
@@ -238,6 +243,7 @@ type Store = {
   defaultModel?: string;
   collabLevel?: number;
   reasoningDepth?: number;
+  verifyFromDepth3?: boolean;
   /**
    * One-time 1.25.2 migration: stored dial values of 5 → 3. After the flag is
    * set, operator-chosen 5 sticks.
@@ -304,6 +310,7 @@ function readStore(): Store {
       // Missing (older stores) → BOT_LEVEL_DEFAULT (3).
       collabLevel: normalizeBotLevel(raw.collabLevel),
       reasoningDepth: normalizeBotLevel(raw.reasoningDepth),
+      ...(raw.verifyFromDepth3 === true ? { verifyFromDepth3: true } : {}),
       levelsMigratedV1252: raw.levelsMigratedV1252 === true,
       sidesMigrated: raw.sidesMigrated === true,
       ...(raw.sidesMigrationLog ? { sidesMigrationLog: raw.sidesMigrationLog } : {}),
@@ -361,13 +368,24 @@ export function getBotsSettings(): BotsSettings {
     defaultModel: normalizeDefaultModel(store.defaultModel),
     collabLevel: normalizeBotLevel(store.collabLevel),
     reasoningDepth: normalizeBotLevel(store.reasoningDepth),
+    verifyFromDepth3: store.verifyFromDepth3 === true,
   };
+}
+
+/**
+ * 1.27 — whether substantive turns get the independent double-check pass:
+ * always at depth 5; from depth 3 when the operator turned that on.
+ */
+export function verifyPassOn(settings: Pick<BotsSettings, "reasoningDepth" | "verifyFromDepth3"> = getBotsSettings()): boolean {
+  const level = normalizeBotLevel(settings.reasoningDepth);
+  return depthPolicy(level).verifyPass || (settings.verifyFromDepth3 === true && level >= 3);
 }
 
 export function setBotsSettings(patch: {
   defaultModel?: unknown;
   collabLevel?: unknown;
   reasoningDepth?: unknown;
+  verifyFromDepth3?: unknown;
 }): BotsSettings {
   const store = readStore();
   if (patch.defaultModel !== undefined) {
@@ -378,6 +396,10 @@ export function setBotsSettings(patch: {
   }
   if (patch.reasoningDepth !== undefined) {
     store.reasoningDepth = normalizeBotLevel(patch.reasoningDepth, store.reasoningDepth);
+  }
+  if (patch.verifyFromDepth3 !== undefined) {
+    if (patch.verifyFromDepth3 === true) store.verifyFromDepth3 = true;
+    else delete store.verifyFromDepth3;
   }
   writeStore(store);
   return getBotsSettings();

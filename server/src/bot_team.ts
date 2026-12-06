@@ -58,6 +58,7 @@ import {
   resolveBotChatMode,
   resolveBotModel,
   resolveGroupLead,
+  verifyPassOn,
   type BotGroup,
   type BotProfile,
 } from "./bots";
@@ -1226,7 +1227,8 @@ async function executeTurn(
   // Reasoning depth max: an independent double-check before teammates build on it.
   // 1.26: the double-check is its own pass — check the spending cap before it,
   // so a turn that reached the cap is not followed by one more.
-  const capReason = ownWork && depth.verifyPass ? botPassGate(bot.id) : "";
+  const verifyOn = verifyPassOn(settings);
+  const capReason = ownWork && verifyOn ? botPassGate(bot.id) : "";
   if (capReason) {
     (card.steps || (card.steps = [])).push({
       id: `verify-cap-${card.id}`,
@@ -1237,7 +1239,7 @@ async function executeTurn(
     saveChatWorkspace(group.projectId, { now: true });
     roomEvent(group, { type: "room-msg", msg: card });
   }
-  if (ownWork && depth.verifyPass && !capReason && !room.stop && !turn.abort.signal.aborted) {
+  if (ownWork && verifyOn && !capReason && !room.stop && !turn.abort.signal.aborted) {
     const correction = await runVerify(room, group, bot, turn, card, {
       chatId,
       prompt: VERIFY_PROMPT,
@@ -2281,7 +2283,7 @@ function onRunSettled(info: CursorRunSettled): void {
   const substantive = isSubstantiveWork(turnSteps(tab));
   if (substantive && !wasVerify) appendBotWorkLog(bot.id, oneLine(answer, 200));
   if (wasVerify || !substantive || isPassReply(answer)) return;
-  if (!depthPolicy(getBotsSettings().reasoningDepth).verifyPass) return;
+  if (!verifyPassOn()) return;
 
   const model = resolveBotModel(bot);
   void (async () => {

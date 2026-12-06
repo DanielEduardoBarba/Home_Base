@@ -106,6 +106,9 @@ function LevelDial({
  * (Team / Thorough); max stays 5. Lowering either one trades thoroughness for
  * less AI usage.
  */
+export const VERIFY_FROM_DEPTH3_LABEL =
+  'Double-check finished work from depth 3 up (normally only at depth 5). Each substantive turn gets one more pass, so it uses more AI.'
+
 export function BotsSettings() {
   const [saved, setSaved] = useState<BotsSettingsDto | null>(null)
   const [defaultModel, setDefaultModel] = useState('auto')
@@ -214,6 +217,28 @@ export function BotsSettings() {
           void saveLevels({ reasoningDepth: level })
         }}
       />
+
+      <label className="hb-bots-verify3 flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={saved?.verifyFromDepth3 === true}
+          disabled={!saved}
+          onChange={(e) => {
+            const on = e.target.checked
+            setErr('')
+            void api
+              .botsSettingsPatch({ verifyFromDepth3: on })
+              .then((r) => {
+                setSaved(r)
+                setMsg('Saved. Applies from the next message each bot handles.')
+              })
+              .catch((er) => setErr(er instanceof Error ? er.message : String(er)))
+          }}
+        />
+        <span>
+          {VERIFY_FROM_DEPTH3_LABEL}
+        </span>
+      </label>
 
       {!atMax ? (
         <button

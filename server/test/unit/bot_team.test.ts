@@ -499,6 +499,33 @@ describe("team rooms: each bot is its own agent", () => {
     spend._resetBotSpendForTests();
   });
 
+  test("verify-from-depth-3 setting: off by default (no double-check at depth 3), on adds the pass", async () => {
+    const { getBotsSettings, verifyPassOn } = await import("../../src/bots");
+    setBotsSettings({ collabLevel: 2, reasoningDepth: 3 });
+    expect(getBotsSettings().verifyFromDepth3).toBe(false);
+    expect(verifyPassOn({ reasoningDepth: 3, verifyFromDepth3: false })).toBe(false);
+    expect(verifyPassOn({ reasoningDepth: 2, verifyFromDepth3: true })).toBe(false);
+    expect(verifyPassOn({ reasoningDepth: 3, verifyFromDepth3: true })).toBe(true);
+    expect(verifyPassOn({ reasoningDepth: 5, verifyFromDepth3: false })).toBe(true);
+    const { group } = await makeTeam([["Nova", "Developer"], ["Vera", "QA"]]);
+    const script = (ctx: TurnContext) =>
+      ctx.prompt.startsWith("[Double-check pass")
+        ? { text: "Double-checked: reran the suite.", steps: [SHELL_STEP] }
+        : { text: "Patched the parser.", steps: [SHELL_STEP] };
+    let run = useScript(script);
+    await _roomHumanMessageForTests(group.id, "@Nova patch the parser");
+    await _waitRoomIdleForTests(group.id);
+    expect(run.calls.map((c) => c.bot)).toEqual(["Nova"]);
+    setBotsSettings({ verifyFromDepth3: true });
+    expect(getBotsSettings().verifyFromDepth3).toBe(true);
+    run = useScript(script);
+    await _roomHumanMessageForTests(group.id, "@Nova patch the lexer too");
+    await _waitRoomIdleForTests(group.id);
+    expect(run.calls.map((c) => c.bot)).toEqual(["Nova", "Nova"]);
+    setBotsSettings({ verifyFromDepth3: false });
+    expect(getBotsSettings().verifyFromDepth3).toBe(false);
+  });
+
   test("a double-check that had to fix something says so in the room", async () => {
     setBotsSettings({ collabLevel: 2, reasoningDepth: 5 });
     const { group } = await makeTeam([["Nova", "Developer"], ["Vera", "QA"]]);

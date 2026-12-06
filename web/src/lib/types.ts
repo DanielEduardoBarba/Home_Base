@@ -94,6 +94,8 @@ export type BotsSettings = {
   collabLevel: number
   /** 1..5 — how hard each bot thinks and verifies. Default 5. */
   reasoningDepth: number
+  /** 1.27 — double-check pass from depth 3 up (default off). */
+  verifyFromDepth3?: boolean
   levels?: { collab: BotLevelMeta[]; depth: BotLevelMeta[]; max: number }
 }
 
