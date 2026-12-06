@@ -212,8 +212,21 @@ export function sdkExactMergeEnv(base: Record<string, string | undefined> = proc
 }
 
 
-/** Only this exact "not a repo" case is treated as "the workspace is the root". Anything else is a refusal. */
-export const GIT_NOT_A_REPO_RE = /fatal:\s+not a git repository \(or any of the parent directories\): \.git\s*$/im;
+/**
+ * Exact, anchored forms of git's clean "not a repository" stderr (exit 128).
+ * Anything else stays a refusal. `/m` is intentionally not used: `^`/`$` bind
+ * the whole message, including the two-line filesystem-boundary form.
+ * GIT_DISCOVERY_ACROSS_FILESYSTEM stays unset (stripped in sdkGitEnv).
+ */
+export const GIT_NOT_A_REPO_RE = /^fatal:\s+not a git repository \(or any of the parent directories\): \.git\s*$/;
+/** git stops at a mount when discovery across filesystems is off. Mount path is any absolute path (/, /tmp, /dev, /dev/shm, …). */
+export const GIT_NOT_A_REPO_BOUNDARY_RE =
+  /^fatal:\s+not a git repository \(or any parent up to mount point \/[^\n\r)]*\)\r?\nStopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.\s*$/;
+
+export function isCleanGitNotARepo(stderr: string): boolean {
+  const text = String(stderr ?? "");
+  return GIT_NOT_A_REPO_RE.test(text) || GIT_NOT_A_REPO_BOUNDARY_RE.test(text);
+}
 
 export type SdkRootLookup =
   | { kind: "repository"; root: string }
@@ -275,7 +288,7 @@ function runShowToplevel(cwd: string, envIn: Record<string, string>, mode: "stri
     // drift guard only cares when this lookup actually returns a different root.
     return { kind: "none" };
   }
-  if (r.exitCode === 128 && GIT_NOT_A_REPO_RE.test(stderr)) return { kind: "none" };
+  if (r.exitCode === 128 && isCleanGitNotARepo(stderr)) return { kind: "none" };
   const why = stderr || (r.exitCode == null ? "git timed out or was killed" : `git exited ${r.exitCode}`);
   return { kind: "error", reason: `git rev-parse failed (${why})` };
 }
