@@ -1820,6 +1820,8 @@ PY
 
 # Set after we stop the unit so EXIT trap can bring it back if deploy aborts.
 HOMEBASED_UNIT_STOPPED=0
+HB_STOPPED_EVER=0
+HB_DEPLOY_NOTE=""
 INSTALL_USED_BACKUP=0
 
 ensure_homebased_running_on_exit() {
@@ -1999,8 +2001,17 @@ notify_deploy_failed() {
   else
     body="${body:+$body — }exit $rc"
   fi
-  if [[ "${HOMEBASED_UNIT_STOPPED}" != "1" && "${INSTALL_USED_BACKUP:-0}" != "1" ]]; then
-    body="$body. Previous version is still running."
+  # Say only what is true. HB_DEPLOY_NOTE is set once the deploy knows the outcome
+  # (kept the new build / restored the backup); "previous version still running"
+  # is claimed only when the service was never stopped.
+  if [[ -n "${HB_DEPLOY_NOTE:-}" ]]; then
+    body="$body. ${HB_DEPLOY_NOTE}"
+  elif [[ "${HB_STOPPED_EVER:-0}" != "1" && "${INSTALL_USED_BACKUP:-0}" != "1" ]]; then
+    body="$body. Previous version is still running (the service was never stopped)."
+  elif [[ "${INSTALL_USED_BACKUP:-0}" == "1" ]]; then
+    body="$body. The BACKUP binary is what is running."
+  else
+    body="$body. The service was stopped for the deploy; check: systemctl status ${SERVICE_NAME:-homebased.service}."
   fi
   write_deploy_progress 100 "${HB_NOTIFY_WHAT} failed${body:+ — $body}" failed false || true
   notify_homebase error "$HB_NOTIFY_WHAT failed" "$body"
@@ -2033,6 +2044,7 @@ stop_homebased() {
     exit 1
   fi
   HOMEBASED_UNIT_STOPPED=1
+  HB_STOPPED_EVER=1
   if systemctl list-unit-files "$LEGACY_SERVICE" &>/dev/null; then
     run_priv timeout 30 systemctl stop "$LEGACY_SERVICE" 2>/dev/null || true
   fi
@@ -2088,13 +2100,52 @@ restart_homebased_service() {
     run_priv timeout 5 journalctl -u "$SERVICE_NAME" -n 40 --no-pager >&2 || true
     return 1
   fi
-  # 1.27: startup can take longer than 10s — wait (up to HB_RESTART_WAIT_SECS, default 90)
-  # until /api/version answers with the VERSION + commit we just installed.
+  # 1.27: startup can take longer than 10s — watch /api/health and /api/version for up to
+  # HB_RESTART_WAIT_SECS (default 90) of real time, then apply the rollback rule.
+  local decision action
   if wait_for_new_version "$PROD_PORT"; then
-    echo "==> $SERVICE_NAME active — http://localhost:${PROD_PORT}/ ($HB_VERSION_SEEN)"
+    if [[ "$HB_COMMIT_SHOWS" == "1" ]]; then
+      report_deploy_check keep-confirmed "kept the new build (confirmed: $HB_VERSION_SEEN)"
+      echo "==> $SERVICE_NAME active — http://localhost:${PROD_PORT}/ ($HB_VERSION_SEEN)"
+    else
+      # A BACKUP binary answered: the caller's self-test restore path reports it.
+      echo "==> $SERVICE_NAME active — http://localhost:${PROD_PORT}/ ($HB_VERSION_SEEN)"
+    fi
   else
-    echo "Error: $SERVICE_NAME did not come back with the new build: $HB_VERSION_WAIT_DETAIL" >&2
-    HB_FAIL_DETAIL="$HB_VERSION_WAIT_DETAIL"
+    decision="$(decide_deploy_outcome "$HB_HEALTH_UP" "$HB_COMMIT_SHOWS")"
+    if [[ "$decision" == "keep-unconfirmed" ]]; then
+      action="KEPT the new build (health is up, so no rollback). It is NOT confirmed as the new commit — check by hand"
+      report_deploy_check "$decision" "$action" >&2
+      HB_DEPLOY_NOTE="Kept the new build; no rollback (health is up) but it is not confirmed as the new commit"
+      HB_FAIL_DETAIL="not confirmed: $HB_VERSION_WAIT_DETAIL"
+      return 1
+    fi
+    # decision == restore: nothing answered and the new commit never showed.
+    if [[ -x "$INSTALL_BIN_BAK" ]]; then
+      action="RESTORING homebase.bak (the previous build) and restarting"
+      report_deploy_check "$decision" "$action" >&2
+      restore_backup_build
+      INSTALL_USED_BACKUP=1
+      run_priv timeout 35 systemctl restart "$SERVICE_NAME" || true
+      local rb_start rb_ok=0
+      rb_start="$(deploy_clock)"
+      while (( $(deploy_clock) - rb_start < 30 )); do
+        if curl -fsS --max-time 2 "http://127.0.0.1:${PROD_PORT}/api/health" >/dev/null 2>&1; then rb_ok=1; break; fi
+        sleep 1
+      done
+      if [[ "$rb_ok" == "1" ]]; then
+        echo "    result: the previous build is back and /api/health answers" >&2
+        HB_DEPLOY_NOTE="The new build never came up, so the previous build (homebase.bak) was restored and is running"
+      else
+        echo "    result: restored the previous build but /api/health still does not answer — check journalctl -u $SERVICE_NAME" >&2
+        HB_DEPLOY_NOTE="The new build never came up; the previous build (homebase.bak) was restored but health still does not answer"
+      fi
+    else
+      action="NOT rolled back: there is no homebase.bak to restore"
+      report_deploy_check "$decision" "$action" >&2
+      HB_DEPLOY_NOTE="The new build never came up and there is no homebase.bak to restore"
+    fi
+    HB_FAIL_DETAIL="the new build never came up: $HB_VERSION_WAIT_DETAIL"
     run_priv timeout 5 journalctl -u "$SERVICE_NAME" -n 40 --no-pager >&2 || true
     return 1
   fi
@@ -2246,15 +2297,7 @@ install_binary() {
     rm -rf "$tmp" 2>/dev/null || true
     if [[ -x "$INSTALL_BIN_BAK" ]]; then
       echo "    restoring .bak as active binary" >&2
-      run_priv cp -f "$INSTALL_BIN_BAK" "$INSTALL_BIN_REAL"
-      if [[ -f "$INSTALL_SHARE/VERSION.bak" ]]; then
-        run_priv cp -f "$INSTALL_SHARE/VERSION.bak" "$INSTALL_SHARE/VERSION"
-      fi
-      if [[ -f "$INSTALL_SHARE/BUILD_INFO.bak" ]]; then
-        run_priv cp -f "$INSTALL_SHARE/BUILD_INFO.bak" "$INSTALL_SHARE/BUILD_INFO"
-      fi
-      run_priv bash -c "echo 1 > $(printf %q "$INSTALL_SHARE/.running-backup")"
-      secure_install_ownership
+      restore_backup_build
       INSTALL_USED_BACKUP=1
     else
       echo "    warning: no .bak — primary may be broken; will still try to start service" >&2
@@ -2306,43 +2349,120 @@ install_build_info() {
   HB_EXPECT_COMMIT="$commit"
 }
 
-# Poll /api/version until it reports the expected VERSION (and commit when known).
-# Sets HB_VERSION_SEEN on success, HB_VERSION_WAIT_DETAIL on failure (what actually happened).
-# A BACKUP binary answering is accepted here: the caller's self-test restore path reports it.
+# Put homebase.bak (the previous build, parked by install_binary BEFORE the new
+# binary replaced it) back as the active binary, with its VERSION / BUILD_INFO.
+restore_backup_build() {
+  run_priv cp -f "$INSTALL_BIN_BAK" "$INSTALL_BIN_REAL"
+  if [[ -f "$INSTALL_SHARE/VERSION.bak" ]]; then
+    run_priv cp -f "$INSTALL_SHARE/VERSION.bak" "$INSTALL_SHARE/VERSION"
+  fi
+  if [[ -f "$INSTALL_SHARE/BUILD_INFO.bak" ]]; then
+    run_priv cp -f "$INSTALL_SHARE/BUILD_INFO.bak" "$INSTALL_SHARE/BUILD_INFO"
+  fi
+  run_priv bash -c "echo 1 > $(printf %q "$INSTALL_SHARE/.running-backup")"
+  secure_install_ownership
+}
+
+# Whole seconds; a function so the wait loop can be driven by a fake clock in tests.
+deploy_clock() { date +%s; }
+
+# The rollback rule (Manny): after the wait, restore the backup ONLY when BOTH
+# /api/health never answered AND /api/version never showed the new commit.
+#   $1 = 1 when /api/health answered at any point, $2 = 1 when the new commit showed.
+# Prints: keep-confirmed | keep-unconfirmed | restore
+decide_deploy_outcome() {
+  local health_up="$1" commit_shows="$2"
+  if [[ "$commit_shows" == "1" ]]; then
+    echo "keep-confirmed"
+  elif [[ "$health_up" == "1" ]]; then
+    echo "keep-unconfirmed"
+  else
+    echo "restore"
+  fi
+}
+
+# Poll /api/health and /api/version for at most HB_RESTART_WAIT_SECS (default 90)
+# of real time. Sets:
+#   HB_HEALTH_UP        1 if /api/health answered at any point
+#   HB_COMMIT_SHOWS     1 if /api/version showed the new VERSION and commit
+#   HB_COMMIT_KNOWN     1 if the commit we installed is known (BUILD_INFO)
+#   HB_VERSION_SEEN     what a confirmed build reports
+#   HB_VERSION_WAIT_DETAIL  what was actually seen (for failure messages)
+#   HB_WAIT_ELAPSED     seconds spent
+# Returns 0 only when the new commit is confirmed (or a BACKUP binary answered,
+# which the caller's self-test path reports); 1 otherwise. An unknown commit is
+# never "confirmed": version alone does not prove which build is running.
 wait_for_new_version() {
-  local port="$1" want_ver want_commit secs body ver commit backup i
+  local port="$1" want_ver want_commit secs body ver="" commit="" backup start deadline now hbody remain mt
   want_ver="$(head -n1 "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]')"
   want_commit="${HB_EXPECT_COMMIT:-}"
   secs="${HB_RESTART_WAIT_SECS:-90}"
   HB_VERSION_SEEN=""
   HB_VERSION_WAIT_DETAIL=""
+  HB_HEALTH_UP=0
+  HB_COMMIT_SHOWS=0
+  HB_COMMIT_KNOWN=0
+  [[ -n "$want_commit" ]] && HB_COMMIT_KNOWN=1
   body=""
-  for ((i = 0; i < secs * 2; i++)); do
-    body="$(curl -fsS --max-time 2 "http://127.0.0.1:${port}/api/version" 2>/dev/null || true)"
+  start="$(deploy_clock)"
+  deadline=$((start + secs))
+  while :; do
+    now="$(deploy_clock)"
+    remain=$((deadline - now))
+    ((remain > 0)) || break
+    mt=2
+    ((remain < mt)) && mt=$remain
+    hbody="$(curl -fsS --max-time "$mt" "http://127.0.0.1:${port}/api/health" 2>/dev/null || true)"
+    [[ -n "$hbody" ]] && HB_HEALTH_UP=1
+    body="$(curl -fsS --max-time "$mt" "http://127.0.0.1:${port}/api/version" 2>/dev/null || true)"
     if [[ -n "$body" ]]; then
       ver="$(printf '%s' "$body" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
       commit="$(printf '%s' "$body" | sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p')"
       backup="$(printf '%s' "$body" | sed -n 's/.*"backup":\(true\|false\).*/\1/p')"
       if [[ "$backup" == "true" ]]; then
         HB_VERSION_SEEN="BACKUP binary v${ver:-?}"
+        HB_HEALTH_UP=1
+        HB_WAIT_ELAPSED=$(($(deploy_clock) - start))
         return 0
       fi
-      if [[ "$ver" == "$want_ver" && ( -z "$want_commit" || "$commit" == "$want_commit" ) ]]; then
-        HB_VERSION_SEEN="v${ver}${commit:+ @ ${commit:0:7}}"
+      if [[ "$ver" == "$want_ver" && -n "$want_commit" && "$commit" == "$want_commit" ]]; then
+        HB_COMMIT_SHOWS=1
+        HB_HEALTH_UP=1
+        HB_VERSION_SEEN="v${ver} @ ${commit:0:7}"
+        HB_WAIT_ELAPSED=$(($(deploy_clock) - start))
         return 0
+      fi
+      # Commit unknown: the right version answering with health up is as far as we can ever get.
+      if [[ "$ver" == "$want_ver" && -z "$want_commit" && "$HB_HEALTH_UP" == "1" ]]; then
+        break
       fi
     fi
     sleep 0.5
   done
+  HB_WAIT_ELAPSED=$(($(deploy_clock) - start))
   local active="not running" listening="nothing listening on :${port}"
   if run_priv timeout 3 systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then active="running"; fi
   if port_is_listening "$port"; then listening="listening on :${port}"; fi
   if [[ -z "$body" ]]; then
-    HB_VERSION_WAIT_DETAIL="timed out after ${secs}s waiting for /api/version (process ${active}, ${listening})"
+    HB_VERSION_WAIT_DETAIL="no /api/version answer within ${secs}s (process ${active}, ${listening})"
+  elif [[ -z "$want_commit" ]]; then
+    HB_VERSION_WAIT_DETAIL="/api/version reports v${ver:-?}${commit:+ @ ${commit:0:7}}; the installed commit is unknown, so this build cannot be confirmed (process ${active})"
   else
-    HB_VERSION_WAIT_DETAIL="timed out after ${secs}s: /api/version reports v${ver:-?}${commit:+ @ ${commit:0:7}}, expected v${want_ver}${want_commit:+ @ ${want_commit:0:7}} (process ${active})"
+    HB_VERSION_WAIT_DETAIL="/api/version still reports v${ver:-?}${commit:+ @ ${commit:0:7}} after ${secs}s, expected v${want_ver} @ ${want_commit:0:7} (process ${active})"
   fi
   return 1
+}
+
+# One plain line of what was checked, then what was done.
+report_deploy_check() {
+  local decision="$1" action="$2" want_ver
+  want_ver="$(head -n1 "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]')"
+  echo "==> Deploy check (waited ${HB_WAIT_ELAPSED:-0}s of ${HB_RESTART_WAIT_SECS:-90}s max)"
+  echo "    /api/health: $([[ "${HB_HEALTH_UP:-0}" == "1" ]] && echo "answered" || echo "never answered")"
+  echo "    /api/version: $([[ "${HB_COMMIT_SHOWS:-0}" == "1" ]] && echo "showed the new commit (${HB_VERSION_SEEN})" || echo "${HB_VERSION_WAIT_DETAIL:-did not show the new commit}")"
+  echo "    expected: v${want_ver}${HB_EXPECT_COMMIT:+ @ ${HB_EXPECT_COMMIT:0:7}}$([[ "${HB_COMMIT_KNOWN:-0}" == "1" ]] || echo " (commit unknown)")"
+  echo "    rule: restore the backup only if /api/health never answered AND the new commit never showed → decision: ${decision}"
+  echo "    action: ${action}"
 }
 
 wait_for_listen() {
