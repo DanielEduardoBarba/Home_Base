@@ -238,7 +238,66 @@ describe("cursorJobListFlags labels", () => {
     expect(formatCursorJobListLabel({ status: "needs_you", resolved: true, openItemCount: 2 })).toBe(
       "superseded (2 open items)",
     );
+    expect(formatCursorJobListLabel({ status: "done", resolved: true, openItemCount: 0 })).toBe("done");
     expect(cursorJobOpenItemCount(job({ id: "x", status: "needs_you" }))).toBe(0);
+  });
+
+  test("an error job whose commit has landed is never labeled done", () => {
+    _setCursorJobListFlagCtxForTests(ancestorCtx);
+    const failed = job({
+      id: "err-landed",
+      status: "error",
+      commit: { hash: "2547006", short: "2547006", subject: "landed", dirty: false },
+    });
+    const flags = cursorJobListFlags(failed, [failed], ancestorCtx);
+    expect(flags.resolved).toBe(true);
+    expect(flags.listLabel).toBe("error (commit landed)");
+    expect(flags.listLabel).not.toBe("done");
+    expect(failed.status).toBe("error");
+
+    expect(formatCursorJobListLabel({ status: "error", resolved: true, openItemCount: 0 })).toBe(
+      "error (commit landed)",
+    );
+    expect(formatCursorJobListLabel({ status: "timeout", resolved: true, openItemCount: 0 })).toBe(
+      "timeout (commit landed)",
+    );
+    expect(formatCursorJobListLabel({ status: "interrupted", resolved: true, openItemCount: 0 })).toBe(
+      "interrupted (commit landed)",
+    );
+
+    _upsertCursorJobForTests(failed);
+    const listed = listCursorJobs(10).find((j) => j.id === "err-landed");
+    expect(listed?.status).toBe("error");
+    expect(listed?.listLabel).toBe("error (commit landed)");
+    expect(getCursorJob("err-landed")?.listLabel).toBe("error (commit landed)");
+  });
+
+  test("recursive labels are unchanged: verified needs_you is done, open items stay superseded", () => {
+    _setCursorJobListFlagCtxForTests(ancestorCtx);
+    const verified = job({
+      id: "rec-done",
+      status: "needs_you",
+      commit: { hash: "2547006", short: "2547006", subject: "1.26.5", dirty: false },
+      recursive: rec([
+        { id: "c1", verdict: "pass", text: "build" },
+        { id: "c2", verdict: "pass", text: "prompt" },
+      ]),
+    });
+    expect(cursorJobListFlags(verified, [verified], ancestorCtx).listLabel).toBe("done");
+
+    const open = job({
+      id: "rec-open",
+      status: "needs_you",
+      commit: { hash: "2547006", short: "2547006", subject: "1.26.5", dirty: false },
+      recursive: rec([
+        { id: "c1", verdict: "unverifiable", text: "build" },
+        { id: "c2", verdict: "pass", text: "prompt" },
+      ]),
+    });
+    const flags = cursorJobListFlags(open, [open], ancestorCtx);
+    expect(flags.listLabel).toBe("superseded (1 open item)");
+    expect(flags.openItemCount).toBe(1);
+    expect(open.status).toBe("needs_you");
   });
 });
 

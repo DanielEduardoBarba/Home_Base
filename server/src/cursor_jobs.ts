@@ -1524,9 +1524,17 @@ export function cursorJobOpenItemCount(
   return Array.isArray(rec.openItems) ? rec.openItems.length : 0;
 }
 
+const FAILED_CURSOR_JOB_STATUSES = new Set(["error", "timeout", "interrupted"]);
+
+export function isFailedCursorJobStatus(status: string | undefined): boolean {
+  return FAILED_CURSOR_JOB_STATUSES.has(String(status || ""));
+}
+
 /**
  * Display label for Work > Apps. Never mutates job.status.
- * Cancelled → "abandoned". Resolved + all items checked → "done".
+ * Cancelled → "abandoned". Resolved + all items checked → "done" only for a
+ * successful verified run (`done` or `needs_you`). A failed status is never
+ * labeled "done", even when its commit has landed: "error (commit landed)".
  * Resolved + unchecked items → "superseded (N open items)".
  */
 export function formatCursorJobListLabel(opts: {
@@ -1540,8 +1548,10 @@ export function formatCursorJobListLabel(opts: {
   if (opts.dismissed) return "dismissed";
   if (opts.resolved) {
     const n = Math.max(0, opts.openItemCount ?? 0);
-    if (n === 0) return "done";
-    return `superseded (${n} open item${n === 1 ? "" : "s"})`;
+    if (n > 0) return `superseded (${n} open item${n === 1 ? "" : "s"})`;
+    if (opts.status === "done" || opts.status === "needs_you") return "done";
+    if (isFailedCursorJobStatus(opts.status)) return `${opts.status} (commit landed)`;
+    return opts.status;
   }
   if (opts.status === "needs_you") return "needs you";
   return opts.status;
