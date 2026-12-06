@@ -121,11 +121,47 @@ describe("build.sh waits for the new version", () => {
     expect(BUILD).toContain('write_build_info "$BIN_OUT_DIR/BUILD_INFO"');
     expect(BUILD).toContain("install_build_info || true");
     const out = join(tmp, "BUILD_INFO");
-    const r = spawnSync("bash", ["-c", `ROOT=${JSON.stringify(REPO)}\n${fn("write_build_info")}\nwrite_build_info ${JSON.stringify(out)}`], { encoding: "utf8" });
+    const r = spawnSync("bash", ["-c", `ROOT=${JSON.stringify(REPO)}\n${fn("git_in_root")}\n${fn("write_build_info")}\nwrite_build_info ${JSON.stringify(out)}`], { encoding: "utf8" });
     expect(r.status).toBe(0);
     const info = JSON.parse(readFileSync(out, "utf8"));
     expect(info.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(info.builtAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+  });
+
+  test("commit stamp: a dubious-ownership git (root on a seat-owned checkout) still stamps via a ROOT-scoped safe.directory; failures are logged, not discarded", () => {
+    const bin = join(tmp, "dubious-bin");
+    spawnSync("mkdir", ["-p", bin]);
+    // Behaves like git >= 2.35.2 run by another uid: refuses unless safe.directory names this checkout.
+    writeFileSync(
+      join(bin, "git"),
+      [
+        "#!/bin/bash",
+        'ok=0; for a in "$@"; do [[ "$a" == "safe.directory=$EXPECT_ROOT" ]] && ok=1; [[ "$a" == "safe.directory=*" ]] && exit 99; done',
+        'if [[ "$ok" != 1 ]]; then echo "fatal: detected dubious ownership in repository at \'$EXPECT_ROOT\'" >&2; exit 128; fi',
+        'exec /usr/bin/git "$@"',
+      ].join("\n") + "\n",
+      { mode: 0o755 },
+    );
+    const run = (envExtra: string) =>
+      spawnSync(
+        "bash",
+        ["-c", `export PATH=${JSON.stringify(bin)}:$PATH EXPECT_ROOT=${JSON.stringify(REPO)}; ${envExtra}\nROOT=${JSON.stringify(REPO)}\n${fn("git_in_root")}\n${fn("write_build_info")}\nwrite_build_info ${JSON.stringify(join(tmp, "BI2"))}; echo "WHY=$HB_STAMP_WHY"`],
+        { encoding: "utf8" },
+      );
+    const good = run("");
+    expect(good.status).toBe(0);
+    expect(JSON.parse(readFileSync(join(tmp, "BI2"), "utf8")).commit).toMatch(/^[0-9a-f]{40}$/);
+    // git that always fails: commit null, the real error is printed and kept as the reason
+    writeFileSync(join(bin, "git"), '#!/bin/bash\necho "fatal: simulated failure" >&2\nexit 128\n', { mode: 0o755 });
+    const bad = run("");
+    expect(JSON.parse(readFileSync(join(tmp, "BI2"), "utf8")).commit).toBeNull();
+    expect(bad.stderr).toContain("warning: git rev-parse HEAD failed");
+    expect(bad.stderr).toContain("simulated failure");
+    expect(bad.stdout).toContain("WHY=fatal: simulated failure");
+    // the stamp never uses a global safe.directory=*
+    expect(BUILD).not.toContain("safe.directory=*");
+    expect(BUILD).toContain('git -c "safe.directory=$ROOT" -C "$ROOT"');
+    expect(BUILD).toContain("git_in_root rev-parse --abbrev-ref HEAD");
   });
 });
 

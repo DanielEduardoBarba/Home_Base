@@ -216,6 +216,12 @@ try {
     const { ensureTrustedGit } = await import("./trusted_git");
     const tg = ensureTrustedGit();
     logInfo(`trusted git ${tg.gitLink} -> ${tg.target}`, "boot");
+    // The boot self-check below runs the same PATH guard a bot run does (git on PATH must be the
+    // trusted one). Without this the check saw /usr/bin/git and reported the hook as not
+    // registered, although every real run hardens PATH first (cursor.ts ensureSeatAgentEnv).
+    const { hardenProcessEnvForSdk } = await import("./bot_hook_gitroot");
+    const hard = hardenProcessEnvForSdk();
+    if (hard.problem) logWarn(`could not put the trusted git first on PATH: ${hard.problem}`, "boot");
   } catch (e) {
     logWarn(`trusted git unavailable, bot runs will be refused: ${e instanceof Error ? e.message : String(e)}`, "boot");
   }

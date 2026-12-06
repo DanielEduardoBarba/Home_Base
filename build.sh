@@ -1822,6 +1822,7 @@ PY
 HOMEBASED_UNIT_STOPPED=0
 HB_STOPPED_EVER=0
 HB_DEPLOY_NOTE=""
+HB_STAMP_WHY=""
 INSTALL_USED_BACKUP=0
 
 ensure_homebased_running_on_exit() {
@@ -1935,7 +1936,8 @@ notify_homebase() {
   fi
   local version branch
   version="$(cat "$ROOT/VERSION" 2>/dev/null || echo "?")"
-  branch="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")"
+  git_in_root rev-parse --abbrev-ref HEAD >/dev/null 2>&1 || true
+  branch="${HB_GIT_OUT:-?}"
 
   local line
   line="$(
@@ -2328,22 +2330,48 @@ port_is_listening() {
   return 1
 }
 
+# 1.27 — git inside $ROOT with safe.directory scoped to THIS checkout only (never '*'), so a
+# root / sudo / service-run build of a seat-owned checkout ("dubious ownership") still reads HEAD.
+# Result goes to HB_GIT_OUT (not stdout, so callers keep HB_GIT_ERR: no command substitution);
+# on failure the error is kept in HB_GIT_ERR and printed (it used to be discarded, which
+# silently produced commit:null / branch "?").
+HB_GIT_ERR=""
+HB_GIT_OUT=""
+git_in_root() {
+  local errf rc=0
+  errf="$(mktemp)"
+  HB_GIT_OUT="$(git -c "safe.directory=$ROOT" -C "$ROOT" "$@" 2>"$errf")" || rc=$?
+  HB_GIT_ERR=""
+  if [[ "$rc" -ne 0 ]]; then
+    HB_GIT_ERR="$(tr '\n' ' ' <"$errf" | cut -c1-300)"
+    echo "    warning: git $* failed in $ROOT (exit $rc): ${HB_GIT_ERR:-no output}" >&2
+  fi
+  rm -f "$errf"
+  return "$rc"
+}
+
 # 1.27 — build stamp for /api/version: commit + build time (deploy time added at install).
 write_build_info() {
   local out="$1" commit built
-  commit="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "")"
+  git_in_root rev-parse HEAD || true
+  commit="$HB_GIT_OUT"
+  [[ -n "$commit" ]] || HB_STAMP_WHY="${HB_GIT_ERR:-git rev-parse HEAD gave nothing}"
   built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '{"commit":%s,"builtAt":"%s"}\n' "$( [[ -n "$commit" ]] && printf '"%s"' "$commit" || printf 'null')" "$built" >"$out"
 }
 
 install_build_info() {
   local src="$BIN_OUT_DIR/BUILD_INFO" commit built deployed tmp
-  commit="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "")"
+  git_in_root rev-parse HEAD || true
+  commit="$HB_GIT_OUT"
   built=""
   if [[ -f "$src" ]]; then
-    commit="$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$src" | head -n1)"
+    local stamped
+    stamped="$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$src" | head -n1)"
+    [[ -n "$stamped" ]] && commit="$stamped"
     built="$(sed -n 's/.*"builtAt":"\([^"]*\)".*/\1/p' "$src" | head -n1)"
   fi
+  [[ -n "$commit" ]] || HB_STAMP_WHY="${HB_STAMP_WHY:-${HB_GIT_ERR:-the build stamp has no commit}}"
   deployed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   tmp="$(mktemp)"
   printf '{"commit":%s,"builtAt":%s,"deployedAt":"%s"}\n' \
@@ -2458,7 +2486,7 @@ wait_for_new_version() {
   if [[ -z "$body" ]]; then
     HB_VERSION_WAIT_DETAIL="no /api/version answer within ${secs}s (process ${active}, ${listening})"
   elif [[ -z "$want_commit" ]]; then
-    HB_VERSION_WAIT_DETAIL="/api/version reports v${ver:-?}${commit:+ @ ${commit:0:7}}; the installed commit is unknown, so this build cannot be confirmed (process ${active})"
+    HB_VERSION_WAIT_DETAIL="/api/version reports v${ver:-?}${commit:+ @ ${commit:0:7}}; the installed commit is unknown, so this build cannot be confirmed (process ${active}; health $([[ "${HB_HEALTH_UP:-0}" == "1" ]] && echo up || echo not up); the build stamp has no commit because: ${HB_STAMP_WHY:-unknown})"
   else
     HB_VERSION_WAIT_DETAIL="/api/version still reports v${ver:-?}${commit:+ @ ${commit:0:7}} after ${secs}s, expected v${want_ver} @ ${want_commit:0:7} (process ${active})"
   fi
