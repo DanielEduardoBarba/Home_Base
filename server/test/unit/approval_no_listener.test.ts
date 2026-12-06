@@ -54,6 +54,12 @@ describe("ask policy, no Chat listener", () => {
     expect(r.permission).toBe("deny");
     expect(r.agent_message).toContain("could not be saved");
     expect(listPending().some((p) => p.detail === "echo unqueueable")).toBe(false);
+    const { listNotifications } = await import("../../src/notifications");
+    const notes = listNotifications({ limit: 50 }).items;
+    const hit = notes.find((n) => n.title === "A bot's approval could not be queued" && n.body.includes("echo unqueueable") && n.body.includes("could not be saved"));
+    expect(hit).toBeDefined();
+    expect(hit!.level).toBe("error");
+    expect(hit!.category).toBe("approval");
   });
 
   test("auto policy is unchanged (still allows); empty request still denied", async () => {

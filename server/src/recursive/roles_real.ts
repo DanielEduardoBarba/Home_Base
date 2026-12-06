@@ -49,7 +49,14 @@ export async function runOneShotAgent(opts: {
     agent = h.agent;
   } else {
     const { Agent } = await import("@cursor/sdk");
-    (await import("../bot_hook_gitroot")).hardenProcessEnvForSdk();
+    const { hardenProcessEnvForSdk } = await import("../bot_hook_gitroot");
+    const { BotHookError } = await import("../bot_hooks");
+    // Same refusal as the worker/in-process bot path: never start Agent.create if the
+    // trusted git is unavailable (hardenProcessEnvForSdk is otherwise best-effort).
+    const hardened = hardenProcessEnvForSdk();
+    if (hardened.problem) {
+      throw new BotHookError(`the trusted git is not available (${hardened.problem})`);
+    }
     agent = await Agent.create({
       apiKey,
       model: { id: opts.model },

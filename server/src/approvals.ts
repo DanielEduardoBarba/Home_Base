@@ -274,12 +274,24 @@ export async function requestApproval(opts: {
       }
       return await parkUnattendedApproval(opts);
     } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      const what = String(opts.command || opts.detail || opts.tool || "an action").slice(0, 200);
+      try {
+        const { pushNotification } = await import("./notifications");
+        pushNotification(
+          "A bot's approval could not be queued",
+          `${what} was denied because the approval card could not be saved (${why}). That is final.`,
+          { level: "error", category: "approval", meta: { tool: opts.tool } },
+        );
+      } catch {
+        /* still deny */
+      }
       return {
         permission: "deny",
         user_message: "Blocked: no Chat is open and the approval could not be queued",
         agent_message:
           "Denied by Home Base: nobody is watching and the approval card could not be saved" +
-          ` (${e instanceof Error ? e.message : String(e)}). Do not retry silently.`,
+          ` (${why}). Do not retry silently.`,
       };
     }
   }
