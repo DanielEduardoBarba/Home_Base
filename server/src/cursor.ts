@@ -3663,6 +3663,27 @@ function userMetaFields(meta: ChatUserMeta | undefined): ChatUserMeta {
   return out;
 }
 
+/**
+ * 1.27 — the reasoning-depth dial outside rooms. Every Bot run (solo chat, routine, trigger, MCP
+ * start, background worker) uses the same level → effort mapping as room turns
+ * (resolveBotModelParams → pickDepthModelParams). Parameters the caller already chose win; other
+ * projects, "auto", and models that expose no effort-style parameter run as they are.
+ */
+export async function resolveBotRunModelParams(
+  projectId: string,
+  model: string,
+  given?: ModelParamValue[],
+): Promise<ModelParamValue[] | undefined> {
+  if (given?.length) return given;
+  if (!isBotProjectId(projectId)) return given;
+  try {
+    const { resolveBotModelParams } = await import("./bot_team");
+    return (await resolveBotModelParams(model)) ?? given;
+  } catch {
+    return given;
+  }
+}
+
 async function startRun(
   projectId: string,
   opts: {
@@ -3712,6 +3733,8 @@ async function startRun(
     });
     return;
   }
+
+  opts.modelParams = await resolveBotRunModelParams(projectId, opts.model, opts.modelParams);
 
   const ws = loadWorkspace(projectId);
   let tab = ws.tabs.find((t) => t.id === opts.chatId);

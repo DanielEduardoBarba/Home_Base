@@ -283,6 +283,11 @@ async function loadModelCatalog(): Promise<CatalogModel[]> {
   return raceTimeout(modelCatalogFlight, MODEL_CATALOG_WAIT_MS, () => []);
 }
 
+/** Test seam: a fixed model catalog (null = back to the real one). */
+export function _setModelCatalogForTests(models: CatalogModel[] | null): void {
+  modelCatalog = models ? { at: Date.now(), models } : null;
+}
+
 /**
  * Model parameters for the operator's reasoning-depth setting. Only applies
  * when the picked model exposes an effort-style parameter; "auto" and
