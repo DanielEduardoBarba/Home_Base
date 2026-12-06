@@ -199,6 +199,11 @@ try {
   const { startBotWorkerWatcher } = await import("./bot_workers");
   await startBotWorkerWatcher();
   // 1.27 (B1): prove the approval hook is registered in the options bot runs get.
+  // Option (c): put back any repo-root hooks.json/mcp.json a crash left behind (no-op when none).
+  const { recoverGitrootHooks } = await import("./bot_hook_gitroot");
+  const rec = recoverGitrootHooks();
+  if (rec.restored.length) logInfo(`restored gitroot hook backups: ${rec.restored.join(", ")}`, "boot");
+  if (rec.problems.length) logWarn(`gitroot hook restore problems: ${rec.problems.join("; ")}`, "boot");
   const { selfCheckBotHooks } = await import("./bot_hooks");
   const hc = await selfCheckBotHooks();
   if (hc.ok) logInfo("bot approval hook registered (settingSources=[project], isolated hooks.json)", "boot");

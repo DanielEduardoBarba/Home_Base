@@ -12,6 +12,7 @@
  */
 import type { InlineMcpServer } from "./bot_connectors";
 import { BotHookError, inspectBotHookFiles, installBotHooks, type BotHookConfig } from "./bot_hooks";
+import { sdkProjectRoot } from "./bot_hook_gitroot";
 import type { McpAuthDecisionLike, McpAuthRequestLike } from "./bot_connector_auth";
 
 export type SdkAgentOptionsInput = {
@@ -38,7 +39,10 @@ export type SdkAgentOptionsInput = {
  * SDK 1.5.5: hooks attach only when settingSources has project/user/mdm, and
  * the project layer reads `<local.cwd>/.cursor/hooks.json`.
  */
-export function inspectSdkAgentHooks(opts: Record<string, unknown>): { ok: boolean; problems: string[]; hooksPath?: string } {
+export function inspectSdkAgentHooks(
+  opts: Record<string, unknown>,
+  how: { mode?: "gitroot" } = {},
+): { ok: boolean; problems: string[]; hooksPath?: string } {
   const problems: string[] = [];
   const local = (opts.local && typeof opts.local === "object" ? opts.local : {}) as Record<string, unknown>;
   const ss = local.settingSources;
@@ -49,7 +53,9 @@ export function inspectSdkAgentHooks(opts: Record<string, unknown>): { ok: boole
   if (local.loadParentRules !== false) problems.push("loadParentRules must be false (no AGENTS.md above the workspace)");
   const cwd = typeof local.cwd === "string" ? local.cwd : "";
   if (!cwd) problems.push("local.cwd missing");
-  const files = cwd ? inspectBotHookFiles(cwd) : { problems: [], hooksPath: undefined };
+  // Flag off: the cwd, as in 58dbcdf. gitroot: the root the SDK itself resolves (git toplevel, else cwd).
+  const at = cwd && how.mode === "gitroot" ? sdkProjectRoot(cwd) : cwd;
+  const files = at ? inspectBotHookFiles(at) : { problems: [], hooksPath: undefined };
   problems.push(...files.problems);
   return { ok: problems.length === 0, problems, ...(files.hooksPath ? { hooksPath: files.hooksPath } : {}) };
 }
@@ -64,10 +70,13 @@ export function buildSdkAgentOptions(input: SdkAgentOptionsInput): {
   if (gated) {
     if (!input.hook) throw new BotHookError("the approval hook script is not available");
     // Throws when the files cannot be written: a bot run must not start un-gated.
-    try {
-      installBotHooks(input.cwd, input.hook);
-    } catch (e) {
-      throw new BotHookError(`could not write the hook files: ${e instanceof Error ? e.message : String(e)}`);
+    // gitroot (flag on): the parent already installed at the SDK root under a lease.
+    if (input.hook.mode !== "gitroot") {
+      try {
+        installBotHooks(input.cwd, input.hook);
+      } catch (e) {
+        throw new BotHookError(`could not write the hook files: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
     local.settingSources = ["project"];
     local.loadParentRules = false;
@@ -85,7 +94,7 @@ export function buildSdkAgentOptions(input: SdkAgentOptionsInput): {
   const built = { create: { ...base }, resume: { ...base } };
   if (gated) {
     for (const o of [built.create, built.resume]) {
-      const r = inspectSdkAgentHooks(o);
+      const r = inspectSdkAgentHooks(o, { mode: input.hook?.mode });
       if (!r.ok) throw new BotHookError(r.problems.join("; "));
     }
   }

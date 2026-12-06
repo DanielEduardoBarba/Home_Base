@@ -2339,8 +2339,23 @@ async function createAgentHandleInner(opts: {
   const { botAgentMcpOptions } = await import("./bot_mcp_wiring");
   const botMcp = await botAgentMcpOptions(opts.projectId, opts.chatId);
   // 1.27 (B1): bot runs register Home Base's approval hook (project layer, isolated hooks.json).
-  const { botHookConfigFor } = await import("./bot_hooks");
-  const { botRun, hook: botHook } = await botHookConfigFor(opts.projectId, opts.cwd);
+  const { botHookConfigFor, buildBotHooksJson, BotHookError } = await import("./bot_hooks");
+  const hookCfg = await botHookConfigFor(opts.projectId, opts.cwd);
+  const botRun = hookCfg.botRun;
+  let botHook = hookCfg.hook;
+  // Option (c), only with HB_BOT_HOOK_MODE=gitroot (default off): hooks.json at the
+  // SDK project root, backed up and restored when the run settles (runGitrootKey).
+  {
+    const gr = await import("./bot_hook_gitroot");
+    if (botHook && gr.botHookMode() === "gitroot") {
+      const key = runGitrootKey(opts.projectId, opts.chatId);
+      gr.releaseRunLease(key); // a re-create in the same run mints a new secret
+      if (!botHook.secretFile) throw new BotHookError("gitroot mode needs a per-run secret file");
+      const json = JSON.stringify(buildBotHooksJson(botHook, botHook.secretFile), null, 2);
+      gr.holdRunLease(key, gr.acquireGitrootHooks(opts.cwd, json, key));
+      botHook = { ...botHook, mode: "gitroot" };
+    }
+  }
 
   if (shouldRunSdkAsOwner(opts.cwd)) {
     const owner = resolveProjectOwner(opts.cwd);
@@ -2408,6 +2423,22 @@ async function createAgentHandleInner(opts: {
   return { agent: agent as never };
 }
 
+/** Lease key for option (c) gitroot hooks: one per bot chat run. */
+function runGitrootKey(projectId: string, chatId: string | undefined): string {
+  return `${projectId}:${chatId || "main"}`;
+}
+
+/** Restore the SDK-root hooks.json/mcp.json after a run (no-op with the flag off). */
+async function releaseGitrootHooksFor(projectId: string, chatId: string | undefined): Promise<void> {
+  try {
+    const { releaseRunLease } = await import("./bot_hook_gitroot");
+    const problems = releaseRunLease(runGitrootKey(projectId, chatId));
+    if (problems.length) appendTrace("error", `gitroot hook restore problems: ${problems.join("; ")}`, "bots");
+  } catch (e) {
+    appendTrace("error", `gitroot hook restore failed: ${e instanceof Error ? e.message : String(e)}`, "bots");
+  }
+}
+
 /** B1: a bot run whose approval hook is not registered is refused (and counted for /api/health). */
 async function createAgentHandle(
   opts: Parameters<typeof createAgentHandleInner>[0],
@@ -2415,6 +2446,7 @@ async function createAgentHandle(
   try {
     return await createAgentHandleInner(opts);
   } catch (e) {
+    await releaseGitrootHooksFor(opts.projectId, opts.chatId);
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes("BOT_HOOK_REFUSED")) {
       const { recordBotHookResult } = await import("./bot_hooks");
@@ -4634,6 +4666,8 @@ async function startRun(
     jobRunFailure = e instanceof Error ? e : new Error(publicErr);
   } finally {
     if (stallTimer) clearInterval(stallTimer);
+    // Option (c) (flag on only): put the repo-root hooks.json/mcp.json back, success or failure.
+    await releaseGitrootHooksFor(projectId, opts.chatId);
     runActivityAt.delete(key);
     liveRuns.delete(key);
     running.delete(key);

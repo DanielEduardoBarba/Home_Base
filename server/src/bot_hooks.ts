@@ -33,6 +33,12 @@ export type BotHookConfig = {
   /** Absolute path of the 0600 secret file, always outside the bot workspace. */
   secretFile?: string;
   botId?: string;
+  /**
+   * Option (c), only when HB_BOT_HOOK_MODE=gitroot: the parent already wrote
+   * hooks.json at the SDK project root (bot_hook_gitroot.ts) and holds a lease;
+   * the builder must not write in the cwd and inspects the root instead.
+   */
+  mode?: "gitroot";
 };
 
 export const BOT_HOOK_EVENTS = ["beforeShellExecution", "beforeMCPExecution"] as const;
