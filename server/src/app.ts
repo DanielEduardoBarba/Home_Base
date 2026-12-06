@@ -1535,6 +1535,16 @@ app.post("/api/projects/:projectId/cursor-jobs/:jobId/cancel", async (c) => {
   }
 });
 
+app.post("/api/projects/:projectId/cursor-jobs/:jobId/dismiss", async (c) => {
+  await requireAuth(c);
+  const p = loadProjects().get(c.req.param("projectId"));
+  if (!p) throw new HttpError(404, "Project not found");
+  const { dismissCursorJob } = await import("./cursor_jobs");
+  const res = dismissCursorJob(p.id, c.req.param("jobId"));
+  if (!res.ok) throw new HttpError(res.httpStatus, res.error);
+  return c.json({ ok: true, job: res.job });
+});
+
 app.get("/api/projects/:projectId/cursor-jobs/:jobId", async (c) => {
   await requireAuth(c);
   const p = loadProjects().get(c.req.param("projectId"));

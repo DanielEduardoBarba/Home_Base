@@ -16,7 +16,6 @@ import type {
   FsEntry,
   NotificationItem,
   Project,
-  RecursiveInfo,
   RecursiveSettingsDto,
   Session,
   TraceLine,
@@ -1558,21 +1557,7 @@ export const api = {
       { method: 'POST', body: '{}' },
     ),
   cursorJobs: (id: string) =>
-    request<{
-      jobs: Array<{
-        id: string
-        projectId: string
-        chatId: string
-        status: string
-        prompt: string
-        startedAt: number
-        finishedAt?: number
-        summary?: string
-        error?: string
-        mode?: string
-        recursive?: RecursiveInfo
-      }>
-    }>(`/api/projects/${id}/cursor-jobs`),
+    request<{ jobs: CursorJobRow[] }>(`/api/projects/${id}/cursor-jobs`),
   cursorJob: (id: string, jobId: string, detail = false) =>
     request<{ job: CursorJobRow }>(
       `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}${detail ? '?detail=1' : ''}`,
@@ -1625,6 +1610,11 @@ export const api = {
   cancelCursorJob: (id: string, jobId: string) =>
     request<{ ok: boolean; job?: Record<string, unknown>; error?: string }>(
       `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: 'POST', body: '{}' },
+    ),
+  dismissCursorJob: (id: string, jobId: string) =>
+    request<{ ok: boolean; job?: CursorJobRow; error?: string }>(
+      `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/dismiss`,
       { method: 'POST', body: '{}' },
     ),
   stop: (id: string) =>

@@ -11,7 +11,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { loadProjects } from "./config";
+import { loadProjects, readBuildInfo } from "./config";
 import { runOperatorCmd } from "./operator_git_env";
 import {
   ownershipQaAfterGitOp,
@@ -158,6 +158,17 @@ export type CursorJob = {
   wakeBotId?: string;
   /** Epoch ms when deliverInternalJobWake ran (dedupe). */
   internalWakeAt?: number;
+  /**
+   * Soft dismiss from Work > Apps (operator only). Does not change status or
+   * delete the job; hidden in the jobs list by default.
+   */
+  dismissedAt?: number;
+  /** Derived for the Work > Apps list — never persisted. Never written as status. */
+  resolved?: boolean;
+  listLabel?: string;
+  openItemCount?: number;
+  superseded?: boolean;
+  supersededBy?: string;
 };
 
 export type CursorJobRunOpts = {
@@ -217,12 +228,22 @@ export function _setCursorJobDepsForTests(partial: Partial<JobDeps> | null): voi
 }
 
 /** Test-only: drop in-memory jobs between cases. */
+const holdActiveForTests = new Set<string>();
+
+/** Test-only: keep a running job from being auto-finished (no worker/chat). */
+export function _holdActiveCursorJobForTests(jobId: string | null): void {
+  if (jobId) holdActiveForTests.add(jobId);
+  else holdActiveForTests.clear();
+}
+
 export function _resetCursorJobsForTests(): void {
   for (const t of retryTimers.values()) clearTimeout(t);
   retryTimers.clear();
   jobs.clear();
   recursiveByJob.clear();
   callbackAuthByJobId.clear();
+  holdActiveForTests.clear();
+  listFlagCtxOverride = null;
   clearAllPendingCallbacks();
   clearCursorJobsState();
   jobsHydrated = false;
@@ -323,7 +344,13 @@ function persistJobsNow(): void {
   try {
     const ordered = [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
     persistCursorJobsState(
-      ordered.slice(0, MAX_JOBS).map((j) => ({ ...j }) as Record<string, unknown>),
+      ordered.slice(0, MAX_JOBS).map((j) => {
+        const rest: Record<string, unknown> = { ...j };
+        for (const key of ["stale", "superseded", "supersededBy", "resolved", "listLabel", "openItemCount"]) {
+          delete rest[key];
+        }
+        return rest;
+      }),
     );
   } catch (e) {
     appendTrace(
@@ -405,6 +432,10 @@ function hydrateJobsFromDisk(): void {
           typeof raw.wakeBotId === "string" ? raw.wakeBotId.slice(0, 64) : undefined,
         internalWakeAt:
           raw.internalWakeAt != null ? Number(raw.internalWakeAt) : undefined,
+        dismissedAt:
+          raw.dismissedAt != null && Number(raw.dismissedAt) > 0
+            ? Number(raw.dismissedAt)
+            : undefined,
       };
       // Prefer the dedicated recursive report file when the job JSON lacks it
       // (older persists / restart) so needs_you recursive jobs keep their detail.
@@ -961,6 +992,7 @@ async function watchUntilSettled(job: CursorJob, maxMs: number): Promise<CursorJ
  */
 function maybeFinishIfIdle(job: CursorJob): void {
   if (job.status !== "running") return;
+  if (holdActiveForTests.has(job.id)) return;
   // Recursive jobs are driven by the engine; the chat idles between rounds.
   if (recursiveByJob.has(job.id)) return;
   if (chatRunning(job.projectId, job.chatId)) return;
@@ -1346,18 +1378,245 @@ export function getCursorJob(
   const pub = publicJob(job);
   const rs = recursiveByJob.get(job.id);
   if (opts.detail && rs) pub.recursive = toPublic(rs.report, { detail: true, actions: recursiveActionsFor(job, rs), offers: offersFor(job) });
-  return pub;
+  return applyCursorJobListFlags(pub, [...jobs.values()]);
 }
 
 export function listCursorJobs(limit = 20): CursorJob[] {
   hydrateJobsFromDisk();
-  return [...jobs.values()]
+  const slice = [...jobs.values()]
     .sort((a, b) => b.startedAt - a.startedAt)
-    .slice(0, Math.min(50, Math.max(1, limit)))
-    .map((j) => {
-      maybeFinishIfIdle(j);
-      return publicJob(j);
+    .slice(0, Math.min(50, Math.max(1, limit)));
+  for (const j of slice) maybeFinishIfIdle(j);
+  const pubs = slice.map((j) => publicJob(j));
+  return pubs.map((j) => applyCursorJobListFlags(j, pubs));
+}
+
+export function isActiveCursorJobStatus(status: string | undefined): boolean {
+  return status === "queued" || status === "running";
+}
+
+export type CursorJobListFlagCtx = {
+  deployedCommit?: string | null;
+  isAncestor?: (jobCommit: string, deployedCommit: string, cwd: string) => boolean;
+};
+
+let listFlagCtxOverride: CursorJobListFlagCtx | null = null;
+
+/** Test-only: stub the deployed-build ancestor check. */
+export function _setCursorJobListFlagCtxForTests(ctx: CursorJobListFlagCtx | null): void {
+  listFlagCtxOverride = ctx;
+}
+
+const SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+function jobCommitHash(job: Pick<CursorJob, "commit">): string {
+  const c = job.commit;
+  const hash = String(c?.hash || c?.short || "").trim();
+  return SHA_RE.test(hash) ? hash : "";
+}
+
+/** Unchecked checklist items (anything other than a pass). */
+export function cursorJobOpenItemCount(
+  job: Pick<CursorJob, "recursive">,
+): number {
+  const rec = job.recursive;
+  if (!rec) return 0;
+  if (Array.isArray(rec.items) && rec.items.length) {
+    return rec.items.filter((it) => String(it.verdict || "").toLowerCase() !== "pass").length;
+  }
+  return Array.isArray(rec.openItems) ? rec.openItems.length : 0;
+}
+
+/**
+ * Display label for Work > Apps. Never mutates job.status.
+ * Cancelled → "abandoned". Resolved + all items checked → "done".
+ * Resolved + unchecked items → "superseded (N open items)".
+ */
+export function formatCursorJobListLabel(opts: {
+  status: string;
+  dismissed?: boolean;
+  resolved?: boolean;
+  openItemCount?: number;
+}): string {
+  if (opts.status === "queued" || opts.status === "running") return opts.status;
+  if (opts.status === "cancelled") return "abandoned";
+  if (opts.dismissed) return "dismissed";
+  if (opts.resolved) {
+    const n = Math.max(0, opts.openItemCount ?? 0);
+    if (n === 0) return "done";
+    return `superseded (${n} open item${n === 1 ? "" : "s"})`;
+  }
+  if (opts.status === "needs_you") return "needs you";
+  return opts.status;
+}
+
+export function gitCommitIsAncestor(
+  jobCommit: string,
+  deployedCommit: string,
+  cwd: string,
+): boolean {
+  if (!cwd || !existsSync(cwd)) return false;
+  if (!SHA_RE.test(jobCommit) || !SHA_RE.test(deployedCommit)) return false;
+  try {
+    const r = runOperatorCmd("git", ["merge-base", "--is-ancestor", jobCommit, deployedCommit], {
+      cwd,
+      timeoutMs: 8_000,
     });
+    return r.code === 0;
+  } catch {
+    return false;
+  }
+}
+
+function deployedBuildCommit(): string | null {
+  if (listFlagCtxOverride && "deployedCommit" in listFlagCtxOverride) {
+    return listFlagCtxOverride.deployedCommit ?? null;
+  }
+  try {
+    return readBuildInfo().commit;
+  } catch {
+    return null;
+  }
+}
+
+function commitLandedOnDeployed(
+  job: Pick<CursorJob, "commit" | "cwd">,
+  ctx?: CursorJobListFlagCtx,
+): boolean {
+  const hash = jobCommitHash(job);
+  const deployed =
+    ctx && "deployedCommit" in ctx ? ctx.deployedCommit ?? null : deployedBuildCommit();
+  if (!hash || !deployed) return false;
+  const cwd = job.cwd || "";
+  const check = ctx?.isAncestor || listFlagCtxOverride?.isAncestor;
+  if (check) return check(hash, deployed, cwd);
+  return gitCommitIsAncestor(hash, deployed, cwd);
+}
+
+export type CursorJobListFlags = {
+  dismissed: boolean;
+  superseded: boolean;
+  supersededBy?: string;
+  /** No live run, and the work has been continued past or landed on the deployed build. */
+  resolved: boolean;
+  openItemCount: number;
+  /** UI pill. Never a substitute for job.status. */
+  listLabel: string;
+};
+
+/**
+ * Work > Apps list classification.
+ * A running or queued job is never resolved.
+ * A job is resolved when it has no live run and either: its commit is an
+ * ancestor of the deployed build, a later job in the same project+chat
+ * continued past it, it was cancelled, or the operator dismissed it.
+ * "done" is only the label when every checklist item is checked; unchecked
+ * items stay visible as "superseded (N open items)" under Past jobs.
+ * Cancelled jobs are labeled "abandoned". Status is never rewritten.
+ */
+export function cursorJobListFlags(
+  job: Pick<
+    CursorJob,
+    | "id"
+    | "projectId"
+    | "chatId"
+    | "status"
+    | "startedAt"
+    | "finishedAt"
+    | "dismissedAt"
+    | "commit"
+    | "cwd"
+    | "recursive"
+  >,
+  all: Array<Pick<CursorJob, "id" | "projectId" | "chatId" | "startedAt">>,
+  ctx?: CursorJobListFlagCtx,
+): CursorJobListFlags {
+  const dismissed = Number(job.dismissedAt) > 0;
+  const openItemCount = cursorJobOpenItemCount(job);
+  if (isActiveCursorJobStatus(job.status)) {
+    return {
+      dismissed: false,
+      superseded: false,
+      resolved: false,
+      openItemCount,
+      listLabel: formatCursorJobListLabel({ status: job.status, openItemCount }),
+    };
+  }
+  const successor = all
+    .filter(
+      (j) =>
+        j.projectId === job.projectId &&
+        j.chatId === job.chatId &&
+        j.id !== job.id &&
+        j.startedAt > job.startedAt,
+    )
+    .sort((a, b) => b.startedAt - a.startedAt)[0];
+  const cancelled = job.status === "cancelled";
+  const landed = commitLandedOnDeployed(job, ctx);
+  const resolved = dismissed || cancelled || Boolean(successor) || landed;
+  const superseded = resolved && !cancelled && !dismissed && openItemCount > 0;
+  return {
+    dismissed,
+    superseded,
+    supersededBy: successor?.id,
+    resolved,
+    openItemCount,
+    listLabel: formatCursorJobListLabel({
+      status: job.status,
+      dismissed,
+      resolved,
+      openItemCount,
+    }),
+  };
+}
+
+function applyCursorJobListFlags(job: CursorJob, all: CursorJob[]): CursorJob {
+  const flags = cursorJobListFlags(job, all);
+  return {
+    ...job,
+    resolved: flags.resolved,
+    listLabel: flags.listLabel,
+    openItemCount: flags.openItemCount,
+    superseded: flags.superseded,
+    supersededBy: flags.supersededBy,
+  };
+}
+
+/**
+ * Soft-dismiss a finished job so it hides in Work > Apps. Does not delete or
+ * change status. Running / queued jobs are refused.
+ */
+export function dismissCursorJob(
+  projectId: string,
+  jobId: string,
+): { ok: true; job: CursorJob } | { ok: false; error: string; httpStatus: number } {
+  hydrateJobsFromDisk();
+  const id = String(jobId || "").trim();
+  const pid = String(projectId || "").trim();
+  const job = jobs.get(id);
+  if (!job || job.projectId !== pid) {
+    return { ok: false, error: "Job not found", httpStatus: 404 };
+  }
+  if (isActiveCursorJobStatus(job.status)) {
+    return {
+      ok: false,
+      error: "A running or queued job cannot be dismissed",
+      httpStatus: 409,
+    };
+  }
+  if (!job.dismissedAt) {
+    job.dismissedAt = Date.now();
+    jobs.set(job.id, job);
+    persistJobsNow();
+  }
+  return { ok: true, job: applyCursorJobListFlags(publicJob(job), [...jobs.values()]) };
+}
+
+/** Test-only: insert a job without starting a worker. */
+export function _upsertCursorJobForTests(job: CursorJob): void {
+  hydrateJobsFromDisk();
+  jobs.set(job.id, { ...job });
+  persistJobsNow();
 }
 
 function synthesizeRecoveredJob(

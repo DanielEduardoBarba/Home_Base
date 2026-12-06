@@ -420,6 +420,12 @@ export interface CursorJobRow {
   error?: string
   mode?: string
   recursive?: RecursiveInfo
+  dismissedAt?: number
+  resolved?: boolean
+  listLabel?: string
+  openItemCount?: number
+  superseded?: boolean
+  supersededBy?: string
 }
 
 export interface RecursiveSettingsDto {
