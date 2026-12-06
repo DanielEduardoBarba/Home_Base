@@ -78,7 +78,7 @@ export function ClearBotChatsPanel() {
         <details className="hb-clear-banner">
           <summary className="text-sm font-semibold cursor-pointer">Message history only</summary>
           <p className="text-xs mt-1.5 leading-snug" role="note">
-            Clears Grok bot and multi-bot group chat messages. Bots, groups, sections, memory, and
+            Clears Home Base bot and multi-bot group chat messages. Bots, groups, sections, memory, and
             chat tabs stay — only the conversation history is wiped. Distinct from Clear chats
             (Home Agent tabs).
           </p>
@@ -99,7 +99,7 @@ export function ClearBotChatsPanel() {
               </div>
               <p className="text-xs text-mute leading-snug">
                 {preview.messages === 0
-                  ? 'No Grok bot message history to clear.'
+                  ? 'No Home Base bot message history to clear.'
                   : `${preview.messages} message${preview.messages === 1 ? '' : 's'} across ${preview.bots} bot${preview.bots === 1 ? '' : 's'}${preview.groups ? ` and ${preview.groups} group${preview.groups === 1 ? '' : 's'}` : ''}.`}
               </p>
             </>
@@ -117,7 +117,7 @@ export function ClearBotChatsPanel() {
             setConfirmOpen(true)
           }}
         >
-          Clear Grok bot messages…
+          Clear Home Base bot messages…
         </button>
 
         {result ? (
@@ -135,7 +135,7 @@ export function ClearBotChatsPanel() {
             }
           }}
           confirm
-          title="Clear Grok bot messages?"
+          title="Clear Home Base bot messages?"
         >
           <div className="hb-clear-dialog hb-clear-dialog--bots space-y-3">
             <p className="text-sm text-mute leading-snug">

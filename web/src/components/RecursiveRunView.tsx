@@ -650,6 +650,87 @@ function RoundBlocks({ projectId, job }: { projectId: string; job: CursorJobRow 
 }
 
 /** Live checklist (+ approval control, exit banner, round blocks) for one recursive job. */
+function ChecklistItemVerify({
+  projectId,
+  jobId,
+  item,
+  onChanged,
+}: {
+  projectId: string
+  jobId: string
+  item: RecursiveItemInfo
+  onChanged?: () => void
+}) {
+  const current = item.verification
+  const [verdict, setVerdict] = useState<'done' | 'n/a' | 'open'>(current?.verdict || 'done')
+  const [evidence, setEvidence] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function save() {
+    const note = evidence.trim()
+    if (!note) {
+      setError('Evidence is required')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await api.verifyChecklistItem(projectId, jobId, { itemId: item.id, verdict, evidence: note })
+      setEvidence('')
+      onChanged?.()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mt-1.5 space-y-1" data-testid="checklist-item-verify">
+      {current ? (
+        <p className="text-[11px] text-mute leading-snug">
+          Verified {current.verdict} by {current.verifiedBy} on{' '}
+          {new Date(current.verifiedAt).toLocaleString()} — {current.evidence}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(['done', 'n/a', 'open'] as const).map((v) => (
+          <button
+            key={v}
+            type="button"
+            disabled={busy}
+            className={`hb-btn !min-h-8 !px-2 text-[11px] ${verdict === v ? 'hb-btn-ghost ring-1 ring-line' : 'hb-btn-ghost'}`}
+            onClick={() => setVerdict(v)}
+          >
+            {v}
+          </button>
+        ))}
+      </div>
+      <label className="block space-y-0.5">
+        <span className="text-[11px] text-mute">Evidence note (required)</span>
+        <textarea
+          value={evidence}
+          onChange={(e) => setEvidence(e.target.value)}
+          rows={2}
+          disabled={busy}
+          className="hb-input w-full !min-h-12 text-[11px]"
+          placeholder="Why this item is done, n/a, or still open"
+        />
+      </label>
+      <button
+        type="button"
+        disabled={busy}
+        className="hb-btn hb-btn-ghost !min-h-8 !px-2 text-[11px]"
+        onClick={() => void save()}
+      >
+        {busy ? '…' : 'Save verification'}
+      </button>
+      {error ? <p className="text-[11px] text-danger">{error}</p> : null}
+    </div>
+  )
+}
+
 export function RecursiveChecklistPanel({
   projectId,
   job,
@@ -723,6 +804,14 @@ export function RecursiveChecklistPanel({
                     <summary className="cursor-pointer select-none">Evidence</summary>
                     <p className="whitespace-pre-wrap break-words mt-0.5">{it.evidence}</p>
                   </details>
+                )}
+                {finished && st !== 'pass' && (
+                  <ChecklistItemVerify
+                    projectId={projectId}
+                    jobId={job.id}
+                    item={it}
+                    onChanged={onChanged}
+                  />
                 )}
               </li>
             )

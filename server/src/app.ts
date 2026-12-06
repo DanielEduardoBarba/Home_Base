@@ -1535,6 +1535,46 @@ app.post("/api/projects/:projectId/cursor-jobs/:jobId/cancel", async (c) => {
   }
 });
 
+app.post("/api/projects/:projectId/cursor-jobs/:jobId/dismiss", async (c) => {
+  const claims = await requireHumanApprovalsAuth(c);
+  const p = loadProjects().get(c.req.param("projectId"));
+  if (!p) throw new HttpError(404, "Project not found");
+  const { dismissCursorJob } = await import("./cursor_jobs");
+  const res = dismissCursorJob(p.id, c.req.param("jobId"), String(claims.sub || "admin"));
+  if (!res.ok) throw new HttpError(res.httpStatus, res.error);
+  return c.json({ ok: true, job: res.job });
+});
+
+app.post("/api/projects/:projectId/cursor-jobs/:jobId/undismiss", async (c) => {
+  const claims = await requireHumanApprovalsAuth(c);
+  const p = loadProjects().get(c.req.param("projectId"));
+  if (!p) throw new HttpError(404, "Project not found");
+  const { undismissCursorJob } = await import("./cursor_jobs");
+  const res = undismissCursorJob(p.id, c.req.param("jobId"), String(claims.sub || "admin"));
+  if (!res.ok) throw new HttpError(res.httpStatus, res.error);
+  return c.json({ ok: true, job: res.job });
+});
+
+app.post("/api/projects/:projectId/cursor-jobs/:jobId/checklist/verify", async (c) => {
+  const claims = await requireHumanApprovalsAuth(c);
+  const p = loadProjects().get(c.req.param("projectId"));
+  if (!p) throw new HttpError(404, "Project not found");
+  const body = (await c.req.json().catch(() => ({}))) as {
+    itemId?: string;
+    verdict?: string;
+    evidence?: string;
+  };
+  const { verifyChecklistItem } = await import("./cursor_jobs");
+  const res = verifyChecklistItem(p.id, c.req.param("jobId"), {
+    itemId: String(body.itemId || ""),
+    verdict: String(body.verdict || ""),
+    evidence: String(body.evidence || ""),
+    verifiedBy: String(claims.sub || "admin"),
+  });
+  if (!res.ok) throw new HttpError(res.httpStatus, res.error);
+  return c.json({ ok: true, job: res.job });
+});
+
 app.get("/api/projects/:projectId/cursor-jobs/:jobId", async (c) => {
   await requireAuth(c);
   const p = loadProjects().get(c.req.param("projectId"));
@@ -1898,14 +1938,16 @@ app.get("/api/cursor/models", async (c) => {
   return c.json(await listModels());
 });
 
-async function requireHumanApprovalsAuth(c: import("hono").Context): Promise<void> {
+async function requireHumanApprovalsAuth(
+  c: import("hono").Context,
+): Promise<Record<string, unknown>> {
   const token = bearerFromHeader(c.req.header("authorization"));
   if (token) {
     const { forbiddenMcpBearerReason } = await import("./mcp_admin");
     const why = forbiddenMcpBearerReason(token);
     if (why) throw new HttpError(403, { message: why, code: "forbidden" });
   }
-  await requireAuth(c);
+  return await requireAuth(c);
 }
 
 app.get("/api/cursor/approvals", async (c) => {

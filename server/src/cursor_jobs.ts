@@ -11,7 +11,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { loadProjects } from "./config";
+import { loadProjects, readBuildInfo } from "./config";
 import { runOperatorCmd } from "./operator_git_env";
 import {
   ownershipQaAfterGitOp,
@@ -38,6 +38,7 @@ import {
 } from "./cursor_callbacks";
 import { loadCallbackAuthFromVault } from "./secrets_vault";
 import { redactSecrets } from "./redact";
+import { scrubSecretShapes } from "./bot_chat_read";
 import {
   assertKnownCursorModel,
   cancelRun,
@@ -112,6 +113,26 @@ export type CursorJobCommit = {
   branch?: string;
 };
 
+export type CursorJobDismissAction = "dismiss" | "undismiss";
+
+export type CursorJobDismissEvent = {
+  at: number;
+  by: string;
+  action: CursorJobDismissAction;
+};
+
+export type ChecklistItemVerificationVerdict = "done" | "n/a" | "open";
+
+
+/** Soft human overlay on a checklist item. Append-only; never overwrites the stored reviewer verdict. */
+export type ChecklistItemVerification = {
+  itemId: string;
+  verdict: ChecklistItemVerificationVerdict;
+  verifiedAt: number;
+  verifiedBy: string;
+  evidence: string;
+};
+
 export type CursorJob = {
   id: string;
   projectId: string;
@@ -158,6 +179,25 @@ export type CursorJob = {
   wakeBotId?: string;
   /** Epoch ms when deliverInternalJobWake ran (dedupe). */
   internalWakeAt?: number;
+  /**
+   * Soft dismiss from Work > Apps (operator only). Does not change status or
+   * delete the job; hidden in the jobs list by default.
+   */
+  dismissedAt?: number;
+  dismissedBy?: string;
+  /** Append-only dismiss / undismiss log. Current state is dismissedAt/dismissedBy. */
+  dismissHistory?: CursorJobDismissEvent[];
+  /**
+   * Append-only human verifications of checklist items (done / n/a / open).
+   * Does not change item.verdict or delete records.
+   */
+  itemVerifications?: ChecklistItemVerification[];
+  /** Derived for the Work > Apps list — never persisted. Never written as status. */
+  resolved?: boolean;
+  listLabel?: string;
+  openItemCount?: number;
+  superseded?: boolean;
+  supersededBy?: string;
 };
 
 export type CursorJobRunOpts = {
@@ -217,12 +257,22 @@ export function _setCursorJobDepsForTests(partial: Partial<JobDeps> | null): voi
 }
 
 /** Test-only: drop in-memory jobs between cases. */
+const holdActiveForTests = new Set<string>();
+
+/** Test-only: keep a running job from being auto-finished (no worker/chat). */
+export function _holdActiveCursorJobForTests(jobId: string | null): void {
+  if (jobId) holdActiveForTests.add(jobId);
+  else holdActiveForTests.clear();
+}
+
 export function _resetCursorJobsForTests(): void {
   for (const t of retryTimers.values()) clearTimeout(t);
   retryTimers.clear();
   jobs.clear();
   recursiveByJob.clear();
   callbackAuthByJobId.clear();
+  holdActiveForTests.clear();
+  listFlagCtxOverride = null;
   clearAllPendingCallbacks();
   clearCursorJobsState();
   jobsHydrated = false;
@@ -323,7 +373,13 @@ function persistJobsNow(): void {
   try {
     const ordered = [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
     persistCursorJobsState(
-      ordered.slice(0, MAX_JOBS).map((j) => ({ ...j }) as Record<string, unknown>),
+      ordered.slice(0, MAX_JOBS).map((j) => {
+        const rest: Record<string, unknown> = { ...j };
+        for (const key of ["stale", "superseded", "supersededBy", "resolved", "listLabel", "openItemCount"]) {
+          delete rest[key];
+        }
+        return rest;
+      }),
     );
   } catch (e) {
     appendTrace(
@@ -405,6 +461,16 @@ function hydrateJobsFromDisk(): void {
           typeof raw.wakeBotId === "string" ? raw.wakeBotId.slice(0, 64) : undefined,
         internalWakeAt:
           raw.internalWakeAt != null ? Number(raw.internalWakeAt) : undefined,
+        dismissedAt:
+          raw.dismissedAt != null && Number(raw.dismissedAt) > 0
+            ? Number(raw.dismissedAt)
+            : undefined,
+        dismissedBy:
+          typeof raw.dismissedBy === "string" && raw.dismissedBy.trim()
+            ? raw.dismissedBy.trim().slice(0, 128)
+            : undefined,
+        dismissHistory: parseDismissHistory(raw.dismissHistory),
+        itemVerifications: parseItemVerifications(raw.itemVerifications),
       };
       // Prefer the dedicated recursive report file when the job JSON lacks it
       // (older persists / restart) so needs_you recursive jobs keep their detail.
@@ -961,6 +1027,7 @@ async function watchUntilSettled(job: CursorJob, maxMs: number): Promise<CursorJ
  */
 function maybeFinishIfIdle(job: CursorJob): void {
   if (job.status !== "running") return;
+  if (holdActiveForTests.has(job.id)) return;
   // Recursive jobs are driven by the engine; the chat idles between rounds.
   if (recursiveByJob.has(job.id)) return;
   if (chatRunning(job.projectId, job.chatId)) return;
@@ -1346,18 +1413,436 @@ export function getCursorJob(
   const pub = publicJob(job);
   const rs = recursiveByJob.get(job.id);
   if (opts.detail && rs) pub.recursive = toPublic(rs.report, { detail: true, actions: recursiveActionsFor(job, rs), offers: offersFor(job) });
-  return pub;
+  return applyCursorJobListFlags(pub, [...jobs.values()]);
 }
 
 export function listCursorJobs(limit = 20): CursorJob[] {
   hydrateJobsFromDisk();
-  return [...jobs.values()]
+  const slice = [...jobs.values()]
     .sort((a, b) => b.startedAt - a.startedAt)
-    .slice(0, Math.min(50, Math.max(1, limit)))
-    .map((j) => {
-      maybeFinishIfIdle(j);
-      return publicJob(j);
+    .slice(0, Math.min(50, Math.max(1, limit)));
+  for (const j of slice) maybeFinishIfIdle(j);
+  const pubs = slice.map((j) => publicJob(j));
+  return pubs.map((j) => applyCursorJobListFlags(j, pubs));
+}
+
+export function isActiveCursorJobStatus(status: string | undefined): boolean {
+  return status === "queued" || status === "running";
+}
+
+export type CursorJobListFlagCtx = {
+  deployedCommit?: string | null;
+  isAncestor?: (jobCommit: string, deployedCommit: string, cwd: string) => boolean;
+};
+
+let listFlagCtxOverride: CursorJobListFlagCtx | null = null;
+
+/** Test-only: stub the deployed-build ancestor check. */
+export function _setCursorJobListFlagCtxForTests(ctx: CursorJobListFlagCtx | null): void {
+  listFlagCtxOverride = ctx;
+}
+
+const SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+function jobCommitHash(job: Pick<CursorJob, "commit">): string {
+  const c = job.commit;
+  const hash = String(c?.hash || c?.short || "").trim();
+  return SHA_RE.test(hash) ? hash : "";
+}
+
+export const CURSOR_JOB_MAX_ITEM_VERIFICATIONS = 50;
+
+export function scrubChecklistEvidence(text: string): string {
+  return scrubSecretShapes(String(text || "")).trim().slice(0, 4000);
+}
+
+export function parseDismissHistory(raw: unknown): CursorJobDismissEvent[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: CursorJobDismissEvent[] = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const o = row as Record<string, unknown>;
+    const action = String(o.action || "").trim();
+    const by = String(o.by || "").trim().slice(0, 128);
+    const at = Number(o.at);
+    if (action !== "dismiss" && action !== "undismiss") continue;
+    if (!by || !Number.isFinite(at) || at <= 0) continue;
+    out.push({ at, by, action });
+  }
+  return out.length ? out : undefined;
+}
+
+export function parseItemVerifications(raw: unknown): ChecklistItemVerification[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ChecklistItemVerification[] = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const o = row as Record<string, unknown>;
+    const itemId = String(o.itemId || "").trim().slice(0, 128);
+    const verdict = String(o.verdict || "").trim();
+    const evidence = scrubChecklistEvidence(String(o.evidence || ""));
+    const verifiedBy = String(o.verifiedBy || "").trim().slice(0, 128);
+    const verifiedAt = Number(o.verifiedAt);
+    if (!itemId || (verdict !== "done" && verdict !== "n/a" && verdict !== "open")) continue;
+    if (!evidence || !verifiedBy || !Number.isFinite(verifiedAt) || verifiedAt <= 0) continue;
+    out.push({ itemId, verdict, verifiedAt, verifiedBy, evidence });
+  }
+  return out.length ? out : undefined;
+}
+
+export function latestItemVerification(
+  list: ChecklistItemVerification[] | undefined,
+  itemId: string,
+): ChecklistItemVerification | undefined {
+  if (!list?.length) return undefined;
+  const id = String(itemId || "").trim();
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]!.itemId === id) return list[i];
+  }
+  return undefined;
+}
+
+/** Pass, or a later human verification of done / n/a, counts as resolved. */
+export function checklistItemIsResolved(
+  item: { id?: string; verdict?: string },
+  verifications?: ChecklistItemVerification[],
+): boolean {
+  if (String(item.verdict || "").toLowerCase() === "pass") return true;
+  const v = latestItemVerification(verifications, String(item.id || ""));
+  return v?.verdict === "done" || v?.verdict === "n/a";
+}
+
+/** Unchecked checklist items: not a reviewer pass and not verified done/n/a. */
+export function cursorJobOpenItemCount(
+  job: Pick<CursorJob, "recursive" | "itemVerifications">,
+): number {
+  const rec = job.recursive;
+  if (!rec) return 0;
+  if (Array.isArray(rec.items) && rec.items.length) {
+    return rec.items.filter((it) => !checklistItemIsResolved(it, job.itemVerifications)).length;
+  }
+  return Array.isArray(rec.openItems) ? rec.openItems.length : 0;
+}
+
+/**
+ * Display label for Work > Apps. Never mutates job.status.
+ * Cancelled → "abandoned". Resolved + all items checked → "done".
+ * Resolved + unchecked items → "superseded (N open items)".
+ */
+export function formatCursorJobListLabel(opts: {
+  status: string;
+  dismissed?: boolean;
+  resolved?: boolean;
+  openItemCount?: number;
+}): string {
+  if (opts.status === "queued" || opts.status === "running") return opts.status;
+  if (opts.status === "cancelled") return "abandoned";
+  if (opts.dismissed) return "dismissed";
+  if (opts.resolved) {
+    const n = Math.max(0, opts.openItemCount ?? 0);
+    if (n === 0) return "done";
+    return `superseded (${n} open item${n === 1 ? "" : "s"})`;
+  }
+  if (opts.status === "needs_you") return "needs you";
+  return opts.status;
+}
+
+export function gitCommitIsAncestor(
+  jobCommit: string,
+  deployedCommit: string,
+  cwd: string,
+): boolean {
+  if (!cwd || !existsSync(cwd)) return false;
+  if (!SHA_RE.test(jobCommit) || !SHA_RE.test(deployedCommit)) return false;
+  try {
+    const r = runOperatorCmd("git", ["merge-base", "--is-ancestor", jobCommit, deployedCommit], {
+      cwd,
+      timeoutMs: 8_000,
     });
+    return r.code === 0;
+  } catch {
+    return false;
+  }
+}
+
+function deployedBuildCommit(): string | null {
+  if (listFlagCtxOverride && "deployedCommit" in listFlagCtxOverride) {
+    return listFlagCtxOverride.deployedCommit ?? null;
+  }
+  try {
+    return readBuildInfo().commit;
+  } catch {
+    return null;
+  }
+}
+
+function commitLandedOnDeployed(
+  job: Pick<CursorJob, "commit" | "cwd">,
+  ctx?: CursorJobListFlagCtx,
+): boolean {
+  const hash = jobCommitHash(job);
+  const deployed =
+    ctx && "deployedCommit" in ctx ? ctx.deployedCommit ?? null : deployedBuildCommit();
+  if (!hash || !deployed) return false;
+  const cwd = job.cwd || "";
+  const check = ctx?.isAncestor || listFlagCtxOverride?.isAncestor;
+  if (check) return check(hash, deployed, cwd);
+  return gitCommitIsAncestor(hash, deployed, cwd);
+}
+
+export type CursorJobListFlags = {
+  dismissed: boolean;
+  superseded: boolean;
+  supersededBy?: string;
+  /** No live run, and the work has been continued past or landed on the deployed build. */
+  resolved: boolean;
+  openItemCount: number;
+  /** UI pill. Never a substitute for job.status. */
+  listLabel: string;
+};
+
+/**
+ * Work > Apps list classification.
+ * A running or queued job is never resolved.
+ * A job is resolved when it has no live run and either: its commit is an
+ * ancestor of the deployed build, a later job in the same project+chat
+ * continued past it, it was cancelled, or the operator dismissed it.
+ * "done" is only the label when every checklist item is checked; unchecked
+ * items stay visible as "superseded (N open items)" under Past jobs.
+ * Cancelled jobs are labeled "abandoned". Status is never rewritten.
+ */
+export function cursorJobListFlags(
+  job: Pick<
+    CursorJob,
+    | "id"
+    | "projectId"
+    | "chatId"
+    | "status"
+    | "startedAt"
+    | "finishedAt"
+    | "dismissedAt"
+    | "commit"
+    | "cwd"
+    | "recursive"
+  >,
+  all: Array<Pick<CursorJob, "id" | "projectId" | "chatId" | "startedAt">>,
+  ctx?: CursorJobListFlagCtx,
+): CursorJobListFlags {
+  const dismissed = Number(job.dismissedAt) > 0;
+  const openItemCount = cursorJobOpenItemCount(job);
+  if (isActiveCursorJobStatus(job.status)) {
+    return {
+      dismissed: false,
+      superseded: false,
+      resolved: false,
+      openItemCount,
+      listLabel: formatCursorJobListLabel({ status: job.status, openItemCount }),
+    };
+  }
+  const successor = all
+    .filter(
+      (j) =>
+        j.projectId === job.projectId &&
+        j.chatId === job.chatId &&
+        j.id !== job.id &&
+        j.startedAt > job.startedAt,
+    )
+    .sort((a, b) => b.startedAt - a.startedAt)[0];
+  const cancelled = job.status === "cancelled";
+  const landed = commitLandedOnDeployed(job, ctx);
+  const resolved = dismissed || cancelled || Boolean(successor) || landed;
+  const superseded = resolved && !cancelled && !dismissed && openItemCount > 0;
+  return {
+    dismissed,
+    superseded,
+    supersededBy: successor?.id,
+    resolved,
+    openItemCount,
+    listLabel: formatCursorJobListLabel({
+      status: job.status,
+      dismissed,
+      resolved,
+      openItemCount,
+    }),
+  };
+}
+
+function scrubbedVerification(v: ChecklistItemVerification): ChecklistItemVerification {
+  return { ...v, evidence: scrubChecklistEvidence(v.evidence) };
+}
+
+function applyCursorJobListFlags(job: CursorJob, all: CursorJob[]): CursorJob {
+  const flags = cursorJobListFlags(job, all);
+  const verifications = job.itemVerifications?.map(scrubbedVerification);
+  const rec = job.recursive;
+  const decorated =
+    rec && Array.isArray(rec.items)
+      ? {
+          ...rec,
+          items: rec.items.map((it) => {
+            const verification = latestItemVerification(verifications, it.id);
+            return verification ? { ...it, verification: scrubbedVerification(verification) } : it;
+          }),
+        }
+      : rec;
+  return {
+    ...job,
+    ...(decorated ? { recursive: decorated } : {}),
+    ...(verifications ? { itemVerifications: verifications } : {}),
+    resolved: flags.resolved,
+    listLabel: flags.listLabel,
+    openItemCount: flags.openItemCount,
+    superseded: flags.superseded,
+    supersededBy: flags.supersededBy,
+  };
+}
+
+/**
+ * Soft-dismiss a finished job so it hides in Work > Apps. Does not delete or
+ * change status. Running / queued jobs are refused.
+ */
+function appendDismissEvent(job: CursorJob, action: CursorJobDismissAction, by: string): void {
+  const event: CursorJobDismissEvent = {
+    at: Date.now(),
+    by: (by || "admin").slice(0, 128),
+    action,
+  };
+  job.dismissHistory = [...(job.dismissHistory || []), event];
+}
+
+export function dismissCursorJob(
+  projectId: string,
+  jobId: string,
+  dismissedBy = "admin",
+): { ok: true; job: CursorJob } | { ok: false; error: string; httpStatus: number } {
+  hydrateJobsFromDisk();
+  const id = String(jobId || "").trim();
+  const pid = String(projectId || "").trim();
+  const job = jobs.get(id);
+  if (!job || job.projectId !== pid) {
+    return { ok: false, error: "Job not found", httpStatus: 404 };
+  }
+  if (isActiveCursorJobStatus(job.status)) {
+    return {
+      ok: false,
+      error: "A running or queued job cannot be dismissed",
+      httpStatus: 409,
+    };
+  }
+  if (!job.dismissedAt) {
+    const by = String(dismissedBy || "admin").trim().slice(0, 128) || "admin";
+    job.dismissedAt = Date.now();
+    job.dismissedBy = by;
+    appendDismissEvent(job, "dismiss", by);
+    jobs.set(job.id, job);
+    persistJobsNow();
+  }
+  return { ok: true, job: applyCursorJobListFlags(publicJob(job), [...jobs.values()]) };
+}
+
+/** Clear current dismiss; history stays. Running / queued jobs are refused. */
+export function undismissCursorJob(
+  projectId: string,
+  jobId: string,
+  undismissedBy = "admin",
+): { ok: true; job: CursorJob } | { ok: false; error: string; httpStatus: number } {
+  hydrateJobsFromDisk();
+  const id = String(jobId || "").trim();
+  const pid = String(projectId || "").trim();
+  const job = jobs.get(id);
+  if (!job || job.projectId !== pid) {
+    return { ok: false, error: "Job not found", httpStatus: 404 };
+  }
+  if (isActiveCursorJobStatus(job.status)) {
+    return {
+      ok: false,
+      error: "A running or queued job cannot be undismissed",
+      httpStatus: 409,
+    };
+  }
+  if (job.dismissedAt) {
+    const by = String(undismissedBy || "admin").trim().slice(0, 128) || "admin";
+    appendDismissEvent(job, "undismiss", by);
+    job.dismissedAt = undefined;
+    job.dismissedBy = undefined;
+    jobs.set(job.id, job);
+    persistJobsNow();
+  }
+  return { ok: true, job: applyCursorJobListFlags(publicJob(job), [...jobs.values()]) };
+}
+
+/**
+ * Append a human verification overlay on one checklist item.
+ * Never deletes records or changes the stored reviewer verdict.
+ * Running / queued jobs are refused. Evidence is required.
+ */
+export function verifyChecklistItem(
+  projectId: string,
+  jobId: string,
+  opts: {
+    itemId: string;
+    verdict: string;
+    evidence: string;
+    verifiedBy: string;
+  },
+): { ok: true; job: CursorJob } | { ok: false; error: string; httpStatus: number } {
+  hydrateJobsFromDisk();
+  const id = String(jobId || "").trim();
+  const pid = String(projectId || "").trim();
+  const job = jobs.get(id);
+  if (!job || job.projectId !== pid) {
+    return { ok: false, error: "Job not found", httpStatus: 404 };
+  }
+  if (isActiveCursorJobStatus(job.status)) {
+    return {
+      ok: false,
+      error: "A running or queued job cannot be verified",
+      httpStatus: 409,
+    };
+  }
+  const itemId = String(opts.itemId || "").trim();
+  const verdict = String(opts.verdict || "").trim();
+  const evidence = String(opts.evidence || "").trim();
+  const verifiedBy = String(opts.verifiedBy || "").trim() || "admin";
+  if (!itemId) return { ok: false, error: "itemId is required", httpStatus: 400 };
+  if (verdict !== "done" && verdict !== "n/a" && verdict !== "open") {
+    return { ok: false, error: "verdict must be done, n/a, or open", httpStatus: 400 };
+  }
+  if (!evidence) {
+    return { ok: false, error: "evidence is required", httpStatus: 400 };
+  }
+  const items = job.recursive?.items;
+  if (!Array.isArray(items) || !items.some((it) => it.id === itemId)) {
+    return { ok: false, error: "Checklist item not found", httpStatus: 404 };
+  }
+  if ((job.itemVerifications || []).length >= CURSOR_JOB_MAX_ITEM_VERIFICATIONS) {
+    return {
+      ok: false,
+      error: "This job already has 50 verification entries",
+      httpStatus: 400,
+    };
+  }
+  const entry: ChecklistItemVerification = {
+    itemId,
+    verdict,
+    verifiedAt: Date.now(),
+    verifiedBy: verifiedBy.slice(0, 128),
+    evidence: scrubChecklistEvidence(evidence),
+  };
+  if (!entry.evidence) {
+    return { ok: false, error: "evidence is required", httpStatus: 400 };
+  }
+  job.itemVerifications = [...(job.itemVerifications || []), entry];
+  jobs.set(job.id, job);
+  persistJobsNow();
+  return { ok: true, job: applyCursorJobListFlags(publicJob(job), [...jobs.values()]) };
+}
+
+/** Test-only: insert a job without starting a worker. */
+export function _upsertCursorJobForTests(job: CursorJob): void {
+  hydrateJobsFromDisk();
+  jobs.set(job.id, { ...job });
+  persistJobsNow();
 }
 
 function synthesizeRecoveredJob(
