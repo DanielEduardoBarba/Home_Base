@@ -2747,7 +2747,7 @@ export function buildHomebaseTools(
     tools.homebase_bot_chat_read = {
       description:
         "Operator read-only: a Bot's chat history (primary chat by default, or chatId), or a team room's (groupId). " +
-        "Only qa-* bots or bots the operator granted one at a time in the web app; personal-side bots need a cross-side grant. " +
+        "Only test bots (created with isTest) or bots the operator granted one at a time in the web app; personal-side bots need a cross-side grant. " +
         "Newest last; injected secret values are scrubbed. limit default 50, max 200.",
       parameters: {
         type: "object",
@@ -2821,6 +2821,11 @@ export function buildHomebaseTools(
             instructions: { type: "string" },
             sectionId: { type: "string" },
             model: { type: "string" },
+            isTest: {
+              type: "boolean",
+              description:
+                "Create as a TEST bot (QA). Only settable here, at creation; it can't be changed later and a test bot can't be personal-side. Lets the operator read its chats with homebase_bot_chat_read.",
+            },
           },
           required: ["name"],
         },
@@ -2837,6 +2842,7 @@ export function buildHomebaseTools(
             sectionId:
               args.sectionId != null ? String(args.sectionId) : undefined,
             model: args.model != null ? String(args.model) : undefined,
+            isTest: args.isTest === true,
           });
           return jsonBot({ bot });
         },

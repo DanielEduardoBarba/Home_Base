@@ -9,7 +9,7 @@ import { HttpError } from "./auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 
 /**
- * Scope (1.27 D): only bots named qa-* or bots the operator granted one at a
+ * Scope (1.27 D): only bots created as test bots (isTest, never by name) or bots the operator granted one at a
  * time (web route, not MCP, so the MCP token cannot grant itself). The QA
  * harness counts as the DevCon1 side, so a personal-side bot is readable only
  * through a grant made with an explicit cross-side confirm — never by name.
@@ -40,10 +40,6 @@ function writeGrants(g: Grant[]): void {
   }
 }
 
-export function isQaBotName(name: string): boolean {
-  return /^qa[-_ ]/i.test(String(name || "").trim());
-}
-
 export function listOperatorReadGrants(): Grant[] {
   return readGrants();
 }
@@ -71,7 +67,7 @@ export function revokeOperatorChatRead(botId: string): { ok: true; removed: bool
 }
 
 /** Why a bot's chat may not be read by the operator QA tool ("" = allowed). */
-export function operatorReadRefusal(bot: { id: string; name: string; side?: string }): string {
+export function operatorReadRefusal(bot: { id: string; name: string; side?: string; isTest?: boolean }): string {
   const grant = readGrants().find((x) => x.botId === bot.id);
   const personal = (bot.side || "unassigned") === "personal";
   if (personal) {
@@ -79,8 +75,9 @@ export function operatorReadRefusal(bot: { id: string; name: string; side?: stri
       ? ""
       : `${bot.name} is a personal bot: reading it needs a one-at-a-time operator grant with the cross-side confirm.`;
   }
-  if (isQaBotName(bot.name) || grant) return "";
-  return `${bot.name} is not a qa-* bot and has no operator read grant.`;
+  // The flag is set only when the operator created the bot as a test bot; the name never counts.
+  if (bot.isTest === true || grant) return "";
+  return `${bot.name} is not a test bot (created with isTest) and has no operator read grant.`;
 }
 
 export function _resetOperatorReadGrantsForTests(): void {

@@ -68,6 +68,8 @@ export type BotProfile = {
   browserProfile?: 'side' | 'own'
   /** 1.26: devcon1 / personal / unassigned — keeps logins apart. */
   side?: 'devcon1' | 'personal' | 'unassigned'
+  /** 1.27: test (QA) bot — set only at creation by the operator MCP. */
+  isTest?: boolean
   createdAt: number
   updatedAt: number
 }

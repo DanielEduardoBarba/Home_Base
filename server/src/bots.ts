@@ -207,6 +207,12 @@ export type BotProfile = {
   browserProfile?: "side" | "own";
   /** 1.26: which side of Dan's life this bot works for (keeps logins apart). */
   side?: BotSide;
+  /**
+   * 1.27: a test bot (QA). Set ONLY at creation through the operator MCP
+   * (homebase_bot_create isTest:true); never by name, and no update path can
+   * set or clear it. The operator's chat-read tool is scoped by this flag.
+   */
+  isTest?: boolean;
   createdAt: number;
   updatedAt: number;
 };
@@ -624,10 +630,15 @@ export async function createBot(input: {
   skills?: BotSkills;
   browserProfile?: string;
   side?: string;
+  /** Operator MCP only (homebase_bot_create). Test bots can't be personal-side. */
+  isTest?: boolean;
 }): Promise<BotProfile> {
   const name = String(input.name || "").trim();
   if (!name) throw new HttpError(400, "name required");
   if (name.length > 64) throw new HttpError(400, "name too long (max 64)");
+  if (input.isTest === true && normalizeBotSide(input.side) === "personal") {
+    throw new HttpError(400, "a test bot can't be personal-side");
+  }
 
   const slug = String(input.slug || name)
     .trim()
@@ -678,6 +689,7 @@ export async function createBot(input: {
     skills: normalizeBotSkills(input.skills),
     ...(input.browserProfile === "own" ? { browserProfile: "own" as const } : {}),
     side: normalizeBotSide(input.side),
+    ...(input.isTest === true ? { isTest: true } : {}),
     createdAt: now,
     updatedAt: now,
   };
