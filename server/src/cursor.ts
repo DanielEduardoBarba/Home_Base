@@ -2353,7 +2353,7 @@ async function botSpendGate(projectId: string, chatId: string): Promise<{ text: 
 async function botSpendObserve(projectId: string, chatId: string, update: Record<string, unknown>): Promise<void> {
   try {
     const type = String(update?.type || "");
-    if (type !== "model-call-completed" && type !== "turn-ended") return;
+    if (type !== "token-delta" && type !== "model-call-completed" && type !== "turn-ended") return;
     const spend = await import("./bot_spend");
     const { findBotByProjectId } = await import("./bots");
     const bot = findBotByProjectId(projectId);

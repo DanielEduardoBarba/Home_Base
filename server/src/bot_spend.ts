@@ -104,6 +104,14 @@ export function setBotSpendCap(botId: string, input: Record<string, unknown>): B
   const maxTokens = posInt(input.maxTokens);
   const maxTurns = posInt(input.maxTurns);
   const s = readStore();
+  // 1.27: a NEW token cap must be at least MIN_TOKEN_CAP (a cap already set keeps its value, whatever it is).
+  if (maxTokens && maxTokens < MIN_TOKEN_CAP && s.caps[botId]?.maxTokens !== maxTokens) {
+    throw new HttpError(
+      400,
+      `A token cap below ${MIN_TOKEN_CAP.toLocaleString("en-US")} can't be held: one model call is about 17,000 tokens, mostly the bot's own context. ` +
+        "Use a turn cap instead (it is exact), or set at least 50,000 tokens.",
+    );
+  }
   if (!maxTokens && !maxTurns) {
     delete s.caps[botId];
     writeStore(s);
@@ -129,40 +137,63 @@ export function getBotSpend(botId: string, now = Date.now()): {
   usage: BotSpendUsage;
   over: boolean;
   reason: string;
+  /** Set when an existing token cap is below the minimum (it keeps working as set). */
+  warning?: string;
 } {
   const s = readStore();
   const usage = { ...usageFor(s, botId, now) };
   const cap = s.caps[botId] || null;
   const reason = overReason(cap, usage, botId);
-  return { cap, usage, over: !!reason, reason };
+  const warning = capWarning(cap);
+  return { cap, usage, over: !!reason, reason, ...(warning ? { warning } : {}) };
 }
 
 /**
- * 1.27 — token caps are enforced per model call, not per pass. The Cursor SDK
- * has no max-tokens option, so instead: (1) a pass is refused before it starts
- * when the allowance left is below one model call (MIN or the bot's observed
- * average call); (2) every model call's usage is counted as it completes, and
- * the running pass is cancelled when the cap is reached or the next call
- * would pass it. Overshoot is then bounded by a single model call.
+ * 1.27 — token caps are checked before EACH model call. The Cursor SDK has no
+ * per-call max-tokens option, so Home Base meters the events it really emits
+ * (`token-delta` while a call streams, `model-call-completed` with per-call
+ * usage, `turn-ended` with the turn total) and cancels the run when what is
+ * left would not cover the next call.
  */
+/** Smallest token cap a NEW cap may have: a typical call is ~17k tokens (mostly context). */
+export const MIN_TOKEN_CAP = 50_000;
+/** Before a bot has any observed call, assume this many tokens per call (context + output). */
 export function minPassTokens(): number {
   const n = Math.floor(Number(process.env.HOMEBASE_BOT_MIN_PASS_TOKENS));
-  return Number.isFinite(n) && n > 0 ? n : 8_000;
+  return Number.isFinite(n) && n > 0 ? n : 20_000;
 }
-const callEstimate = new Map<string, number>();
-const runCounted = new Map<string, number>();
+const callEstimate = new Map<string, { ema: number; last: number }>();
+type RunState = { recorded: number; streamedOut: number; sinceCheck: number; completed: number };
+const runs = new Map<string, RunState>();
+/** Streamed output tokens between cap checks (keeps the file reads rare). */
+const DELTA_CHECK_EVERY = 200;
+/** Calls grow as a pass accumulates context. */
+const GROWTH = 1.1;
 
-/** Expected size of this bot's next model call (EMA of observed calls; MIN until seen). */
+/** Expected size of this bot's next model call: its recent calls (+10% growth), else the cold default. */
 export function botCallEstimate(botId: string): number {
-  return Math.max(minPassTokens(), Math.round(callEstimate.get(botId) || 0));
+  const e = callEstimate.get(botId);
+  return e ? Math.max(1, Math.round(Math.max(e.ema, e.last) * GROWTH)) : minPassTokens();
+}
+
+/** Warning shown with a token cap that is below the minimum (existing caps are never changed). */
+export function capWarning(cap: BotSpendCap | null): string {
+  if (!cap?.maxTokens || cap.maxTokens >= MIN_TOKEN_CAP) return "";
+  return (
+    `This token cap (${cap.maxTokens.toLocaleString("en-US")}) is below the ${MIN_TOKEN_CAP.toLocaleString("en-US")} minimum: ` +
+    "one model call is about 17,000 tokens (mostly context), so the bot may stop after a call or two. " +
+    "Use a turn cap (exact), or raise it to at least 50,000."
+  );
 }
 
 /** Plain statement of how exact the cap is (UI, API and MCP say the same). */
 export const SPEND_CAP_BOUNDARY_NOTE =
-  "The cap is checked before each pass (each run, double-check, worker, reviewer). A turn cap is exact. " +
-  "Token caps are counted per model call: a pass does not start when less than about one model call is left " +
-  "(a single call can be tens of thousands of tokens, mostly the prompt), and a running pass is stopped as soon " +
-  "as the cap is reached or its next call would pass it — so a token cap is exceeded by at most part of one model call.";
+  "A turn cap is exact. A token cap needs at least 50,000 tokens (a model call is about 17,000, mostly the bot's context); " +
+  "smaller caps already set stay as set and show a warning, and new ones are refused — use a turn cap instead. " +
+  "Before EVERY model call Home Base checks that what is left covers that call's estimated size (the bot's recent calls, " +
+  "or about 20,000 until it has any) and stops the run if not; a call that is streaming is also stopped once its output reaches the cap. " +
+  "A call already in flight is not cut inside its prompt, so a cap is passed only when a call is bigger than estimated " +
+  "(about 10% or less at 50,000 and up).";
 
 function overReason(cap: BotSpendCap | null, u: BotSpendUsage, botId?: string): string {
   if (!cap) return "";
@@ -239,9 +270,11 @@ export function tokensFromUpdate(update: Record<string, unknown>): number {
 }
 
 /**
- * 1.27 — live metering for one run (`runKey` = project:chat). Counts each
- * model call as it completes, reconciles with the turn total at turn end, and
- * says when the running pass must be cancelled to hold the token cap.
+ * 1.27 — live metering for one run (`runKey` = project:chat), from the events
+ * the SDK really emits: `token-delta {tokens}` (output, while a call streams),
+ * `model-call-completed {usage}` (one call's input + output) and `turn-ended
+ * {usage}` (the turn total, reconciled at the end). Says when the running pass
+ * must be cancelled to hold the token cap.
  */
 export function observeBotUsage(
   botId: string,
@@ -249,43 +282,76 @@ export function observeBotUsage(
   update: Record<string, unknown>,
   now = Date.now(),
 ): { cancel: boolean; reason: string } {
+  const none = { cancel: false, reason: "" };
   const type = String(update?.type || "");
   const n = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
   const usage = update?.usage as Record<string, unknown> | undefined;
   const total = usage && typeof usage === "object" ? n(usage.inputTokens) + n(usage.outputTokens) : 0;
+  const st = runs.get(runKey) || { recorded: 0, streamedOut: 0, sinceCheck: 0, completed: 0 };
+  const stop = (used: number, cap: BotSpendCap, why: string) => {
+    // What streamed but was never reported by a completed call is still spend.
+    if (st.streamedOut > 0) {
+      recordBotTokens(botId, st.streamedOut, now);
+      st.recorded += st.streamedOut;
+      st.streamedOut = 0;
+    }
+    runs.set(runKey, st);
+    return {
+      cancel: true,
+      reason: `${used.toLocaleString("en-US")} of ${cap.maxTokens!.toLocaleString("en-US")} tokens this ${cap.period}${why}`,
+    };
+  };
+
+  if (type === "token-delta") {
+    const tokens = n(update.tokens);
+    if (!tokens) return none;
+    st.streamedOut += tokens;
+    st.sinceCheck += tokens;
+    runs.set(runKey, st);
+    if (st.sinceCheck < DELTA_CHECK_EVERY) return none;
+    st.sinceCheck = 0;
+    const cap = readStore().caps[botId];
+    if (!cap?.maxTokens) return none;
+    const s = readStore();
+    // Until a call has completed in this run, its (unreported) prompt is also in flight.
+    const inputGuess = st.completed === 0 ? Math.round(callEstimate.get(botId)?.ema || 0) : 0;
+    const used = usageFor(s, botId, now).tokens + st.streamedOut + inputGuess;
+    if (used >= cap.maxTokens) return stop(used, cap, "");
+    return none;
+  }
+
   if (type === "model-call-completed") {
-    if (!total) return { cancel: false, reason: "" };
-    runCounted.set(runKey, (runCounted.get(runKey) || 0) + total);
+    if (!total) return none;
+    st.recorded += total;
+    st.streamedOut = 0;
+    st.sinceCheck = 0;
+    st.completed += 1;
+    runs.set(runKey, st);
     const prev = callEstimate.get(botId);
-    callEstimate.set(botId, prev ? prev * 0.7 + total * 0.3 : total);
+    callEstimate.set(botId, { ema: prev ? prev.ema * 0.7 + total * 0.3 : total, last: total });
     recordBotTokens(botId, total, now);
     const s = readStore();
     const cap = s.caps[botId];
-    if (!cap?.maxTokens) return { cancel: false, reason: "" };
+    if (!cap?.maxTokens) return none;
     const used = usageFor(s, botId, now).tokens;
-    if (used >= cap.maxTokens) {
-      return { cancel: true, reason: `${used.toLocaleString("en-US")} of ${cap.maxTokens.toLocaleString("en-US")} tokens this ${cap.period}` };
-    }
+    if (used >= cap.maxTokens) return stop(used, cap, "");
     const next = botCallEstimate(botId);
     if (used + next > cap.maxTokens) {
-      return {
-        cancel: true,
-        reason: `${used.toLocaleString("en-US")} of ${cap.maxTokens.toLocaleString("en-US")} tokens this ${cap.period}; the next model call (~${next.toLocaleString("en-US")}) would pass it`,
-      };
+      return stop(used, cap, `; the next model call (~${next.toLocaleString("en-US")}) would pass it`);
     }
-    return { cancel: false, reason: "" };
+    return none;
   }
+
   if (type === "turn-ended") {
-    const counted = runCounted.get(runKey) || 0;
-    runCounted.delete(runKey);
-    if (total > counted) recordBotTokens(botId, total - counted, now);
+    runs.delete(runKey);
+    if (total > st.recorded) recordBotTokens(botId, total - st.recorded, now);
   }
-  return { cancel: false, reason: "" };
+  return none;
 }
 
 export function _resetBotSpendEstimatesForTests(): void {
   callEstimate.clear();
-  runCounted.clear();
+  runs.clear();
 }
 
 export function recordBotTokens(botId: string, tokens: number, now = Date.now()): void {
@@ -317,4 +383,11 @@ export function spendNoticeText(reason: string): string {
 
 export function _resetBotSpendForTests(): void {
   writeStore({ version: 1, caps: {}, usage: {} });
+}
+
+/** Test seam: an existing cap as an older version could have stored it (below the new-cap minimum). */
+export function _seedLegacyCapForTests(botId: string, cap: Omit<BotSpendCap, "updatedAt">): void {
+  const s = readStore();
+  s.caps[botId] = { ...cap, updatedAt: Date.now() };
+  writeStore(s);
 }

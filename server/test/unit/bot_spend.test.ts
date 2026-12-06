@@ -95,15 +95,22 @@ describe("bot spending cap (pure)", () => {
     expect(spend.getBotSpend("b1", now + 86_400_000).over).toBe(false);
   });
 
-  test("token cap blocks once recorded tokens reach it; other bots are unaffected", () => {
-    spend.setBotSpendCap("b1", { period: "month", maxTokens: 1000 });
-    spend.recordBotTokens("b1", 999);
-    expect(spend.beginBotTurn("b1", "c").allowed).toBe(true);
-    spend.recordBotTokens("b1", 1);
+  test("token cap blocks once less than one call is left, and at the cap; other bots are unaffected", () => {
+    spend._resetBotSpendEstimatesForTests();
+    delete process.env.HOMEBASE_BOT_MIN_PASS_TOKENS; // the real cold default (20,000 per call)
+    spend.setBotSpendCap("b1", { period: "month", maxTokens: 100_000 });
+    spend.recordBotTokens("b1", 70_000);
+    expect(spend.beginBotTurn("b1", "c").allowed).toBe(true); // 30,000 left covers one ~20,000 call
+    spend.recordBotTokens("b1", 20_000);
+    const low = spend.beginBotTurn("b1", "c");
+    expect(low.allowed).toBe(false); // 10,000 left: not enough for a call
+    expect((low as { reason: string }).reason).toContain("less than one model call");
+    spend.recordBotTokens("b1", 10_000);
     const r = spend.beginBotTurn("b1", "c");
     expect(r.allowed).toBe(false);
-    expect(spend.spendNoticeText((r as { reason: string }).reason)).toContain("1,000 of 1,000 tokens this month");
+    expect(spend.spendNoticeText((r as { reason: string }).reason)).toContain("100,000 of 100,000 tokens this month");
     expect(spend.beginBotTurn("b2", "c").allowed).toBe(true);
+    process.env.HOMEBASE_BOT_MIN_PASS_TOKENS = "1";
   });
 
   test("validation, removal, windows, delete", () => {

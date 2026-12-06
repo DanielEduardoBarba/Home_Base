@@ -42,7 +42,7 @@ export function BotSpendPanel({ botId }: { botId: string }) {
   }, [load])
 
   const save = async () => {
-    const v = spendBodyFromDraft(draft)
+    const v = spendBodyFromDraft(draft, state?.cap?.maxTokens ?? null)
     if (!v.ok) {
       setError(v.error)
       return
@@ -77,6 +77,11 @@ export function BotSpendPanel({ botId }: { botId: string }) {
         work for this bot doesn&apos;t start and its chat shows a notice. Leave both blank for no cap.
       </p>
       <p className="hb-bots-empty-hint hb-bots-spend-boundary">{SPEND_CAP_BOUNDARY_NOTE}</p>
+      {state?.warning ? (
+        <p className="hb-bots-spend-warning" role="alert">
+          {state.warning}
+        </p>
+      ) : null}
       {state ? <p className={state.over ? 'hb-bots-spend-over' : ''}>{spendSummary(state)}</p> : null}
       <div className="hb-bots-spend-row">
         <label>
