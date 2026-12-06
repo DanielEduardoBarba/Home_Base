@@ -35,6 +35,10 @@ export type BotWorker = {
   error?: string;
   summary?: string;
   woke?: boolean;
+  /** 1.27: a steer interjected into the running turn (its cancel is not the end). */
+  steerPending?: boolean;
+  steers?: number;
+  resumes?: number;
 };
 
 type Store = { version: 1; workers: BotWorker[] };
@@ -43,6 +47,8 @@ export type BotWorkerRuntime = {
   getBot: (botId: string) => { id: string; name?: string; projectId: string; workspacePath?: string } | null;
   createChat: (projectId: string, opts: { title: string; cwd?: string }) => { id: string };
   startRun: (w: BotWorker, prompt: string) => Promise<void>;
+  /** 1.27: send a message into the worker's running chat (stops the current turn so it runs next). */
+  steerRun?: (w: BotWorker, prompt: string) => Promise<void>;
   cancelRun: (projectId: string, chatId: string) => Promise<boolean>;
   lastAssistantText: (projectId: string, chatId: string) => string;
   onSettled: (
@@ -77,6 +83,24 @@ async function defaultRuntime(): Promise<BotWorkerRuntime> {
         sourceLabel: "Background worker",
         queueIfBusy: true,
         interject: false,
+        quiet: true,
+      });
+    },
+    steerRun: async (w, prompt) => {
+      const bot = bots.getBot(w.botId);
+      const model = bot ? bots.resolveBotModel(bot) : "auto";
+      const { resolveBotModelParams } = await import("./bot_team");
+      await cursor.startCursorRun(w.projectId, {
+        chatId: w.chatId,
+        prompt,
+        model,
+        modelParams: await resolveBotModelParams(model),
+        mode: "agent",
+        cwd: bot?.workspacePath,
+        source: "mcp",
+        sourceLabel: "Background worker (steer)",
+        queueIfBusy: true,
+        interject: true,
         quiet: true,
       });
     },
@@ -324,6 +348,11 @@ export async function settleWorkerRun(info: {
     (x) => x.projectId === info.projectId && x.chatId === info.chatId && x.status === "running",
   );
   if (!found) return null;
+  // 1.27: a steer stops the current turn on purpose; the steer message runs next.
+  if (info.outcome === "cancelled" && found.steerPending) {
+    patchWorker(found.id, { steerPending: false });
+    return getBotWorker(found.id);
+  }
   const r = await rt();
   let summary = "";
   try {
@@ -363,6 +392,102 @@ export async function cancelBotWorker(id: string, scopeBotId?: string): Promise<
   } catch {
     /* already marked cancelled */
   }
+  return getBotWorker(w.id)!;
+}
+
+// ---- 1.27: steer + resume ---------------------------------------------------
+
+export const MAX_STEERS_PER_WORKER = 10;
+export const MAX_RESUMES_PER_WORKER = 5;
+const MAX_STEER = 4_000;
+
+export function buildWorkerSteerPrompt(from: "bot" | "operator", text: string): string {
+  return [
+    `New direction from ${from === "operator" ? "the operator" : "the bot that started you"} (applies from now on):`,
+    text,
+    "",
+    "Adjust the task accordingly and keep going. Finish with the usual short summary.",
+  ].join("\n");
+}
+
+export function buildWorkerResumePrompt(w: BotWorker, note: string): string {
+  return [
+    `Resume this background task: "${w.title}". It ${w.status === "done" ? "finished" : w.status === "cancelled" ? "was stopped" : `stopped with an error${w.error ? ` (${w.error})` : ""}`}.`,
+    "Your earlier work and messages are above in this chat — pick up where it left off; don't redo finished steps.",
+    ...(note ? ["", "Extra direction:", note] : []),
+    "",
+    "Finish with a short plain summary of what you did, what you found, and anything left undone.",
+  ].join("\n");
+}
+
+/** Interject a message into a running worker (it stops the current turn and continues with it). */
+export async function steerBotWorker(
+  id: string,
+  text: unknown,
+  opts: { scopeBotId?: string; from: "bot" | "operator" },
+): Promise<BotWorker> {
+  const w = getBotWorker(id, opts.scopeBotId);
+  if (!w) throw new HttpError(404, "worker not found");
+  if (w.status !== "running") throw new HttpError(409, `worker is ${w.status} — use resume to restart it`);
+  const msg = String(text ?? "").trim();
+  if (!msg) throw new HttpError(400, "message required");
+  if (msg.length > MAX_STEER) throw new HttpError(400, `message too long (max ${MAX_STEER})`);
+  if ((w.steers || 0) >= MAX_STEERS_PER_WORKER) {
+    throw new HttpError(429, `this worker was already steered ${MAX_STEERS_PER_WORKER} times — cancel and start a new one`);
+  }
+  const r = await rt();
+  if (!r.steerRun) throw new HttpError(501, "steering is not available");
+  patchWorker(w.id, { steerPending: true, steers: (w.steers || 0) + 1 });
+  try {
+    await r.steerRun(w, buildWorkerSteerPrompt(opts.from, msg));
+  } catch (e) {
+    patchWorker(w.id, { steerPending: false });
+    throw e;
+  }
+  appendTrace("info", `worker ${w.id} steered (${opts.from})`, "bots");
+  return getBotWorker(w.id)!;
+}
+
+/** Restart a finished / stopped / failed worker in the same chat (same caps as a new worker). */
+export async function resumeBotWorker(
+  id: string,
+  note: unknown,
+  opts: { scopeBotId?: string; from: "bot" | "operator"; fromChatId?: string },
+): Promise<BotWorker> {
+  const w = getBotWorker(id, opts.scopeBotId);
+  if (!w) throw new HttpError(404, "worker not found");
+  if (w.status === "running") throw new HttpError(409, "worker is still running — steer it instead");
+  if (opts.fromChatId && isBotWorkerChat(w.projectId, opts.fromChatId)) {
+    throw new HttpError(400, "background workers cannot resume workers");
+  }
+  if ((w.resumes || 0) >= MAX_RESUMES_PER_WORKER) {
+    throw new HttpError(429, `this worker was already resumed ${MAX_RESUMES_PER_WORKER} times — start a new one`);
+  }
+  const extra = String(note ?? "").trim();
+  if (extra.length > MAX_STEER) throw new HttpError(400, `note too long (max ${MAX_STEER})`);
+  const r = await rt();
+  if (!r.getBot(w.botId)) throw new HttpError(404, "bot not found");
+  const caps = await botWorkerCaps();
+  const running = readStore().workers.filter((x) => x.status === "running");
+  if (running.filter((x) => x.botId === w.botId).length >= caps.perBot) {
+    throw new HttpError(429, `this bot already has ${caps.perBot} background worker(s) running`);
+  }
+  if (running.length >= caps.total) {
+    throw new HttpError(429, `Home Base is at its limit of ${caps.total} background workers`);
+  }
+  const prompt = buildWorkerResumePrompt(w, extra);
+  patchWorker(w.id, {
+    status: "running",
+    endedAt: undefined,
+    error: undefined,
+    woke: undefined,
+    steerPending: false,
+    resumes: (w.resumes || 0) + 1,
+  });
+  appendTrace("info", `worker ${w.id} resumed (${opts.from})`, "bots");
+  void r.startRun(getBotWorker(w.id)!, prompt).catch((e) =>
+    settleWorkerRun({ projectId: w.projectId, chatId: w.chatId, outcome: "error", error: e instanceof Error ? e.message : String(e) }),
+  );
   return getBotWorker(w.id)!;
 }
 

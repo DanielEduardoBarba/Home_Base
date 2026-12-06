@@ -105,6 +105,8 @@ export const SEATMATE_DENIED_BOT_TOOLS = [
   "homebase_bot_trigger_delete",
   "homebase_bot_worker_list",
   "homebase_bot_worker_cancel",
+  "homebase_bot_worker_steer",
+  "homebase_bot_worker_resume",
   "homebase_bot_mailbox_set",
   "homebase_bot_mailbox_clear",
   "homebase_bot_spend_get",
@@ -330,6 +332,10 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_bot_trigger_delete: "bots",
   homebase_bot_worker_list: "bots",
   homebase_bot_worker_cancel: "bots",
+  homebase_bot_worker_steer: "bots",
+  homebase_bot_worker_resume: "bots",
+  homebase_worker_steer: "bots",
+  homebase_worker_resume: "bots",
   homebase_worker_start: "bots",
   homebase_worker_list: "bots",
   homebase_worker_status: "bots",
@@ -3633,6 +3639,39 @@ export function buildHomebaseTools(
           }
         },
       };
+      // 1.27 — steer a running worker / resume a stopped one (operator).
+      tools.homebase_bot_worker_steer = {
+        description: "Send new direction into any running Bot background worker (operator). It stops the current turn and continues with the message.",
+        parameters: {
+          type: "object",
+          properties: { workerId: { type: "string" }, message: { type: "string" } },
+          required: ["workerId", "message"],
+        },
+        execute: async (args) => {
+          const { steerBotWorker, toPublicWorker } = await import("./bot_workers");
+          try {
+            return jsonBot({ worker: toPublicWorker(await steerBotWorker(String(args.workerId || ""), args.message, { from: "operator" })) });
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
+      tools.homebase_bot_worker_resume = {
+        description: "Restart a finished, stopped or failed Bot background worker in its same chat (operator). Worker caps apply.",
+        parameters: {
+          type: "object",
+          properties: { workerId: { type: "string" }, note: { type: "string" } },
+          required: ["workerId"],
+        },
+        execute: async (args) => {
+          const { resumeBotWorker, toPublicWorker } = await import("./bot_workers");
+          try {
+            return jsonBot({ worker: toPublicWorker(await resumeBotWorker(String(args.workerId || ""), args.note, { from: "operator" })) });
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
       // 1.26 — bot event triggers (operator MCP only; seatmates denied).
       tools.homebase_bot_trigger_list = {
         description:
@@ -3864,6 +3903,49 @@ export function buildHomebaseTools(
         const { cancelBotWorker, toPublicWorker } = await import("./bot_workers");
         try {
           return json({ worker: toPublicWorker(await cancelBotWorker(String(args.workerId || ""), me.id)) });
+        } catch (e) {
+          return workerErr(e);
+        }
+      },
+    };
+    // 1.27 — steer / resume your own workers.
+    tools.homebase_worker_steer = {
+      description:
+        "Send new direction into one of your running background workers (it stops its current step and continues with your message). Use when the task changed or it is heading the wrong way.",
+      parameters: {
+        type: "object",
+        properties: { workerId: { type: "string" }, message: { type: "string" } },
+        required: ["workerId", "message"],
+      },
+      execute: async (args) => {
+        const me = await self();
+        if (!me) return json({ ok: false, error: "bot not found" });
+        const { steerBotWorker, toPublicWorker } = await import("./bot_workers");
+        try {
+          return json({ worker: toPublicWorker(await steerBotWorker(String(args.workerId || ""), args.message, { scopeBotId: me.id, from: "bot" })) });
+        } catch (e) {
+          return workerErr(e);
+        }
+      },
+    };
+    tools.homebase_worker_resume = {
+      description:
+        "Restart one of your finished, stopped or failed background workers in its same chat, so it picks up where it left off (optional note with extra direction). Worker limits apply.",
+      parameters: {
+        type: "object",
+        properties: { workerId: { type: "string" }, note: { type: "string" } },
+        required: ["workerId"],
+      },
+      execute: async (args) => {
+        const me = await self();
+        if (!me) return json({ ok: false, error: "bot not found" });
+        const { resumeBotWorker, toPublicWorker } = await import("./bot_workers");
+        try {
+          return json({
+            worker: toPublicWorker(
+              await resumeBotWorker(String(args.workerId || ""), args.note, { scopeBotId: me.id, from: "bot", fromChatId: chatId }),
+            ),
+          });
         } catch (e) {
           return workerErr(e);
         }
