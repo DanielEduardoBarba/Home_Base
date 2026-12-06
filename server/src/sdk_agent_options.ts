@@ -11,7 +11,7 @@
  * (resume_options_missing), so create and resume always get the same set.
  */
 import type { InlineMcpServer } from "./bot_connectors";
-import { BotHookError, inspectBotHookFiles, installBotHooks, type BotHookConfig } from "./bot_hooks";
+import { BotHookError, inspectBotHookFiles, installBotHooks, workspaceIsolationProblems, type BotHookConfig } from "./bot_hooks";
 import { sdkProjectRoot } from "./bot_hook_gitroot";
 import type { McpAuthDecisionLike, McpAuthRequestLike } from "./bot_connector_auth";
 
@@ -55,6 +55,8 @@ export function inspectSdkAgentHooks(
   if (!cwd) problems.push("local.cwd missing");
   // Flag off: the cwd, as in 58dbcdf. gitroot: the root the SDK itself resolves (git toplevel, else cwd).
   const at = cwd && how.mode === "gitroot" ? sdkProjectRoot(cwd) : cwd;
+  // Default mode: refuse when the SDK's project root is not the workspace, or a symlink is on the path.
+  if (cwd && how.mode !== "gitroot") problems.push(...workspaceIsolationProblems(cwd));
   const files = at ? inspectBotHookFiles(at) : { problems: [], hooksPath: undefined };
   problems.push(...files.problems);
   return { ok: problems.length === 0, problems, ...(files.hooksPath ? { hooksPath: files.hooksPath } : {}) };

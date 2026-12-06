@@ -63,7 +63,9 @@ function backupBase(): string {
 /** Same lookup as the SDK's I1: `git rev-parse --show-toplevel` from the cwd, else the cwd. */
 export function sdkProjectRoot(cwd: string): string {
   try {
-    const r = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"], { cwd, stdout: "pipe", stderr: "pipe" });
+    // safe.directory=*: the SDK worker runs as the folder's owner and sees the repo even when
+    // homebased (root) would hit "dubious ownership"; check what the worker will see.
+    const r = Bun.spawnSync(["git", "-c", "safe.directory=*", "rev-parse", "--show-toplevel"], { cwd, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode === 0) {
       const top = new TextDecoder().decode(r.stdout).trim();
       if (top) return resolve(top);

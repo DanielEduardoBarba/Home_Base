@@ -18,10 +18,11 @@
  * hooks.json mid-run. The file is rewritten before every run, and editing it
  * is itself a shell action that goes through the shell hook.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { mintRunHookSecret } from "./internal_secrets";
+import { sdkProjectRoot } from "./bot_hook_gitroot";
 
 export type BotHookConfig = {
   /** Absolute path of hb-hook-approve. */
@@ -82,8 +83,56 @@ export function buildBotHooksJson(cfg: Pick<BotHookConfig, "command" | "url" | "
   return { version: 1, hooks };
 }
 
+/**
+ * Default mode (flag off): the workspace must be exactly what the SDK will treat
+ * as its project root, and nothing on the way may be a symlink. Returns the
+ * reasons a run must be refused (empty = fine). Never writes anything.
+ *  - the SDK reads hooks at `git rev-parse --show-toplevel` from the cwd (else the
+ *    cwd). If that is not the workspace itself (a `git init` in a parent, a repo
+ *    planted above), the hook we write in the workspace would not load.
+ *  - a symlink in the workspace path (or on .cursor / hooks.json / mcp.json) would
+ *    let a write land somewhere else, or make the SDK refuse the config.
+ */
+export function workspaceIsolationProblems(cwd: string): string[] {
+  const problems: string[] = [];
+  const abs = resolve(cwd);
+  // every component of the absolute path, then the files we write or move
+  const parts = abs.split(sep).filter(Boolean);
+  let cur: string = sep;
+  const chain: string[] = [];
+  for (const part of parts) {
+    cur = join(cur, part);
+    chain.push(cur);
+  }
+  for (const extra of [join(abs, ".cursor"), join(abs, ".cursor", "hooks.json"), join(abs, ".cursor", "mcp.json"), join(abs, ".mcp.json")]) chain.push(extra);
+  for (const p of chain) {
+    try {
+      if (lstatSync(p).isSymbolicLink()) {
+        problems.push(`a symlink is in the workspace path: ${p}`);
+        break;
+      }
+    } catch {
+      /* missing: fine */
+    }
+  }
+  let real = abs;
+  try {
+    real = realpathSync(abs);
+  } catch {
+    /* missing workspace: nothing to compare */
+  }
+  const root = sdkProjectRoot(real);
+  if (resolve(root) !== resolve(real)) {
+    problems.push(`the git repository root the SDK would use is ${root}, not the bot workspace ${real}; the hook would not load (a repo was created or planted above the workspace)`);
+  }
+  return problems;
+}
+
 /** Write `<cwd>/.cursor/hooks.json` and move project MCP config aside. The per-run secret lives outside the workspace. */
 export function installBotHooks(cwd: string, cfg: BotHookConfig): { hooksPath: string; movedAside: string[] } {
+  // Default mode never writes anywhere the SDK will not read, nor through a symlink.
+  const iso = workspaceIsolationProblems(cwd);
+  if (iso.length) throw new BotHookError(iso.join("; "));
   const dir = join(cwd, ".cursor");
   mkdirSync(dir, { recursive: true });
   const abs = resolve(cwd);

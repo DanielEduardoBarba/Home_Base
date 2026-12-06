@@ -100,7 +100,9 @@ describe("flag off (default) = 58dbcdf behaviour", () => {
 
   test("builder without mode writes <cwd>/.cursor/hooks.json, moves mcp.json aside, no backups", () => {
     delete process.env.HB_BOT_HOOK_MODE;
-    const repo = gitRepo(join(tmp, "off-repo"));
+    // Plain workspace (no repo above): flag off writes in the cwd exactly as 58dbcdf did.
+    // (A workspace inside a repo is now refused in default mode: bot_hook_default_isolation.test.ts.)
+    const repo = join(tmp, "off-plain");
     const ws = join(repo, "ws");
     mkdirSync(join(ws, ".cursor"), { recursive: true });
     writeFileSync(join(ws, ".cursor", "mcp.json"), "{}");
@@ -109,7 +111,7 @@ describe("flag off (default) = 58dbcdf behaviour", () => {
     buildSdkAgentOptions({ apiKey: "k", model: {}, cwd: ws, customTools: {}, mode: "agent", botRun: true, hook: cfg });
     expect(existsSync(join(ws, ".cursor", "hooks.json"))).toBe(true);
     expect(existsSync(join(ws, ".cursor", "mcp.json.homebase-disabled"))).toBe(true);
-    expect(existsSync(join(repo, ".cursor"))).toBe(false); // root untouched with the flag off
+    expect(existsSync(join(repo, ".cursor"))).toBe(false); // parent untouched with the flag off
     const after = existsSync(process.env.HB_BOT_HOOK_BACKUP_DIR!) ? readdirSync(process.env.HB_BOT_HOOK_BACKUP_DIR!).length : 0;
     expect(after).toBe(before);
   });
