@@ -111,31 +111,55 @@ export function stripGitDiscoveryFromProcessEnv(): string[] {
   return removed;
 }
 
-export function sdkGitEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+/**
+ * The SDK's wRt pins plus hRt's locale/pager overlay (bundled/index.js hRt).
+ * Used for the drift-guard lookup, which must see what I1 will see in the worker.
+ */
+export const SDK_WRT_PINS: Record<string, string> = {
+  LC_ALL: "en_US.UTF-8",
+  LANG: "en_US.UTF-8",
+  LANGUAGE: "en",
+  GIT_PAGER: "cat",
+  GIT_ALLOW_PROTOCOL: "",
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "",
+  GIT_SSH_COMMAND: "ssh -o BatchMode=yes",
+  GCM_INTERACTIVE: "Never",
+  GIT_EDITOR: ":",
+  GIT_SEQUENCE_EDITOR: ":",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_LFS_SKIP_SMUDGE: "1",
+};
+
+function copyEnv(base: NodeJS.ProcessEnv): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(stripGitDiscoveryVars(base))) {
+  for (const [k, v] of Object.entries(base)) {
     if (v === undefined) continue;
     env[k] = v;
   }
-  Object.assign(env, {
-    LC_ALL: "en_US.UTF-8",
-    LANG: "en_US.UTF-8",
-    LANGUAGE: "en",
-    GIT_PAGER: "cat",
-    GIT_ALLOW_PROTOCOL: "",
-    GIT_NO_LAZY_FETCH: "1",
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_ASKPASS: "",
-    GIT_SSH_COMMAND: "ssh -o BatchMode=yes",
-    GCM_INTERACTIVE: "Never",
-    GIT_EDITOR: ":",
-    GIT_SEQUENCE_EDITOR: ":",
-    GIT_OPTIONAL_LOCKS: "0",
-    GIT_LFS_SKIP_SMUDGE: "1",
-  });
+  return env;
+}
+
+export function sdkGitEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env = copyEnv(stripGitDiscoveryVars(base));
+  Object.assign(env, SDK_WRT_PINS, { LC_ALL: "C", LANG: "C", LANGUAGE: "" });
   delete env.GIT_CONFIG;
   return env;
 }
+
+/**
+ * The env I1 actually builds in the worker after our discovery-var strip:
+ * `{...process.env, ...hRt/wRt pins}` with LC_ALL/LANG=en_US.UTF-8 and LANGUAGE=en.
+ * Used only as a drift check against lookupSdkProjectRoot.
+ */
+export function sdkExactMergeEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env = copyEnv(stripGitDiscoveryVars(base));
+  Object.assign(env, SDK_WRT_PINS);
+  delete env.GIT_CONFIG;
+  return env;
+}
+
 
 /** Only this exact "not a repo" case is treated as "the workspace is the root". Anything else is a refusal. */
 export const GIT_NOT_A_REPO_RE = /fatal:\s+not a git repository \(or any of the parent directories\): \.git\s*$/im;
@@ -151,20 +175,21 @@ export function _setGitBinForTests(path: string | null): void {
   gitBinOverride = path;
 }
 
-/**
- * The SDK's I1 lookup, but fail-closed: a nonzero exit other than the clean
- * "not a git repository" case, a missing git, a timeout, or empty stdout is an
- * error (I1/QCr would swallow those as kind:"none" and use the cwd).
- */
-export function lookupSdkProjectRoot(cwd: string): SdkRootLookup {
+/** Override the drift-guard env (tests only): simulate the worker seeing a different merge. */
+let exactEnvOverride: Record<string, string> | null = null;
+export function _setSdkExactMergeEnvForTests(env: Record<string, string> | null): void {
+  exactEnvOverride = env;
+}
+
+function runShowToplevel(cwd: string, env: Record<string, string>, mode: "strict" | "sdk"): SdkRootLookup {
   const git = gitBinOverride || "git";
-  let r: { exitCode: number | null; stdout: Uint8Array | string; stderr: Uint8Array | string; success: boolean; error?: unknown };
+  let r: { exitCode: number | null; stdout: Uint8Array | string; stderr: Uint8Array | string };
   try {
     r = Bun.spawnSync([git, "-c", "safe.directory=*", "rev-parse", "--show-toplevel"], {
       cwd,
       stdout: "pipe",
       stderr: "pipe",
-      env: sdkGitEnv(),
+      env,
       timeout: 8_000,
     });
   } catch (e) {
@@ -176,10 +201,41 @@ export function lookupSdkProjectRoot(cwd: string): SdkRootLookup {
     if (stdout) return { kind: "repository", root: resolve(stdout) };
     return { kind: "error", reason: "git rev-parse --show-toplevel exited 0 but printed no root" };
   }
-  // Bun uses exitCode 1 + error when the binary is missing; git itself uses 128 for "not a repo".
+  if (mode === "sdk") {
+    // QCr treats any non-timeout failure as kind:"none" and uses the cwd. The
+    // drift guard only cares when this lookup actually returns a different root.
+    return { kind: "none" };
+  }
   if (r.exitCode === 128 && GIT_NOT_A_REPO_RE.test(stderr)) return { kind: "none" };
   const why = stderr || (r.exitCode == null ? "git timed out or was killed" : `git exited ${r.exitCode}`);
   return { kind: "error", reason: `git rev-parse failed (${why})` };
+}
+
+/**
+ * The SDK's I1 lookup, but fail-closed: a nonzero exit other than the clean
+ * "not a git repository" case, a missing git, a timeout, or empty stdout is an
+ * error (I1/QCr would swallow those as kind:"none" and use the cwd).
+ */
+export function lookupSdkProjectRoot(cwd: string): SdkRootLookup {
+  return runShowToplevel(cwd, sdkGitEnv(), "strict");
+}
+
+/** I1 as the worker will run it: exact hRt/wRt merge on the already-stripped env. */
+export function lookupSdkExactProjectRoot(cwd: string): SdkRootLookup {
+  return runShowToplevel(cwd, exactEnvOverride || sdkExactMergeEnv(), "sdk");
+}
+
+/**
+ * Refuse when the SDK's own env merge would resolve a project root that is not
+ * this workspace (our stripped lookup and I1 have drifted).
+ */
+export function sdkRootDriftProblems(cwd: string): string[] {
+  const abs = resolve(cwd);
+  const exact = lookupSdkExactProjectRoot(abs);
+  if (exact.kind === "repository" && resolve(exact.root) !== abs) {
+    return [`the SDK's own env merge would resolve the project root to ${exact.root}, not the bot workspace ${abs}`];
+  }
+  return [];
 }
 
 /** Same lookup as the SDK's I1, but errors throw (never silently treated as "cwd is the root"). */

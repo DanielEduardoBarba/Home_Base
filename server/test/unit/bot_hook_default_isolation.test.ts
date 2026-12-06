@@ -22,6 +22,7 @@ beforeAll(() => {
 afterAll(() => {
   if (prev !== undefined) process.env.HB_BOT_HOOK_MODE = prev;
   gitroot._setGitBinForTests(null);
+  gitroot._setSdkExactMergeEnvForTests(null);
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -230,7 +231,8 @@ describe("H9: git lookup cannot fail open", () => {
     expect(env.PATH).toBe("/usr/bin");
     expect(env.GIT_TERMINAL_PROMPT).toBe("0");
     expect(env.GIT_PAGER).toBe("cat");
-    expect(env.LC_ALL).toBe("en_US.UTF-8");
+    expect(env.LC_ALL).toBe("C");
+    expect(env.LANGUAGE).toBe("");
   });
 });
 
@@ -251,5 +253,72 @@ describe("M14: never overwrite *.homebase-disabled", () => {
     expect(readFileSync(join(ws, ".cursor", "mcp.json.homebase-disabled.2"), "utf8")).toBe('{"second":true}');
     expect(existsSync(join(ws, ".cursor", "mcp.json"))).toBe(false);
     expect(uniqueDisabledPath(join(ws, ".cursor", "mcp.json"))).toBe(join(ws, ".cursor", "mcp.json.homebase-disabled.3"));
+  });
+});
+
+
+describe("H9 drift guard and C locale", () => {
+  test("if the SDK's exact env merge would resolve a different root, the run is refused", () => {
+    const planted = join(tmp, "drift-planted");
+    git(planted);
+    const ws = join(tmp, "drift-ws");
+    mkdirSync(ws, { recursive: true });
+    // Simulate a regression where the worker still sees GIT_DIR (strip missed).
+    const merge = gitroot.sdkExactMergeEnv();
+    merge.GIT_DIR = join(planted, ".git");
+    merge.GIT_WORK_TREE = planted;
+    gitroot._setSdkExactMergeEnvForTests(merge);
+    try {
+      const looked = gitroot.lookupSdkExactProjectRoot(ws);
+      expect(looked.kind).toBe("repository");
+      if (looked.kind === "repository") expect(looked.root).toBe(planted);
+      expect(gitroot.lookupSdkProjectRoot(ws).kind).toBe("none"); // our stripped lookup is fine
+      expect(workspaceIsolationProblems(ws).join(" ")).toMatch(/SDK's own env merge/);
+      expect(() => build(ws)).toThrow(/BOT_HOOK_REFUSED.*SDK's own env merge/);
+      expect(existsSync(join(ws, ".cursor"))).toBe(false);
+      expect(existsSync(join(planted, ".cursor"))).toBe(false);
+    } finally {
+      gitroot._setSdkExactMergeEnvForTests(null);
+    }
+  });
+
+  test("a plain workspace has no drift against the exact merge", () => {
+    const ws = join(tmp, "drift-plain");
+    mkdirSync(ws);
+    expect(gitroot.sdkRootDriftProblems(ws)).toEqual([]);
+    expect(workspaceIsolationProblems(ws)).toEqual([]);
+  });
+
+  test("our git lookup uses LC_ALL=C; a missing locale in the process env does not refuse a plain workspace", () => {
+    const keys = ["LANG", "LC_ALL", "LANGUAGE", "LC_MESSAGES", "LC_CTYPE"] as const;
+    const prev: Record<string, string | undefined> = {};
+    for (const k of keys) prev[k] = process.env[k];
+    try {
+      expect(gitroot.sdkGitEnv().LC_ALL).toBe("C");
+      expect(gitroot.sdkGitEnv().LANG).toBe("C");
+      expect(gitroot.sdkGitEnv().LANGUAGE).toBe("");
+      expect(gitroot.sdkExactMergeEnv().LC_ALL).toBe("en_US.UTF-8");
+      expect(gitroot.sdkExactMergeEnv().LANGUAGE).toBe("en");
+
+      const ws = join(tmp, "locale-plain");
+      mkdirSync(ws);
+      for (const k of keys) delete process.env[k];
+      expect(gitroot.lookupSdkProjectRoot(ws).kind).toBe("none");
+      expect(() => build(ws)).not.toThrow();
+
+      // wipe the hooks from the first build so we can build again after changing locale
+      rmSync(join(ws, ".cursor"), { recursive: true, force: true });
+      process.env.LANG = "zz_ZZ.UTF-8";
+      process.env.LC_ALL = "zz_ZZ.UTF-8";
+      process.env.LANGUAGE = "zz";
+      expect(gitroot.lookupSdkProjectRoot(ws).kind).toBe("none");
+      expect(workspaceIsolationProblems(ws)).toEqual([]);
+      expect(() => build(ws)).not.toThrow();
+    } finally {
+      for (const k of keys) {
+        if (prev[k] === undefined) delete process.env[k];
+        else process.env[k] = prev[k];
+      }
+    }
   });
 });

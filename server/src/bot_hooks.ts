@@ -22,7 +22,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { mintRunHookSecret } from "./internal_secrets";
-import { ancestorGitProblems, lookupSdkProjectRoot } from "./bot_hook_gitroot";
+import { ancestorGitProblems, lookupSdkProjectRoot, sdkRootDriftProblems } from "./bot_hook_gitroot";
 
 export type BotHookConfig = {
   /** Absolute path of hb-hook-approve. */
@@ -130,6 +130,9 @@ export function workspaceIsolationProblems(cwd: string): string[] {
   // Independent of git: a .git in any ancestor (dir, file, or symlink) is a refusal.
   // The workspace's own .git is allowed (root == workspace).
   problems.push(...ancestorGitProblems(cwd));
+  // Second lookup with the SDK's exact env merge (as the worker will see it after
+  // our stripping). Refuse if that root is not this workspace.
+  problems.push(...sdkRootDriftProblems(real));
   return problems;
 }
 
