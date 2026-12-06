@@ -79,7 +79,7 @@ function backupBase(): string {
  * so git can run. `-c safe.directory=*` is on the command line so a root
  * homebased sees the same repo the owner-run worker will.
  */
-const GIT_DISCOVERY_VARS = [
+export const GIT_DISCOVERY_VARS = [
   "GIT_DIR",
   "GIT_WORK_TREE",
   "GIT_COMMON_DIR",
@@ -92,9 +92,28 @@ const GIT_DISCOVERY_VARS = [
   "GIT_PREFIX",
 ] as const;
 
+/** Drop git discovery/override vars from an env object (does not mutate the input). */
+export function stripGitDiscoveryVars<T extends Record<string, string | undefined>>(env: T): T {
+  const out = { ...env };
+  for (const k of GIT_DISCOVERY_VARS) delete out[k];
+  return out;
+}
+
+/** Same strip, in place, on this process (in-process Agent.create/resume and the worker at boot). */
+export function stripGitDiscoveryFromProcessEnv(): string[] {
+  const removed: string[] = [];
+  for (const k of GIT_DISCOVERY_VARS) {
+    if (process.env[k] !== undefined) {
+      delete process.env[k];
+      removed.push(k);
+    }
+  }
+  return removed;
+}
+
 export function sdkGitEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(base)) {
+  for (const [k, v] of Object.entries(stripGitDiscoveryVars(base))) {
     if (v === undefined) continue;
     env[k] = v;
   }
@@ -115,7 +134,6 @@ export function sdkGitEnv(base: NodeJS.ProcessEnv = process.env): Record<string,
     GIT_LFS_SKIP_SMUDGE: "1",
   });
   delete env.GIT_CONFIG;
-  for (const k of GIT_DISCOVERY_VARS) delete env[k];
   return env;
 }
 

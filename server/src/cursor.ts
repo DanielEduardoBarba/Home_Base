@@ -27,6 +27,7 @@ import {
 import { listDir, readFile } from "./files";
 import { buildHomebaseTools, wrapPrompt } from "./homebase_tools";
 import { applySeatEnvForAgents } from "./shell_env";
+import { stripGitDiscoveryFromProcessEnv } from "./bot_hook_gitroot";
 import {
   repairProjectOwnership,
   resolveProjectOwner,
@@ -2261,6 +2262,9 @@ function ensureSeatAgentEnv(cwd?: string): void {
     }
     seatAgentEnvUid = seat.seat.uid;
   }
+  // H9: the in-process Agent.create/resume inherits this process.env (SDK I1
+  // spreads it). Strip the same discovery vars the worker env and our check use.
+  stripGitDiscoveryFromProcessEnv();
 }
 
 function toModelSelection(model: string, params?: ModelParamValue[]): { id: string; params?: ModelParamValue[] } {

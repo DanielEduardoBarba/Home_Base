@@ -14,6 +14,7 @@ import {
   type SeatUser,
 } from "./shell_env";
 import { resolveProjectOwner } from "./project_owner";
+import { stripGitDiscoveryVars } from "./bot_hook_gitroot";
 import { appendTrace } from "./trace";
 import {
   FramedWriter,
@@ -131,6 +132,34 @@ export function mergeInjectedEnv(
   return out;
 }
 
+/**
+ * Env for every SDK worker spawn (probe and real runs). Always strips the same
+ * git discovery vars our hook-root check does (GIT_DIR, GIT_WORK_TREE,
+ * GIT_CEILING_DIRECTORIES, …), including any copy from the seat login or a
+ * bot's injected env, so the SDK's I1 and our check agree.
+ */
+export function buildSdkWorkerEnv(
+  seat: SeatUser,
+  opts: { probe?: boolean; extraEnv?: Record<string, string>; scratch?: string } = {},
+): Record<string, string> {
+  const scratch = opts.scratch || `/tmp/homebase-sdk-${seat.uid}-${process.pid}`;
+  const login = loginEnvForUser(seat);
+  const env: Record<string, string> = {
+    ...login,
+    HOME: seat.home,
+    USER: seat.name,
+    LOGNAME: seat.name,
+    HOMEBASE_SDK_WORKER: "1",
+    HOMEBASE_HOME: scratch,
+    HOMEBASE_RUNTIME: join(scratch, ".runtime"),
+    TMPDIR: scratch,
+  };
+  if (opts.probe) env.HOMEBASE_SDK_PROBE = "1";
+  delete env.HOMEBASE_SELF_TEST;
+  const merged = opts.probe ? env : mergeInjectedEnv(env, opts.extraEnv);
+  return stripGitDiscoveryVars(merged);
+}
+
 async function spawnSdkWorkerSession(
   seat: SeatUser,
   opts: { probe?: boolean; extraEnv?: Record<string, string> } = {},
@@ -159,25 +188,13 @@ async function spawnSdkWorkerSession(
     /* best-effort */
   }
 
-  const login = loginEnvForUser(seat);
-  const env: Record<string, string> = {
-    ...login,
-    HOME: seat.home,
-    USER: seat.name,
-    LOGNAME: seat.name,
-    HOMEBASE_SDK_WORKER: "1",
-    HOMEBASE_HOME: scratch,
-    HOMEBASE_RUNTIME: join(scratch, ".runtime"),
-    TMPDIR: scratch,
-  };
-  if (opts.probe) env.HOMEBASE_SDK_PROBE = "1";
-  delete env.HOMEBASE_SELF_TEST;
+  const env = buildSdkWorkerEnv(seat, { ...opts, scratch });
 
   const proc = spawn(cmd, {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
-    env: opts.probe ? env : mergeInjectedEnv(env, opts.extraEnv),
+    env,
   });
 
   const stdout = proc.stdout as ReadableStream<Uint8Array>;

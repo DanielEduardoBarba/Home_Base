@@ -31,6 +31,8 @@ type PendingTool = {
 };
 
 export async function runCursorSdkWorker(): Promise<number> {
+  const { stripGitDiscoveryFromProcessEnv } = await import("./bot_hook_gitroot");
+  stripGitDiscoveryFromProcessEnv();
   const uid = currentUid();
   const gid = currentGid();
   send({
@@ -183,6 +185,7 @@ export async function runCursorSdkWorker(): Promise<number> {
                 : undefined,
           });
           const createOpts = sdkOpts.create;
+          stripGitDiscoveryFromProcessEnv();
           if (agentId) {
             try {
               agent = await Agent.resume(agentId, sdkOpts.resume as never);
