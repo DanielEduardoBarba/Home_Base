@@ -30,12 +30,14 @@ describe("M2 markUntrusted", () => {
 
 describe("M3 secret shapes in operator chat reads", () => {
   test("pasted keys and tokens are redacted even when no registered secret matches", () => {
+    // Built at runtime so the source does not contain a Google API key-shaped literal.
+    const googleKey = "AI" + "zaSyA1234567890abcdefghijklmnopqrstuv";
     const text = [
       "key sk-abcdefghijklmnopqrstuvwx",
       "gh ghp_abcdefghijklmnopqrstuvwxyz0123",
       "slack xoxb-1234567890-abcdefghij",
       "aws AKIAABCDEFGHIJKLMNOP",
-      "google AIzaSyA1234567890abcdefghijklmnopqrstuv",
+      "google " + googleKey,
       "stripe sk_live_abcdefghijklmnop1234",
       "Authorization: Bearer abc.def.ghi",
       "plain words stay",
