@@ -139,13 +139,16 @@ export function getBotSpend(botId: string, now = Date.now()): {
   reason: string;
   /** Set when an existing token cap is below the minimum (it keeps working as set). */
   warning?: string;
+  /** Set when the token cap is too small for real work (about 2 model calls at 50,000). */
+  capLabel?: string;
 } {
   const s = readStore();
   const usage = { ...usageFor(s, botId, now) };
   const cap = s.caps[botId] || null;
   const reason = overReason(cap, usage, botId);
   const warning = capWarning(cap);
-  return { cap, usage, over: !!reason, reason, ...(warning ? { warning } : {}) };
+  const capLabel = spendCapLabel(cap?.maxTokens);
+  return { cap, usage, over: !!reason, reason, ...(warning ? { warning } : {}), ...(capLabel ? { capLabel } : {}) };
 }
 
 /**
@@ -186,8 +189,19 @@ export function capWarning(cap: BotSpendCap | null): string {
   );
 }
 
+/** Token caps below this let a bot do very little (H5). */
+export const USEFUL_TOKEN_CAP = 200_000;
+/** The label shown wherever a cap is set (UI, API and MCP say the same). */
+export const SPEND_CAP_LABEL =
+  "A 50,000-token cap allows only about 2 model calls: roughly one short answer, not a multi-tool task. For a tight limit use a turn cap (it is exact); a token cap that lets a bot finish real work needs about 200,000 or more.";
+/** The label for a given token cap (empty when the cap is big enough for real work). */
+export function spendCapLabel(maxTokens?: number | null): string {
+  return maxTokens && maxTokens < USEFUL_TOKEN_CAP ? SPEND_CAP_LABEL : "";
+}
+
 /** Plain statement of how exact the cap is (UI, API and MCP say the same). */
 export const SPEND_CAP_BOUNDARY_NOTE =
+  SPEND_CAP_LABEL + " " +
   "A turn cap is exact. A token cap needs at least 50,000 tokens (a model call is about 17,000, mostly the bot's context); " +
   "smaller caps already set stay as set and show a warning, and new ones are refused — use a turn cap instead. " +
   "Before EVERY model call Home Base checks that what is left covers that call's estimated size (the bot's recent calls, " +

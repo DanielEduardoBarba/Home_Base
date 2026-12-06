@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { BotSpendPanel } from './BotSpendPanel'
-import { MIN_TOKEN_CAP, SPEND_CAP_BOUNDARY_NOTE, spendBodyFromDraft } from '../../lib/botSpendForm'
+import { MIN_TOKEN_CAP, SPEND_CAP_BOUNDARY_NOTE, SPEND_CAP_LABEL, spendBodyFromDraft, spendCapLabelFor } from '../../lib/botSpendForm'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -41,5 +41,19 @@ describe('warning for an existing low cap (mobile-safe)', () => {
     expect(src).toContain("role=\"alert\"")
     const css = readFileSync(join(import.meta.dir, '../../app/globals.css'), 'utf8')
     expect(css).toMatch(/\.hb-bots-spend-warning[^}]*overflow-wrap: anywhere/)
+  })
+})
+
+describe('H5 cap label', () => {
+  test('says 50k is about 2 model calls and a turn cap is better, only for small token caps', () => {
+    expect(SPEND_CAP_LABEL).toContain('50,000-token cap allows only about 2 model calls')
+    expect(SPEND_CAP_LABEL).toContain('turn cap')
+    expect(spendCapLabelFor('50000')).toBe(SPEND_CAP_LABEL)
+    expect(spendCapLabelFor('50,000')).toBe(SPEND_CAP_LABEL)
+    expect(spendCapLabelFor('199999')).toBe(SPEND_CAP_LABEL)
+    expect(spendCapLabelFor('200000')).toBe('')
+    expect(spendCapLabelFor('')).toBe('')
+    expect(spendCapLabelFor('abc')).toBe('')
+    expect(SPEND_CAP_BOUNDARY_NOTE.startsWith(SPEND_CAP_LABEL)).toBe(true)
   })
 })

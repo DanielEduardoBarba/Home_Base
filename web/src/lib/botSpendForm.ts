@@ -2,7 +2,7 @@
 export type SpendPeriod = 'day' | 'week' | 'month'
 export type BotSpendCap = { period: SpendPeriod; maxTokens?: number; maxTurns?: number; updatedAt?: number }
 export type BotSpendUsage = { window: string; tokens: number; turns: number }
-export type BotSpendState = { cap: BotSpendCap | null; usage: BotSpendUsage; over: boolean; reason: string; warning?: string }
+export type BotSpendState = { cap: BotSpendCap | null; usage: BotSpendUsage; over: boolean; reason: string; warning?: string; capLabel?: string }
 
 /** Smallest token cap a NEW cap may have (a model call is ~17,000 tokens, mostly context). */
 export const MIN_TOKEN_CAP = 50_000
@@ -51,6 +51,19 @@ export function spendSummary(s: BotSpendState | null): string {
   return s.over ? `${used} Paused at its cap (${s.reason}).` : used
 }
 
+/** Token caps below this let a bot do very little. */
+export const USEFUL_TOKEN_CAP = 200_000
+/** Same wording as the server's SPEND_CAP_LABEL. */
+export const SPEND_CAP_LABEL =
+  "A 50,000-token cap allows only about 2 model calls: roughly one short answer, not a multi-tool task. For a tight limit use a turn cap (it is exact); a token cap that lets a bot finish real work needs about 200,000 or more."
+
+/** The label for a token cap typed in the form (empty when it is big enough for real work). */
+export function spendCapLabelFor(raw: string): string {
+  const n = Number(String(raw).replace(/[,_\s]/g, ''))
+  return Number.isFinite(n) && n > 0 && n < USEFUL_TOKEN_CAP ? SPEND_CAP_LABEL : ''
+}
+
 /** Same wording as the server's SPEND_CAP_BOUNDARY_NOTE. */
 export const SPEND_CAP_BOUNDARY_NOTE =
+  SPEND_CAP_LABEL + " " +
   "A turn cap is exact. A token cap needs at least 50,000 tokens (a model call is about 17,000, mostly the bot's context); smaller caps already set stay as set and show a warning, and new ones are refused — use a turn cap instead. Before EVERY model call Home Base checks that what is left covers that call's estimated size (the bot's recent calls, or about 20,000 until it has any) and stops the run if not; a call that is streaming is also stopped once its output reaches the cap. A call already in flight is not cut inside its prompt, so a cap is passed only when a call is bigger than estimated (about 10% or less at 50,000 and up)."

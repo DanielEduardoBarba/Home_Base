@@ -12,6 +12,7 @@ import {
   spendBodyFromDraft,
   spendSummary,
   SPEND_CAP_BOUNDARY_NOTE,
+  spendCapLabelFor,
   type BotSpendState,
   type SpendDraft,
   type SpendPeriod,
@@ -125,6 +126,11 @@ export function BotSpendPanel({ botId }: { botId: string }) {
           </button>
         ) : null}
       </div>
+      {spendCapLabelFor(draft.maxTokens) ? (
+        <p className="hb-bots-spend-warning hb-bots-spend-label" role="note">
+          {spendCapLabelFor(draft.maxTokens)}
+        </p>
+      ) : null}
       {error ? <p className="hb-bots-error">{error}</p> : null}
     </div>
   )

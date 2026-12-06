@@ -167,7 +167,31 @@ describe("cap boundary is stated plainly", () => {
     const app = readFileSync(join(import.meta.dir, "../../src/app.ts"), "utf8");
     expect(app.match(/note: SPEND_CAP_BOUNDARY_NOTE/g)?.length).toBe(2); // GET + PUT /spend
     const web = readFileSync(join(import.meta.dir, "../../../web/src/lib/botSpendForm.ts"), "utf8");
-    expect(web).toContain(spend.SPEND_CAP_BOUNDARY_NOTE);
+    // the web note is label + body; both halves must match the server's text exactly
+    expect(web).toContain(spend.SPEND_CAP_LABEL);
+    expect(web).toContain(spend.SPEND_CAP_BOUNDARY_NOTE.slice(spend.SPEND_CAP_LABEL.length + 1));
+    expect(spend.SPEND_CAP_BOUNDARY_NOTE.startsWith(spend.SPEND_CAP_LABEL)).toBe(true);
+  });
+
+  test("H5: the label says 50k is about 2 calls and a turn cap is better; it rides on the note (MCP descriptions + API) and on small caps", () => {
+    expect(spend.SPEND_CAP_LABEL).toContain("50,000-token cap allows only about 2 model calls");
+    expect(spend.SPEND_CAP_LABEL).toContain("turn cap");
+    expect(spend.spendCapLabel(50_000)).toBe(spend.SPEND_CAP_LABEL);
+    expect(spend.spendCapLabel(199_999)).toBe(spend.SPEND_CAP_LABEL);
+    expect(spend.spendCapLabel(200_000)).toBe("");
+    expect(spend.spendCapLabel(null)).toBe("");
+    // MCP spend_get / spend_set descriptions and the GET/PUT note carry the note, which starts with the label
+    expect(spend.SPEND_CAP_BOUNDARY_NOTE.startsWith("A 50,000-token cap allows only about 2 model calls")).toBe(true);
+  });
+
+  test("H5: a saved small cap comes back with capLabel from getBotSpend (MCP get/set and the API return it)", () => {
+    const id = "bot_label";
+    spend.setBotSpendCap(id, { period: "day", maxTokens: 50_000 });
+    expect(spend.getBotSpend(id).capLabel).toBe(spend.SPEND_CAP_LABEL);
+    spend.setBotSpendCap(id, { period: "day", maxTokens: 400_000 });
+    expect(spend.getBotSpend(id).capLabel).toBeUndefined();
+    spend.setBotSpendCap(id, { period: "day", maxTurns: 5 });
+    expect(spend.getBotSpend(id).capLabel).toBeUndefined();
   });
 });
 
