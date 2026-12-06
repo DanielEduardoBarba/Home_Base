@@ -138,20 +138,20 @@ describe("SDK worker env strips the same discovery vars as our check", () => {
     const cursor = readFileSync(new URL("../../src/cursor.ts", import.meta.url).pathname, "utf8");
     // the only worker spawn passes env from buildSdkWorkerEnv (probe and real runs share it)
     expect(host).toContain("env = buildSdkWorkerEnv(");
-    expect(host).toContain("return stripGitDiscoveryVars(merged)");
+    expect(host).toContain("const out = stripGitDiscoveryVars(merged)");
     const spawns = [...host.matchAll(/\bspawn\(/g)];
     expect(spawns.length).toBe(1);
     expect(host).toMatch(/const proc = spawn\(cmd, \{[\s\S]*?env,/m);
     // worker strips at boot and again before create/resume; in-process path does too
     expect(worker).toContain("stripGitDiscoveryFromProcessEnv()");
     expect(worker.split("stripGitDiscoveryFromProcessEnv()").length - 1).toBeGreaterThanOrEqual(2);
-    expect(cursor).toContain("stripGitDiscoveryFromProcessEnv()");
+    expect(cursor).toContain("hardenProcessEnvForSdk()");
     // the shared constant is what both the check and the worker env use
     expect(gitroot.GIT_DISCOVERY_VARS).toContain("GIT_DIR");
     expect(gitroot.GIT_DISCOVERY_VARS).toContain("GIT_WORK_TREE");
     expect(gitroot.GIT_DISCOVERY_VARS).toContain("GIT_CEILING_DIRECTORIES");
     expect(gitroot.GIT_DISCOVERY_VARS).toContain("GIT_COMMON_DIR");
-    expect(host).toContain('import { stripGitDiscoveryVars } from "./bot_hook_gitroot"');
+    expect(host).toMatch(/import \{[^}]*stripGitDiscoveryVars[^}]*\} from "\.\/bot_hook_gitroot"/);
   });
 
   test("stripGitDiscoveryFromProcessEnv clears this process before Agent.create would inherit it", () => {

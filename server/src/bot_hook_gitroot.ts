@@ -42,6 +42,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { RUNTIME_DIR } from "./config";
+import { ensureTrustedGit, gitResolutionProblems, whichIn, withTrustedFirst } from "./trusted_git";
 
 export const GITROOT_MODE = "gitroot";
 
@@ -92,23 +93,73 @@ export const GIT_DISCOVERY_VARS = [
   "GIT_PREFIX",
 ] as const;
 
-/** Drop git discovery/override vars from an env object (does not mutate the input). */
+/** Git config injected through the environment (can set core.worktree, core.hooksPath, …). */
+const GIT_CONFIG_ENV_RE = /^GIT_CONFIG_(KEY|VALUE)_\d+$/;
+function isGitConfigEnvVar(k: string): boolean {
+  return k === "GIT_CONFIG_PARAMETERS" || k === "GIT_CONFIG_COUNT" || GIT_CONFIG_ENV_RE.test(k);
+}
+
+/** Did the env carry Home Base's own `safe.directory=*` pair (applySeatEnvForAgents)? */
+function hadSafeDirectoryPair(env: Record<string, string | undefined>): boolean {
+  const n = Number(env.GIT_CONFIG_COUNT || "0");
+  for (let i = 0; Number.isFinite(n) && i < n; i++) {
+    if (env[`GIT_CONFIG_KEY_${i}`] === "safe.directory" && env[`GIT_CONFIG_VALUE_${i}`] === "*") return true;
+  }
+  return false;
+}
+
+/**
+ * Drop git discovery/override vars AND env-injected git config (GIT_CONFIG_PARAMETERS,
+ * GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n, GIT_CONFIG_VALUE_n) from an env object (does not
+ * mutate the input). Home Base's own `safe.directory=*` pair (set for root-run seat
+ * worktrees, HB-OWN-01) is kept as the single fixed pair when it was present; every
+ * other injected key is dropped.
+ */
 export function stripGitDiscoveryVars<T extends Record<string, string | undefined>>(env: T): T {
-  const out = { ...env };
+  const keepSafe = hadSafeDirectoryPair(env);
+  const out: Record<string, string | undefined> = { ...env };
   for (const k of GIT_DISCOVERY_VARS) delete out[k];
-  return out;
+  for (const k of Object.keys(out)) if (isGitConfigEnvVar(k)) delete out[k];
+  if (keepSafe) {
+    out.GIT_CONFIG_COUNT = "1";
+    out.GIT_CONFIG_KEY_0 = "safe.directory";
+    out.GIT_CONFIG_VALUE_0 = "*";
+  }
+  return out as T;
 }
 
 /** Same strip, in place, on this process (in-process Agent.create/resume and the worker at boot). */
 export function stripGitDiscoveryFromProcessEnv(): string[] {
+  const before = { ...process.env } as Record<string, string | undefined>;
+  const after = stripGitDiscoveryVars(before);
   const removed: string[] = [];
-  for (const k of GIT_DISCOVERY_VARS) {
-    if (process.env[k] !== undefined) {
+  for (const k of Object.keys(before)) {
+    if (after[k] === undefined) {
       delete process.env[k];
       removed.push(k);
+    } else if (after[k] !== before[k]) {
+      process.env[k] = after[k] as string;
     }
   }
+  for (const k of Object.keys(after)) if (before[k] === undefined && after[k] !== undefined) process.env[k] = after[k] as string;
   return removed;
+}
+
+/**
+ * Everything an in-process SDK call (Agent.create/resume, which spreads process.env into
+ * its git calls) needs: discovery/config vars stripped and the trusted git dir first in
+ * PATH. Best effort: when the trusted git is unavailable PATH is left alone and the bot
+ * run itself is refused by the guard (gitResolutionProblems).
+ */
+export function hardenProcessEnvForSdk(): { removed: string[]; trustedGit?: string; problem?: string } {
+  const removed = stripGitDiscoveryFromProcessEnv();
+  try {
+    const t = ensureTrustedGit();
+    process.env.PATH = withTrustedFirst(process.env.PATH || "", t.dir);
+    return { removed, trustedGit: t.gitLink };
+  } catch (e) {
+    return { removed, problem: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /**
@@ -132,7 +183,7 @@ export const SDK_WRT_PINS: Record<string, string> = {
   GIT_LFS_SKIP_SMUDGE: "1",
 };
 
-function copyEnv(base: NodeJS.ProcessEnv): Record<string, string> {
+function copyEnv(base: Record<string, string | undefined>): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
     if (v === undefined) continue;
@@ -141,7 +192,7 @@ function copyEnv(base: NodeJS.ProcessEnv): Record<string, string> {
   return env;
 }
 
-export function sdkGitEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function sdkGitEnv(base: Record<string, string | undefined> = process.env): Record<string, string> {
   const env = copyEnv(stripGitDiscoveryVars(base));
   Object.assign(env, SDK_WRT_PINS, { LC_ALL: "C", LANG: "C", LANGUAGE: "" });
   delete env.GIT_CONFIG;
@@ -153,7 +204,7 @@ export function sdkGitEnv(base: NodeJS.ProcessEnv = process.env): Record<string,
  * `{...process.env, ...hRt/wRt pins}` with LC_ALL/LANG=en_US.UTF-8 and LANGUAGE=en.
  * Used only as a drift check against lookupSdkProjectRoot.
  */
-export function sdkExactMergeEnv(base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function sdkExactMergeEnv(base: Record<string, string | undefined> = process.env): Record<string, string> {
   const env = copyEnv(stripGitDiscoveryVars(base));
   Object.assign(env, SDK_WRT_PINS);
   delete env.GIT_CONFIG;
@@ -181,8 +232,26 @@ export function _setSdkExactMergeEnvForTests(env: Record<string, string> | null)
   exactEnvOverride = env;
 }
 
-function runShowToplevel(cwd: string, env: Record<string, string>, mode: "strict" | "sdk"): SdkRootLookup {
-  const git = gitBinOverride || "git";
+function runShowToplevel(cwd: string, envIn: Record<string, string>, mode: "strict" | "sdk"): SdkRootLookup {
+  // Never execute whatever `git` the bot's PATH finds (that would run a bot-planted file
+  // as homebased). Strict: our own check runs the trusted absolute git. Sdk: the SDK's
+  // lookup uses PATH, so its `git` must BE the trusted one; if not, report that without running it.
+  let git: string;
+  let env = envIn;
+  try {
+    const t = ensureTrustedGit();
+    if (mode === "sdk") {
+      const found = whichIn(envIn.PATH || "", "git");
+      if (found !== t.gitLink) {
+        return { kind: "error", reason: `under the worker PATH, \`git\` resolves to ${found ?? "nothing"}, not the trusted ${t.gitLink}; the SDK's project-root lookup would run it` };
+      }
+    }
+    git = (mode === "strict" && gitBinOverride) || t.gitLink;
+    env = { ...envIn, PATH: withTrustedFirst(envIn.PATH || "", t.dir) };
+  } catch (e) {
+    if (mode === "strict" && gitBinOverride) git = gitBinOverride;
+    else return { kind: "error", reason: `the trusted git is not available (${e instanceof Error ? e.message : String(e)})` };
+  }
   let r: { exitCode: number | null; stdout: Uint8Array | string; stderr: Uint8Array | string };
   try {
     r = Bun.spawnSync([git, "-c", "safe.directory=*", "rev-parse", "--show-toplevel"], {
@@ -215,23 +284,30 @@ function runShowToplevel(cwd: string, env: Record<string, string>, mode: "strict
  * The SDK's I1 lookup, but fail-closed: a nonzero exit other than the clean
  * "not a git repository" case, a missing git, a timeout, or empty stdout is an
  * error (I1/QCr would swallow those as kind:"none" and use the cwd).
+ * Always runs the trusted absolute git.
  */
 export function lookupSdkProjectRoot(cwd: string): SdkRootLookup {
   return runShowToplevel(cwd, sdkGitEnv(), "strict");
 }
 
-/** I1 as the worker will run it: exact hRt/wRt merge on the already-stripped env. */
-export function lookupSdkExactProjectRoot(cwd: string): SdkRootLookup {
-  return runShowToplevel(cwd, exactEnvOverride || sdkExactMergeEnv(), "sdk");
+/**
+ * I1 as the worker will run it: the exact hRt/wRt merge on `env` (the env the SDK will see:
+ * the worker's process.env, or buildSdkWorkerEnv's result), PATH included. Errors when `git`
+ * under that PATH is not the trusted one (and then does not run it).
+ */
+export function lookupSdkExactProjectRoot(cwd: string, env: Record<string, string | undefined> = process.env): SdkRootLookup {
+  return runShowToplevel(cwd, exactEnvOverride || sdkExactMergeEnv(env), "sdk");
 }
 
 /**
- * Refuse when the SDK's own env merge would resolve a project root that is not
- * this workspace (our stripped lookup and I1 have drifted).
+ * Refuse when the SDK's own env merge (on `env`, default this process's env, which is the
+ * worker's when this runs inside the worker) would resolve a project root that is not this
+ * workspace, or would run a `git` that is not the trusted one.
  */
-export function sdkRootDriftProblems(cwd: string): string[] {
+export function sdkRootDriftProblems(cwd: string, env: Record<string, string | undefined> = process.env): string[] {
   const abs = resolve(cwd);
-  const exact = lookupSdkExactProjectRoot(abs);
+  const exact = lookupSdkExactProjectRoot(abs, env);
+  if (exact.kind === "error") return [exact.reason];
   if (exact.kind === "repository" && resolve(exact.root) !== abs) {
     return [`the SDK's own env merge would resolve the project root to ${exact.root}, not the bot workspace ${abs}`];
   }

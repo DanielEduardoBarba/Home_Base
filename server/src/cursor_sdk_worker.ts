@@ -166,6 +166,9 @@ export async function runCursorSdkWorker(): Promise<number> {
           }
           const modelSel = modelParams.length ? { id: model, params: modelParams } : { id: model };
           const { buildSdkAgentOptions } = await import("./sdk_agent_options");
+          // Strip first so the guard inside buildSdkAgentOptions (git resolution + drift on
+          // this process's exact env and PATH) sees what the SDK will see.
+          stripGitDiscoveryFromProcessEnv();
           const mcpServers =
             msg.mcpServers && typeof msg.mcpServers === "object" && !Array.isArray(msg.mcpServers)
               ? (msg.mcpServers as never)

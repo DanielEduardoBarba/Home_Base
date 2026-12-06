@@ -211,6 +211,14 @@ try {
   const rec = recoverGitrootHooks();
   if (rec.restored.length) logInfo(`restored gitroot hook backups: ${rec.restored.join(", ")}`, "boot");
   if (rec.problems.length) logWarn(`gitroot hook restore problems: ${rec.problems.join("; ")}`, "boot");
+  // H9-PATH: resolve the system git once and (re)build the trusted git dir the SDK worker's PATH starts with.
+  try {
+    const { ensureTrustedGit } = await import("./trusted_git");
+    const tg = ensureTrustedGit();
+    logInfo(`trusted git ${tg.gitLink} -> ${tg.target}`, "boot");
+  } catch (e) {
+    logWarn(`trusted git unavailable, bot runs will be refused: ${e instanceof Error ? e.message : String(e)}`, "boot");
+  }
   const { selfCheckBotHooks } = await import("./bot_hooks");
   const hc = await selfCheckBotHooks();
   if (hc.ok) logInfo("bot approval hook registered (settingSources=[project], isolated hooks.json)", "boot");

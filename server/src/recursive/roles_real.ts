@@ -49,6 +49,7 @@ export async function runOneShotAgent(opts: {
     agent = h.agent;
   } else {
     const { Agent } = await import("@cursor/sdk");
+    (await import("../bot_hook_gitroot")).hardenProcessEnvForSdk();
     agent = await Agent.create({
       apiKey,
       model: { id: opts.model },

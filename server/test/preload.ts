@@ -25,6 +25,14 @@ if (!process.env.HOMEBASE_BOT_WORKSPACES_ROOT) {
   process.env.HOMEBASE_BOT_WORKSPACES_ROOT = join(dir, "bot-workspaces");
 }
 
+// H9-PATH: bot-run guards require `git` on PATH to be Home Base's trusted entry, as it is in the
+// real worker env. Mirror that here (the dir lives in the throwaway folder).
+if (!process.env.HB_TRUSTED_BIN_DIR) process.env.HB_TRUSTED_BIN_DIR = join(dir, "trusted-bin");
+{
+  const { hardenProcessEnvForSdk } = await import("../src/bot_hook_gitroot");
+  hardenProcessEnvForSdk();
+}
+
 process.on("exit", () => {
   try {
     rmSync(dir, { recursive: true, force: true });

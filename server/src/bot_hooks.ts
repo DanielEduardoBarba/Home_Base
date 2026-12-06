@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { mintRunHookSecret } from "./internal_secrets";
 import { ancestorGitProblems, lookupSdkProjectRoot, sdkRootDriftProblems } from "./bot_hook_gitroot";
+import { gitResolutionProblems } from "./trusted_git";
 
 export type BotHookConfig = {
   /** Absolute path of hb-hook-approve. */
@@ -121,6 +122,11 @@ export function workspaceIsolationProblems(cwd: string): string[] {
   } catch {
     /* missing workspace: nothing to compare */
   }
+  // H9-PATH: the `git` the SDK will run (this process's PATH: the worker's own when we run
+  // inside the worker right before Agent.create/resume) must be the trusted one. Checked
+  // first, and nothing found on PATH is ever executed.
+  const gitProblems = gitResolutionProblems(process.env);
+  problems.push(...gitProblems);
   const looked = lookupSdkProjectRoot(real);
   if (looked.kind === "error") {
     problems.push(looked.reason);
@@ -132,7 +138,7 @@ export function workspaceIsolationProblems(cwd: string): string[] {
   problems.push(...ancestorGitProblems(cwd));
   // Second lookup with the SDK's exact env merge (as the worker will see it after
   // our stripping). Refuse if that root is not this workspace.
-  problems.push(...sdkRootDriftProblems(real));
+  if (gitProblems.length === 0) problems.push(...sdkRootDriftProblems(real));
   return problems;
 }
 

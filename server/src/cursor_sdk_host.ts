@@ -14,7 +14,9 @@ import {
   type SeatUser,
 } from "./shell_env";
 import { resolveProjectOwner } from "./project_owner";
-import { stripGitDiscoveryVars } from "./bot_hook_gitroot";
+import { sdkExactMergeEnv, sdkRootDriftProblems, stripGitDiscoveryVars } from "./bot_hook_gitroot";
+import { BotHookError } from "./bot_hooks";
+import { ensureTrustedGit, gitResolutionProblems, withTrustedFirst } from "./trusted_git";
 import { appendTrace } from "./trace";
 import {
   FramedWriter,
@@ -157,12 +159,25 @@ export function buildSdkWorkerEnv(
   if (opts.probe) env.HOMEBASE_SDK_PROBE = "1";
   delete env.HOMEBASE_SELF_TEST;
   const merged = opts.probe ? env : mergeInjectedEnv(env, opts.extraEnv);
-  return stripGitDiscoveryVars(merged);
+  const out = stripGitDiscoveryVars(merged);
+  // H9-PATH: the SDK resolves `git` through this PATH, and the login-env PATH starts with
+  // bot-writable ~/.local/bin, ~/.bun/bin and pnpm. Put Home Base's trusted git dir first
+  // (it holds only a `git` symlink to the absolute system git) and tell the worker where
+  // it is (the worker's HOMEBASE_RUNTIME is a scratch dir, so it can't derive it).
+  delete out.HB_TRUSTED_BIN_DIR;
+  try {
+    const t = ensureTrustedGit();
+    out.PATH = withTrustedFirst(out.PATH || "", t.dir);
+    out.HB_TRUSTED_BIN_DIR = t.dir;
+  } catch {
+    /* bot runs are refused by the guard (gitResolutionProblems); other runs keep going */
+  }
+  return out;
 }
 
 async function spawnSdkWorkerSession(
   seat: SeatUser,
-  opts: { probe?: boolean; extraEnv?: Record<string, string> } = {},
+  opts: { probe?: boolean; extraEnv?: Record<string, string>; guardCwd?: string } = {},
 ): Promise<WorkerSession> {
   const inner = resolveSdkWorkerCmd();
   if (opts.probe) inner.push("--probe");
@@ -188,7 +203,15 @@ async function spawnSdkWorkerSession(
     /* best-effort */
   }
 
-  const env = buildSdkWorkerEnv(seat, { ...opts, scratch });
+  const env = buildSdkWorkerEnv(seat, { probe: opts.probe, extraEnv: opts.extraEnv, scratch });
+
+  // Bot runs: check the exact env the worker will get (PATH included) BEFORE spawning.
+  // The worker repeats it inside itself right before Agent.create/resume.
+  if (opts.guardCwd) {
+    const problems = [...gitResolutionProblems(env)];
+    if (problems.length === 0) problems.push(...sdkRootDriftProblems(opts.guardCwd, sdkExactMergeEnv(env)));
+    if (problems.length) throw new BotHookError(problems.join("; "));
+  }
 
   const proc = spawn(cmd, {
     stdin: "pipe",
@@ -300,7 +323,11 @@ export async function createOwnerSdkAgentHandle(opts: {
     opts.owner && opts.owner.uid > 0
       ? opts.owner
       : resolveProjectOwner(opts.cwd);
-  const session = await spawnSdkWorkerSession(seat, { probe: false, extraEnv: opts.extraEnv });
+  const session = await spawnSdkWorkerSession(seat, {
+    probe: false,
+    extraEnv: opts.extraEnv,
+    guardCwd: opts.botRun || opts.hook ? opts.cwd : undefined,
+  });
 
   if (session.ready.uid !== seat.uid) {
     await session.kill();
