@@ -113,6 +113,9 @@ export const SEATMATE_DENIED_BOT_TOOLS = [
   "homebase_bot_rename",
   "homebase_bot_transcript_grant",
   "homebase_bot_transcript_revoke",
+  // 1.27: operator read of any chat would bypass transcript grants; room posts speak as the operator.
+  "homebase_bot_chat_read",
+  "homebase_room_post",
 ] as const;
 
 export const HUMAN_ONLY_CAPABILITIES = [
@@ -2734,7 +2737,70 @@ export function buildHomebaseTools(
       },
     };
 
+    // 1.27 — operator reads for QA (A/B harness): a bot's or room's chat, and the model list.
+    tools.homebase_bot_chat_read = {
+      description:
+        "Operator read-only: a Bot's chat history (primary chat by default, or chatId), or a team room's (groupId). " +
+        "Only qa-* bots or bots the operator granted one at a time in the web app; personal-side bots need a cross-side grant. " +
+        "Newest last; injected secret values are scrubbed. limit default 50, max 200.",
+      parameters: {
+        type: "object",
+        properties: {
+          botId: { type: "string" },
+          groupId: { type: "string" },
+          chatId: { type: "string" },
+          limit: { type: "number" },
+        },
+      },
+      execute: async (args) => {
+        const { readBotChatForOperator } = await import("./bot_chat_read");
+        try {
+          return jsonBot(
+            readBotChatForOperator({
+              botId: args.botId != null ? String(args.botId) : undefined,
+              groupId: args.groupId != null ? String(args.groupId) : undefined,
+              chatId: args.chatId != null ? String(args.chatId) : undefined,
+              limit: args.limit != null ? Number(args.limit) : undefined,
+            }),
+          );
+        } catch (e) {
+          return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+      },
+    };
+    tools.homebase_models_list = {
+      description: "Read-only: the models Home Base can run (from the Cursor SDK), plus the Bots default model.",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        const { listModels } = await import("./cursor");
+        const { getBotsSettings } = await import("./bots");
+        try {
+          return jsonBot({ ...(await listModels()), botsDefaultModel: getBotsSettings().defaultModel });
+        } catch (e) {
+          return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+      },
+    };
+
     if (!readonly) {
+      tools.homebase_room_post = {
+        description:
+          "Post into a team room as the operator (same as typing in the room: wakes the right bots, with the room's " +
+          "turn caps). One write; operator MCP only, and only into the QA test room(s) listed in HOMEBASE_QA_ROOM_IDS — every other room is refused.",
+        parameters: {
+          type: "object",
+          properties: { groupId: { type: "string" }, text: { type: "string" } },
+          required: ["groupId", "text"],
+        },
+        execute: async (args) => {
+          const { roomOperatorPost } = await import("./bot_team");
+          try {
+            return jsonBot(await roomOperatorPost(String(args.groupId || ""), String(args.text || "")));
+          } catch (e) {
+            return jsonBot({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        },
+      };
       tools.homebase_bot_create = {
         description:
           "Create a Home Base Bot: dedicated ~/BOT_WORKSPACES/<slug> project, primary chat, optional label/instructions/section.",

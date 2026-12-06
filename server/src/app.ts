@@ -3673,6 +3673,26 @@ app.delete("/api/bots/:botId/transcript-grants/:targetId", async (c) => {
   return c.json(revokeTranscriptRead(bot.id, target.id));
 });
 
+// 1.27 (D) — one-at-a-time operator grants for the QA chat-read tool (web only, never MCP).
+app.get("/api/bots-operator-read", async (c) => {
+  await requireAuth(c);
+  const { listOperatorReadGrants } = await import("./bot_chat_read");
+  return c.json({ grants: listOperatorReadGrants() });
+});
+app.put("/api/bots/:botId/operator-read", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const body = (await readJson<{ confirmCrossSide?: boolean }>(c).catch(() => ({}))) as { confirmCrossSide?: boolean };
+  const { grantOperatorChatRead } = await import("./bot_chat_read");
+  return c.json({ grant: grantOperatorChatRead(bot.id, { confirmCrossSide: body.confirmCrossSide === true }) });
+});
+app.delete("/api/bots/:botId/operator-read", async (c) => {
+  await requireAuth(c);
+  const bot = requireBotForConnectors(c.req.param("botId"));
+  const { revokeOperatorChatRead } = await import("./bot_chat_read");
+  return c.json(revokeOperatorChatRead(bot.id));
+});
+
 // 1.26 — per-bot spending cap (operator only). Checked before each pass:
 // a turn cap is exact; a token cap can be exceeded by up to one pass already
 // running. GET/PUT responses carry that as `note`.

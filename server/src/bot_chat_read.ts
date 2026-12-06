@@ -1,0 +1,163 @@
+/**
+ * 1.27 — operator read of a bot's (or room's) chat for QA. Read-only,
+ * operator MCP only (seatmates are denied: it would bypass transcript grants).
+ * Injected secret values are scrubbed; long messages are clipped.
+ */
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { HttpError } from "./auth";
+import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+
+/**
+ * Scope (1.27 D): only bots named qa-* or bots the operator granted one at a
+ * time (web route, not MCP, so the MCP token cannot grant itself). The QA
+ * harness counts as the DevCon1 side, so a personal-side bot is readable only
+ * through a grant made with an explicit cross-side confirm — never by name.
+ */
+export const QA_READER_SIDE = "devcon1";
+type Grant = { botId: string; crossSide?: boolean; grantedAt: number };
+const GRANTS = () => join(RUNTIME_DIR, "bot_operator_read_grants.json");
+
+function readGrants(): Grant[] {
+  ensureRuntimeDirs();
+  if (!existsSync(GRANTS())) return [];
+  try {
+    const raw = JSON.parse(readFileSync(GRANTS(), "utf8")) as { grants?: Grant[] };
+    return Array.isArray(raw.grants) ? raw.grants : [];
+  } catch {
+    return [];
+  }
+}
+function writeGrants(g: Grant[]): void {
+  mkdirSync(RUNTIME_DIR, { recursive: true });
+  const tmp = `${GRANTS()}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ version: 1, grants: g }, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, GRANTS());
+  try {
+    chmodSync(GRANTS(), 0o600);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function isQaBotName(name: string): boolean {
+  return /^qa[-_ ]/i.test(String(name || "").trim());
+}
+
+export function listOperatorReadGrants(): Grant[] {
+  return readGrants();
+}
+
+export function grantOperatorChatRead(botId: string, opts: { confirmCrossSide?: boolean } = {}): Grant {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const bots = require("./bots") as typeof import("./bots");
+  const bot = bots.getBot(botId);
+  if (!bot) throw new HttpError(404, "bot not found");
+  const cross = (bot.side || "unassigned") === "personal";
+  if (cross && opts.confirmCrossSide !== true) {
+    throw new HttpError(409, `${bot.name} is a personal bot; QA chat reads are DevCon1-side. Granting needs an explicit operator confirm (confirmCrossSide: true).`);
+  }
+  const g = readGrants().filter((x) => x.botId !== bot.id);
+  const grant: Grant = { botId: bot.id, ...(cross ? { crossSide: true } : {}), grantedAt: Date.now() };
+  writeGrants([...g, grant]);
+  return grant;
+}
+
+export function revokeOperatorChatRead(botId: string): { ok: true; removed: boolean } {
+  const g = readGrants();
+  const next = g.filter((x) => x.botId !== botId);
+  writeGrants(next);
+  return { ok: true, removed: next.length !== g.length };
+}
+
+/** Why a bot's chat may not be read by the operator QA tool ("" = allowed). */
+export function operatorReadRefusal(bot: { id: string; name: string; side?: string }): string {
+  const grant = readGrants().find((x) => x.botId === bot.id);
+  const personal = (bot.side || "unassigned") === "personal";
+  if (personal) {
+    return grant?.crossSide
+      ? ""
+      : `${bot.name} is a personal bot: reading it needs a one-at-a-time operator grant with the cross-side confirm.`;
+  }
+  if (isQaBotName(bot.name) || grant) return "";
+  return `${bot.name} is not a qa-* bot and has no operator read grant.`;
+}
+
+export function _resetOperatorReadGrantsForTests(): void {
+  writeGrants([]);
+}
+
+export const CHAT_READ_DEFAULT = 50;
+export const CHAT_READ_MAX = 200;
+const MAX_TEXT = 4000;
+
+export type ChatReadMessage = {
+  id: string;
+  role: string;
+  text: string;
+  at?: number;
+  bot?: string;
+  note?: string;
+  model?: string;
+  steps?: number;
+};
+
+export function readBotChatForOperator(input: { botId?: string; groupId?: string; chatId?: string; limit?: number }): {
+  ok: true;
+  projectId: string;
+  chatId: string;
+  total: number;
+  messages: ChatReadMessage[];
+} {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const bots = require("./bots") as typeof import("./bots");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const cursor = require("./cursor") as typeof import("./cursor");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { scrubBotSecretValues } = require("./bot_secrets") as typeof import("./bot_secrets");
+  let projectId = "";
+  let chatId = "";
+  let scrubIds: string[] = [];
+  if (input.groupId) {
+    const g = bots.getBotGroup(String(input.groupId));
+    if (!g) throw new HttpError(404, "group not found");
+    for (const id of g.botIds) {
+      const member = bots.getBot(id);
+      const why = member ? operatorReadRefusal(member) : "";
+      if (why) throw new HttpError(403, `room not readable: ${why}`);
+    }
+    projectId = g.projectId;
+    chatId = g.chatId;
+    scrubIds = g.botIds;
+  } else {
+    const bot = bots.getBot(String(input.botId || ""));
+    if (!bot) throw new HttpError(404, "bot not found");
+    const why = operatorReadRefusal(bot);
+    if (why) throw new HttpError(403, why);
+    projectId = bot.projectId;
+    chatId = String(input.chatId || "") || bot.primaryChatId;
+    scrubIds = [bot.id];
+  }
+  const tab = cursor.getWorkspace(projectId).tabs.find((t) => t.id === chatId);
+  if (!tab) throw new HttpError(404, "chat not found");
+  const limit = Math.min(CHAT_READ_MAX, Math.max(1, Math.floor(Number(input.limit) || CHAT_READ_DEFAULT)));
+  const all = tab.messages || [];
+  const scrub = (s: string) => scrubIds.reduce((acc, id) => scrubBotSecretValues(id, acc), s);
+  const messages = all.slice(-limit).map((m) => {
+    const raw = m as unknown as Record<string, unknown>;
+    const text = scrub(String(raw.text || ""));
+    const out: ChatReadMessage = {
+      id: String(raw.id || ""),
+      role: String(raw.role || ""),
+      text: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text,
+    };
+    if (typeof raw.at === "number") out.at = raw.at;
+    const b = raw.bot as { name?: string } | undefined;
+    if (b?.name) out.bot = b.name;
+    if (raw.note) out.note = String(raw.note);
+    if (raw.model) out.model = String(raw.model);
+    if (Array.isArray(raw.steps)) out.steps = raw.steps.length;
+    return out;
+  });
+  return { ok: true, projectId, chatId, total: all.length, messages };
+}

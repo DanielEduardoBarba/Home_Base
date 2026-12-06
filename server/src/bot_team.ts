@@ -2578,6 +2578,37 @@ export function _waitRoomIdleForTests(groupId: string, timeoutMs = 5_000): Promi
 }
 
 /** Test entry for an operator message into a room (bypasses the WebSocket layer). */
+/** 1.27 — rooms the operator MCP may post into (QA test rooms only), from HOMEBASE_QA_ROOM_IDS. */
+export function qaRoomAllowlist(): string[] {
+  return String(process.env.HOMEBASE_QA_ROOM_IDS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * 1.27 — operator post into a room from MCP (QA A/B harness). Same path as a
+ * message typed in the room, so turn-taking, caps and etiquette all apply.
+ */
+export async function roomOperatorPost(groupId: string, text: string): Promise<{ ok: true; groupId: string; posted: number }> {
+  const allowed = qaRoomAllowlist();
+  if (!allowed.includes(String(groupId || ""))) {
+    throw new Error(
+      allowed.length
+        ? "room_post is limited to the QA test room(s) in HOMEBASE_QA_ROOM_IDS; this room is not one of them"
+        : "room_post is off: set HOMEBASE_QA_ROOM_IDS to the QA test room id to allow it",
+    );
+  }
+  const group = getBotGroup(groupId);
+  if (!group) throw new Error("group not found");
+  const prompt = String(text || "").trim();
+  if (!prompt) throw new Error("text required");
+  if (prompt.length > 8000) throw new Error("text too long (max 8000)");
+  const sent: unknown[] = [];
+  await roomHumanMessage(group, { prompt, images: [] }, (d) => sent.push(d));
+  return { ok: true, groupId: group.id, posted: sent.length };
+}
+
 export async function _roomHumanMessageForTests(
   groupId: string,
   prompt: string,
