@@ -74,6 +74,8 @@ export type OauthHookInput = {
   tool?: string;
   command?: string;
   cwd?: string;
+  /** The bot the hook was installed for (set by hb-hook-approve from its env). */
+  botId?: string;
   payload?: Record<string, unknown>;
 };
 
@@ -120,8 +122,15 @@ function findBotForCwd(cwd: string): { id: string; name: string } | null {
   return b ? { id: b.id, name: b.name } : null;
 }
 
-function connectorFor(botId: string, server: string, tool: string): BotConnector | null {
+function connectorFor(botId: string, server: string, tool: string, payload: Record<string, unknown> = {}): BotConnector | null {
   const all = listBotConnectors(botId);
+  // beforeMCPExecution carries the server's `url` (http) or `command` (stdio), not its name.
+  const url = String(payload.url || "").trim();
+  const cmd = String(payload.command || "").trim();
+  if (url || cmd) {
+    const byEndpoint = all.find((c) => (url && c.url === url) || (!url && cmd && c.command === cmd));
+    if (byEndpoint) return byEndpoint;
+  }
   const key = String(server || "").trim().toLowerCase();
   if (key) {
     const exact = all.find((c) => c.name === key || c.id === key);
@@ -146,11 +155,12 @@ export function decideOauthConnectorHook(input: OauthHookInput): HookDecision | 
   const payload = (input.payload && typeof input.payload === "object" ? input.payload : {}) as Record<string, unknown>;
   const event = String(input.event || payload.hook_event_name || payload.hookEventName || "");
   if (!isMcpHookEvent(event, payload)) return null;
-  const bot = findBotForCwd(String(input.cwd || payload.cwd || ""));
+  let bot = findBotForCwd(String(input.cwd || payload.cwd || ""));
+  if (!bot && input.botId) bot = { id: String(input.botId), name: "" };
   if (!bot) return null;
   const tool = String(input.tool || payload.tool_name || payload.toolName || payload.tool || "").trim();
   const server = mcpServerName(payload);
-  const conn = connectorFor(bot.id, server, tool);
+  const conn = connectorFor(bot.id, server, tool, payload);
   if (!conn || !isOauthConnector(conn) || !conn.enabled) return null;
   const annotations = annotationsFrom(payload);
   if (!isWriteLikeTool(tool || server, annotations)) {

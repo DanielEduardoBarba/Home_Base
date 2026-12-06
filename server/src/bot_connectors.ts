@@ -5,7 +5,7 @@
  * Stored config never holds secret values: stdio env and http headers only
  * name entries in the per-bot secret store (bot_secrets.ts). Values are
  * resolved at run time into the inline `mcpServers` handed to @cursor/sdk
- * (create, resume, and the owner worker). settingSources is never used.
+ * (create, resume, and the owner worker). settingSources: never "user"; bot runs use ["project"] only with Home Base's own hooks.json (bot_hooks.ts).
  *
  * State: .runtime/bot_connectors.json (0600)
  */

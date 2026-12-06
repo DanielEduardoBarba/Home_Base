@@ -21,6 +21,15 @@ def _read_secret() -> str:
     env = os.environ.get("HOMEBASE_HOOK_SECRET", "").strip()
     if env:
         return env
+    # Bot runs: Home Base writes a 0600 file next to the project hooks.json.
+    sf = os.environ.get("HOMEBASE_HOOK_SECRET_FILE", "").strip()
+    if sf:
+        try:
+            val = open(sf, encoding="utf-8").read().strip()
+            if val:
+                return val
+        except OSError:
+            pass
     home = os.environ.get("HOMEBASE_HOME", "").strip()
     paths = []
     if home:
@@ -58,11 +67,19 @@ def main() -> int:
         f"http://127.0.0.1:{port}/api/internal/hook-approve"
     )
 
+    # beforeMCPExecution payloads carry no cwd: fall back to the first workspace root.
+    if not payload.get("cwd"):
+        roots = payload.get("workspace_roots")
+        if isinstance(roots, list) and roots and isinstance(roots[0], str):
+            payload["cwd"] = roots[0]
     body = {
         "secret": secret,
         "event": payload.get("hook_event_name") or payload.get("hookEventName") or "",
         "payload": payload,
     }
+    bot = os.environ.get("HOMEBASE_HOOK_BOT", "").strip()
+    if bot:
+        body["botId"] = bot
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         url,

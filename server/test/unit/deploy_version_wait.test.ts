@@ -339,6 +339,6 @@ describe("/api/version build info", () => {
 
   test("the route returns the stamp fields", () => {
     const app = readFileSync(join(REPO, "server/src/app.ts"), "utf8");
-    expect(app).toContain("c.json({ version: readVersion(), backup: isBackupBinary(), ...readBuildInfo() })");
+    expect(app).toContain("c.json({ version: readVersion(), backup: isBackupBinary(), botApprovalHook: getBotHookHealth(), ...readBuildInfo() })");
   });
 });

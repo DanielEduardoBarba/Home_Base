@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { getBotHookHealth } from "./bot_hooks";
 import { z } from "zod";
 import {
   appPinStatus,
@@ -364,6 +365,8 @@ app.get("/api/health", (c) => {
     sessionType: discoverSessionType(),
     /** Boolean only: HOMEBASE_CALLBACK_AUTH is still set in the environment. */
     callbackAuthEnvSet: callbackAuthEnvSet(),
+    /** 1.27: read-only; is the approval hook registered in the options bot runs get? */
+    botApprovalHook: getBotHookHealth(),
     ...access,
   });
 });
@@ -384,7 +387,7 @@ app.post("/api/server/identity", async (c) => {
 });
 
 app.get("/api/version", (c) =>
-  c.json({ version: readVersion(), backup: isBackupBinary(), ...readBuildInfo() }),
+  c.json({ version: readVersion(), backup: isBackupBinary(), botApprovalHook: getBotHookHealth(), ...readBuildInfo() }),
 );
 
 /** Public: SPA polls during deploy / restart (no auth — bar must work on Login too). */
@@ -1916,10 +1919,13 @@ app.post("/api/internal/hook-approve", async (c) => {
   const body = await readJson<{
     secret?: string;
     event?: string;
+    botId?: string;
     payload?: Record<string, unknown>;
   }>(c);
   if (!verifySecret(String(body.secret || ""))) throw new HttpError(403, "bad secret");
   const payload = body.payload || {};
+  const wsRoots = Array.isArray(payload.workspace_roots) ? payload.workspace_roots : [];
+  if (!payload.cwd && typeof wsRoots[0] === "string") payload.cwd = wsRoots[0];
   const event = String(body.event || "");
   const tool = String(
     payload.tool_name ||
@@ -1932,8 +1938,17 @@ app.post("/api/internal/hook-approve", async (c) => {
   const { isBotWorkspacePath, findBotByWorkspacePath } = await import("./bots");
   // 1.27: OAuth connector writes are blocked by default (they can't use the draft card).
   const { decideOauthConnectorHook } = await import("./oauth_connector_policy");
-  const oauth = decideOauthConnectorHook({ event, tool, command, cwd: hookCwd, payload });
+  const oauth = decideOauthConnectorHook({ event, tool, command, cwd: hookCwd, payload, botId: String(body.botId || "") });
   if (oauth) return c.json(oauth);
+  // 1.27: non-OAuth MCP calls never get a per-call card here: gated connectors
+  // use the draft card (connector gate) and Home Base's own tools are not sends.
+  if (event.toLowerCase().includes("mcp")) {
+    return c.json({
+      permission: "allow",
+      user_message: "MCP call allowed (no OAuth write)",
+      agent_message: "Allowed",
+    });
+  }
   const agentId = String(payload.agent_id || payload.agentId || "");
   const { lookupLiveRunForHook, isUnattendedBotRun } = await import("./cursor");
   const run = lookupLiveRunForHook({ cwd: hookCwd, agentId });

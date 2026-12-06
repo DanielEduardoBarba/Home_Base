@@ -2271,7 +2271,7 @@ function toModelSelection(model: string, params?: ModelParamValue[]): { id: stri
   return cleaned.length ? { id, params: cleaned } : { id };
 }
 
-async function createAgentHandle(opts: {
+async function createAgentHandleInner(opts: {
   projectId: string;
   chatId: string;
   cwd: string;
@@ -2338,6 +2338,9 @@ async function createAgentHandle(opts: {
   // 1.26: per-bot connectors as inline mcpServers + operator-approved sign-in.
   const { botAgentMcpOptions } = await import("./bot_mcp_wiring");
   const botMcp = await botAgentMcpOptions(opts.projectId, opts.chatId);
+  // 1.27 (B1): bot runs register Home Base's approval hook (project layer, isolated hooks.json).
+  const { botHookConfigFor } = await import("./bot_hooks");
+  const { botRun, hook: botHook } = await botHookConfigFor(opts.projectId, opts.cwd);
 
   if (shouldRunSdkAsOwner(opts.cwd)) {
     const owner = resolveProjectOwner(opts.cwd);
@@ -2353,6 +2356,8 @@ async function createAgentHandle(opts: {
       mcpServers: botMcp.mcpServers,
       onMcpAuthRequest: botMcp.onMcpAuthRequest,
       extraEnv: botMcp.injectedEnv,
+      hook: botHook || undefined,
+      botRun,
     });
     appendTrace(
       "info",
@@ -2381,6 +2386,8 @@ async function createAgentHandle(opts: {
     mode: opts.mode,
     mcpServers: botMcp.mcpServers,
     onMcpAuthRequest: botMcp.onMcpAuthRequest,
+    hook: botHook || undefined,
+    botRun,
   });
 
   const createOpts = sdkOpts.create as Parameters<typeof Agent.create>[0];
@@ -2399,6 +2406,23 @@ async function createAgentHandle(opts: {
     agent = await Agent.create(createOpts);
   }
   return { agent: agent as never };
+}
+
+/** B1: a bot run whose approval hook is not registered is refused (and counted for /api/health). */
+async function createAgentHandle(
+  opts: Parameters<typeof createAgentHandleInner>[0],
+): ReturnType<typeof createAgentHandleInner> {
+  try {
+    return await createAgentHandleInner(opts);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes("BOT_HOOK_REFUSED")) {
+      const { recordBotHookResult } = await import("./bot_hooks");
+      recordBotHookResult(false, [msg], "run");
+      appendTrace("error", `!!! ${msg}`, "bots");
+    }
+    throw e;
+  }
 }
 
 /** 1.26: spending-cap gate for a bot run (null = allowed; the turn is counted). */

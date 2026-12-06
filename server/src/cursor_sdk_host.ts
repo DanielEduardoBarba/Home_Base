@@ -3,6 +3,7 @@
  * owner (real uid/gid/groups), not just HOME/USER env on a root process.
  */
 import type { InlineMcpServer } from "./bot_connectors";
+import type { BotHookConfig } from "./bot_hooks";
 import type { McpAuthDecisionLike, McpAuthRequestLike } from "./bot_connector_auth";
 import { spawn, type Subprocess } from "bun";
 import { mkdirSync } from "node:fs";
@@ -274,6 +275,9 @@ export async function createOwnerSdkAgentHandle(opts: {
   onMcpAuthRequest?: (req: McpAuthRequestLike) => Promise<McpAuthDecisionLike | undefined>;
   /** 1.26: this bot's injected secrets — env of this worker process only. */
   extraEnv?: Record<string, string>;
+  /** 1.27: approval hook for bot runs (written into the workspace by the worker). */
+  hook?: BotHookConfig;
+  botRun?: boolean;
 }): Promise<{ agent: AgentHandleLike; childUid: number; childGid: number }> {
   const seat =
     opts.owner && opts.owner.uid > 0
@@ -494,6 +498,8 @@ export function buildWorkerCreateMessage(opts: {
   toolMeta: Record<string, { description?: string; inputSchema?: Record<string, unknown> }>;
   mcpServers?: Record<string, InlineMcpServer>;
   onMcpAuthRequest?: unknown;
+  hook?: BotHookConfig;
+  botRun?: boolean;
 }): Json {
   const servers =
     opts.mcpServers && Object.keys(opts.mcpServers).length ? opts.mcpServers : undefined;
@@ -508,6 +514,8 @@ export function buildWorkerCreateMessage(opts: {
     tools: opts.toolMeta,
     ...(servers ? { mcpServers: servers as unknown as Json } : {}),
     mcpAuth: Boolean(opts.onMcpAuthRequest),
+    ...(opts.hook ? { hook: opts.hook as unknown as Json } : {}),
+    ...(opts.botRun ? { botRun: true } : {}),
   } as Json;
 }
 

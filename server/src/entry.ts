@@ -198,6 +198,11 @@ try {
   // 1.26: background workers report back when their runs settle.
   const { startBotWorkerWatcher } = await import("./bot_workers");
   await startBotWorkerWatcher();
+  // 1.27 (B1): prove the approval hook is registered in the options bot runs get.
+  const { selfCheckBotHooks } = await import("./bot_hooks");
+  const hc = await selfCheckBotHooks();
+  if (hc.ok) logInfo("bot approval hook registered (settingSources=[project], isolated hooks.json)", "boot");
+  else logWarn(`BOT APPROVAL HOOK NOT REGISTERED — bot runs are refused: ${hc.problems.join("; ")}`, "boot");
 } catch (e) {
   logWarn(
     `bot routine scheduler failed: ${e instanceof Error ? e.message : String(e)}`,

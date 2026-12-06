@@ -176,6 +176,11 @@ export async function runCursorSdkWorker(): Promise<number> {
             mode,
             mcpServers,
             onMcpAuthRequest: msg.mcpAuth ? (mcpAuthProxy as never) : undefined,
+            botRun: msg.botRun === true,
+            hook:
+              msg.hook && typeof msg.hook === "object"
+                ? (msg.hook as never)
+                : undefined,
           });
           const createOpts = sdkOpts.create;
           if (agentId) {
