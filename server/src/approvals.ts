@@ -263,11 +263,25 @@ export async function requestApproval(opts: {
     };
   }
   if (listeners === 0 && !forceAsk) {
-    return {
-      permission: "allow",
-      user_message: "No Chat listener — allowed (ask policy fail-open)",
-      agent_message: "Allowed without UI listener",
-    };
+    // 1.27 (B): under the "ask" policy nothing is allowed while no UI is connected. Hold a
+    // card exactly like an unattended run: 24 h, saved to disk, survives a restart, the
+    // operator is notified. If the card cannot be queued, deny.
+    try {
+      if (parkFailureForTests) {
+        const e = parkFailureForTests;
+        parkFailureForTests = null;
+        throw e;
+      }
+      return await parkUnattendedApproval(opts);
+    } catch (e) {
+      return {
+        permission: "deny",
+        user_message: "Blocked: no Chat is open and the approval could not be queued",
+        agent_message:
+          "Denied by Home Base: nobody is watching and the approval card could not be saved" +
+          ` (${e instanceof Error ? e.message : String(e)}). Do not retry silently.`,
+      };
+    }
   }
   if (listeners === 0 && forceAsk) {
     return {
@@ -321,6 +335,12 @@ export async function requestApproval(opts: {
       timer,
     });
   });
+}
+
+let parkFailureForTests: Error | null = null;
+/** Tests only: make the next no-listener park fail (the ask must then be denied). */
+export function _failNextParkForTests(e: Error | null): void {
+  parkFailureForTests = e;
 }
 
 let unattendedWaitOverride: number | null = null;

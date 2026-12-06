@@ -10,7 +10,7 @@ import { botWorkspacesRoot, isBotWorkspacePath } from "../../src/bots";
 import { UNTRUSTED_OUTPUT_NOTE, UNTRUSTED_WEB_NOTE, buildHomebaseTools } from "../../src/homebase_tools";
 
 describe("ask gate fails closed for bots", () => {
-  test("nobody watching: a bot's ask is queued as a card (not denied silently); Agent chat keeps fail-open", async () => {
+  test("nobody watching: a bot's ask is queued as a card (not denied silently); Agent chat is held too (no fail-open)", async () => {
     setPolicy("ask");
     _setUnattendedWaitForTests(5_000);
     const waiting = requestApproval({ kind: "shell", tool: "Shell", detail: "rm -rf build", failClosedWithoutListener: true });
@@ -20,7 +20,7 @@ describe("ask gate fails closed for bots", () => {
     resolveApproval(card!.id, true);
     expect((await waiting).permission).toBe("allow");
     const chat = await requestApproval({ kind: "shell", tool: "Shell", detail: "ls" });
-    expect(chat.permission).toBe("allow");
+    expect(chat.permission).toBe("deny"); // B: held as a 24 h card, never allowed with no UI
     _setUnattendedWaitForTests(null);
   });
 
