@@ -153,9 +153,21 @@ describe("bot approval hook is attached to the real SDK options", () => {
     expect(write.agent_message).toContain("draft in chat");
     const read = await runHook(mcp, { ...base, tool_name: "list_messages", tool_input: "{}" });
     expect(read.permission).toBe("allow");
-    // a non-OAuth MCP server (connector gate / Home Base tools) is not carded per call
+    // unmatched MCP (no mcp_server_name, unknown command) is denied — fail closed (H8)
     const other = await runHook(mcp, { hook_event_name: "beforeMCPExecution", workspace_roots: [ws], command: "npx", tool_name: "send_email" });
-    expect(other.permission).toBe("allow");
+    expect(other.permission).toBe("deny");
+    // a real-shaped OAuth write (mcp_server_name, no cwd, no annotations) is also denied
+    const real = await runHook(mcp, {
+      hook_event_name: "beforeMCPExecution",
+      workspace_roots: [ws],
+      tool_name: "send_email",
+      tool_input: "{}",
+      tool_use_id: "tu-1",
+      mcp_server_name: "gmail",
+      mcp_server_url: "https://gmail.example/mcp",
+      url: "https://gmail.example/mcp",
+    });
+    expect(real.permission).toBe("deny");
     // shell: unattended bot run, nobody watching, ask policy -> not allowed, a 24h card is parked
     const before = listPending().length;
     const sh = await runHook(shell, { hook_event_name: "beforeShellExecution", command: "rm -rf /tmp/x", cwd: ws });

@@ -1940,13 +1940,23 @@ app.post("/api/internal/hook-approve", async (c) => {
   const { decideOauthConnectorHook } = await import("./oauth_connector_policy");
   const oauth = decideOauthConnectorHook({ event, tool, command, cwd: hookCwd, payload, botId: String(body.botId || "") });
   if (oauth) return c.json(oauth);
-  // 1.27: non-OAuth MCP calls never get a per-call card here: gated connectors
-  // use the draft card (connector gate) and Home Base's own tools are not sends.
+  // 1.27 / H8: bot MCP is fully decided above (OAuth policy, or deny when unmatched).
+  // Remaining MCP is non-bot (Agent chat) or Home Base / draft-gated tools (policy returned null).
   if (event.toLowerCase().includes("mcp")) {
+    const botHit = findBotByWorkspacePath(hookCwd) || (body.botId ? true : false);
+    if (botHit) {
+      // A bot MCP that the policy left undecided is a known-safe path (custom tools / non-OAuth).
+      return c.json({
+        permission: "allow",
+        user_message: "MCP call allowed (not an OAuth write)",
+        agent_message: "Allowed",
+      });
+    }
+    // No bot: do not fail-open an MCP write just because the hook was called.
     return c.json({
-      permission: "allow",
-      user_message: "MCP call allowed (no OAuth write)",
-      agent_message: "Allowed",
+      permission: "deny",
+      user_message: "Blocked: MCP call is not from a known bot run",
+      agent_message: "Blocked — this MCP call could not be tied to a bot; do not retry.",
     });
   }
   const agentId = String(payload.agent_id || payload.agentId || "");

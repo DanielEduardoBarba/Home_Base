@@ -8,9 +8,11 @@ import { _resetBotConnectorsForTests, createBotConnector, updateBotConnector } f
 import {
   OAUTH_WRITE_BLOCK_NOTE,
   OAUTH_WRITE_BLOCKED_AGENT_MESSAGE,
+  OAUTH_UNMATCHED_MCP_MESSAGE,
   decideOauthConnectorHook,
   evaluateOauthConnectorTool,
   isWriteLikeTool,
+  normalizeMcpUrl,
 } from "../../src/oauth_connector_policy";
 
 if (!process.env.HOMEBASE_RUNTIME) {
@@ -186,5 +188,124 @@ describe("the note is shared by the UI, MCP and operating rules", () => {
     expect(web).toContain(OAUTH_WRITE_BLOCK_NOTE);
     const rules = readFileSync(join(import.meta.dir, "../../src/bot_operating_rules.ts"), "utf8");
     expect(rules).toContain("OAuth connectors are the exception");
+  });
+});
+
+describe("H8: real SDK beforeMCPExecution payload", () => {
+  beforeEach(() => {
+    _resetBotsStoreForTests();
+    _resetBotConnectorsForTests();
+  });
+
+  function realPayload(over: Record<string, unknown> = {}) {
+    return {
+      hook_event_name: "beforeMCPExecution",
+      conversation_id: "conv-1",
+      workspace_roots: [] as string[],
+      tool_name: "send_email",
+      tool_input: JSON.stringify({ to: "a@b.c", subject: "hi" }),
+      tool_use_id: "tu-1",
+      mcp_server_name: "gmail",
+      mcp_server_url: "https://gmail.example/mcp",
+      url: "https://gmail.example/mcp",
+      ...over,
+    };
+  }
+
+  test("mcp_server_name is matched first; a write is denied, a read is allowed; no cwd and no annotations", async () => {
+    const bot = await createBot({ name: "MailerH8" });
+    createBotConnector(
+      bot.id,
+      { name: "gmail", transport: "http", url: "https://gmail.example/mcp/", oauthClientId: "cid" } as never,
+      "human",
+    );
+    const payload = realPayload({ workspace_roots: [bot.workspacePath] });
+    // Real shape: no cwd, no annotations, no server_name / serverName.
+    expect(payload).not.toHaveProperty("cwd");
+    expect(payload).not.toHaveProperty("annotations");
+    expect(payload).not.toHaveProperty("server_name");
+    const write = decideOauthConnectorHook({ event: "beforeMCPExecution", payload });
+    expect(write?.permission).toBe("deny");
+    expect(write?.agent_message).toContain("draft in chat");
+
+    const read = decideOauthConnectorHook({
+      event: "beforeMCPExecution",
+      payload: realPayload({ workspace_roots: [bot.workspacePath], tool_name: "list_messages" }),
+    });
+    expect(read?.permission).toBe("allow");
+  });
+
+  test("trailing slash / host case on mcp_server_url still matches", async () => {
+    const bot = await createBot({ name: "MailerH8b" });
+    createBotConnector(
+      bot.id,
+      { name: "gmail", transport: "http", url: "https://gmail.example/mcp", oauthClientId: "cid" } as never,
+      "human",
+    );
+    expect(normalizeMcpUrl("https://Gmail.Example/mcp/")).toBe(normalizeMcpUrl("https://gmail.example/mcp"));
+    const r = decideOauthConnectorHook({
+      event: "beforeMCPExecution",
+      payload: realPayload({
+        workspace_roots: [bot.workspacePath],
+        mcp_server_name: "",
+        mcp_server_url: "https://Gmail.Example/mcp/",
+        url: "https://Gmail.Example/mcp/",
+      }),
+    });
+    expect(r?.permission).toBe("deny");
+  });
+
+  test("unmatched MCP on a bot run is denied (fail closed), including when the bot has an OAuth connector", async () => {
+    const bot = await createBot({ name: "MailerH8c" });
+    createBotConnector(
+      bot.id,
+      { name: "gmail", transport: "http", url: "https://gmail.example/mcp", oauthClientId: "cid" } as never,
+      "human",
+    );
+    const r = decideOauthConnectorHook({
+      event: "beforeMCPExecution",
+      payload: realPayload({
+        workspace_roots: [bot.workspacePath],
+        mcp_server_name: "unknown-server",
+        mcp_server_url: "https://evil.example/mcp",
+        url: "https://evil.example/mcp",
+      }),
+    });
+    expect(r?.permission).toBe("deny");
+    expect(r?.agent_message).toBe(OAUTH_UNMATCHED_MCP_MESSAGE);
+  });
+
+  test("a matched non-OAuth connector is left to the draft-card gate; Home Base custom tools are not blocked", async () => {
+    const bot = await createBot({ name: "MailerH8d" });
+    createBotConnector(
+      bot.id,
+      { name: "mail", transport: "stdio", command: "npx", args: ["mail-mcp"] } as never,
+      "human",
+    );
+    expect(
+      decideOauthConnectorHook({
+        event: "beforeMCPExecution",
+        payload: {
+          hook_event_name: "beforeMCPExecution",
+          workspace_roots: [bot.workspacePath],
+          tool_name: "send_email",
+          tool_input: "{}",
+          mcp_server_name: "mail",
+          command: "npx",
+        },
+      }),
+    ).toBeNull();
+    expect(
+      decideOauthConnectorHook({
+        event: "beforeMCPExecution",
+        payload: {
+          hook_event_name: "beforeMCPExecution",
+          workspace_roots: [bot.workspacePath],
+          tool_name: "homebase_bot_spend_get",
+          tool_input: "{}",
+          mcp_server_name: "custom-user-tools",
+        },
+      }),
+    ).toBeNull();
   });
 });

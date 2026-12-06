@@ -87,8 +87,9 @@ function isMcpHookEvent(event: string, payload: Record<string, unknown>): boolea
   return Boolean(mcpServerName(payload));
 }
 
+/** SDK 1.5.5 beforeMCPExecution: `mcp_server_name` is the real field (Ops H8). */
 function mcpServerName(payload: Record<string, unknown>): string {
-  for (const k of ["server_name", "serverName", "mcp_server", "mcpServer", "server", "connector", "connectorName"]) {
+  for (const k of ["mcp_server_name", "mcpServerName", "server_name", "serverName", "mcp_server", "mcpServer", "server", "connector", "connectorName"]) {
     const v = String(payload[k] ?? "").trim();
     if (v) return v;
   }
@@ -102,6 +103,41 @@ function mcpServerName(payload: Record<string, unknown>): string {
   }
   return "";
 }
+
+/** Compare endpoint URLs loosely: trailing slash, default port, case of the host. */
+export function normalizeMcpUrl(url: string): string {
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    const dropPort =
+      (u.protocol === "http:" && u.port === "80") || (u.protocol === "https:" && u.port === "443") || !u.port;
+    const port = dropPort ? "" : `:${u.port}`;
+    const path = u.pathname.replace(/\/+$/, "") || "";
+    return `${u.protocol}//${host}${port}${path}${u.search}`;
+  } catch {
+    return raw.replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+function mcpEndpoint(payload: Record<string, unknown>): { url: string; command: string } {
+  const url = String(
+    payload.mcp_server_url || payload.mcpServerUrl || payload.url || "",
+  ).trim();
+  const command = String(payload.command || "").trim();
+  return { url, command };
+}
+
+/** Home Base's in-process tools (customTools) — not an OAuth connector. */
+export function isHomebaseCustomMcp(server: string): boolean {
+  const n = String(server || "").trim().toLowerCase();
+  return n === "custom-user-tools" || n.startsWith("custom-user-tools");
+}
+
+export const OAUTH_UNMATCHED_MCP_MESSAGE =
+  "Blocked: this MCP call could not be matched to a known connector, so it is treated as a write. " +
+  "Do not retry or work around this. If it is a read, say so in chat; if it is a send, offer a draft and wait.";
 
 function annotationsFrom(payload: Record<string, unknown>): ToolAnnotations {
   const raw =
@@ -124,17 +160,17 @@ function findBotForCwd(cwd: string): { id: string; name: string } | null {
 
 function connectorFor(botId: string, server: string, tool: string, payload: Record<string, unknown> = {}): BotConnector | null {
   const all = listBotConnectors(botId);
-  // beforeMCPExecution carries the server's `url` (http) or `command` (stdio), not its name.
-  const url = String(payload.url || "").trim();
-  const cmd = String(payload.command || "").trim();
-  if (url || cmd) {
-    const byEndpoint = all.find((c) => (url && c.url === url) || (!url && cmd && c.command === cmd));
-    if (byEndpoint) return byEndpoint;
-  }
+  // H8: match mcp_server_name first (that is what SDK 1.5.5 actually sends).
   const key = String(server || "").trim().toLowerCase();
   if (key) {
     const exact = all.find((c) => c.name === key || c.id === key);
     if (exact) return exact;
+  }
+  const { url, command: cmd } = mcpEndpoint(payload);
+  if (url || cmd) {
+    const want = url ? normalizeMcpUrl(url) : "";
+    const byEndpoint = all.find((c) => (want && c.url && normalizeMcpUrl(c.url) === want) || (!url && cmd && c.command === cmd));
+    if (byEndpoint) return byEndpoint;
   }
   const tokens = toolTokens(tool);
   if (tokens.length) {
@@ -155,13 +191,24 @@ export function decideOauthConnectorHook(input: OauthHookInput): HookDecision | 
   const payload = (input.payload && typeof input.payload === "object" ? input.payload : {}) as Record<string, unknown>;
   const event = String(input.event || payload.hook_event_name || payload.hookEventName || "");
   if (!isMcpHookEvent(event, payload)) return null;
-  let bot = findBotForCwd(String(input.cwd || payload.cwd || ""));
+  const roots = Array.isArray(payload.workspace_roots) ? payload.workspace_roots : [];
+  const cwd = String(input.cwd || payload.cwd || (typeof roots[0] === "string" ? roots[0] : "") || "");
+  let bot = findBotForCwd(cwd);
   if (!bot && input.botId) bot = { id: String(input.botId), name: "" };
   if (!bot) return null;
   const tool = String(input.tool || payload.tool_name || payload.toolName || payload.tool || "").trim();
   const server = mcpServerName(payload);
+  if (isHomebaseCustomMcp(server)) return null; // Home Base's own tools — not a connector send
   const conn = connectorFor(bot.id, server, tool, payload);
-  if (!conn || !isOauthConnector(conn) || !conn.enabled) return null;
+  if (conn && !isOauthConnector(conn)) return null; // draft-card gate handles non-OAuth sends
+  if (!conn || !conn.enabled) {
+    // H8: unmatched MCP on a bot run fails closed (no annotations, no cwd in the real payload).
+    return {
+      permission: "deny",
+      user_message: "Blocked: MCP call did not match a known connector",
+      agent_message: OAUTH_UNMATCHED_MCP_MESSAGE,
+    };
+  }
   const annotations = annotationsFrom(payload);
   if (!isWriteLikeTool(tool || server, annotations)) {
     return {
