@@ -38,6 +38,7 @@ import {
 } from "./cursor_callbacks";
 import { loadCallbackAuthFromVault } from "./secrets_vault";
 import { redactSecrets } from "./redact";
+import { scrubSecretShapes } from "./bot_chat_read";
 import {
   assertKnownCursorModel,
   cancelRun,
@@ -112,7 +113,16 @@ export type CursorJobCommit = {
   branch?: string;
 };
 
+export type CursorJobDismissAction = "dismiss" | "undismiss";
+
+export type CursorJobDismissEvent = {
+  at: number;
+  by: string;
+  action: CursorJobDismissAction;
+};
+
 export type ChecklistItemVerificationVerdict = "done" | "n/a" | "open";
+
 
 /** Soft human overlay on a checklist item. Append-only; never overwrites the stored reviewer verdict. */
 export type ChecklistItemVerification = {
@@ -174,6 +184,9 @@ export type CursorJob = {
    * delete the job; hidden in the jobs list by default.
    */
   dismissedAt?: number;
+  dismissedBy?: string;
+  /** Append-only dismiss / undismiss log. Current state is dismissedAt/dismissedBy. */
+  dismissHistory?: CursorJobDismissEvent[];
   /**
    * Append-only human verifications of checklist items (done / n/a / open).
    * Does not change item.verdict or delete records.
@@ -452,6 +465,11 @@ function hydrateJobsFromDisk(): void {
           raw.dismissedAt != null && Number(raw.dismissedAt) > 0
             ? Number(raw.dismissedAt)
             : undefined,
+        dismissedBy:
+          typeof raw.dismissedBy === "string" && raw.dismissedBy.trim()
+            ? raw.dismissedBy.trim().slice(0, 128)
+            : undefined,
+        dismissHistory: parseDismissHistory(raw.dismissHistory),
         itemVerifications: parseItemVerifications(raw.itemVerifications),
       };
       // Prefer the dedicated recursive report file when the job JSON lacks it
@@ -1432,6 +1450,28 @@ function jobCommitHash(job: Pick<CursorJob, "commit">): string {
   return SHA_RE.test(hash) ? hash : "";
 }
 
+export const CURSOR_JOB_MAX_ITEM_VERIFICATIONS = 50;
+
+export function scrubChecklistEvidence(text: string): string {
+  return scrubSecretShapes(String(text || "")).trim().slice(0, 4000);
+}
+
+export function parseDismissHistory(raw: unknown): CursorJobDismissEvent[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: CursorJobDismissEvent[] = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const o = row as Record<string, unknown>;
+    const action = String(o.action || "").trim();
+    const by = String(o.by || "").trim().slice(0, 128);
+    const at = Number(o.at);
+    if (action !== "dismiss" && action !== "undismiss") continue;
+    if (!by || !Number.isFinite(at) || at <= 0) continue;
+    out.push({ at, by, action });
+  }
+  return out.length ? out : undefined;
+}
+
 export function parseItemVerifications(raw: unknown): ChecklistItemVerification[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: ChecklistItemVerification[] = [];
@@ -1440,7 +1480,7 @@ export function parseItemVerifications(raw: unknown): ChecklistItemVerification[
     const o = row as Record<string, unknown>;
     const itemId = String(o.itemId || "").trim().slice(0, 128);
     const verdict = String(o.verdict || "").trim();
-    const evidence = String(o.evidence || "").trim().slice(0, 4000);
+    const evidence = scrubChecklistEvidence(String(o.evidence || ""));
     const verifiedBy = String(o.verifiedBy || "").trim().slice(0, 128);
     const verifiedAt = Number(o.verifiedAt);
     if (!itemId || (verdict !== "done" && verdict !== "n/a" && verdict !== "open")) continue;
@@ -1627,22 +1667,28 @@ export function cursorJobListFlags(
   };
 }
 
+function scrubbedVerification(v: ChecklistItemVerification): ChecklistItemVerification {
+  return { ...v, evidence: scrubChecklistEvidence(v.evidence) };
+}
+
 function applyCursorJobListFlags(job: CursorJob, all: CursorJob[]): CursorJob {
   const flags = cursorJobListFlags(job, all);
+  const verifications = job.itemVerifications?.map(scrubbedVerification);
   const rec = job.recursive;
   const decorated =
     rec && Array.isArray(rec.items)
       ? {
           ...rec,
           items: rec.items.map((it) => {
-            const verification = latestItemVerification(job.itemVerifications, it.id);
-            return verification ? { ...it, verification } : it;
+            const verification = latestItemVerification(verifications, it.id);
+            return verification ? { ...it, verification: scrubbedVerification(verification) } : it;
           }),
         }
       : rec;
   return {
     ...job,
     ...(decorated ? { recursive: decorated } : {}),
+    ...(verifications ? { itemVerifications: verifications } : {}),
     resolved: flags.resolved,
     listLabel: flags.listLabel,
     openItemCount: flags.openItemCount,
@@ -1655,9 +1701,19 @@ function applyCursorJobListFlags(job: CursorJob, all: CursorJob[]): CursorJob {
  * Soft-dismiss a finished job so it hides in Work > Apps. Does not delete or
  * change status. Running / queued jobs are refused.
  */
+function appendDismissEvent(job: CursorJob, action: CursorJobDismissAction, by: string): void {
+  const event: CursorJobDismissEvent = {
+    at: Date.now(),
+    by: (by || "admin").slice(0, 128),
+    action,
+  };
+  job.dismissHistory = [...(job.dismissHistory || []), event];
+}
+
 export function dismissCursorJob(
   projectId: string,
   jobId: string,
+  dismissedBy = "admin",
 ): { ok: true; job: CursorJob } | { ok: false; error: string; httpStatus: number } {
   hydrateJobsFromDisk();
   const id = String(jobId || "").trim();
@@ -1674,7 +1730,41 @@ export function dismissCursorJob(
     };
   }
   if (!job.dismissedAt) {
+    const by = String(dismissedBy || "admin").trim().slice(0, 128) || "admin";
     job.dismissedAt = Date.now();
+    job.dismissedBy = by;
+    appendDismissEvent(job, "dismiss", by);
+    jobs.set(job.id, job);
+    persistJobsNow();
+  }
+  return { ok: true, job: applyCursorJobListFlags(publicJob(job), [...jobs.values()]) };
+}
+
+/** Clear current dismiss; history stays. Running / queued jobs are refused. */
+export function undismissCursorJob(
+  projectId: string,
+  jobId: string,
+  undismissedBy = "admin",
+): { ok: true; job: CursorJob } | { ok: false; error: string; httpStatus: number } {
+  hydrateJobsFromDisk();
+  const id = String(jobId || "").trim();
+  const pid = String(projectId || "").trim();
+  const job = jobs.get(id);
+  if (!job || job.projectId !== pid) {
+    return { ok: false, error: "Job not found", httpStatus: 404 };
+  }
+  if (isActiveCursorJobStatus(job.status)) {
+    return {
+      ok: false,
+      error: "A running or queued job cannot be undismissed",
+      httpStatus: 409,
+    };
+  }
+  if (job.dismissedAt) {
+    const by = String(undismissedBy || "admin").trim().slice(0, 128) || "admin";
+    appendDismissEvent(job, "undismiss", by);
+    job.dismissedAt = undefined;
+    job.dismissedBy = undefined;
     jobs.set(job.id, job);
     persistJobsNow();
   }
@@ -1725,13 +1815,23 @@ export function verifyChecklistItem(
   if (!Array.isArray(items) || !items.some((it) => it.id === itemId)) {
     return { ok: false, error: "Checklist item not found", httpStatus: 404 };
   }
+  if ((job.itemVerifications || []).length >= CURSOR_JOB_MAX_ITEM_VERIFICATIONS) {
+    return {
+      ok: false,
+      error: "This job already has 50 verification entries",
+      httpStatus: 400,
+    };
+  }
   const entry: ChecklistItemVerification = {
     itemId,
     verdict,
     verifiedAt: Date.now(),
     verifiedBy: verifiedBy.slice(0, 128),
-    evidence: evidence.slice(0, 4000),
+    evidence: scrubChecklistEvidence(evidence),
   };
+  if (!entry.evidence) {
+    return { ok: false, error: "evidence is required", httpStatus: 400 };
+  }
   job.itemVerifications = [...(job.itemVerifications || []), entry];
   jobs.set(job.id, job);
   persistJobsNow();

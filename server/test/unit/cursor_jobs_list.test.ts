@@ -18,12 +18,14 @@ import {
   _setCursorJobListFlagCtxForTests,
   _upsertCursorJobForTests,
   cursorJobListFlags,
+  CURSOR_JOB_MAX_ITEM_VERIFICATIONS,
   cursorJobOpenItemCount,
   dismissCursorJob,
   formatCursorJobListLabel,
   getCursorJob,
   gitCommitIsAncestor,
   listCursorJobs,
+  undismissCursorJob,
   verifyChecklistItem,
   type CursorJob,
 } from "../../src/cursor_jobs";
@@ -284,6 +286,10 @@ describe("dismissCursorJob", () => {
     if (!first.ok) return;
     expect(first.job.status).toBe("needs_you");
     expect(Number(first.job.dismissedAt)).toBeGreaterThan(0);
+    expect(first.job.dismissedBy).toBe("admin");
+    expect(first.job.dismissHistory).toEqual([
+      expect.objectContaining({ action: "dismiss", by: "admin" }),
+    ]);
     expect(first.job.listLabel).toBe("dismissed");
     const stamp = first.job.dismissedAt;
     const again = dismissCursorJob("demo", "need");
@@ -384,6 +390,7 @@ describe("POST /api/projects/:projectId/cursor-jobs/:jobId/dismiss", () => {
     expect(body.job?.status).toBe("needs_you");
     expect(body.job?.listLabel).toBe("dismissed");
     expect(Number(body.job?.dismissedAt)).toBeGreaterThan(0);
+    expect(String((body.job as { dismissedBy?: string })?.dismissedBy || "")).not.toBe("");
 
     const running = await app.request(pathRun, {
       method: "POST",
@@ -621,5 +628,137 @@ describe("human-only dismiss and verify routes", () => {
     expect(body.job?.itemVerifications?.[0]?.evidence).toContain("unit suite");
     expect(String(body.job?.itemVerifications?.[0]?.verifiedBy || "")).not.toBe("");
     expect(getCursorJob("need")?.recursive?.items[0]?.verdict).toBe("unverifiable");
+  });
+});
+
+describe("undismiss and dismiss history", () => {
+  test("undismiss clears current dismiss, keeps history, and records who undismissed", () => {
+    _upsertCursorJobForTests(job({ id: "need", status: "needs_you" }));
+    expect(dismissCursorJob("demo", "need", "dana").ok).toBe(true);
+    const mid = getCursorJob("need")!;
+    expect(mid.dismissedBy).toBe("dana");
+    const undid = undismissCursorJob("demo", "need", "lee");
+    expect(undid.ok).toBe(true);
+    if (!undid.ok) return;
+    expect(undid.job.dismissedAt).toBeUndefined();
+    expect(undid.job.dismissedBy).toBeUndefined();
+    expect(undid.job.listLabel).not.toBe("dismissed");
+    expect(undid.job.status).toBe("needs_you");
+    expect(undid.job.dismissHistory).toEqual([
+      expect.objectContaining({ action: "dismiss", by: "dana" }),
+      expect.objectContaining({ action: "undismiss", by: "lee" }),
+    ]);
+  });
+});
+
+describe("POST /api/projects/:projectId/cursor-jobs/:jobId/undismiss", () => {
+  beforeEach(() => {
+    _resetBotsStoreForTests();
+    if (!auth.passwordIsSet()) auth.bootstrapPassword(PASSWORD);
+    upsertProject({ id: "demo", name: "Demo", path: "/tmp/hb-jobs-list-demo", ports: [], actions: [] });
+  });
+  afterEach(() => {
+    _resetBotsStoreForTests();
+  });
+
+  test("bot bearer, run hook secret, gate token, and MCP admin token get 401/403; admin can undismiss", async () => {
+    _upsertCursorJobForTests(job({ id: "need", status: "needs_you" }));
+    expect(dismissCursorJob("demo", "need", "admin").ok).toBe(true);
+    const creds = await forbiddenHumanOnlyCreds();
+    const path = "/api/projects/demo/cursor-jobs/need/undismiss";
+    for (const cred of creds) {
+      const res = await app.request(path, {
+        method: "POST",
+        body: "{}",
+        headers: { "content-type": "application/json", authorization: `Bearer ${cred}` },
+      });
+      expect([401, 403]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+    }
+    expect(getCursorJob("need")?.dismissedAt).toBeTruthy();
+
+    const session = await auth.issueJwt({ kind: "session", ttl: 3600 });
+    const csrf = "csrf-jobs-undismiss-token-ok";
+    const jar = `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=${csrf}`;
+    const noCsrf = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: jar },
+      body: "{}",
+    });
+    expect(noCsrf.status).toBe(403);
+    expect(getCursorJob("need")?.dismissedAt).toBeTruthy();
+
+    const ok = await app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: jar, [CSRF_HEADER]: csrf },
+      body: "{}",
+    });
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as { ok?: boolean; job?: { dismissedAt?: number; dismissHistory?: Array<{ action: string }> } };
+    expect(body.ok).toBe(true);
+    expect(body.job?.dismissedAt).toBeUndefined();
+    expect(body.job?.dismissHistory?.map((e) => e.action)).toEqual(["dismiss", "undismiss"]);
+    expect(getCursorJob("need")?.dismissedAt).toBeUndefined();
+  });
+});
+
+describe("verification evidence redaction and cap", () => {
+  test("evidence is scrubbed before it is stored and before it is returned", () => {
+    // Split so the source file does not contain a secret-shaped literal.
+    const token = "sk-" + "abcdefghijklmnopqrstuvwx";
+    _upsertCursorJobForTests(
+      job({
+        id: "need",
+        status: "needs_you",
+        recursive: rec([{ id: "c1", verdict: "unverifiable", text: "build" }]),
+      }),
+    );
+    const res = verifyChecklistItem("demo", "need", {
+      itemId: "c1",
+      verdict: "done",
+      evidence: "Reviewed with note " + token + " and the tests passed.",
+      verifiedBy: "admin",
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const stored = res.job.itemVerifications?.[0]?.evidence || "";
+    expect(stored).toContain("Reviewed with note");
+    expect(stored).toContain("[redacted]");
+    expect(stored).not.toContain(token);
+    expect(stored).not.toContain("sk-abcdef");
+    const again = getCursorJob("need")!;
+    expect(again.itemVerifications?.[0]?.evidence).toBe(stored);
+    expect(again.recursive?.items[0]?.verification?.evidence).toBe(stored);
+  });
+
+  test("a 51st verification entry is refused with 400 and the log is not extended", () => {
+    _upsertCursorJobForTests(
+      job({
+        id: "need",
+        status: "needs_you",
+        recursive: rec([{ id: "c1", verdict: "unverifiable", text: "build" }]),
+      }),
+    );
+    for (let i = 0; i < CURSOR_JOB_MAX_ITEM_VERIFICATIONS; i++) {
+      const r = verifyChecklistItem("demo", "need", {
+        itemId: "c1",
+        verdict: i % 2 === 0 ? "done" : "open",
+        evidence: `note ${i + 1}`,
+        verifiedBy: "admin",
+      });
+      expect(r.ok).toBe(true);
+    }
+    expect(getCursorJob("need")?.itemVerifications).toHaveLength(50);
+    const over = verifyChecklistItem("demo", "need", {
+      itemId: "c1",
+      verdict: "done",
+      evidence: "this should not be stored",
+      verifiedBy: "admin",
+    });
+    expect(over).toMatchObject({ ok: false, httpStatus: 400 });
+    if (over.ok) return;
+    expect(over.error).toContain("50");
+    expect(getCursorJob("need")?.itemVerifications).toHaveLength(50);
+    expect(JSON.stringify(getCursorJob("need")?.itemVerifications)).not.toContain("this should not be stored");
   });
 });

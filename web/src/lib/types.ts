@@ -433,6 +433,8 @@ export interface CursorJobRow {
   mode?: string
   recursive?: RecursiveInfo
   dismissedAt?: number
+  dismissedBy?: string
+  dismissHistory?: Array<{ at: number; by: string; action: 'dismiss' | 'undismiss' }>
   itemVerifications?: ChecklistItemVerification[]
   resolved?: boolean
   listLabel?: string

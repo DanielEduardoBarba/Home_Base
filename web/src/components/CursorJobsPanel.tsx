@@ -13,10 +13,14 @@ function isActiveJob(j: JobRow) {
   return j.status === 'queued' || j.status === 'running'
 }
 
+function isDismissedJob(j: JobRow) {
+  return !isActiveJob(j) && Boolean(j.dismissedAt)
+}
+
 function isPastJob(j: JobRow) {
-  if (isActiveJob(j)) return false
-  if (j.resolved) return Boolean(j.recursive || j.status === 'cancelled' || j.dismissedAt)
-  return Boolean(j.dismissedAt)
+  if (isActiveJob(j) || isDismissedJob(j)) return false
+  if (j.resolved) return Boolean(j.recursive || j.status === 'cancelled')
+  return false
 }
 
 function statusLabel(j: JobRow) {
@@ -37,6 +41,7 @@ function JobCard({
   busyId,
   onCancel,
   onDismiss,
+  onUndismiss,
   onChanged,
 }: {
   j: JobRow
@@ -44,6 +49,7 @@ function JobCard({
   busyId: string
   onCancel: (id: string) => void
   onDismiss: (id: string) => void
+  onUndismiss: (id: string) => void
   onChanged: () => void
 }) {
   return (
@@ -58,6 +64,9 @@ function JobCard({
             <span className="font-mono text-mute truncate">{j.id}</span>
           </div>
           <p className="text-sm text-fg line-clamp-2 break-words">{j.prompt || '(no prompt)'}</p>
+          {j.dismissedAt && j.dismissedBy ? (
+            <p className="text-[11px] text-mute">Dismissed by {j.dismissedBy}</p>
+          ) : null}
         </div>
         {isActiveJob(j) ? (
           <HoldButton
@@ -69,7 +78,16 @@ function JobCard({
             className="!min-h-9 !px-3 text-xs shrink-0"
             onConfirm={() => onCancel(j.id)}
           />
-        ) : !j.dismissedAt ? (
+        ) : isDismissedJob(j) ? (
+          <button
+            type="button"
+            disabled={!!busyId}
+            className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs shrink-0"
+            onClick={() => onUndismiss(j.id)}
+          >
+            {busyId === j.id ? '…' : 'Undismiss'}
+          </button>
+        ) : (
           <button
             type="button"
             disabled={!!busyId}
@@ -78,7 +96,7 @@ function JobCard({
           >
             {busyId === j.id ? '…' : 'Dismiss'}
           </button>
-        ) : null}
+        )}
       </div>
       {j.recursive && (
         <>
@@ -106,6 +124,7 @@ export function CursorJobsPanel({
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
   const [showPast, setShowPast] = useState(false)
+  const [showDismissed, setShowDismissed] = useState(false)
 
   const load = useCallback(async () => {
     if (!projectId) return
@@ -126,12 +145,16 @@ export function CursorJobsPanel({
 
   const active = jobs.filter(isActiveJob)
   const current = jobs
-    .filter((j) => j.recursive && j.status === 'needs_you' && !isPastJob(j))
+    .filter((j) => j.recursive && j.status === 'needs_you' && !isPastJob(j) && !isDismissedJob(j))
     .sort((a, b) => (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt))
   const past = jobs
     .filter(isPastJob)
     .sort((a, b) => (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt))
+  const dismissed = jobs
+    .filter(isDismissedJob)
+    .sort((a, b) => (b.dismissedAt ?? b.finishedAt ?? b.startedAt) - (a.dismissedAt ?? a.finishedAt ?? a.startedAt))
   const shownCurrent = [...active, ...current]
+  const showingList = shownCurrent.length > 0 || (showPast && past.length > 0) || (showDismissed && dismissed.length > 0)
 
   useEffect(() => {
     if (!active.length) return
@@ -171,13 +194,30 @@ export function CursorJobsPanel({
     }
   }
 
-  if (!shownCurrent.length && !past.length && !msg && !error) return null
+  async function undismiss(jobId: string) {
+    setBusyId(jobId)
+    setMsg('')
+    setError('')
+    try {
+      await api.undismissCursorJob(projectId, jobId)
+      setMsg(`Undismissed job ${jobId}`)
+      await load()
+      await onRefresh?.()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  if (!shownCurrent.length && !past.length && !dismissed.length && !msg && !error) return null
 
   const cardProps = {
     projectId,
     busyId,
     onCancel: (id: string) => void cancel(id),
     onDismiss: (id: string) => void dismiss(id),
+    onUndismiss: (id: string) => void undismiss(id),
     onChanged: () => void load(),
   }
 
@@ -191,21 +231,34 @@ export function CursorJobsPanel({
             Jobs whose commit already landed on the deployed build are under Past jobs.
           </p>
         </div>
-        {past.length > 0 && (
-          <button
-            type="button"
-            className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs shrink-0"
-            onClick={() => setShowPast((v) => !v)}
-          >
-            {showPast ? 'Hide past jobs' : `Past jobs (${past.length})`}
-          </button>
-        )}
+        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+          {past.length > 0 && (
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs"
+              onClick={() => setShowPast((v) => !v)}
+            >
+              {showPast ? 'Hide past jobs' : `Past jobs (${past.length})`}
+            </button>
+          )}
+          {dismissed.length > 0 && (
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs"
+              onClick={() => setShowDismissed((v) => !v)}
+            >
+              {showDismissed ? 'Hide dismissed' : `Show dismissed (${dismissed.length})`}
+            </button>
+          )}
+        </div>
       </div>
 
-      {shownCurrent.length === 0 && !showPast ? (
+      {!showingList ? (
         <p className="text-xs text-mute">
-          {past.length > 0
-            ? `No running jobs. ${past.length} past job${past.length === 1 ? '' : 's'} hidden.`
+          {past.length || dismissed.length
+            ? `No running jobs.${past.length ? ` ${past.length} past job${past.length === 1 ? '' : 's'} hidden.` : ''}${
+                dismissed.length ? ` ${dismissed.length} dismissed job${dismissed.length === 1 ? '' : 's'} hidden.` : ''
+              }`
             : 'No running jobs.'}
         </p>
       ) : (
@@ -219,6 +272,16 @@ export function CursorJobsPanel({
                 <p className="hb-label mb-0">Past jobs</p>
               </li>
               {past.map((j) => (
+                <JobCard key={j.id} j={j} {...cardProps} />
+              ))}
+            </>
+          )}
+          {showDismissed && dismissed.length > 0 && (
+            <>
+              <li className="list-none pt-1">
+                <p className="hb-label mb-0">Dismissed</p>
+              </li>
+              {dismissed.map((j) => (
                 <JobCard key={j.id} j={j} {...cardProps} />
               ))}
             </>

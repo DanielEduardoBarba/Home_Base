@@ -1617,6 +1617,11 @@ export const api = {
       `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/dismiss`,
       { method: 'POST', body: '{}' },
     ),
+  undismissCursorJob: (id: string, jobId: string) =>
+    request<{ ok: boolean; job?: CursorJobRow; error?: string }>(
+      `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/undismiss`,
+      { method: 'POST', body: '{}' },
+    ),
   verifyChecklistItem: (
     id: string,
     jobId: string,

@@ -1536,11 +1536,21 @@ app.post("/api/projects/:projectId/cursor-jobs/:jobId/cancel", async (c) => {
 });
 
 app.post("/api/projects/:projectId/cursor-jobs/:jobId/dismiss", async (c) => {
-  await requireHumanApprovalsAuth(c);
+  const claims = await requireHumanApprovalsAuth(c);
   const p = loadProjects().get(c.req.param("projectId"));
   if (!p) throw new HttpError(404, "Project not found");
   const { dismissCursorJob } = await import("./cursor_jobs");
-  const res = dismissCursorJob(p.id, c.req.param("jobId"));
+  const res = dismissCursorJob(p.id, c.req.param("jobId"), String(claims.sub || "admin"));
+  if (!res.ok) throw new HttpError(res.httpStatus, res.error);
+  return c.json({ ok: true, job: res.job });
+});
+
+app.post("/api/projects/:projectId/cursor-jobs/:jobId/undismiss", async (c) => {
+  const claims = await requireHumanApprovalsAuth(c);
+  const p = loadProjects().get(c.req.param("projectId"));
+  if (!p) throw new HttpError(404, "Project not found");
+  const { undismissCursorJob } = await import("./cursor_jobs");
+  const res = undismissCursorJob(p.id, c.req.param("jobId"), String(claims.sub || "admin"));
   if (!res.ok) throw new HttpError(res.httpStatus, res.error);
   return c.json({ ok: true, job: res.job });
 });
