@@ -2215,6 +2215,13 @@ install_binary() {
     if [[ -f "$INSTALL_SHARE/BUILD_INFO" ]]; then
       run_priv cp -f "$INSTALL_SHARE/BUILD_INFO" "$INSTALL_SHARE/BUILD_INFO.bak"
     fi
+    # The SPA belongs to the binary: park the current one too, so a rollback
+    # does not serve the new UI from the old binary. Copy (not move): this
+    # deploy may not replace dist, and the live UI must stay in place.
+    run_priv rm -rf "$INSTALL_SHARE/web/dist.bak"
+    if [[ -d "$INSTALL_SHARE/web/dist" ]]; then
+      run_priv cp -a "$INSTALL_SHARE/web/dist" "$INSTALL_SHARE/web/dist.bak"
+    fi
   else
     echo "    no previous binary — first install (no .bak yet)"
   fi
@@ -2358,6 +2365,11 @@ restore_backup_build() {
   fi
   if [[ -f "$INSTALL_SHARE/BUILD_INFO.bak" ]]; then
     run_priv cp -f "$INSTALL_SHARE/BUILD_INFO.bak" "$INSTALL_SHARE/BUILD_INFO"
+  fi
+  # ...and the previous SPA (parked by install_binary before the swap).
+  if [[ -d "$INSTALL_SHARE/web/dist.bak" ]]; then
+    run_priv rm -rf "$INSTALL_SHARE/web/dist"
+    run_priv cp -a "$INSTALL_SHARE/web/dist.bak" "$INSTALL_SHARE/web/dist"
   fi
   run_priv bash -c "echo 1 > $(printf %q "$INSTALL_SHARE/.running-backup")"
   secure_install_ownership

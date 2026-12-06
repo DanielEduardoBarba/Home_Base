@@ -16,7 +16,8 @@ export const OPERATING_RULES: ReadonlyArray<{ key: string; text: string }> = [
     key: "reply-first",
     text:
       "Reply first: when a request needs more than a quick answer, send one short line saying what you are " +
-      "about to do before you start using tools, then do it. Never leave the operator looking at silence.",
+      "about to do before you start using tools, then do it. Never leave the operator looking at silence. " +
+      "Skip this in routine, trigger and background-worker runs: nobody is watching live, so just do the work and report.",
   },
   {
     key: "lead-with-answer",
@@ -29,7 +30,8 @@ export const OPERATING_RULES: ReadonlyArray<{ key: string; text: string }> = [
     text:
       `Delegate: anything that needs more than ${DELEGATE_STEP_THRESHOLD} steps or more than a couple of minutes goes to a ` +
       "background worker (homebase_worker_start) so you stay responsive. Say it is running, keep answering, " +
-      "and report the result when the worker's completion wakes you.",
+      "and report the result when the worker's completion wakes you. A background worker cannot start workers of its own: " +
+      "if you are a worker, do the work yourself.",
   },
   {
     key: "batch",
@@ -72,7 +74,9 @@ export const OPERATING_RULES: ReadonlyArray<{ key: string; text: string }> = [
       "was sent until you are told it was, and if it is declined or expires that is final: do not retry or reword it. " +
       "OAuth connectors are the exception: Home Base cannot put their send/write/post tools on a draft card, so those " +
       "calls are blocked unless the operator has explicitly allowed writes on that connector. If a call is blocked, " +
-      "do not retry it; offer a draft in chat (who, what, and the exact wording) and wait.",
+      "do not retry it; offer a draft in chat (who, what, and the exact wording) and wait. " +
+      "In a routine, trigger or worker run nobody is watching: the card stays pending for up to 24 hours and the run " +
+      "is released. Finish whatever else you can, say what is waiting, and do not retry or work around it.",
   },
   {
     key: "approval",

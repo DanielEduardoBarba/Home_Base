@@ -4,7 +4,7 @@
  * instead of 10s for the port, with a failure message that says what happened.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -272,6 +272,49 @@ describe("homebase.bak is parked BEFORE the binary is replaced; restore copies i
     expect(readFileSync(join(dir, "VERSION"), "utf8")).toBe("1.26.6");
     expect(readFileSync(join(dir, "BUILD_INFO"), "utf8")).toBe("old");
     expect(readFileSync(join(dir, ".running-backup"), "utf8").trim()).toBe("1");
+  });
+
+  test("M9: the previous web/dist is parked before the swap and restored on rollback", () => {
+    const f = fn("install_binary");
+    const parkUi = f.indexOf('cp -a "$INSTALL_SHARE/web/dist" "$INSTALL_SHARE/web/dist.bak"');
+    const swapUi = f.indexOf('rm -rf "$INSTALL_SHARE/web/dist"\n    run_priv cp -a "$BIN_OUT_DIR/web/dist"');
+    expect(parkUi).toBeGreaterThan(0);
+    expect(swapUi).toBeGreaterThan(parkUi);
+    // a stale .bak from an older deploy is cleared first
+    expect(f.indexOf('rm -rf "$INSTALL_SHARE/web/dist.bak"')).toBeLessThan(parkUi);
+
+    const dir = mkdtempSync(join(tmp, "rbui-"));
+    const mk = (rel: string, v: string) => {
+      mkdirSync(join(dir, rel, ".."), { recursive: true });
+      writeFileSync(join(dir, rel), v);
+    };
+    mk("homebase", "NEW"); mk("homebase.bak", "OLD");
+    mk("web/dist/index.html", "NEW UI"); mk("web/dist/assets/new.js", "n");
+    mk("web/dist.bak/index.html", "OLD UI"); mk("web/dist.bak/assets/old.js", "o");
+    const script = [
+      "set -euo pipefail",
+      `INSTALL_SHARE=${JSON.stringify(dir)} INSTALL_BIN_REAL=${JSON.stringify(join(dir, "homebase"))} INSTALL_BIN_BAK=${JSON.stringify(join(dir, "homebase.bak"))}`,
+      'run_priv() { "$@"; }',
+      "secure_install_ownership() { :; }",
+      fn("restore_backup_build"),
+      "restore_backup_build",
+    ].join("\n");
+    const r = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+    expect(r.status).toBe(0);
+    expect(readFileSync(join(dir, "homebase"), "utf8")).toBe("OLD");
+    expect(readFileSync(join(dir, "web/dist/index.html"), "utf8")).toBe("OLD UI");
+    expect(existsSync(join(dir, "web/dist/assets/new.js"))).toBe(false);
+    expect(existsSync(join(dir, "web/dist/assets/old.js"))).toBe(true);
+    // the backup stays for a second rollback
+    expect(existsSync(join(dir, "web/dist.bak/index.html"))).toBe(true);
+
+    // no UI backup (first deploy of this feature): rollback leaves the current dist alone
+    const dir2 = mkdtempSync(join(tmp, "rbui2-"));
+    writeFileSync(join(dir2, "homebase"), "NEW"); writeFileSync(join(dir2, "homebase.bak"), "OLD");
+    mkdirSync(join(dir2, "web/dist"), { recursive: true }); writeFileSync(join(dir2, "web/dist/index.html"), "CUR");
+    const r2 = spawnSync("bash", ["-c", script.replaceAll(dir, dir2)], { encoding: "utf8" });
+    expect(r2.status).toBe(0);
+    expect(readFileSync(join(dir2, "web/dist/index.html"), "utf8")).toBe("CUR");
   });
 });
 

@@ -3,6 +3,7 @@
  * operator MCP only (seatmates are denied: it would bypass transcript grants).
  * Injected secret values are scrubbed; long messages are clipped.
  */
+import { redactSecrets } from "./redact";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "./auth";
@@ -139,7 +140,9 @@ export function readBotChatForOperator(input: { botId?: string; groupId?: string
   if (!tab) throw new HttpError(404, "chat not found");
   const limit = Math.min(CHAT_READ_MAX, Math.max(1, Math.floor(Number(input.limit) || CHAT_READ_DEFAULT)));
   const all = tab.messages || [];
-  const scrub = (s: string) => scrubIds.reduce((acc, id) => scrubBotSecretValues(id, acc), s);
+  // Registered secret values first, then anything that LOOKS like a key/token (pasted keys,
+  // tool-output echoes, other bots' secrets in a room).
+  const scrub = (s: string) => scrubSecretShapes(scrubIds.reduce((acc, id) => scrubBotSecretValues(id, acc), s));
   const messages = all.slice(-limit).map((m) => {
     const raw = m as unknown as Record<string, unknown>;
     const text = scrub(String(raw.text || ""));
@@ -157,4 +160,20 @@ export function readBotChatForOperator(input: { botId?: string; groupId?: string
     return out;
   });
   return { ok: true, projectId, chatId, total: all.length, messages };
+}
+
+const SECRET_SHAPES: RegExp[] = [
+  /\bsk-[A-Za-z0-9_\-]{16,}/g, // OpenAI-style
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/g, // GitHub
+  /\bxox[abprs]-[A-Za-z0-9\-]{10,}/g, // Slack
+  /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key id
+  /\bAIza[0-9A-Za-z_\-]{30,}/g, // Google API key
+  /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe
+];
+
+/** Pattern-based redaction for chat text read by an operator (M3). */
+export function scrubSecretShapes(text: string): string {
+  let s = redactSecrets(String(text || ""));
+  for (const re of SECRET_SHAPES) s = s.replace(re, "[redacted]");
+  return s;
 }
