@@ -86,7 +86,7 @@ describe("bot spending cap (pure)", () => {
     expect(spend.beginBotTurn("b1", "c1", now)).toMatchObject({ allowed: false, notify: false });
     expect(spend.beginBotTurn("b1", "c2", now)).toMatchObject({ allowed: false, notify: true });
     expect(spend.getBotSpend("b1", now).over).toBe(true);
-    // Next UTC day = new window.
+    // Next day (America/New_York) = new window.
     expect(spend.beginBotTurn("b1", "c1", now + 86_400_000).allowed).toBe(true);
     // Operator resume clears the current window.
     spend.beginBotTurn("b1", "c1", now + 86_400_000);

@@ -46,15 +46,39 @@ function writeStore(s: Store): void {
   }
 }
 
-/** Window key in UTC: 2026-12-04 / 2026-W49 / 2026-12. */
+/**
+ * 1.27 — day / week / month caps reset at local midnight in the spend time
+ * zone: HOMEBASE_SPEND_TZ (IANA name), default America/New_York. An invalid
+ * zone falls back to the default.
+ */
+export const DEFAULT_SPEND_TZ = "America/New_York";
+export function spendTimeZone(): string {
+  const tz = (process.env.HOMEBASE_SPEND_TZ || "").trim();
+  if (tz) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: tz });
+      return tz;
+    } catch {
+      /* fall back */
+    }
+  }
+  return DEFAULT_SPEND_TZ;
+}
+
+function zonedYmd(now: number, tz: string): { y: number; m: number; d: number } {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(now));
+  const get = (k: string) => Number(parts.find((p) => p.type === k)?.value);
+  return { y: get("year"), m: get("month"), d: get("day") };
+}
+
+/** Window key in the spend time zone: 2026-12-04 / 2026-W49 / 2026-12. */
 export function spendWindow(period: SpendPeriod, now = Date.now()): string {
-  const d = new Date(now);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const { y, m: mon, d: day0 } = zonedYmd(now, spendTimeZone());
+  const m = String(mon).padStart(2, "0");
   if (period === "month") return `${y}-${m}`;
-  if (period === "day") return `${y}-${m}-${String(d.getUTCDate()).padStart(2, "0")}`;
-  // ISO week
-  const t = new Date(Date.UTC(y, d.getUTCMonth(), d.getUTCDate()));
+  if (period === "day") return `${y}-${m}-${String(day0).padStart(2, "0")}`;
+  // ISO week of the local calendar date
+  const t = new Date(Date.UTC(y, mon - 1, day0));
   const day = t.getUTCDay() || 7;
   t.setUTCDate(t.getUTCDate() + 4 - day);
   const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));

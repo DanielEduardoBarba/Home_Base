@@ -2908,8 +2908,9 @@ export function buildHomebaseTools(
           required: ["botId"],
         },
         execute: async (args) => {
-          const { deleteBot } = await import("./bots");
-          return jsonBot(deleteBot(String(args.botId || "")));
+          // 1.27: same full cleanup as the web delete (spend, tasks, grants, profile, connectors…).
+          const { deleteBotFully } = await import("./bot_delete");
+          return jsonBot(await deleteBotFully(String(args.botId || "")));
         },
       };
       tools.homebase_bot_section_upsert = {

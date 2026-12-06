@@ -35,6 +35,7 @@ import {
   listPresets,
   loadProjects,
   readVersion,
+  readBuildInfo,
   upsertProjectFromInput,
   statHostPath,
 } from "./config";
@@ -383,7 +384,7 @@ app.post("/api/server/identity", async (c) => {
 });
 
 app.get("/api/version", (c) =>
-  c.json({ version: readVersion(), backup: isBackupBinary() }),
+  c.json({ version: readVersion(), backup: isBackupBinary(), ...readBuildInfo() }),
 );
 
 /** Public: SPA polls during deploy / restart (no auth — bar must work on Login too). */
@@ -3441,42 +3442,9 @@ app.patch("/api/bots/:botId", async (c) => {
 
 app.delete("/api/bots/:botId", async (c) => {
   await requireAuth(c);
-  const botId = c.req.param("botId");
-  const realBotId = getBot(botId)?.id || botId;
-  const result = deleteBot(botId);
-  try {
-    const { deleteBotTranscriptGrants } = await import("./bot_transcript_grants");
-    deleteBotTranscriptGrants(realBotId);
-    const { deleteBotTasks } = await import("./bot_tasks");
-    deleteBotTasks(realBotId);
-  } catch {
-    /* ignore */
-  }
-  // 1.26: its own Chrome profile (cookies / sign-ins) goes with it.
-  try {
-    const { deleteBotBrowserProfile } = await import("./browser_session");
-    await deleteBotBrowserProfile(realBotId);
-  } catch {
-    /* ignore */
-  }
-  // 1.26: a deleted bot's connectors and secrets go with it.
-  try {
-    const { deleteAllBotConnectors } = await import("./bot_connectors");
-    const { deleteAllBotSecrets } = await import("./bot_secrets");
-    deleteAllBotConnectors(botId);
-    deleteAllBotSecrets(botId);
-    const { deleteAllBotTriggers } = await import("./bot_triggers");
-    deleteAllBotTriggers(botId);
-    const { cancelAllBotWorkers } = await import("./bot_workers");
-    await cancelAllBotWorkers(botId);
-    const { deleteBotMailbox } = await import("./bot_mailbox");
-    deleteBotMailbox(botId);
-    const { deleteBotSpend } = await import("./bot_spend");
-    deleteBotSpend(botId);
-  } catch {
-    /* ignore */
-  }
-  return c.json(result);
+  // 1.27: one delete path shared with the MCP tool (bot_delete.ts).
+  const { deleteBotFully } = await import("./bot_delete");
+  return c.json(await deleteBotFully(c.req.param("botId")));
 });
 
 // 1.26 — per-bot connectors + secret names (Web GUI operator only; MCP Bearer
