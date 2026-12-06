@@ -1922,7 +1922,9 @@ app.post("/api/internal/hook-approve", async (c) => {
     botId?: string;
     payload?: Record<string, unknown>;
   }>(c);
-  if (!verifySecret(String(body.secret || ""))) throw new HttpError(403, "bad secret");
+  const { verifyRunHookSecret } = await import("./internal_secrets");
+  const runAuth = verifyRunHookSecret(String(body.secret || ""));
+  if (!runAuth) throw new HttpError(403, "bad secret");
   const payload = body.payload || {};
   const wsRoots = Array.isArray(payload.workspace_roots) ? payload.workspace_roots : [];
   if (!payload.cwd && typeof wsRoots[0] === "string") payload.cwd = wsRoots[0];
@@ -1938,7 +1940,8 @@ app.post("/api/internal/hook-approve", async (c) => {
   const { isBotWorkspacePath, findBotByWorkspacePath } = await import("./bots");
   // 1.27: OAuth connector writes are blocked by default (they can't use the draft card).
   const { decideOauthConnectorHook } = await import("./oauth_connector_policy");
-  const oauth = decideOauthConnectorHook({ event, tool, command, cwd: hookCwd, payload, botId: String(body.botId || "") });
+  const boundBotId = runAuth.botId || String(body.botId || "");
+  const oauth = decideOauthConnectorHook({ event, tool, command, cwd: hookCwd || runAuth.cwd, payload, botId: boundBotId });
   if (oauth) return c.json(oauth);
   // 1.27 / H8: bot MCP is fully decided above (OAuth policy, or deny when unmatched).
   // Remaining MCP is non-bot (Agent chat) or Home Base / draft-gated tools (policy returned null).

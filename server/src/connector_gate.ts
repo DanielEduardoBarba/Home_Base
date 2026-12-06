@@ -26,7 +26,8 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { RUNTIME_DIR, bindHost, bindPort, ensureRuntimeDirs } from "./config";
-import { ensureHookSecret, registerOperatorApproval, type ApprovalDraftMeta } from "./approvals";
+import { registerOperatorApproval, type ApprovalDraftMeta } from "./approvals";
+import { ensureGateSecret } from "./internal_secrets";
 import { appendTrace } from "./trace";
 
 const STORE_PATH = join(RUNTIME_DIR, "connector_drafts.json");
@@ -86,7 +87,7 @@ export function isSendLikeTool(name: string, annotations?: { readOnlyHint?: bool
 // ---- gate token + URL ------------------------------------------------------
 
 export function gateToken(botId: string, connector: string): string {
-  return createHmac("sha256", ensureHookSecret()).update(`gate:${botId}:${connector}`).digest("hex");
+  return createHmac("sha256", ensureGateSecret()).update(`gate:${botId}:${connector}`).digest("hex");
 }
 
 export function verifyGateToken(botId: string, connector: string, provided: string): boolean {

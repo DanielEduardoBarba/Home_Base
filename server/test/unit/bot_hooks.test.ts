@@ -19,6 +19,7 @@ const { BOT_HOOK_EVENTS, botHookConfigFor, getBotHookHealth, resolveHookScript, 
   "../../src/bot_hooks"
 );
 const { ensureHookSecret, listPending } = await import("../../src/approvals");
+const { mintRunHookSecret, ensureAdminSecret } = await import("../../src/internal_secrets");
 
 function runHook(command: string, payload: Record<string, unknown>, env: Record<string, string> = {}): Promise<Record<string, string>> {
   return new Promise((resolve, reject) => {
@@ -67,7 +68,10 @@ describe("bot approval hook is attached to the real SDK options", () => {
       customTools: {},
       mode: "agent",
       botRun: true,
-      hook: { command: resolveHookScript()!, url, secret: ensureHookSecret(), botId },
+      hook: (() => {
+        const minted = mintRunHookSecret({ cwd, botId });
+        return { command: resolveHookScript()!, url, secret: minted.secret, secretFile: minted.file, botId };
+      })(),
       ...over,
     } as never);
 
@@ -91,13 +95,21 @@ describe("bot approval hook is attached to the real SDK options", () => {
       expect(doc.hooks[ev][0].failClosed).toBe(true);
       expect(doc.hooks[ev][0].command).toContain("hb-hook-approve");
     }
-    // the secret is in a 0600 file, never in hooks.json
+    // H7: the per-run secret is outside the workspace, never in hooks.json, never the admin key
+    const cmd = String(doc.hooks.beforeShellExecution[0].command);
+    const secretFile = /HOMEBASE_HOOK_SECRET_FILE='([^']+)'/.exec(cmd)?.[1];
+    expect(secretFile).toBeTruthy();
+    expect(secretFile!.startsWith(ws + "/") || secretFile === ws).toBe(false);
+    expect(existsSync(join(ws, ".cursor", ".hb-hook-secret"))).toBe(false);
+    const runSecret = readFileSync(secretFile!, "utf8").trim();
+    expect(JSON.stringify(doc)).not.toContain(runSecret);
     expect(JSON.stringify(doc)).not.toContain(ensureHookSecret());
-    expect(statSync(join(ws, ".cursor", ".hb-hook-secret")).mode & 0o777).toBe(0o600);
-    // nothing else the project layer reads is left
+    expect(runSecret).not.toBe(ensureAdminSecret());
+    expect(statSync(secretFile!).mode & 0o777).toBe(0o600);
+    // nothing else the project layer reads is left in the workspace
     expect(existsSync(join(ws, ".cursor", "mcp.json"))).toBe(false);
     expect(existsSync(join(ws, ".mcp.json"))).toBe(false);
-    expect(readdirSync(join(ws, ".cursor")).sort()).toEqual([".hb-hook-secret", "hooks.json", "mcp.json.homebase-disabled"].sort());
+    expect(readdirSync(join(ws, ".cursor")).sort()).toEqual(["hooks.json", "mcp.json.homebase-disabled"].sort());
   });
 
   test("a bot run with no hook available is refused, not built ungated; Agent chat is unchanged", () => {
@@ -178,11 +190,17 @@ describe("bot approval hook is attached to the real SDK options", () => {
   test("a wrong or missing secret fails closed", async () => {
     const o = build();
     const cmd = JSON.parse(readFileSync(join(ws, ".cursor", "hooks.json"), "utf8")).hooks.beforeShellExecution[0].command as string;
-    writeFileSync(join(ws, ".cursor", ".hb-hook-secret"), "wrong", { mode: 0o600 });
+    const secretFile = /HOMEBASE_HOOK_SECRET_FILE='([^']+)'/.exec(cmd)?.[1];
+    expect(secretFile).toBeTruthy();
+    writeFileSync(secretFile!, "wrong", { mode: 0o600 });
     const r = await runHook(cmd, { hook_event_name: "beforeShellExecution", command: "ls", cwd: ws });
     expect(r.permission).toBe("deny");
-    expect(inspectSdkAgentHooks(o.create).ok).toBe(true);
+    // a leftover workspace secret file is itself a problem
+    writeFileSync(join(ws, ".cursor", ".hb-hook-secret"), "leftover", { mode: 0o600 });
+    expect(inspectSdkAgentHooks(o.create).ok).toBe(false);
+    expect(inspectSdkAgentHooks(o.create).problems.join(" ")).toContain("inside the workspace");
     rmSync(join(ws, ".cursor", ".hb-hook-secret"));
+    rmSync(secretFile!);
     expect(inspectSdkAgentHooks(o.create).ok).toBe(false);
     build();
   });

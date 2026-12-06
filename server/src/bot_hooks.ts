@@ -18,17 +18,20 @@
  * hooks.json mid-run. The file is rewritten before every run, and editing it
  * is itself a shell action that goes through the shell hook.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { mintRunHookSecret } from "./internal_secrets";
 
 export type BotHookConfig = {
   /** Absolute path of hb-hook-approve. */
   command: string;
   /** Loopback URL of /api/internal/hook-approve. */
   url: string;
-  /** The hook secret (written 0600 into the workspace, never into hooks.json). */
+  /** Per-run hook secret (never the admin/gate key; never written into the workspace). */
   secret: string;
+  /** Absolute path of the 0600 secret file, always outside the bot workspace. */
+  secretFile?: string;
   botId?: string;
 };
 
@@ -66,16 +69,26 @@ export function buildBotHooksJson(cfg: Pick<BotHookConfig, "command" | "url" | "
   return { version: 1, hooks };
 }
 
-/** Write `<cwd>/.cursor/hooks.json` (+ the 0600 secret file) and move project MCP config aside. */
+/** Write `<cwd>/.cursor/hooks.json` and move project MCP config aside. The per-run secret lives outside the workspace. */
 export function installBotHooks(cwd: string, cfg: BotHookConfig): { hooksPath: string; movedAside: string[] } {
   const dir = join(cwd, ".cursor");
   mkdirSync(dir, { recursive: true });
-  const secretFile = join(dir, ".hb-hook-secret");
-  writeFileSync(secretFile, cfg.secret, { mode: 0o600 });
+  const abs = resolve(cwd);
+  let secretFile = cfg.secretFile ? resolve(cfg.secretFile) : "";
+  let secret = cfg.secret;
+  if (!secretFile) {
+    const minted = mintRunHookSecret({ cwd: abs, botId: cfg.botId });
+    secretFile = minted.file;
+    secret = minted.secret;
+  }
+  if (secretFile === abs || secretFile.startsWith(`${abs}/`)) {
+    throw new BotHookError("the hook secret must not be stored inside the bot workspace");
+  }
+  // Never leave the old global secret in the workspace (H7).
   try {
-    chmodSync(secretFile, 0o600);
+    unlinkSync(join(dir, ".hb-hook-secret"));
   } catch {
-    /* best effort */
+    /* none */
   }
   const hooksPath = join(dir, "hooks.json");
   writeFileSync(hooksPath, JSON.stringify(buildBotHooksJson(cfg, secretFile), null, 2), { mode: 0o644 });
@@ -161,13 +174,25 @@ export function inspectBotHookFiles(cwd: string): { problems: string[]; hooksPat
     const extra = Object.keys(doc.hooks || {}).filter((k) => !(BOT_HOOK_EVENTS as readonly string[]).includes(k));
     if (extra.length) problems.push(`hooks.json has unexpected events: ${extra.join(",")}`);
   }
-  try {
-    const secretFile = join(cwd, ".cursor", ".hb-hook-secret");
-    const st = statSync(secretFile);
-    if (!st.isFile() || st.size === 0) problems.push("hook secret file is empty");
-    if ((st.mode & 0o077) !== 0) problems.push("hook secret file is not 0600");
-  } catch {
-    problems.push("hook secret file is missing");
+  if (existsSync(join(cwd, ".cursor", ".hb-hook-secret"))) {
+    problems.push("hook secret must not be stored inside the workspace");
+  }
+  const first = (doc?.hooks?.["beforeShellExecution"] as unknown[] | undefined)?.[0] as { command?: unknown } | undefined;
+  const cmd = typeof first?.command === "string" ? first.command : "";
+  const m = /HOMEBASE_HOOK_SECRET_FILE='((?:\\'|[^'])*)'/.exec(cmd);
+  const secretFile = (m && m[1]) ? m[1].replace(/\\'/g, "'") : "";
+  const abs = resolve(cwd);
+  if (!secretFile) problems.push("hooks.json does not point at a hook secret file");
+  else if (resolve(secretFile) === abs || resolve(secretFile).startsWith(`${abs}/`)) {
+    problems.push("hook secret file is inside the workspace");
+  } else {
+    try {
+      const st = statSync(secretFile);
+      if (!st.isFile() || st.size === 0) problems.push("hook secret file is empty");
+      if ((st.mode & 0o077) !== 0) problems.push("hook secret file is not 0600");
+    } catch {
+      problems.push("hook secret file is missing");
+    }
   }
   for (const p of [join(cwd, ".cursor", "mcp.json"), join(cwd, ".mcp.json")]) {
     if (existsSync(p)) problems.push(`project MCP config still present: ${p}`);
@@ -188,14 +213,16 @@ export async function botHookConfigFor(
   if (!bot && !isBotWorkspacePath(cwd)) return { botRun: false, hook: null };
   const command = resolveHookScript();
   if (!command) return { botRun: true, hook: null };
-  const { ensureHookSecret } = await import("./approvals");
+  const { mintRunHookSecret } = await import("./internal_secrets");
   const { bindPort } = await import("./config");
+  const minted = mintRunHookSecret({ cwd, botId: bot?.id });
   return {
     botRun: true,
     hook: {
       command,
       url: `http://127.0.0.1:${bindPort()}/api/internal/hook-approve`,
-      secret: ensureHookSecret(),
+      secret: minted.secret,
+      secretFile: minted.file,
       ...(bot ? { botId: bot.id } : {}),
     },
   };
@@ -213,8 +240,9 @@ export async function selfCheckBotHooks(): Promise<BotHookHealth> {
   const dir = mkdtempSync(join(tmpdir(), "hb-hookcheck-"));
   try {
     const command = resolveHookScript();
-    const { ensureHookSecret } = await import("./approvals");
+    const { mintRunHookSecret } = await import("./internal_secrets");
     const { bindPort } = await import("./config");
+    const minted = command ? mintRunHookSecret({ cwd: dir }) : null;
     buildSdkAgentOptions({
       apiKey: "boot-check",
       model: {},
@@ -222,8 +250,8 @@ export async function selfCheckBotHooks(): Promise<BotHookHealth> {
       customTools: {},
       mode: "agent",
       botRun: true,
-      hook: command
-        ? { command, url: `http://127.0.0.1:${bindPort()}/api/internal/hook-approve`, secret: ensureHookSecret() }
+      hook: command && minted
+        ? { command, url: `http://127.0.0.1:${bindPort()}/api/internal/hook-approve`, secret: minted.secret, secretFile: minted.file }
         : undefined,
     });
     recordBotHookResult(true, [], "boot");

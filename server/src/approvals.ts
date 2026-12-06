@@ -14,8 +14,6 @@ import {
 } from "./unattended_approvals";
 import { consumeApprovalToken } from "./approval_tokens";
 
-const SECRET_PATH = join(RUNTIME_DIR, "hook_secret");
-
 const POLICY_PATH = join(RUNTIME_DIR, "approval_policy.json");
 
 /** 1.27: the ask/auto setting lives on disk, so a restart or deploy doesn't silently flip it back to "ask". */
@@ -96,23 +94,7 @@ type Pending = {
 
 const pending = new Map<string, Pending>();
 
-export function ensureHookSecret(): string {
-  ensureRuntimeDirs();
-  mkdirSync(RUNTIME_DIR, { recursive: true });
-  if (existsSync(SECRET_PATH)) {
-    const val = readFileSync(SECRET_PATH, "utf8").trim();
-    if (val) return val;
-  }
-  const val = randomBytes(24).toString("hex");
-  writeFileSync(SECRET_PATH, val, { mode: 0o600 });
-  chmodSync(SECRET_PATH, 0o600);
-  return val;
-}
-
-export function verifySecret(provided: string): boolean {
-  const expected = ensureHookSecret();
-  return Boolean(provided) && provided === expected;
-}
+export { ensureAdminSecret as ensureHookSecret, verifyAdminSecret as verifySecret } from "./internal_secrets";
 
 export function getPolicy(): "ask" | "auto" {
   return policy;
