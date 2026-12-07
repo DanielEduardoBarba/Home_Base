@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { getBotHookPublicStatus } from "./bot_hooks";
+import { registerFactoryRoutes } from "./factory/routes";
 import { z } from "zod";
 import {
   appPinStatus,
@@ -3920,6 +3921,8 @@ app.post("/api/contingency/execute", async (c) => {
   });
   return c.json(result);
 });
+
+registerFactoryRoutes(app);
 
 app.get("*", async (c) => {
   const path = new URL(c.req.url).pathname;

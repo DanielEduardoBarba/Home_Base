@@ -1,0 +1,389 @@
+/**
+ * Human Factory HTTP API (phase 1 J5).
+ * Every handler calls the store. Actor is the session subject, never a body field.
+ */
+import type { Context, Hono } from "hono";
+import { HttpError, bearerFromHeader } from "../auth";
+import { botChatSend, findFactoryBot } from "../bots";
+import { getBotSpend } from "../bot_spend";
+import { assertSameOrigin, requireAuth } from "../http";
+import { forbiddenMcpBearerReason } from "../mcp_admin";
+import { assertCsrf, csrfRequired } from "../session_cookie";
+import { verifiedHumanFromSession, type VerifiedHumanActor } from "./actor";
+import { addFactoryBot, listFloorBots } from "./bots";
+import {
+  archiveFloor,
+  createFloor,
+  getFloor,
+  listFloors,
+  restoreFloor,
+  _replaceFloorRecord,
+  type Actor,
+  type Floor,
+  type FloorStage,
+} from "./floors";
+import { isDevcon1Instance } from "./instance";
+import { appendEntry, readEntries, verifyChain } from "./ledger";
+import { evaluateFloorAction } from "./policy";
+import { getProgress, registerItems } from "./progress";
+import { applySettingsPatch, type SettingsPatch } from "./settings";
+import { recordSignoff } from "./signoffs";
+
+const STAGES = new Set<FloorStage>([
+  "feasibility",
+  "spec1",
+  "spec2",
+  "diamond1",
+  "plan",
+  "build",
+  "qa",
+  "ui_judge",
+  "release",
+  "final_proving",
+  "diamond2",
+]);
+
+type Ctx = Context;
+
+function plainHuman(human: VerifiedHumanActor): Actor {
+  return { type: "human", id: human.id };
+}
+
+async function humanActor(c: Ctx): Promise<VerifiedHumanActor> {
+  const token = bearerFromHeader(c.req.header("authorization"));
+  if (token) {
+    const why = forbiddenMcpBearerReason(token);
+    if (why) throw new HttpError(403, { message: why, code: "forbidden" });
+  }
+  const claims = await requireAuth(c);
+  return verifiedHumanFromSession({ sub: String(claims.sub ?? "") });
+}
+
+/** Origin on every mutation; CSRF when the session is a cookie (not a bearer). */
+async function mutationActor(c: Ctx): Promise<VerifiedHumanActor> {
+  const hasBearer = Boolean(bearerFromHeader(c.req.header("authorization")));
+  assertSameOrigin(c);
+  if (csrfRequired(c, hasBearer)) assertCsrf(c);
+  return humanActor(c);
+}
+
+async function readBody(c: Ctx): Promise<Record<string, unknown>> {
+  try {
+    const body = await c.req.json();
+    if (body && typeof body === "object" && !Array.isArray(body)) {
+      return body as Record<string, unknown>;
+    }
+  } catch {
+    /* empty or non-json */
+  }
+  return {};
+}
+
+function requireFloor(id: string): Floor {
+  const floor = getFloor(id);
+  if (!floor) throw new HttpError(404, "floor not found");
+  return floor;
+}
+
+function stageOf(raw: unknown): FloorStage {
+  const stage = String(raw || "").trim() as FloorStage;
+  if (!STAGES.has(stage)) throw new HttpError(400, "stage required");
+  return stage;
+}
+
+function floorSpend(floorId: string): { tokens: number; turns: number } {
+  let tokens = 0;
+  let turns = 0;
+  for (const bot of listFloorBots(floorId)) {
+    const spend = getBotSpend(bot.id);
+    tokens += Number(spend.usage.tokens) || 0;
+    turns += Number(spend.usage.turns) || 0;
+  }
+  return { tokens, turns };
+}
+
+function floorView(floor: Floor) {
+  const progress = getProgress(floor.id);
+  const ledgerIntegrity = verifyChain(floor.id);
+  const openEscalation = readEntries(floor.id).some((e) => e.kind === "escalation");
+  // Spend cap is display-only. Crossing it does not mark the Floor blocked.
+  const blocked = !ledgerIntegrity.ok || openEscalation;
+  const team = listFloorBots(floor.id).map((b) => ({
+    id: b.id,
+    name: b.name,
+    role: b.factoryRole || "",
+    hidden: b.hidden === true,
+  }));
+  return {
+    floor,
+    team,
+    spend: floorSpend(floor.id),
+    spendCap: floor.spendCap ?? null,
+    blocked,
+    ledgerIntegrity,
+    progress: {
+      percentVerified: progress.percentVerified,
+      verifiedWeight: progress.verifiedWeight,
+      totalWeight: progress.totalWeight,
+      eta: progress.eta,
+      drops: progress.drops,
+    },
+  };
+}
+
+function progressSummary(floor: Floor) {
+  const progress = getProgress(floor.id);
+  return {
+    percentVerified: progress.percentVerified,
+    eta: progress.eta,
+    drops: progress.drops.slice(-1),
+  };
+}
+
+export function registerFactoryRoutes(app: Hono): void {
+  app.get("/api/factory/instance", async (c) => {
+    await humanActor(c);
+    return c.json({ isDevcon1Instance: isDevcon1Instance() });
+  });
+
+  app.get("/api/factory/floors", async (c) => {
+    await humanActor(c);
+    const includeArchived =
+      c.req.query("includeArchived") === "1" || c.req.query("includeArchived") === "true";
+    const floors = listFloors({ includeArchived }).map((floor) => ({
+      ...floor,
+      progress: progressSummary(floor),
+      spendCap: floor.spendCap ?? null,
+    }));
+    return c.json({ floors });
+  });
+
+  app.post("/api/factory/floors", async (c) => {
+    const human = await mutationActor(c);
+    const body = await readBody(c);
+    const floor = createFloor({
+      name: String(body.name ?? ""),
+      idea: String(body.idea ?? ""),
+      createdBy: plainHuman(human),
+      ...(typeof body.isDevcon1 === "boolean" ? { isDevcon1: body.isDevcon1 } : {}),
+      ...(body.spendCap && typeof body.spendCap === "object"
+        ? { spendCap: body.spendCap as Floor["spendCap"] }
+        : {}),
+      ...(body.workspaceProjectId
+        ? { workspaceProjectId: String(body.workspaceProjectId) }
+        : {}),
+      ...(body.workspacePath ? { workspacePath: String(body.workspacePath) } : {}),
+      ...(body.workspaceRemoteUrl
+        ? { workspaceRemoteUrl: String(body.workspaceRemoteUrl) }
+        : {}),
+      ...(body.workspaceName ? { workspaceName: String(body.workspaceName) } : {}),
+    });
+    return c.json({ floor, manager: listFloorBots(floor.id).find((b) => b.factoryRole === "floor_manager") ?? null });
+  });
+
+  app.get("/api/factory/floors/:id", async (c) => {
+    await humanActor(c);
+    return c.json(floorView(requireFloor(c.req.param("id"))));
+  });
+
+  app.post("/api/factory/floors/:id/archive", async (c) => {
+    const human = await mutationActor(c);
+    const floor = archiveFloor(c.req.param("id"), plainHuman(human));
+    return c.json({ floor });
+  });
+
+  app.post("/api/factory/floors/:id/restore", async (c) => {
+    const human = await mutationActor(c);
+    const floor = restoreFloor(c.req.param("id"), plainHuman(human));
+    return c.json({ floor });
+  });
+
+  app.get("/api/factory/floors/:id/settings", async (c) => {
+    await humanActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    return c.json({
+      floorId: floor.id,
+      isDevcon1: floor.isDevcon1,
+      isDevcon1Instance: isDevcon1Instance(),
+      settings: floor.settings,
+      spendCap: floor.spendCap ?? null,
+    });
+  });
+
+  app.patch("/api/factory/floors/:id/settings", async (c) => {
+    const human = await mutationActor(c);
+    const body = await readBody(c);
+    const patch: SettingsPatch = {};
+    if (body.settings && typeof body.settings === "object" && !Array.isArray(body.settings)) {
+      Object.assign(patch, body.settings);
+    }
+    if (typeof body.isDevcon1 === "boolean") patch.isDevcon1 = body.isDevcon1;
+    const floor = applySettingsPatch(c.req.param("id"), patch, {
+      actor: plainHuman(human),
+      confirmRestricted: body.confirmRestricted === true,
+    });
+    return c.json({ floor });
+  });
+
+  app.get("/api/factory/floors/:id/policy", async (c) => {
+    await humanActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const result = evaluateFloorAction(floor, {
+      action: c.req.query("action") || "",
+      env: c.req.query("env") || "",
+      accountKind: c.req.query("accountKind") || "",
+      target: {
+        projectId: c.req.query("projectId"),
+        path: c.req.query("path"),
+        name: c.req.query("name"),
+        remoteUrl: c.req.query("remoteUrl"),
+      },
+    });
+    return c.json(result);
+  });
+
+  app.get("/api/factory/floors/:id/bots", async (c) => {
+    await humanActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    return c.json({
+      bots: listFloorBots(floor.id).map((b) => ({
+        id: b.id,
+        name: b.name,
+        role: b.factoryRole || "",
+        hidden: b.hidden === true,
+      })),
+    });
+  });
+
+  app.post("/api/factory/floors/:id/bots", async (c) => {
+    await mutationActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const body = await readBody(c);
+    const bot = await addFactoryBot(floor, String(body.role || ""), {
+      ...(body.name ? { name: String(body.name) } : {}),
+    });
+    return c.json({ bot: { id: bot.id, name: bot.name, role: bot.factoryRole, hidden: bot.hidden } });
+  });
+
+  app.get("/api/factory/floors/:id/bots/:botId", async (c) => {
+    await humanActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const bot = findFactoryBot(c.req.param("botId"));
+    if (!bot || bot.factoryFloorId !== floor.id) throw new HttpError(404, "bot not found");
+    return c.json({
+      bot: { id: bot.id, name: bot.name, role: bot.factoryRole || "", hidden: bot.hidden === true },
+    });
+  });
+
+  app.post("/api/factory/floors/:id/bots/:botId/chat", async (c) => {
+    await mutationActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const bot = findFactoryBot(c.req.param("botId"));
+    if (!bot || bot.factoryFloorId !== floor.id) throw new HttpError(404, "bot not found");
+    const body = await readBody(c);
+    const result = await botChatSend({
+      botId: bot.id,
+      prompt: String(body.prompt || ""),
+      sourceLabel: "factory",
+    });
+    return c.json(result);
+  });
+
+  app.get("/api/factory/floors/:id/ledger", async (c) => {
+    await humanActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const afterSeq = Number(c.req.query("afterSeq") || 0) || 0;
+    const limit = Math.min(Math.max(Number(c.req.query("limit") || 50) || 50, 1), 200);
+    const kind = String(c.req.query("kind") || "").trim();
+    const stage = String(c.req.query("stage") || "").trim();
+    const actor = String(c.req.query("actor") || "").trim();
+    let entries = readEntries(floor.id).filter((e) => e.seq > afterSeq);
+    if (kind) entries = entries.filter((e) => e.kind === kind);
+    if (stage) entries = entries.filter((e) => e.stage === stage);
+    if (actor) entries = entries.filter((e) => e.actor.id === actor || e.actor.type === actor);
+    return c.json({ entries: entries.slice(0, limit), ledgerIntegrity: verifyChain(floor.id) });
+  });
+
+  app.post("/api/factory/floors/:id/ledger/notes", async (c) => {
+    const human = await mutationActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const body = await readBody(c);
+    const text = String(body.text ?? body.note ?? "").trim();
+    if (!text) throw new HttpError(400, "note text required");
+    const entry = appendEntry({
+      floorId: floor.id,
+      kind: "note",
+      actor: plainHuman(human),
+      evidence: [],
+      evidenceNote: text,
+      source: "human",
+    });
+    _replaceFloorRecord({
+      ...floor,
+      ledgerHead: { seq: entry.seq, hash: entry.hash },
+      updatedAt: Date.now(),
+    });
+    return c.json({ entry });
+  });
+
+  app.post("/api/factory/floors/:id/items", async (c) => {
+    const human = await mutationActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const body = await readBody(c);
+    const stage = stageOf(body.stage);
+    let raw = body.items;
+    if (!Array.isArray(raw) && Array.isArray(body.itemIds)) {
+      raw = (body.itemIds as unknown[]).map((id) => ({
+        id: String(id),
+        label: String(id),
+        weight: 1,
+      }));
+    }
+    if (!Array.isArray(raw)) throw new HttpError(400, "items required");
+    const items = registerItems({
+      floorId: floor.id,
+      stage,
+      actor: plainHuman(human),
+      items: raw.map((row) => {
+        const item = row as { label?: unknown; weight?: unknown; id?: unknown; producerBotId?: unknown };
+        return {
+          label: String(item.label || ""),
+          weight: Number(item.weight),
+          ...(item.id ? { id: String(item.id) } : {}),
+          ...(item.producerBotId ? { producerBotId: String(item.producerBotId) } : {}),
+        };
+      }),
+    });
+    return c.json({ items });
+  });
+
+  app.post("/api/factory/floors/:id/signoffs", async (c) => {
+    const human = await mutationActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const body = await readBody(c);
+    const result = recordSignoff({
+      floorId: floor.id,
+      role: String(body.role || ""),
+      actor: human,
+      ...(body.stage ? { stage: stageOf(body.stage) } : {}),
+      ...(Array.isArray(body.evidence) ? { evidence: body.evidence as never } : {}),
+      ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
+    });
+    return c.json(result);
+  });
+
+  app.get("/api/factory/floors/:id/progress", async (c) => {
+    await humanActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const stageRaw = String(c.req.query("stage") || "").trim();
+    const progress = getProgress(floor.id, stageRaw ? { stage: stageOf(stageRaw) } : {});
+    return c.json(progress);
+  });
+
+  app.on(["PUT", "DELETE"], "/api/factory", (c) =>
+    c.json({ detail: "method not allowed" }, 405),
+  );
+  app.on(["PUT", "DELETE"], "/api/factory/*", (c) =>
+    c.json({ detail: "method not allowed" }, 405),
+  );
+}
