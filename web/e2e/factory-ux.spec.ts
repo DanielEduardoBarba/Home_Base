@@ -14,6 +14,13 @@ async function pageOverflow(page: Page) {
   }))
 }
 
+async function csrf(page: Page): Promise<string> {
+  const raw = await page.evaluate(() => document.cookie)
+  const hit = raw.split('; ').find((part) => part.startsWith('hb_csrf='))
+  if (!hit) throw new Error('missing csrf cookie')
+  return decodeURIComponent(hit.slice('hb_csrf='.length))
+}
+
 async function signIn(page: Page) {
   await page.goto('/')
   const agree = page.getByRole('button', { name: /I agree/i })
@@ -23,17 +30,45 @@ async function signIn(page: Page) {
   }
   const create = page.getByRole('button', { name: /Create password/i })
   const enter = page.getByRole('button', { name: /^Enter$/ })
-  if (await create.isVisible().catch(() => false)) {
+  await expect(create.or(enter)).toBeVisible()
+  const creating = await create.isVisible()
+  const session = page.waitForResponse((res) => {
+    const path = new URL(res.url()).pathname
+    return (path === '/api/auth/bootstrap' || path === '/api/login') && res.ok()
+  })
+  if (creating) {
     const inputs = page.locator('input')
     await inputs.nth(0).fill(PASSWORD)
     await inputs.nth(1).fill(PASSWORD)
     await create.click()
   } else {
-    await enter.waitFor()
     await page.locator('input[type="password"], input[type="text"]').first().fill(PASSWORD)
     await enter.click()
   }
+  await session
   await expect(page.getByTestId('factory-nav')).toBeVisible()
+}
+
+async function seedNotesProject(page: Page) {
+  const token = await csrf(page)
+  const folder = `notes-${Date.now().toString().slice(-8)}`
+  const res = await page.evaluate(
+    async ({ token, folder }) => {
+      const response = await fetch('/api/workspaces/create', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-csrf-token': token },
+        body: JSON.stringify({
+          parentPath: '/tmp',
+          folderName: folder,
+          displayName: 'Notes',
+        }),
+      })
+      const text = await response.text()
+      return { ok: response.ok, status: response.status, text }
+    },
+    { token, folder },
+  )
+  if (!res.ok) throw new Error(`seed Notes ${res.status} ${res.text}`)
 }
 
 test('factory screens: create, cap, progress, ledger, settings, sign-off', async ({ page }, testInfo) => {
@@ -44,6 +79,7 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
   page.on('pageerror', (err) => errors.push(String(err)))
 
   await signIn(page)
+  await seedNotesProject(page)
   await page.getByTestId('factory-nav').click()
   await expect(page.getByRole('heading', { name: 'Factory' })).toBeVisible()
   const empty = page.getByTestId('factory-empty')
@@ -61,11 +97,11 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
   await expect(page.getByRole('checkbox', { name: 'DevCon1 Floor' })).toBeChecked()
   await expect(page.getByText(/Diamond 2/)).toBeVisible()
   const target = page.getByLabel('Target workspace')
-  if (await target.count()) {
-    const labels = await target.locator('option').allTextContents()
-    expect(labels.join(' ')).not.toMatch(/home base/i)
-    expect(labels.join(' ')).toMatch(/Notes/)
-  }
+  await expect(target).toBeVisible()
+  const labels = await target.locator('option').allTextContents()
+  expect(labels.join(' ')).not.toMatch(/home base/i)
+  expect(labels.join(' ')).not.toMatch(/\bfm-|\bfx-/)
+  expect(labels.join(' ')).toMatch(/Notes/)
   const nameBox = page.getByLabel('Name', { exact: true })
   await expect(nameBox).toBeVisible()
   const nameBoxStyle = await nameBox.evaluate((el) => getComputedStyle(el).borderTopWidth)
@@ -138,7 +174,16 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
     expect(covered).toBe(false)
   }
   await settings.getByTestId('toggle-autoMergeDevelopmentGrok').getByRole('switch').click()
-  await expect(page.getByRole('heading', { name: /auto-merge to development_grok/i })).toBeVisible()
+  const confirmHeading = page.getByRole('heading', { name: /auto-merge to development_grok/i })
+  await expect(confirmHeading).toBeVisible()
+  if (testInfo.project.name === 'phone') {
+    await page.keyboard.press('Escape')
+    await expect(confirmHeading).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: 'Floor settings' })).toBeVisible()
+    await page.waitForTimeout(500)
+    await settings.getByTestId('toggle-autoMergeDevelopmentGrok').getByRole('switch').click()
+    await expect(confirmHeading).toBeVisible()
+  }
   await page.getByRole('button', { name: 'Confirm enable' }).click()
   await expect(page.getByTestId('floor-ledger')).toContainText('Setting changed')
 

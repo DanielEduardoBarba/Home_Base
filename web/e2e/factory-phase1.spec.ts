@@ -115,8 +115,8 @@ test('factory scene, team, layout, and scrolling ledger', async ({ page }) => {
   await expect(signoff).toBeVisible()
   await signoff.getByLabel('QA or Ops report').fill('reports/qa-audit.txt')
   await signoff.getByRole('button', { name: 'Record sign-off' }).click()
-  await expect(page.getByTestId('floor-stage-feasibility')).toContainText('done')
-  await expect(page.getByTestId('floor-percent')).toHaveText('0%')
+  await expect(page.getByTestId('floor-stage-feasibility')).toContainText('Done')
+  await expect(page.getByTestId('floor-percent')).toHaveText('5% verified')
 
   const registered = (await postJson(page, `/api/factory/floors/${floorId}/items`, {
     stage: 'build',
@@ -132,7 +132,7 @@ test('factory scene, team, layout, and scrolling ledger', async ({ page }) => {
     evidence: [{ type: 'report', kind: 'qa_report', ref: 'reports/qa-audit.txt' }],
   })
   await page.reload()
-  await expect(page.getByTestId('floor-percent')).toHaveText('100%')
+  await expect(page.getByTestId('floor-percent')).toHaveText('40% verified')
 
   await postJson(page, '/api/factory/floors', {
     name: 'Cap Display',
