@@ -10,9 +10,9 @@ Do not merge `qa/cloud-agents-tests`.
 
 | Ref | Full SHA | VERSION | State |
 | --- | --- | --- | --- |
-| `factory_phase1` | `69f02fb10b7ca6a066805b2068afd404efe8b9fe` | 1.28.0 | Current tip. Docs on top of the New Floor commit. QA of this tip: untested. Developer did not re-run this tip. |
+| `factory_phase1` | `69f02fb10b7ca6a066805b2068afd404efe8b9fe` | 1.28.0 | Tip before this exhaustive note. Docs on top of the New Floor commit. QA of this code: untested. Developer did not re-run it. The commit that contains this file is the child of this SHA. |
 | `origin/factory_phase1-rc3` | `cc1938c90895abd8a5f3fb9ab8f59cdc3cdc4c60` | 1.28.0 | Remote branch. Same commit as the New Floor refetch. No local branch of this name in this checkout. QA of this tip: untested. |
-| `cloud_agents` | `46150091cd990f520165b716693c42a20dc6e69d` | 1.29.0 | Current tip. Docs on top of merge `793a6f79a04a2be7639967c5ba76e0b72bebf2bf`. QA of this tip: untested. Developer suites below ran on that merge, not on this docs tip. |
+| `cloud_agents` | `46150091cd990f520165b716693c42a20dc6e69d` | 1.29.0 | Tip before this exhaustive note. Docs on top of merge `793a6f79a04a2be7639967c5ba76e0b72bebf2bf`. QA of this code: untested. Developer suites below ran on that merge, not on the docs commits. The commit that contains this file is the child of this SHA on `factory_phase1`, then merged here. |
 | `qa/cloud-agents-tests` | `726f2011b735924ab5dc1ee44becaffb9310b477` | 1.27.2 on the branch file | QA harness. Do not merge. Records a run of `2ce66f36fe5f7747e2b1ce4debc444abe596410f` and a detached retest of `1dcfd1d`. |
 | `safe-fallback-1.26.6` | `7fb2e564def59c82c6152af67e81fbb7ea5eed6c` | 1.26.6 | Tag. Rollback target. Not an ancestor of the pin commit. This cycle did not test it. |
 | `376627f` | `376627f845e2b6ad6fbe883c86b6132e51ccef20` | 1.27.2 | Pin commit: `@cursor/sdk` exactly 1.4.2, frozen lockfile. Ancestor of `factory_phase1`, `cloud_agents`, `factory_phase1-rc3`, and `qa/cloud-agents-tests`. Not an ancestor of the fallback tag. |
