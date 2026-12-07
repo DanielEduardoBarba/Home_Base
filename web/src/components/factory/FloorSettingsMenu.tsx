@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react'
 import { AccessibleDialog } from '../AccessibleDialog'
 import { HoldButton } from '../HoldButton'
 import { IosToggle } from '../IosToggle'
-import { useAccessibleDialog } from '../../lib/useAccessibleDialog'
 import { fetchCursorModels, type FactorySettings, type FactorySpendCap } from '../../lib/factoryApi'
 import { defaultsBlurb } from '../../lib/factoryView'
 import {
@@ -48,29 +47,21 @@ export function FloorSettingsMenu({
   const [models, setModels] = useState<Array<{ id: string; displayName?: string }>>([])
   const [error, setError] = useState('')
   const [mergeConfirm, setMergeConfirm] = useState(false)
-  const popover = open && presentation === 'popover'
-  const { ref: popRef, dialogProps } = useAccessibleDialog<HTMLDivElement>({
-    open: popover,
-    onClose,
-    label: 'Floor settings',
-  })
-
-  useEffect(() => {
-    if (!popover) return
-    const onDown = (event: MouseEvent) => {
-      const node = popRef.current
-      const target = event.target
-      if (!(target instanceof Node)) return
-      if (node?.contains(target)) return
-      if (target instanceof Element && target.closest('[data-testid="floor-settings-open"]')) return
-      onClose()
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [popover, onClose, popRef])
+  const panel = open && presentation === 'popover'
   const [retries, setRetries] = useState(String(settings.auditorRetries ?? 2))
   const [rounds, setRounds] = useState(String(settings.recursiveMaxRounds ?? 3))
   const cap = spendCapDisplay(spendCap, spendTokens)
+
+  useEffect(() => {
+    if (!panel) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [panel, onClose])
 
   useEffect(() => {
     if (!open) return
@@ -286,8 +277,14 @@ export function FloorSettingsMenu({
     )
   }
   return (
-    <div ref={popRef} className="hb-factory-settings-pop hb-surface p-3 shadow-xl" {...dialogProps}>
-      <h2 className="font-semibold text-sm mb-2">Floor settings</h2>
+    <div
+      className="hb-factory-settings-pop hb-surface p-3 shadow-xl"
+      role="region"
+      aria-labelledby="floor-settings-title"
+    >
+      <h2 id="floor-settings-title" className="font-semibold text-sm mb-2">
+        Floor settings
+      </h2>
       {body}
     </div>
   )

@@ -79,6 +79,9 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
 
   await expect(page.getByTestId('floor-header')).toBeVisible()
   await expect(page.getByTestId('floor-team-bot').first()).toContainText('Floor Manager')
+  const focus = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Development focus' }) })
+  await expect(focus).toContainText('No claim yet')
+  await expect(focus).not.toContainText(/· Floor Manager ·/)
   await expect(page.getByTestId('floor-header')).toContainText('Spend cap 25')
   await expect(page.getByTestId('floor-header')).toContainText('display only')
   await expect(page.getByText('Scroll sideways for all 11 stages.')).toBeVisible()
@@ -106,6 +109,8 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
   await page.getByLabel(/QA or Ops report/i).fill('reports/qa-ux-fail.txt')
   await page.getByRole('button', { name: 'Record sign-off' }).click()
   await expect(page.getByRole('status')).toContainText('Layout still overflows')
+  const ledgerAfterFail = await page.getByTestId('floor-ledger').innerText()
+  expect(ledgerAfterFail.split('Layout still overflows').length - 1).toBe(1)
 
   await page.getByTestId('floor-signoff-open').click()
   await page.getByLabel('Verdict').selectOption('reopen')
@@ -117,16 +122,29 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
   await expect(page.getByTestId('floor-ledger')).toContainText('Criterion reopened')
 
   await page.getByTestId('floor-settings-open').click()
-  const dialog = page.getByRole('dialog', { name: 'Floor settings' })
-  await expect(dialog).toBeVisible()
-  await dialog.getByTestId('toggle-autoMergeDevelopmentGrok').getByRole('switch').click()
+  const settings = page
+    .getByRole('dialog', { name: 'Floor settings' })
+    .or(page.getByRole('region', { name: 'Floor settings' }))
+  await expect(settings).toBeVisible()
+  if (testInfo.project.name === 'desktop') {
+    const covered = await page.evaluate(() => {
+      const panel = document.querySelector('.hb-factory-settings-pop')
+      const ledger = document.querySelector('[data-testid="floor-ledger"]')
+      if (!panel || !ledger) return true
+      const a = panel.getBoundingClientRect()
+      const b = ledger.getBoundingClientRect()
+      return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    })
+    expect(covered).toBe(false)
+  }
+  await settings.getByTestId('toggle-autoMergeDevelopmentGrok').getByRole('switch').click()
   await expect(page.getByRole('heading', { name: /auto-merge to development_grok/i })).toBeVisible()
   await page.getByRole('button', { name: 'Confirm enable' }).click()
   await expect(page.getByTestId('floor-ledger')).toContainText('Setting changed')
 
   if (testInfo.project.name === 'desktop') {
     await page.keyboard.press('Escape')
-    await expect(page.getByRole('dialog', { name: 'Floor settings' })).toHaveCount(0)
+    await expect(page.getByRole('region', { name: 'Floor settings' })).toHaveCount(0)
   } else {
     await page.getByRole('button', { name: 'Close' }).click()
     await expect(page.getByRole('dialog', { name: 'Floor settings' })).toHaveCount(0)
