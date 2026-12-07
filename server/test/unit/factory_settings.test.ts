@@ -323,4 +323,26 @@ describe("factory settings defaults + instance lock", () => {
     expect(JSON.stringify(got)).not.toContain(PLANTED_SK);
     expect(JSON.stringify(got)).not.toContain(PLANTED_GHP);
   });
+
+  test("enabling auto-merge to development_grok requires confirm; turning it off does not", () => {
+    const floor = createFloor({
+      name: "MergeConfirm",
+      idea: "confirm enable",
+      createdBy: actor,
+      isDevcon1: true,
+    });
+    expect(floor.settings.autoMergeDevelopmentGrok).toBe(false);
+    expect(() =>
+      applySettingsPatch(floor.id, { autoMergeDevelopmentGrok: true }, { actor }),
+    ).toThrow(/confirm required/);
+    expect(getFloor(floor.id)!.settings.autoMergeDevelopmentGrok).toBe(false);
+    const typed = applySettingsPatch(
+      floor.id,
+      { autoMergeDevelopmentGrok: true },
+      { actor, confirmAutoMergeDevelopmentGrok: true },
+    );
+    expect(typed.settings.autoMergeDevelopmentGrok).toBe(true);
+    const off = applySettingsPatch(floor.id, { autoMergeDevelopmentGrok: false }, { actor });
+    expect(off.settings.autoMergeDevelopmentGrok).toBe(false);
+  });
 });

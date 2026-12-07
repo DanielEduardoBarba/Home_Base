@@ -664,6 +664,26 @@ export function listBotRoster(opts: { includeHidden?: boolean; actor?: unknown }
   };
 }
 
+export function isFloorManagerTarget(idOrSlug: string): boolean {
+  const b = findBotRecord(idOrSlug);
+  return Boolean(b && isFloorManagerBot(b));
+}
+
+/** MCP bot tools must not target the hidden Floor Manager. */
+export function assertNotFloorManagerArgs(args: Record<string, unknown> | null | undefined): void {
+  if (!args) return;
+  for (const key of ["botId", "id", "bot", "slug", "name", "readerBotId", "targetBotId"] as const) {
+    const value = args[key];
+    if (typeof value === "string" && isFloorManagerTarget(value.trim())) {
+      throw new HttpError(404, "open it from its Floor");
+    }
+  }
+}
+
+function refuseFloorManager(bot: BotProfile): void {
+  if (isFloorManagerBot(bot)) throw new HttpError(404, "open it from its Floor");
+}
+
 export function getBot(botId: string, opts?: { actor?: unknown }): BotProfile | null {
   const b = findBotRecord(botId);
   if (!b) return null;
@@ -863,9 +883,7 @@ export function updateBot(
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
   if (idx < 0) throw new HttpError(404, "bot not found");
   const bot = store.bots[idx]!;
-  if (patch.hidden === false && isFloorManagerBot(bot)) {
-    throw new HttpError(409, "Floor Manager cannot be unhidden");
-  }
+  refuseFloorManager(bot);
 
   if (patch.name != null) {
     const name = String(patch.name).trim();
@@ -944,6 +962,8 @@ export function renameBotSlugInStore(
   rawSlug: unknown,
 ): { bot: BotProfile; oldPath: string; newPath: string } {
   const slug = normalizeBotSlug(rawSlug);
+  const existing = findBotRecord(botId);
+  if (existing) refuseFloorManager(existing);
   const store = readStore();
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
   if (idx < 0) throw new HttpError(404, "bot not found");
@@ -983,9 +1003,7 @@ export function deleteBot(botId: string): { ok: true; projectId: string } {
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
   if (idx < 0) throw new HttpError(404, "bot not found");
   const bot = store.bots[idx]!;
-  if (isFloorManagerBot(bot)) {
-    throw new HttpError(409, "Floor Manager cannot be deleted");
-  }
+  refuseFloorManager(bot);
   store.bots.splice(idx, 1);
   delete store.memoryByBotId[bot.id];
   if (store.primaryBotId === bot.id) store.primaryBotId = null;
@@ -1079,6 +1097,10 @@ export function addBotMemory(input: {
 }): BotMemoryItem {
   const text = String(input.text || "").trim();
   if (!text) throw new HttpError(400, "text required");
+  const memoryBot = String(input.botId || "").trim();
+  if (memoryBot && isFloorManagerTarget(memoryBot)) {
+    throw new HttpError(404, "open it from its Floor");
+  }
   if (text.length > 2000) throw new HttpError(400, "memory text too long (max 2000)");
   const kind: BotMemoryKind = normalizeMemoryKind(input.kind);
   const now = Date.now();
@@ -1720,6 +1742,8 @@ export async function botChatSend(input: {
   mode?: BotChatMode | string;
   /** Optional one-shot model for this run (does not persist). */
   model?: string;
+  /** Set only by the Factory floor route. Generic callers cannot drive the Floor Manager. */
+  factoryInternal?: boolean;
 }): Promise<{
   ok: boolean;
   botId: string;
@@ -1734,6 +1758,9 @@ export async function botChatSend(input: {
   // Listing and getBot stay hidden unless the caller is a verified human.
   const bot = findBotRecord(input.botId);
   if (!bot) throw new HttpError(404, "bot not found");
+  if (isFloorManagerBot(bot) && input.factoryInternal !== true) {
+    throw new HttpError(404, "open it from its Floor");
+  }
   const prompt = String(input.prompt || "").trim();
   if (!prompt) throw new HttpError(400, "prompt required");
 

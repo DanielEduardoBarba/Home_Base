@@ -63,7 +63,7 @@ const COVERAGE: Row[] = [
   { ac: "F1-AC25", status: "auto", tests: ["server/test/unit/factory_progress_signoffs.test.ts", "web/src/lib/factoryProgress.test.ts", "scripts/factory-seed.ts"] },
   { ac: "F1-AC26", status: "auto", tests: ["server/test/unit/factory_progress_signoffs.test.ts", "web/src/lib/factoryView.test.ts", "web/src/lib/factoryProgress.test.ts"] },
   { ac: "F1-AC27", status: "auto", tests: ["server/test/unit/factory_floors.test.ts", "server/test/unit/factory_routes.test.ts"] },
-  { ac: "F1-AC28", status: "auto", tests: ["server/test/unit/factory_bots_stub.test.ts", "server/test/unit/factory_routes.test.ts"] },
+  { ac: "F1-AC28", status: "auto", tests: ["server/test/unit/factory_bots_stub.test.ts", "server/test/unit/factory_routes.test.ts", "server/test/unit/factory_manager_guard.test.ts"] },
   { ac: "F1-AC29", status: "auto", tests: ["server/test/unit/factory_bots_stub.test.ts", "server/test/unit/factory_routes.test.ts", "web/src/lib/factoryView.test.ts"] },
   { ac: "F1-AC30", status: "auto", tests: ["server/test/unit/factory_floors.test.ts", "server/test/unit/factory_policy.test.ts", "web/src/lib/factoryView.test.ts"] },
   { ac: "F1-AC31", status: "auto", tests: ["server/test/unit/factory_policy.test.ts", "server/test/unit/factory_routes.test.ts", "web/src/lib/factoryProgress.test.ts"] },

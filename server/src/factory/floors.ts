@@ -23,8 +23,8 @@ import {
   slugId,
 } from "../config";
 import { validateWorkspaceName } from "../workspace";
-import { appendEntry, GENESIS_PREV_HASH } from "./ledger";
-import { scrubData, scrubText } from "./scrub";
+import { appendEntry, dropFloorLedgerFile, GENESIS_PREV_HASH } from "./ledger";
+import { REDACTED, scrubData, scrubText } from "./scrub";
 import {
   resolveCreateIsDevcon1,
   settingsForCreate,
@@ -184,7 +184,27 @@ export function scrubFloor(floor: Floor): Floor {
     createdBy: scrubActor(floor.createdBy),
     ...(floor.archivedBy ? { archivedBy: scrubActor(floor.archivedBy) } : {}),
     ...(floor.restoredBy ? { restoredBy: scrubActor(floor.restoredBy) } : {}),
+    ...(floor.spendCap ? { spendCap: scrubSpendCap(floor.spendCap) } : {}),
   };
+}
+
+function scrubSpendCap(cap: NonNullable<Floor["spendCap"]>): NonNullable<Floor["spendCap"]> {
+  const unit = cap.unit != null ? cleanSpendText(String(cap.unit), "spend cap unit") : undefined;
+  const period = cap.period != null ? cleanSpendText(String(cap.period), "spend cap period") : undefined;
+  return {
+    ...cap,
+    ...(unit !== undefined ? { unit } : {}),
+    ...(period !== undefined ? { period } : {}),
+  };
+}
+
+/** Scrub a free-text spend field. A value that is only a secret is refused. */
+function cleanSpendText(raw: string, label: string): string {
+  const cleaned = scrubText(raw.trim());
+  if (!cleaned || cleaned === REDACTED) {
+    throw new HttpError(400, `${label} looks like a secret`);
+  }
+  return cleaned;
 }
 
 /** Replace a Floor record in the store (settings / rename paths). */
@@ -352,7 +372,7 @@ export function createFloor(input: CreateFloorInput): Floor {
     status: "active",
     stage: START_STAGE,
     settings,
-    ...(input.spendCap ? { spendCap: { ...input.spendCap } } : {}),
+    ...(input.spendCap ? { spendCap: scrubSpendCap(input.spendCap) } : {}),
     ...(input.workspaceProjectId
       ? { workspaceProjectId: String(input.workspaceProjectId) }
       : {}),
@@ -386,10 +406,28 @@ export function createFloor(input: CreateFloorInput): Floor {
   }
 
   // F1-AC28: Floor Manager is present on the new Floor immediately (hidden).
+  // If that create fails, the Floor is not left saved.
   const { ensureFloorManager } = require("./bots") as typeof import("./bots");
-  ensureFloorManager(scrubFloor(getFloor(floor.id) || floor));
+  try {
+    const createManager = floorManagerCreateForTests || ensureFloorManager;
+    createManager(scrubFloor(getFloor(floor.id) || floor));
+  } catch (err) {
+    const storeNow = readStore();
+    storeNow.floors = storeNow.floors.filter((f) => f.id !== floor.id);
+    writeStore(storeNow);
+    dropFloorLedgerFile(floor.id);
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(500, "Floor was not saved because the Floor Manager could not be created");
+  }
 
   return scrubFloor(getFloor(floor.id) || floor);
+}
+
+let floorManagerCreateForTests: ((floor: Floor) => void) | null = null;
+
+/** Test hook: replace Floor Manager creation. Pass null to clear. */
+export function _setFloorManagerCreateForTests(fn: ((floor: Floor) => void) | null): void {
+  floorManagerCreateForTests = fn;
 }
 
 export function getFloor(idOrSlug: string): Floor | null {

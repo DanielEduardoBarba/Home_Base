@@ -259,6 +259,11 @@ export type ApplySettingsPatchOpts = {
   actor: Actor;
   confirmRestricted?: boolean;
   /**
+   * Required only when autoMergeDevelopmentGrok changes from off to on.
+   * Turning it off needs no confirm. The stored default stays off on a DevCon1 Floor.
+   */
+  confirmAutoMergeDevelopmentGrok?: boolean;
+  /**
    * Display-only spend figure (AC31). Accepted so callers can pass it;
    * never used to refuse a write or change Floor status in phase 1.
    */
@@ -351,6 +356,17 @@ export function applySettingsPatch(
     }
     const oldVal = (nextSettings as Record<string, unknown>)[key];
     if (oldVal === rawVal) continue;
+    if (
+      key === "autoMergeDevelopmentGrok" &&
+      rawVal === true &&
+      oldVal !== true &&
+      opts.confirmAutoMergeDevelopmentGrok !== true
+    ) {
+      throw new HttpError(
+        409,
+        "confirm required to enable auto-merge to development_grok",
+      );
+    }
     if (isRestrictedChange(nextIsDevcon1, key, oldVal, rawVal)) {
       needsConfirm = true;
     }

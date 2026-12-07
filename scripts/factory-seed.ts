@@ -82,7 +82,7 @@ async function main(): Promise<void> {
   }
 
   const { createFloor, listFloors } = await import("../server/src/factory/floors");
-  const { verifiedHumanFromSession } = await import("../server/src/factory/actor");
+  const { verifiedHumanFromSession } = await import("../server/src/factory/session_actor");
   const { addFactoryBot, runFloorManagerStub } = await import("../server/src/factory/bots");
   const { appendEntry, readEntries } = await import("../server/src/factory/ledger");
   const { registerItems, verifyItem, reopenItem } = await import("../server/src/factory/progress");

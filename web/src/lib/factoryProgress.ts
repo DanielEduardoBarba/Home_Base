@@ -159,12 +159,15 @@ export function settingsPatchBody(input: {
   key: string
   value: unknown
   confirmRestricted?: boolean
+  confirmAutoMergeDevelopmentGrok?: boolean
 }): Record<string, unknown> {
   const confirm = input.confirmRestricted === true ? { confirmRestricted: true } : {}
+  const merge =
+    input.confirmAutoMergeDevelopmentGrok === true ? { confirmAutoMergeDevelopmentGrok: true } : {}
   if (input.key === 'isDevcon1') {
-    return { isDevcon1: input.value === true, ...confirm }
+    return { isDevcon1: input.value === true, ...confirm, ...merge }
   }
-  return { settings: { [input.key]: input.value }, ...confirm }
+  return { settings: { [input.key]: input.value }, ...confirm, ...merge }
 }
 
 export function numberSettingValue(

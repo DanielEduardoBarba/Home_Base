@@ -19,7 +19,7 @@ import {
   _setForceProductionBuildForTests,
 } from "../../src/bot_runtime";
 import { createFloor, _resetFloorsForTests } from "../../src/factory/floors";
-import { verifiedHumanFromSession } from "../../src/factory/actor";
+import { verifiedHumanFromSession } from "../../src/factory/session_actor";
 import {
   addFactoryBot,
   ensureFloorManager,
@@ -123,7 +123,8 @@ describe("factory Floor Manager + stub runtime", () => {
       realPath = true;
       return Promise.resolve();
     });
-    const send = await botChatSend({ botId: mgr.id, prompt: "ping" });
+    await expect(botChatSend({ botId: mgr.id, prompt: "ping" })).rejects.toThrow(/Floor/);
+    const send = await botChatSend({ botId: mgr.id, prompt: "ping", factoryInternal: true });
     expect(realPath).toBe(true);
     expect(send.model).not.toBe("stub-deterministic");
 
@@ -158,6 +159,7 @@ describe("factory Floor Manager + stub runtime", () => {
       botId: mgr.id,
       prompt: "ping from test",
       sourceLabel: "factory-test",
+      factoryInternal: true,
     });
     expect(send.ok).toBe(true);
     expect(send.status).toBe("started");
@@ -231,7 +233,7 @@ describe("factory Floor Manager + stub runtime", () => {
       updateBot(mgr.id, { hidden: false, name: "Renamed Manager" });
     } catch (e) {
       expect(e).toBeInstanceOf(HttpError);
-      expect((e as HttpError).status).toBe(409);
+      expect((e as HttpError).status).toBe(404);
     }
     expect(getBot(mgr.id, { actor: human })!.hidden).toBe(true);
     expect(getBot(mgr.id, { actor: human })!.name).not.toBe("Renamed Manager");
@@ -241,7 +243,7 @@ describe("factory Floor Manager + stub runtime", () => {
       deleteBot(mgr.id);
     } catch (e) {
       expect(e).toBeInstanceOf(HttpError);
-      expect((e as HttpError).status).toBe(409);
+      expect((e as HttpError).status).toBe(404);
     }
     expect(getBot(mgr.id, { actor: human })?.factoryRole).toBe("floor_manager");
     expect(listFloorBots(f.id).some((b) => b.id === mgr.id)).toBe(true);
@@ -304,5 +306,32 @@ describe("factory Floor Manager + stub runtime", () => {
     expect(team).toHaveLength(12);
     expect(team.filter((b) => b.hidden).length).toBe(team.length);
     expect(team.filter((b) => b.factoryRole === "floor_manager")).toHaveLength(1);
+  });
+
+  test("a secret-shaped role is refused and never reaches bots.json", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { RUNTIME_DIR } = await import("../../src/config");
+    const f = createFloor({
+      name: "SecretRole",
+      idea: "scrub bot fields",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    const planted = "sk-" + "abcdefghijklmnopqrstuvwxyz";
+    let refused: unknown;
+    try {
+      await addFactoryBot(f, planted, { name: `Dev ${planted}` });
+    } catch (err) {
+      refused = err;
+    }
+    expect(refused).toBeInstanceOf(HttpError);
+    expect((refused as HttpError).status).toBe(400);
+    const named = await addFactoryBot(f, "developer", { name: `Dev ${planted}` });
+    expect(named.name).not.toContain("sk-");
+    expect(named.factoryRole).toBe("developer");
+    const raw = readFileSync(join(RUNTIME_DIR, "bots.json"), "utf8");
+    expect(raw).not.toContain("sk-");
+    expect(raw).not.toContain(planted);
   });
 });

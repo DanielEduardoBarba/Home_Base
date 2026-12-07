@@ -154,6 +154,7 @@ import {
   getBotsLevelMeta,
   getBotsSettings,
   listBotMemory,
+  isFloorManagerTarget,
   listBotRoster,
   setBotsSettings,
   setPrimaryBot,
@@ -3398,6 +3399,19 @@ app.patch("/api/bots/groups/:groupId", async (c) => {
 app.delete("/api/bots/groups/:groupId", async (c) => {
   await requireAuth(c);
   return c.json(deleteBotGroup(c.req.param("groupId")));
+});
+
+app.use("/api/bots/:botId", async (c, next) => {
+  if (isFloorManagerTarget(c.req.param("botId") || "")) {
+    throw new HttpError(404, "open it from its Floor");
+  }
+  await next();
+});
+app.use("/api/bots/:botId/*", async (c, next) => {
+  if (isFloorManagerTarget(c.req.param("botId") || "")) {
+    throw new HttpError(404, "open it from its Floor");
+  }
+  await next();
 });
 
 app.get("/api/bots/:botId/memory", async (c) => {

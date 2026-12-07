@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { app } from "../../src/app";
 import * as auth from "../../src/auth";
 import { getBot, listBotRoster, _resetBotsStoreForTests } from "../../src/bots";
-import { verifiedHumanFromSession } from "../../src/factory/actor";
+import { verifiedHumanFromSession } from "../../src/factory/session_actor";
 import { listFloorBots } from "../../src/factory/bots";
 import { createFloor, getFloor, listFloors, _resetFloorsForTests } from "../../src/factory/floors";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
@@ -33,14 +33,25 @@ function req(
   body?: unknown,
   headers?: Record<string, string>,
 ) {
+  const write = method.toUpperCase() !== "GET" && method.toUpperCase() !== "HEAD";
+  const factoryWrite = write && path.startsWith("/api/factory");
+  const sessionJwt = Boolean(token && token.split(".").length >= 3);
+  const csrf = "csrf-factory-routes-ok";
+  const base: Record<string, string> = {
+    "content-type": "application/json",
+    ...(headers || {}),
+  };
+  if (factoryWrite && sessionJwt && token) {
+    base.cookie = `${SESSION_COOKIE}=${token}; ${CSRF_COOKIE}=${csrf}`;
+    base.origin = base.origin || "http://127.0.0.1";
+    base[CSRF_HEADER] = base[CSRF_HEADER] || csrf;
+  } else if (token) {
+    base.authorization = `Bearer ${token}`;
+  }
   return app.request(
     new Request(`http://127.0.0.1${path}`, {
       method,
-      headers: {
-        "content-type": "application/json",
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ...headers,
-      },
+      headers: base,
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
   );
@@ -114,13 +125,30 @@ describe("factory routes mutations", () => {
     const session = await auth.issueJwt({ kind: "session", subject: "dan" });
     const csrf = "csrf-factory-token-ok1";
     const jar = `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=${csrf}`;
-    const evil = await app.request(
+    const bearer = await app.request(
       new Request("http://127.0.0.1/api/factory/floors", {
         method: "POST",
         headers: {
           authorization: `Bearer ${session.token}`,
           "content-type": "application/json",
+          origin: "http://127.0.0.1",
+        },
+        body: JSON.stringify({ name: "Bearer", idea: "nope" }),
+      }),
+    );
+    expect(bearer.status).toBe(403);
+    expect(((await bearer.json()) as { detail?: { code?: string } }).detail?.code).toBe(
+      "bearer_not_for_factory_write",
+    );
+
+    const evil = await app.request(
+      new Request("http://127.0.0.1/api/factory/floors", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=csrf-factory-token-ok1`,
           origin: "https://evil.example",
+          [CSRF_HEADER]: "csrf-factory-token-ok1",
         },
         body: JSON.stringify({ name: "Evil", idea: "nope" }),
       }),
@@ -254,9 +282,9 @@ describe("factory routes mutations", () => {
     );
 
     const unhide = await req("PATCH", `/api/bots/${floor.manager.id}`, session.token, { hidden: false });
-    expect(unhide.status).toBe(409);
+    expect(unhide.status).toBe(404);
     const del = await req("DELETE", `/api/bots/${floor.manager.id}`, session.token);
-    expect(del.status).toBe(409);
+    expect(del.status).toBe(404);
     expect(listFloorBots(floor.floor.id).some((b) => b.id === floor.manager.id)).toBe(true);
   });
 

@@ -4637,5 +4637,22 @@ export function buildMcpTools(
       return inner(args);
     };
   }
+  for (const [name, def] of Object.entries(tools)) {
+    if (!name.startsWith("homebase_bot_")) continue;
+    const inner = def.execute;
+    def.execute = async (args) => {
+      const { assertNotFloorManagerArgs } = await import("./bots");
+      const { HttpError } = await import("./auth");
+      try {
+        assertNotFloorManagerArgs(args);
+      } catch (err) {
+        if (err instanceof HttpError) {
+          return JSON.stringify({ error: "bot not found", code: "factory_bot" });
+        }
+        throw err;
+      }
+      return inner(args);
+    };
+  }
   return tools;
 }

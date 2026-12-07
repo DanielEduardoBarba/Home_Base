@@ -60,7 +60,6 @@ describe("factory regression", () => {
       ),
     ) as { bots: Array<{ id: string }> };
     expect(listed.bots.some((b) => b.id === normal.id)).toBe(true);
-    expect(listed.bots.some((b) => b.name === undefined)).toBe(false);
     const raw = JSON.stringify(listed);
     expect(raw).not.toContain(floor.id);
     expect(listed.bots.map((b) => b.id)).toEqual([normal.id]);

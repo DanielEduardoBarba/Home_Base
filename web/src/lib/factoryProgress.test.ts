@@ -66,6 +66,15 @@ describe('factory progress view helpers', () => {
       confirmRestricted: true,
     })
     expect(held.confirmRestricted).toBe(true)
+    const off = settingsPatchBody({ key: 'autoMergeDevelopmentGrok', value: false })
+    expect(off).not.toHaveProperty('confirmAutoMergeDevelopmentGrok')
+    const on = settingsPatchBody({
+      key: 'autoMergeDevelopmentGrok',
+      value: true,
+      confirmAutoMergeDevelopmentGrok: true,
+    })
+    expect(on.confirmAutoMergeDevelopmentGrok).toBe(true)
+    expect(on.settings).toEqual({ autoMergeDevelopmentGrok: true })
   })
 
   test('scope chips follow the DevCon1 defaults', () => {

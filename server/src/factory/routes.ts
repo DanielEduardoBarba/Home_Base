@@ -9,7 +9,7 @@ import { getBotSpend } from "../bot_spend";
 import { assertSameOrigin, requireAuth } from "../http";
 import { forbiddenMcpBearerReason } from "../mcp_admin";
 import { assertCsrf, csrfRequired } from "../session_cookie";
-import { verifiedHumanFromSession, type VerifiedHumanActor } from "./actor";
+import { verifiedHumanFromSession, type VerifiedHumanActor } from "./session_actor";
 import { addFactoryBot, listFloorBots } from "./bots";
 import {
   archiveFloor,
@@ -59,11 +59,34 @@ async function humanActor(c: Ctx): Promise<VerifiedHumanActor> {
   return verifiedHumanFromSession({ sub: String(claims.sub ?? "") });
 }
 
-/** Origin on every mutation; CSRF when the session is a cookie (not a bearer). */
+/**
+ * Factory writes use Dan's web/Tunnel path only: cookie session, CSRF, and a
+ * same-origin Origin. Any Authorization header is refused, including a session
+ * JWT, an MCP token, a bot runtime token, a job env token, or a callback Bearer.
+ */
 async function mutationActor(c: Ctx): Promise<VerifiedHumanActor> {
-  const hasBearer = Boolean(bearerFromHeader(c.req.header("authorization")));
+  const authorization = c.req.header("authorization");
+  if (authorization && authorization.trim()) {
+    throw new HttpError(403, {
+      message: "Factory writes do not accept an Authorization bearer",
+      code: "bearer_not_for_factory_write",
+    });
+  }
+  if (!csrfRequired(c, false)) {
+    throw new HttpError(401, {
+      message: "Factory writes require a cookie session",
+      code: "missing_token",
+    });
+  }
+  const origin = (c.req.header("origin") || "").trim();
+  if (!origin) {
+    throw new HttpError(403, {
+      code: "csrf_origin",
+      message: "Origin required",
+    });
+  }
   assertSameOrigin(c);
-  if (csrfRequired(c, hasBearer)) assertCsrf(c);
+  assertCsrf(c);
   return humanActor(c);
 }
 
@@ -232,9 +255,12 @@ export function registerFactoryRoutes(app: Hono): void {
       Object.assign(patch, body.settings);
     }
     if (typeof body.isDevcon1 === "boolean") patch.isDevcon1 = body.isDevcon1;
+    const confirmation = String(body.confirmation || "").trim();
     const floor = applySettingsPatch(c.req.param("id"), patch, {
       actor: plainHuman(human),
       confirmRestricted: body.confirmRestricted === true,
+      confirmAutoMergeDevelopmentGrok:
+        body.confirmAutoMergeDevelopmentGrok === true || confirmation === "development_grok",
     });
     return c.json({ floor });
   });
@@ -299,6 +325,7 @@ export function registerFactoryRoutes(app: Hono): void {
       botId: bot.id,
       prompt: String(body.prompt || ""),
       sourceLabel: "factory",
+      factoryInternal: true,
     });
     return c.json(result);
   });

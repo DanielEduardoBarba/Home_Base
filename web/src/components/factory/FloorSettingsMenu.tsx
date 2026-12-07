@@ -45,6 +45,7 @@ export function FloorSettingsMenu({
 }) {
   const [models, setModels] = useState<Array<{ id: string; displayName?: string }>>([])
   const [error, setError] = useState('')
+  const [mergeConfirm, setMergeConfirm] = useState(false)
   const [retries, setRetries] = useState(String(settings.auditorRetries ?? 2))
   const [rounds, setRounds] = useState(String(settings.recursiveMaxRounds ?? 3))
   const cap = spendCapDisplay(spendCap, spendTokens)
@@ -180,6 +181,10 @@ export function FloorSettingsMenu({
                   }
                   hint={row.risk}
                   onChange={(value) => {
+                    if (row.key === 'autoMergeDevelopmentGrok' && value) {
+                      setMergeConfirm(true)
+                      return
+                    }
                     if (settingChangeNeedsHold(floorIsDevcon1, row.key, value)) return
                     void send(settingsPatchBody({ key: row.key, value }))
                   }}
@@ -214,6 +219,33 @@ export function FloorSettingsMenu({
       <button type="button" className="hb-btn text-sm" onClick={onClose}>
         Close
       </button>
+      <AccessibleDialog
+        open={mergeConfirm}
+        onClose={() => setMergeConfirm(false)}
+        title="Enable auto-merge to development_grok?"
+        label="Confirm auto-merge to development_grok"
+      >
+        <p className="text-sm break-words">
+          This lets the Floor merge to development_grok without a new ask. Turning it off later does not need
+          this confirm. The default stays off on a DevCon1 Floor.
+        </p>
+        <button
+          type="button"
+          className="hb-btn hb-btn-primary"
+          onClick={() => {
+            setMergeConfirm(false)
+            void send(
+              settingsPatchBody({
+                key: 'autoMergeDevelopmentGrok',
+                value: true,
+                confirmAutoMergeDevelopmentGrok: true,
+              }),
+            )
+          }}
+        >
+          Confirm enable
+        </button>
+      </AccessibleDialog>
     </div>
   )
 

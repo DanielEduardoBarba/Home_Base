@@ -15,6 +15,7 @@ import {
   listFloors,
   restoreFloor,
   _resetFloorsForTests,
+  _setFloorManagerCreateForTests,
   type SecretRef,
 } from "../../src/factory/floors";
 import { getFloorManager } from "../../src/factory/bots";
@@ -231,5 +232,48 @@ describe("factory floors store", () => {
     const storeAfter = readFileSync(FLOORS_STORE(), "utf8");
     expect(storeAfter).not.toContain(PLANTED_SK);
     expect(storeAfter).not.toContain(PLANTED_GHP);
+  });
+
+  test("a secret-shaped spend cap unit is refused and a mixed unit is scrubbed in the saved JSON", () => {
+    expect(() =>
+      createFloor({
+        name: "CapSecret",
+        idea: "unit",
+        createdBy: actor,
+        spendCap: { value: 1, unit: PLANTED_SK },
+      }),
+    ).toThrow(/secret/);
+    expect(listFloors({ includeArchived: true }).some((f) => f.name === "CapSecret")).toBe(false);
+
+    const floor = createFloor({
+      name: "CapMixed",
+      idea: "unit mixed",
+      createdBy: actor,
+      spendCap: { value: 2, unit: `usd ${PLANTED_SK}`, period: `month ${PLANTED_GHP}` },
+    });
+    const raw = readFileSync(join(RUNTIME_DIR, "factory_floors.json"), "utf8");
+    expect(raw).not.toContain(PLANTED_SK);
+    expect(raw).not.toContain("ghp_");
+    expect(JSON.stringify(getFloor(floor.id))).not.toContain("sk-");
+    expect(floor.spendCap?.unit).toContain("[redacted]");
+  });
+
+  test("a failed Floor Manager create does not leave the Floor saved", () => {
+    _setFloorManagerCreateForTests(() => {
+      throw new Error("manager down");
+    });
+    try {
+      expect(() =>
+        createFloor({
+          name: "NoManager",
+          idea: "rollback",
+          createdBy: actor,
+          isDevcon1: false,
+        }),
+      ).toThrow(/not saved/);
+      expect(listFloors({ includeArchived: true })).toHaveLength(0);
+    } finally {
+      _setFloorManagerCreateForTests(null);
+    }
   });
 });

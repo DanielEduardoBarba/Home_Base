@@ -19,7 +19,7 @@ import type { Floor } from "./floors";
 import { getFloor, _replaceFloorRecord, scrubFloor } from "./floors";
 import { appendEntry } from "./ledger";
 import { evaluateStageGate } from "./signoffs";
-import { scrubText } from "./scrub";
+import { isSecretShaped, REDACTED, scrubText } from "./scrub";
 
 export const FLOOR_MANAGER_ROLE = "floor_manager" as const;
 
@@ -112,19 +112,24 @@ export function addFactoryBot(
 ): Promise<BotProfile> {
   const floorId = String(floor?.id || "").trim();
   if (!floorId || !getFloor(floorId)) throw new HttpError(404, "floor not found");
-  const cleanRole = String(role || "")
-    .trim()
-    .toLowerCase();
+  const rawRole = String(role || "").trim();
+  if (!rawRole) throw new HttpError(400, "role required");
+  if (isSecretShaped(rawRole)) throw new HttpError(400, "role looks like a secret");
+  const scrubbedRole = scrubText(rawRole);
+  if (!scrubbedRole || scrubbedRole === REDACTED || isSecretShaped(scrubbedRole)) {
+    throw new HttpError(400, "role looks like a secret");
+  }
+  const cleanRole = scrubbedRole.trim().toLowerCase();
   if (!cleanRole) throw new HttpError(400, "role required");
   if (cleanRole === FLOOR_MANAGER_ROLE) {
     throw new HttpError(409, "Floor Manager is created with the Floor");
   }
   const roleSlug = cleanRole.replace(/[^a-z0-9._-]/g, "").slice(0, 24);
-  if (!roleSlug) throw new HttpError(400, "role required");
+  if (!roleSlug || isSecretShaped(roleSlug)) throw new HttpError(400, "role looks like a secret");
   return withFloorBotCreateLock(floorId, () => {
-    const name = String(opts?.name || cleanRole)
-      .trim()
-      .slice(0, 64);
+    const rawName = String(opts?.name || cleanRole).trim().slice(0, 64);
+    const name = scrubText(rawName).slice(0, 64);
+    if (!name || name === REDACTED) throw new HttpError(400, "name looks like a secret");
     const slug = `fx-${floor.slug}-${roleSlug}`
       .toLowerCase()
       .replace(/[^a-z0-9._-]/g, "")

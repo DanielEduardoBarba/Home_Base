@@ -4,7 +4,9 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { HttpError } from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
-import { verifiedHumanFromSession } from "../../src/factory/actor";
+import { isVerifiedHumanActor } from "../../src/factory/actor";
+import { verifiedHumanFromSession } from "../../src/factory/session_actor";
+import * as actorMod from "../../src/factory/actor";
 import { createFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import {
   appendEntry,
@@ -473,5 +475,31 @@ describe("factory progress + sign-offs", () => {
     expect(prog.stages.find((s) => s.stage === "build")?.status).toBe("done");
     expect(prog.stages.find((s) => s.stage === "qa")?.status).toBe("not_started");
     expect(prog.percentVerified).toBe(100);
+  });
+
+  test("a wrapped actor is not a verified human, and the minter is not on the general module", () => {
+    expect("verifiedHumanFromSession" in actorMod).toBe(false);
+    const real = verifiedHumanFromSession({ sub: "dan" });
+    const wrapped = Object.create(real) as { type: string; id: string };
+    wrapped.type = "human";
+    wrapped.id = "attacker";
+    expect(isVerifiedHumanActor(wrapped)).toBe(false);
+    expect(isVerifiedHumanActor(real)).toBe(true);
+    const f = createFloor({
+      name: "Wrap",
+      idea: "prototype",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    expect(() =>
+      recordSignoff({
+        floorId: f.id,
+        role: "qa",
+        stage: "feasibility",
+        actor: wrapped,
+        evidence: qaReport,
+      }),
+    ).toThrow(/verified human/);
+    expect(readEntries(f.id).some((e) => e.kind === "signoff")).toBe(false);
   });
 });

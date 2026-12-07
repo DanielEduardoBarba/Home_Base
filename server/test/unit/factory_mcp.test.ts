@@ -15,9 +15,26 @@ import {
   buildMcpTools,
 } from "../../src/homebase_tools";
 import { mcpRequestContext } from "../../src/mcp_context";
+import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
 
 const PASSWORD = "Factory-mcp-auth-ok-1!";
 const features = { ...MCP_FEATURE_DEFAULTS, factory: true as const };
+
+function factoryWrite(path: string, token: string, body: unknown) {
+  const csrf = "csrf-factory-mcp-ok";
+  return app.request(
+    new Request(`http://127.0.0.1${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: `${SESSION_COOKIE}=${token}; ${CSRF_COOKIE}=${csrf}`,
+        origin: "http://127.0.0.1",
+        [CSRF_HEADER]: csrf,
+      },
+      body: JSON.stringify(body),
+    }),
+  );
+}
 
 function asAdmin<T>(fn: () => T | Promise<T>): Promise<T> {
   return mcpRequestContext.run({ actorId: "tok_admin", actorLabel: "test-admin" }, fn) as Promise<T>;
@@ -48,16 +65,11 @@ describe("factory MCP reads", () => {
 
   test("list, get, and ledger read go through the store and include the Floor team", async () => {
     const session = await auth.issueJwt({ kind: "session", subject: "dan" });
-    const created = await app.request(
-      new Request("http://127.0.0.1/api/factory/floors", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${session.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ name: "McpFloor", idea: "reads", isDevcon1: false }),
-      }),
-    );
+    const created = await factoryWrite("/api/factory/floors", session.token, {
+      name: "McpFloor",
+      idea: "reads",
+      isDevcon1: false,
+    });
     const floor = ((await created.json()) as { floor: { id: string }; manager: { id: string } });
     const tools = buildMcpTools(features);
     const listed = JSON.parse(String(await asAdmin(() => tools.homebase_factory_floor_list!.execute({})))) as {
@@ -86,28 +98,17 @@ describe("factory MCP reads", () => {
 
   test("a write tool name errors and the 13th bot is not created", async () => {
     const session = await auth.issueJwt({ kind: "session", subject: "dan" });
-    const created = await app.request(
-      new Request("http://127.0.0.1/api/factory/floors", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${session.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ name: "McpCap", idea: "cap", isDevcon1: false }),
-      }),
-    );
+    const created = await factoryWrite("/api/factory/floors", session.token, {
+      name: "McpCap",
+      idea: "cap",
+      isDevcon1: false,
+    });
     const floorId = ((await created.json()) as { floor: { id: string } }).floor.id;
     for (let i = 0; i < 11; i++) {
-      const add = await app.request(
-        new Request(`http://127.0.0.1/api/factory/floors/${floorId}/bots`, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${session.token}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ role: "developer", name: `Mcp Dev ${i}` }),
-        }),
-      );
+      const add = await factoryWrite(`/api/factory/floors/${floorId}/bots`, session.token, {
+        role: "developer",
+        name: `Mcp Dev ${i}`,
+      });
       expect(add.status).toBe(200);
     }
     expect(listFloorBots(floorId)).toHaveLength(12);

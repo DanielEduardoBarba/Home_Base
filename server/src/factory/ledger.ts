@@ -412,6 +412,12 @@ export function verifyChain(floorId: string): VerifyChainResult {
   return { ok: true, checked };
 }
 
+/** Drop a ledger file left behind when Floor create rolls back. */
+export function dropFloorLedgerFile(floorId: string): void {
+  const path = ledgerPath(String(floorId || "").trim());
+  if (path && existsSync(path)) rmSync(path, { force: true });
+}
+
 /** Test helper: wipe ledger files by truncating the ledger dir contents for a floor. */
 export function _resetLedgerForTests(floorId?: string): void {
   ensureLedgerDir();
