@@ -3,7 +3,7 @@
  * (`items`, not a private stub). No call is made to api.cursor.com.
  */
 import { afterAll, beforeAll, beforeEach, describe, test } from "bun:test";
-import { FOREIGN_AGENT_ID, FOREIGN_ARCHIVED_ID, PLANTED_MARKERS, QA_BRANCH, QA_KEY, QA_OTHER_REPO, QA_REPO } from "./markers";
+import { FOREIGN_AGENT_ID, FOREIGN_ARCHIVED_ID, PLANTED_MARKERS, QA_BRANCH, QA_KEY, QA_OTHER_REPO, QA_REPO, SECRET_SHAPES } from "./markers";
 
 const enabled = process.env.QA_CLOUD_AGENTS_RUN === "1";
 const suite = enabled ? describe : describe.skip;
@@ -484,8 +484,8 @@ suite("independent cloud agents QA", () => {
         throw new Error(`archived agent labeled ${archivedJson.statusLabel || "missing"}`);
       }
       const scene = [foreign.text, archived.text, log.text, local.text].join("\n");
-      if (PLANTED_MARKERS.some((m) => scene.includes(m)) || H.containsKey(scene)) {
-        throw new Error("foreign detail or log returned a planted sk/ghp/AKIA marker");
+      if (SECRET_SHAPES.some((m) => scene.includes(m)) || H.containsKey(scene)) {
+        throw new Error("detail, log, or status still contained a planted secret shape");
       }
       const tab = await Bun.file(new URL("../../web/src/components/CloudAgentsTab.tsx", import.meta.url)).text();
       if (!tab.includes(">Archived<") || !tab.includes("CLOUD_AGENTS_CSS")) {
@@ -511,9 +511,12 @@ suite("independent cloud agents QA", () => {
         if (!kinds.includes(kind)) throw new Error(`missing ${kind}`);
       }
       const keyRow = events.find((e) => e.kind === "cloud_agent_key_check");
-      const detail = JSON.stringify(keyRow?.detail || {});
-      if (H.containsKey(detail) || /userEmail|apiKeyName|authorization/i.test(detail)) {
-        throw new Error("key-check row stored more than status");
+      const keys = Object.keys(keyRow?.detail || {}).sort();
+      if (keys.join(",") !== "httpStatus,ok") {
+        throw new Error(`key-check detail keys ${keys.join(",") || "empty"}`);
+      }
+      if (H.containsKey(JSON.stringify(keyRow?.detail || {}))) {
+        throw new Error("key-check row stored the key");
       }
       const mcp = await import("../../server/src/mcp_server");
       const blocked = await H.qaHome().app.request(
@@ -529,6 +532,25 @@ suite("independent cloud agents QA", () => {
   test("CA16 bots and MCP see only Home Base agents; Dan sees the account list read-only", async () => {
     await H.check("CA16", async () => {
       await ready();
+      const mock = H.qaHome().mock;
+      mock.seedBulk(150);
+      const firstPage = await fetch(`${mock.baseUrl}/v1/agents?limit=100`, {
+        headers: { authorization: "Bearer qa-page" },
+      });
+      const firstBody = (await firstPage.json()) as { items?: { id: string }[]; nextCursor?: string };
+      if (!Array.isArray(firstBody.items) || firstBody.items.length !== 100 || !firstBody.nextCursor) {
+        throw new Error("mock list did not return a full items page plus nextCursor");
+      }
+      const secondPage = await fetch(
+        `${mock.baseUrl}/v1/agents?limit=100&cursor=${encodeURIComponent(firstBody.nextCursor)}`,
+        { headers: { authorization: "Bearer qa-page" } },
+      );
+      const secondBody = (await secondPage.json()) as { items?: { id: string }[]; nextCursor?: string };
+      if (!Array.isArray(secondBody.items) || secondBody.items.length < 1) {
+        throw new Error("mock did not return a second items page");
+      }
+      const tail = "bc-page-qa-0000";
+      const listedAt = H.markV1(mock);
       const owned = await ownedId();
       const botList = String(await toolsMod.buildHomebaseTools("", false, {}, "cursor").homebase_cloud_agent_list!.execute({}));
       const mcpList = String(await toolsMod.buildMcpTools().homebase_cloud_agent_list!.execute({}));
@@ -548,8 +570,10 @@ suite("independent cloud agents QA", () => {
         if (PLANTED_MARKERS.some((m) => blob.includes(m))) throw new Error(`${surface} leaked a planted marker`);
       }
       const dan = await api("GET", "/api/cloud-agents");
-      if (!dan.text.includes(FOREIGN_AGENT_ID) || !dan.text.includes(FOREIGN_ARCHIVED_ID)) {
-        throw new Error("Dan's list did not include foreign agents from the account items array");
+      const followed = mock.v1().slice(listedAt).filter((r) => r.path === "/v1/agents" && r.query.cursor);
+      if (followed.length < 1) throw new Error("Home Base did not follow nextCursor");
+      if (!dan.text.includes(FOREIGN_AGENT_ID) || !dan.text.includes(FOREIGN_ARCHIVED_ID) || !dan.text.includes(tail)) {
+        throw new Error("Dan's list missed a foreign agent or an agent that was only on a later page");
       }
       if (PLANTED_MARKERS.some((m) => dan.text.includes(m))) throw new Error("Dan's list leaked a planted marker");
       if (!dan.text.includes("Archived")) throw new Error("Dan's list did not label Archived");

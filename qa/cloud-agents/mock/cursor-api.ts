@@ -86,6 +86,8 @@ export type MockHandle = {
   requests: () => RecordedRequest[];
   /** /v1 calls only (control routes are not included). */
   v1: () => RecordedRequest[];
+  /** Extra foreign agents so a limit=100 list has a second page. */
+  seedBulk: (count: number) => void;
   set: (patch: Partial<MockMode>) => void;
   mode: () => MockMode;
 };
@@ -173,6 +175,9 @@ function fullAgent(agent: AgentRec) {
     repos: agent.repos,
     workOnCurrentBranch: agent.workOnCurrentBranch,
     autoCreatePR: agent.autoCreatePR,
+    prompt: agent.prompt,
+    result: agent.runs[0]?.result || "",
+    summary: agent.prompt,
   };
 }
 
@@ -226,7 +231,7 @@ export function startMock(opts?: { port?: number }): MockHandle {
   function seed(): void {
     seq = 0;
     const t = "2026-04-13T18:30:00.000Z";
-    const planted = `${PLANTED.promptLead} ${PLANTED.sk} ${PLANTED.ghp} ${PLANTED.akia}`;
+    const planted = [PLANTED.promptLead, PLANTED.sk, PLANTED.ghp, PLANTED.akia, PLANTED.pem, PLANTED.jwt].join(" ");
     const foreign = (
       id: string,
       archived: boolean,
@@ -597,6 +602,39 @@ export function startMock(opts?: { port?: number }): MockHandle {
     reset,
     requests: () => log.slice(),
     v1: () => log.filter((r) => r.path.startsWith("/v1/")),
+    seedBulk(count: number) {
+      const t = "2026-04-12T18:00:00.000Z";
+      for (let i = 0; i < count; i++) {
+        const id = `bc-page-qa-${String(i).padStart(4, "0")}`;
+        const run: RunRec = {
+          id: `run-${id}`,
+          agentId: id,
+          status: "FINISHED",
+          createdAt: t,
+          updatedAt: t,
+          durationMs: 10,
+          result: "page",
+          cancellable: false,
+        };
+        agents.push({
+          id,
+          name: id,
+          status: "IDLE",
+          archived: false,
+          createdAt: t,
+          updatedAt: t,
+          latestRunId: run.id,
+          repos: [{ url: "https://github.com/qa-page/widget", startingRef: "qa-work" }],
+          workOnCurrentBranch: false,
+          autoCreatePR: false,
+          env: { type: "cloud" },
+          prompt: "",
+          logText: "",
+          launchedHere: false,
+          runs: [run],
+        });
+      }
+    },
     mode: () => ({ ...mode }),
     set(patch) {
       mode = { ...mode, ...patch };

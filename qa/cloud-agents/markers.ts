@@ -7,10 +7,13 @@ export const PLANTED = {
   sk: "sk-qa-fake-not-a-key",
   ghp: "ghp_qaFakeNotAToken",
   akia: "AKIAQAFAKEKEY000000",
+  pem: "-----BEGIN PRIVATE KEY-----\nFAKEPEMDATA\n-----END PRIVATE KEY-----",
+  jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJxYSJ9.qaSig123",
   env: "qa-env-secret-marker",
 } as const;
 
-export const PLANTED_MARKERS = [PLANTED.sk, PLANTED.ghp, PLANTED.akia, PLANTED.env] as const;
+export const SECRET_SHAPES = [PLANTED.sk, PLANTED.ghp, PLANTED.akia, PLANTED.pem, PLANTED.jwt] as const;
+export const PLANTED_MARKERS = [...SECRET_SHAPES, PLANTED.env] as const;
 
 export const QA_REPO = "https://github.com/qa-homebase/widget";
 export const QA_OTHER_REPO = "https://github.com/qa-other/not-allowed";

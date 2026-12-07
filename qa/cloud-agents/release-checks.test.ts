@@ -15,7 +15,7 @@ delete process.env.HOMEBASE_TRUSTED_PROXIES;
 
 const repo = join(import.meta.dir, "../..");
 
-describe("e4d246b release checks", () => {
+describe("2ce66f3 release checks", () => {
   test("VERSION is 1.27.2", async () => {
     const version = (await Bun.file(join(repo, "VERSION")).text()).trim();
     expect(version).toBe("1.27.2");
@@ -42,6 +42,12 @@ describe("e4d246b release checks", () => {
     expect(text.includes("refusing to install without --frozen-lockfile")).toBe(true);
     const serverFn = text.slice(text.indexOf("ensure_bun_server()"), text.indexOf("sdk_pin_min()"));
     expect(serverFn.includes("bun install)")).toBe(false);
+    const visitor = text.slice(text.indexOf("setup_homevisitor_app()"), text.indexOf("maybe_setup_homevisitor_app"));
+    expect(visitor.includes("bun install --frozen-lockfile")).toBe(true);
+    expect(visitor.includes("&& bun install)")).toBe(false);
+    const script = await Bun.file(join(repo, "scripts/build-homevisitor.sh")).text();
+    expect(script.includes("bun install --frozen-lockfile")).toBe(true);
+    expect(script.includes("\n    bun install\n") || script.includes("bun install\n")).toBe(false);
   });
 
   test("app.ts has no conflict markers and still exposes the bot approval hook", async () => {
