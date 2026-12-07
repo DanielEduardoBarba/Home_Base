@@ -74,7 +74,7 @@ function expectProductDefaults(s: Record<string, unknown>) {
   expect(s.browserAccountCreation).toBe(true);
   expect(s.setupCredentials).toBe(true);
   expect(s.newPaidAccounts).toBe(false);
-  expect(s.autoMergeDevelopmentGrok).toBe(true);
+  expect(s.autoMergeDevelopmentGrok).toBe(false);
   expect(s.autoDeployTest).toBe(true);
   expect(s.autoMergeDevelopmentMain).toBe(false);
   expect(s.autoStoreSubmit).toBe(false);
@@ -87,9 +87,9 @@ function expectProductDefaults(s: Record<string, unknown>) {
 }
 
 describe("factory settings defaults + instance lock", () => {
-  test("autoMergeDevelopmentGrok: DevCon1/internal OFF, Product ON", () => {
+  test("autoMergeDevelopmentGrok is off for both Floor types until confirm", () => {
     expect(defaultsFor(true).autoMergeDevelopmentGrok).toBe(false);
-    expect(defaultsFor(false).autoMergeDevelopmentGrok).toBe(true);
+    expect(defaultsFor(false).autoMergeDevelopmentGrok).toBe(false);
   });
 
   test("both default sets exactly per §4.3 / Manny list", () => {

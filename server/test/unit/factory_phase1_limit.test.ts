@@ -67,7 +67,7 @@ describe("phase 1 locked-off toggles", () => {
       expect(defaultsFor(false)[key]).toBe(false);
     }
     expect(defaultsFor(true).autoMergeDevelopmentGrok).toBe(false);
-    expect(defaultsFor(false).autoMergeDevelopmentGrok).toBe(true);
+    expect(defaultsFor(false).autoMergeDevelopmentGrok).toBe(false);
   });
 
   for (const key of PHASE1_LOCKED_OFF) {
@@ -100,15 +100,36 @@ describe("phase 1 locked-off toggles", () => {
         createdBy: actor,
         isDevcon1: true,
       });
+      const seeded = createFloor({
+        name: `Seed ${key}`,
+        idea: "product defaults",
+        createdBy: actor,
+        isDevcon1: false,
+      });
+      expect(seeded.settings[key]).toBe(false);
+      expect(seeded.settings.autoMergeDevelopmentGrok).toBe(false);
+
       expect(floor.settings[key]).toBe(false);
       expect(() =>
-        applySettingsPatch(floor.id, { [key]: true }, { actor, confirmRestricted: true }),
+        applySettingsPatch(
+          floor.id,
+          { [key]: true },
+          {
+            actor,
+            confirmRestricted: true,
+            confirmAutoMergeDevelopmentGrok: true,
+          },
+        ),
       ).toThrow(/phase 1/);
       const httpPatch = await cookie(
         "PATCH",
         `/api/factory/floors/${floor.id}/settings`,
         session.token,
-        { settings: { [key]: true }, confirmRestricted: true },
+        {
+          settings: { [key]: true },
+          confirmRestricted: true,
+          confirmAutoMergeDevelopmentGrok: true,
+        },
       );
       expect([400, 403]).toContain(httpPatch.status);
       expect(getFloor(floor.id)!.settings[key]).toBe(false);

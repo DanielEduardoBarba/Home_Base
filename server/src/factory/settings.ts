@@ -145,7 +145,7 @@ function productDefaults(): FloorSettings {
     browserAccountCreation: true,
     setupCredentials: true,
     newPaidAccounts: false,
-    autoMergeDevelopmentGrok: true,
+    autoMergeDevelopmentGrok: false,
     autoDeployTest: true,
     autoMergeDevelopmentMain: false,
     autoStoreSubmit: false,
@@ -343,9 +343,9 @@ export function applySettingsPatch(
   }
 
   // When the DevCon1 flag flips, re-seed known defaults for the new mode.
-  // Leaving DevCon1 mode turns product defaults on, including auto-merge and
-  // the restricted spend/account toggles. Those still need the same confirm
-  // as flipping the toggles themselves.
+  // Phase 1: the four locked toggles stay false, and auto-merge to
+  // development_grok is not turned on by the flip. Grok still needs its own
+  // confirm if a reseed would change it from off to on.
   const flagFlip = nextIsDevcon1 !== existing.isDevcon1;
   if (flagFlip) {
     const seeded = defaultsFor(nextIsDevcon1);

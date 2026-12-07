@@ -152,9 +152,9 @@ describe("factory policy evaluator", () => {
       spendCap: { value: 1 },
       isDevcon1: false,
     });
-    // Over "cap" with an otherwise-allowed action (product Floor: grok merge ON)
+    // Over the shown cap with an action that stays on. Grok auto-merge is off until confirm.
     const res = evaluateFloorAction(f, {
-      action: "autoMergeDevelopmentGrok",
+      action: "autoCreateBots",
       spend: 1_000_000,
     });
     expect(res.allowed).toBe(true);

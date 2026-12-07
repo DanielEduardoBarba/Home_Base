@@ -214,7 +214,7 @@ describe("Floor Manager stays off generic paths", () => {
 });
 
 describe("auto-merge confirm cannot be skipped by leaving DevCon1 mode", () => {
-  test("PATCH isDevcon1 false re-seeds merge and spend toggles only with confirm", () => {
+  test("PATCH isDevcon1 false does not turn on grok or the phase-1 locks", () => {
     const floor = createFloor({
       name: "MergeFlip",
       idea: "confirm",
@@ -224,22 +224,17 @@ describe("auto-merge confirm cannot be skipped by leaving DevCon1 mode", () => {
     expect(floor.settings.autoMergeDevelopmentGrok).toBe(false);
     expect(floor.settings.spendWithoutAsking).toBe(false);
 
-    expect(() => applySettingsPatch(floor.id, { isDevcon1: false }, { actor: ACTOR })).toThrow(
-      /confirm/i,
-    );
-    const stayed = getFloor(floor.id)!;
-    expect(stayed.isDevcon1).toBe(true);
-    expect(stayed.settings.autoMergeDevelopmentGrok).toBe(false);
-    expect(stayed.settings.spendWithoutAsking).toBe(false);
-    expect(stayed.settings.autoMergeDevelopmentMain).toBe(false);
-
     const flipped = applySettingsPatch(
       floor.id,
       { isDevcon1: false },
       { actor: ACTOR, confirmAutoMergeDevelopmentGrok: true, confirmRestricted: true },
     );
     expect(flipped.isDevcon1).toBe(false);
-    expect(flipped.settings.autoMergeDevelopmentGrok).toBe(true);
+    expect(flipped.settings.autoMergeDevelopmentGrok).toBe(false);
+    expect(flipped.settings.spendWithoutAsking).toBe(false);
+    expect(flipped.settings.autoMergeDevelopmentMain).toBe(false);
+    expect(flipped.settings.autoStoreSubmit).toBe(false);
+    expect(flipped.settings.newPaidAccounts).toBe(false);
   });
 });
 
