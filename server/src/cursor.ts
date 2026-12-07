@@ -3181,6 +3181,16 @@ export async function handleCursorMessage(
   msg: Record<string, unknown>,
   send: SendFn,
 ): Promise<void> {
+  const { isFloorManagerTarget } = await import("./bots");
+  if (isFloorManagerTarget(projectId)) {
+    send({
+      type: "error",
+      error: "open it from its Floor",
+      chatId: String(msg.chatId || ""),
+      recoverable: false,
+    });
+    return;
+  }
   const ws = loadWorkspace(projectId);
   const type = String(msg.type || "");
 

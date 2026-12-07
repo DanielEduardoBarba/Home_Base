@@ -48,6 +48,7 @@ import {
   buildGroupPromptContext,
   ensureGroupSeat,
   findBotByProjectId,
+  isFloorManagerWorkspacePath,
   findBotGroupByChat,
   findBotGroupBySeat,
   getBot,
@@ -2360,6 +2361,15 @@ export async function handleBotChatMessage(
   startBotTeam();
   const type = String(msg.type || "");
   const chatId = String(msg.chatId || "");
+  if (msg.cwd != null && isFloorManagerWorkspacePath(String(msg.cwd))) {
+    send({
+      type: "error",
+      error: "open it from its Floor",
+      chatId,
+      recoverable: false,
+    });
+    return true;
+  }
   const group = chatId ? findBotGroupByChat(projectId, chatId) : null;
 
   if (type === "cancel") {

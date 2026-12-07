@@ -155,6 +155,7 @@ import {
   getBotsSettings,
   listBotMemory,
   isFloorManagerTarget,
+  isFloorManagerWorkspacePath,
   listBotRoster,
   setBotsSettings,
   setPrimaryBot,
@@ -2264,6 +2265,19 @@ app.post("/api/internal/notify", async (c) => {
   return c.json({ ok: true, id: item.id });
 });
 
+app.use("/api/cursor/:projectId", async (c, next) => {
+  if (isFloorManagerTarget(c.req.param("projectId") || "")) {
+    throw new HttpError(404, "open it from its Floor");
+  }
+  await next();
+});
+app.use("/api/cursor/:projectId/*", async (c, next) => {
+  if (isFloorManagerTarget(c.req.param("projectId") || "")) {
+    throw new HttpError(404, "open it from its Floor");
+  }
+  await next();
+});
+
 app.get("/api/cursor/:projectId/chats", async (c) => {
   const projectId = c.req.param("projectId");
   await requireAuth(c);
@@ -2279,6 +2293,9 @@ app.post("/api/cursor/:projectId/chats", async (c) => {
       cwd: z.string().max(500).optional(),
     })
     .parse(await readJson(c).catch(() => ({})));
+  if (body.cwd && isFloorManagerWorkspacePath(body.cwd)) {
+    throw new HttpError(404, "open it from its Floor");
+  }
   const tab = createChat(projectId, {
     title: body.title,
     cwd: body.cwd,
