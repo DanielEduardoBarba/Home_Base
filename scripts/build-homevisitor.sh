@@ -7,11 +7,7 @@ OUT="$ROOT/dist/homevisitor"
 
 cd "$APP"
 if [[ ! -d node_modules ]]; then
-  if [[ -f bun.lock || -f bun.lockb ]]; then
-    bun install --frozen-lockfile
-  else
-    bun install
-  fi
+  bun install --frozen-lockfile
 fi
 
 echo "==> Building Home Visitor (Tauri)"

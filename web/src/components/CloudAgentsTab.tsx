@@ -138,9 +138,7 @@ export function CloudAgentsTab({ onHome }: Props) {
                 <span className="block font-semibold">
                   {agent.name || agent.id}
                   {agent.archived || agent.status === 'ARCHIVED' ? (
-                    <span className="hb-ca-arch" data-testid={`ca-archived-${agent.id}`}>
-                      Archived
-                    </span>
+                    <span className="hb-ca-arch" data-testid={`ca-archived-${agent.id}`}>Archived</span>
                   ) : null}
                 </span>
                 <span className="block text-sm text-mute" data-testid={`ca-status-${agent.id}`}>
