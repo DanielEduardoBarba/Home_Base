@@ -16,7 +16,7 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { HttpError } from "../auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
 import type { Actor, FloorStage } from "./floors";
@@ -120,7 +120,16 @@ export type AppendEntryInput = {
 };
 
 const LEDGER_DIR = () => join(RUNTIME_DIR, "factory", "ledger");
-const ledgerPath = (floorId: string) => join(LEDGER_DIR(), `${floorId}.jsonl`);
+const SAFE_FLOOR_ID = /^fl_[a-f0-9]+$/;
+
+function ledgerPath(floorId: string): string {
+  const id = String(floorId || "").trim();
+  if (!SAFE_FLOOR_ID.test(id)) throw new HttpError(400, "invalid floor id");
+  const dir = resolve(LEDGER_DIR());
+  const path = resolve(dir, `${id}.jsonl`);
+  if (path !== join(dir, `${id}.jsonl`)) throw new HttpError(400, "invalid floor id");
+  return path;
+}
 
 /** Serialize appends in one Bun process (sync queue). */
 let queueBusy = false;
@@ -222,7 +231,12 @@ function scrubEntryFields(
 }
 
 function readRawLines(floorId: string): string[] {
-  const path = ledgerPath(floorId);
+  let path: string;
+  try {
+    path = ledgerPath(floorId);
+  } catch {
+    return [];
+  }
   if (!existsSync(path)) return [];
   try {
     const text = readFileSync(path, "utf8");
@@ -414,7 +428,12 @@ export function verifyChain(floorId: string): VerifyChainResult {
 
 /** Drop a ledger file left behind when Floor create rolls back. */
 export function dropFloorLedgerFile(floorId: string): void {
-  const path = ledgerPath(String(floorId || "").trim());
+  let path: string;
+  try {
+    path = ledgerPath(String(floorId || "").trim());
+  } catch {
+    return;
+  }
   if (path && existsSync(path)) rmSync(path, { force: true });
 }
 
