@@ -82,6 +82,44 @@ export const RESTRICTED_TOGGLE_KEYS = [
 
 export type RestrictedToggleKey = (typeof RESTRICTED_TOGGLE_KEYS)[number];
 
+/**
+ * Phase 1 limit: these stay off for every Floor. Turning them on is refused.
+ * Only autoMergeDevelopmentGrok remains settable, and only with confirm.
+ */
+export const PHASE1_LOCKED_OFF = [
+  "autoMergeDevelopmentMain",
+  "autoStoreSubmit",
+  "spendWithoutAsking",
+  "newPaidAccounts",
+] as const;
+
+export type Phase1LockedOffKey = (typeof PHASE1_LOCKED_OFF)[number];
+
+export const PHASE1_LIMIT_NOTE = "Needs Dan's approval per action (phase 1 limit)";
+
+export function isPhase1LockedOff(key: string): key is Phase1LockedOffKey {
+  return (PHASE1_LOCKED_OFF as readonly string[]).includes(key);
+}
+
+/** Force the phase-1 locks off. Returns whether any value changed. */
+export function clampPhase1Limits(settings: FloorSettings): { settings: FloorSettings; changed: boolean } {
+  const next = { ...settings };
+  let changed = false;
+  for (const key of PHASE1_LOCKED_OFF) {
+    if (next[key] !== false) {
+      next[key] = false;
+      changed = true;
+    }
+  }
+  return { settings: next, changed };
+}
+
+export function refusePhase1LimitOn(key: string, value: unknown): void {
+  if (isPhase1LockedOff(key) && value === true) {
+    throw new HttpError(403, `${key} stays off in phase 1. ${PHASE1_LIMIT_NOTE}`);
+  }
+}
+
 const AUDITOR_RETRIES_MIN = 0;
 const AUDITOR_RETRIES_MAX = 10;
 const RECURSIVE_ROUNDS_MIN = 1;
@@ -106,14 +144,14 @@ function productDefaults(): FloorSettings {
     vaultAccountLookup: true,
     browserAccountCreation: true,
     setupCredentials: true,
-    newPaidAccounts: true,
+    newPaidAccounts: false,
     autoMergeDevelopmentGrok: true,
     autoDeployTest: true,
-    autoMergeDevelopmentMain: true,
-    autoStoreSubmit: true,
+    autoMergeDevelopmentMain: false,
+    autoStoreSubmit: false,
     autoRollback: true,
     assetsViaChatGpt: true,
-    spendWithoutAsking: true,
+    spendWithoutAsking: false,
     mailerEscalations: true,
     diamond1Required: true,
     diamond2Required: false,
@@ -328,9 +366,9 @@ export function applySettingsPatch(
       }
     }
   }
-  let nextSettings: FloorSettings = flagFlip
-    ? defaultsFor(nextIsDevcon1)
-    : asFloorSettings(existing.settings);
+  let nextSettings: FloorSettings = clampPhase1Limits(
+    flagFlip ? defaultsFor(nextIsDevcon1) : asFloorSettings(existing.settings),
+  ).settings;
 
   // DevCon1 Floors keep environmentScope fixed.
   if (nextIsDevcon1) {
@@ -376,6 +414,7 @@ export function applySettingsPatch(
       });
       continue;
     }
+    refusePhase1LimitOn(key, rawVal);
     const oldVal = (nextSettings as Record<string, unknown>)[key];
     if (oldVal === rawVal) continue;
     if (
@@ -465,7 +504,11 @@ export function settingsForCreate(
   inputSettings?: Record<string, unknown> | null,
 ): FloorSettings {
   const defaults = defaultsFor(isDevcon1);
-  const extra = scrubSettings(inputSettings || {}) as Record<string, unknown>;
+  const supplied = inputSettings || {};
+  for (const key of PHASE1_LOCKED_OFF) {
+    if (supplied[key] === true) refusePhase1LimitOn(key, true);
+  }
+  const extra = scrubSettings(supplied) as Record<string, unknown>;
   const out: Record<string, unknown> = { ...extra };
   for (const key of KNOWN_SETTING_KEYS) {
     if (key === "stageWeights") continue; // only if caller supplied
@@ -477,7 +520,7 @@ export function settingsForCreate(
   if (isDevcon1) {
     out.environmentScope = [...DEVCON1_ENVIRONMENT_SCOPE];
   }
-  const settings = out as FloorSettings;
+  const settings = clampPhase1Limits(out as FloorSettings).settings;
   validateSettings(settings);
   return scrubSettings(settings) as FloorSettings;
 }

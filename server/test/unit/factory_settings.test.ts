@@ -73,14 +73,14 @@ function expectProductDefaults(s: Record<string, unknown>) {
   expect(s.vaultAccountLookup).toBe(true);
   expect(s.browserAccountCreation).toBe(true);
   expect(s.setupCredentials).toBe(true);
-  expect(s.newPaidAccounts).toBe(true);
+  expect(s.newPaidAccounts).toBe(false);
   expect(s.autoMergeDevelopmentGrok).toBe(true);
   expect(s.autoDeployTest).toBe(true);
-  expect(s.autoMergeDevelopmentMain).toBe(true);
-  expect(s.autoStoreSubmit).toBe(true);
+  expect(s.autoMergeDevelopmentMain).toBe(false);
+  expect(s.autoStoreSubmit).toBe(false);
   expect(s.autoRollback).toBe(true);
   expect(s.assetsViaChatGpt).toBe(true);
-  expect(s.spendWithoutAsking).toBe(true);
+  expect(s.spendWithoutAsking).toBe(false);
   expect(s.mailerEscalations).toBe(true);
   expect(s.diamond1Required).toBe(true);
   expect(s.diamond2Required).toBe(false);
@@ -201,15 +201,17 @@ describe("factory settings defaults + instance lock", () => {
       err = e;
     }
     expect(err).toBeTruthy();
-    expect((err as { status?: number }).status).toBe(409);
+    expect((err as { status: number }).status).toBe(403);
     expect(getFloor(f.id)?.settings.spendWithoutAsking).toBe(false);
 
-    const ok = applySettingsPatch(
-      f.id,
-      { spendWithoutAsking: true },
-      { actor, confirmRestricted: true },
-    );
-    expect(ok.settings.spendWithoutAsking).toBe(true);
+    expect(() =>
+      applySettingsPatch(
+        f.id,
+        { spendWithoutAsking: true },
+        { actor, confirmRestricted: true },
+      ),
+    ).toThrow(/phase 1/);
+    expect(getFloor(f.id)?.settings.spendWithoutAsking).toBe(false);
 
     // Turning diamond2 off is restricted on DevCon1
     expect(() =>
@@ -223,7 +225,7 @@ describe("factory settings defaults + instance lock", () => {
     expect(d2.settings.diamond2Required).toBe(false);
 
     const entries = readEntries(f.id).filter((e) => e.kind === "setting_changed");
-    expect(entries.length).toBeGreaterThanOrEqual(2);
+    expect(entries.length).toBeGreaterThanOrEqual(1);
     for (const e of entries) {
       expect(e.data?.key).toBeTruthy();
       expect(JSON.stringify(e)).not.toMatch(/sk-|ghp_|Bearer /i);

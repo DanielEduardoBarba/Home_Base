@@ -27,6 +27,7 @@ import { validateWorkspaceName } from "../workspace";
 import { appendEntry, dropFloorLedgerFile, GENESIS_PREV_HASH } from "./ledger";
 import { REDACTED, isSecretShaped, scrubData, scrubText } from "./scrub";
 import {
+  PHASE1_LOCKED_OFF,
   resolveCreateIsDevcon1,
   settingsForCreate,
   type FloorSettings,
@@ -111,7 +112,20 @@ function readStore(): Store {
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<Store>;
     if (!raw || !Array.isArray(raw.floors)) return emptyStore();
-    return { version: 1, floors: raw.floors };
+    let changed = false;
+    for (const floor of raw.floors) {
+      const settings = floor?.settings as Record<string, unknown> | undefined;
+      if (!settings) continue;
+      for (const key of PHASE1_LOCKED_OFF) {
+        if (settings[key] === true) {
+          settings[key] = false;
+          changed = true;
+        }
+      }
+    }
+    const store = { version: 1 as const, floors: raw.floors };
+    if (changed) writeStore(store);
+    return store;
   } catch {
     return emptyStore();
   }

@@ -5,6 +5,7 @@ import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { _resetBotsStoreForTests } from "../../src/bots";
 import {
   createFloor,
+  getFloor,
   _resetFloorsForTests,
 } from "../../src/factory/floors";
 import { _resetLedgerForTests } from "../../src/factory/ledger";
@@ -92,18 +93,15 @@ describe("factory policy evaluator", () => {
     const alias = evaluateFloorAction(f, { action: "createPaidAccount" });
     expect(alias.allowed).toBe(false);
 
-    // After enabling with confirm, allowed
-    const on = applySettingsPatch(
-      f.id,
-      { spendWithoutAsking: true, newPaidAccounts: true },
-      { actor, confirmRestricted: true },
-    );
-    expect(
-      evaluateFloorAction(on, { action: "spendWithoutAsking" }).allowed,
-    ).toBe(true);
-    expect(evaluateFloorAction(on, { action: "newPaidAccounts" }).allowed).toBe(
-      true,
-    );
+    expect(() =>
+      applySettingsPatch(
+        f.id,
+        { spendWithoutAsking: true, newPaidAccounts: true },
+        { actor, confirmRestricted: true },
+      ),
+    ).toThrow(/phase 1/);
+    expect(getFloor(f.id)!.settings.spendWithoutAsking).toBe(false);
+    expect(getFloor(f.id)!.settings.newPaidAccounts).toBe(false);
   });
 
   test("main merge / store submit refused while off on DevCon1", () => {
@@ -190,13 +188,13 @@ describe("factory policy evaluator", () => {
       createdBy: actor,
       isDevcon1: false,
     });
-    expect(f.settings.spendWithoutAsking).toBe(true);
+    expect(f.settings.spendWithoutAsking).toBe(false);
     expect(f.settings.diamond2Required).toBe(false);
     expect(
       evaluateFloorAction(f, { action: "spendWithoutAsking" }).allowed,
-    ).toBe(true);
+    ).toBe(false);
     expect(evaluateFloorAction(f, { action: "newPaidAccounts" }).allowed).toBe(
-      true,
+      false,
     );
   });
 });

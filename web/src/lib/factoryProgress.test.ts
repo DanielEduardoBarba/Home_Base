@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'bun:test'
 import {
+  PHASE1_LIMIT_NOTE,
+  PHASE1_LOCKED_OFF,
   buildSignoffBody,
   devcon1FlagChange,
   displayedPercent,
@@ -79,6 +81,13 @@ describe('factory progress view helpers', () => {
     })
     expect(on.confirmAutoMergeDevelopmentGrok).toBe(true)
     expect(on.settings).toEqual({ autoMergeDevelopmentGrok: true })
+    expect(PHASE1_LOCKED_OFF).toEqual([
+      'autoMergeDevelopmentMain',
+      'autoStoreSubmit',
+      'spendWithoutAsking',
+      'newPaidAccounts',
+    ])
+    expect(PHASE1_LIMIT_NOTE).toBe("Needs Dan's approval per action (phase 1 limit)")
   })
 
   test('scope chips follow the DevCon1 defaults', () => {

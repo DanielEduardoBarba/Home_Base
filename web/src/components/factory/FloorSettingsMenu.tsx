@@ -10,6 +10,8 @@ import {
   SETTING_ROWS,
   devcon1FlagChange,
   numberSettingValue,
+  PHASE1_LIMIT_NOTE,
+  phase1LimitLocked,
   scopeChip,
   settingChangeNeedsHold,
   settingsPatchBody,
@@ -173,13 +175,14 @@ export function FloorSettingsMenu({
           {SETTING_ROWS.filter((row) => row.group === group).map((row) => {
             const checked = boolOf(settings, row.key)
             const next = !checked
-            const hold = settingChangeNeedsHold(floorIsDevcon1, row.key, next)
+            const locked = phase1LimitLocked(row.key)
+            const hold = !locked && settingChangeNeedsHold(floorIsDevcon1, row.key, next)
             const chip = scopeChip(row.key, floorIsDevcon1)
             return (
               <div key={row.key} data-testid={`toggle-${row.key}`} className="min-w-0">
                 <IosToggle
-                  checked={checked}
-                  disabled={hold}
+                  checked={locked ? false : checked}
+                  disabled={locked || hold}
                   label={
                     <span className="inline-flex flex-wrap items-center gap-1">
                       {row.label}
@@ -188,8 +191,9 @@ export function FloorSettingsMenu({
                       ) : null}
                     </span>
                   }
-                  hint={row.risk}
+                  hint={locked ? PHASE1_LIMIT_NOTE : row.risk}
                   onChange={(value) => {
+                    if (locked) return
                     if (row.key === 'autoMergeDevelopmentGrok' && value) {
                       setMergeConfirm(true)
                       return

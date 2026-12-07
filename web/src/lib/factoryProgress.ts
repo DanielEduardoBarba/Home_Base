@@ -13,6 +13,20 @@ export const RESTRICTED_SETTING_KEYS = [
   'autoStoreSubmit',
 ] as const
 
+/** Phase 1: these four cannot be turned on. */
+export const PHASE1_LOCKED_OFF = [
+  'autoMergeDevelopmentMain',
+  'autoStoreSubmit',
+  'spendWithoutAsking',
+  'newPaidAccounts',
+] as const
+
+export const PHASE1_LIMIT_NOTE = "Needs Dan's approval per action (phase 1 limit)"
+
+export function phase1LimitLocked(key: string): boolean {
+  return (PHASE1_LOCKED_OFF as readonly string[]).includes(key)
+}
+
 export type SettingGroup = 'Autonomy' | 'Accounts and secrets' | 'Merge and release' | 'Approvals'
 
 export type SettingRow = {

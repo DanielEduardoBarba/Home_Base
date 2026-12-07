@@ -204,6 +204,9 @@ export function registerFactoryRoutes(app: Hono): void {
       idea: String(body.idea ?? ""),
       createdBy: plainHuman(human),
       ...(typeof body.isDevcon1 === "boolean" ? { isDevcon1: body.isDevcon1 } : {}),
+      ...(body.settings && typeof body.settings === "object" && !Array.isArray(body.settings)
+        ? { settings: body.settings as Record<string, unknown> }
+        : {}),
       ...(body.spendCap && typeof body.spendCap === "object"
         ? { spendCap: body.spendCap as Floor["spendCap"] }
         : {}),

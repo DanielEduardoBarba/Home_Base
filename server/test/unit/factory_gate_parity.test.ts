@@ -250,12 +250,14 @@ describe("factory approval gate parity (offline, no Cursor key)", () => {
     expect(factoryAuto.decision.agent_message).toBe(normalAuto.decision.agent_message);
     setPolicy("ask");
 
-    applySettingsPatch(
-      floor.id,
-      { spendWithoutAsking: true, autoMergeDevelopmentMain: true, autoStoreSubmit: true },
-      { actor, confirmRestricted: true },
-    );
-    expect(getFloor(floor.id)!.settings.spendWithoutAsking).toBe(true);
+    expect(() =>
+      applySettingsPatch(
+        floor.id,
+        { spendWithoutAsking: true, autoMergeDevelopmentMain: true, autoStoreSubmit: true },
+        { actor, confirmRestricted: true },
+      ),
+    ).toThrow(/phase 1/);
+    expect(getFloor(floor.id)!.settings.spendWithoutAsking).toBe(false);
     expect(getPolicy()).toBe("ask");
 
     const loosened = await fakeSdkRun({
