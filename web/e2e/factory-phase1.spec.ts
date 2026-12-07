@@ -32,6 +32,33 @@ async function postJson(page: Page, path: string, body: unknown) {
   return JSON.parse(res.text) as Record<string, unknown>
 }
 
+async function signIn(page: Page) {
+  await page.goto('/')
+  const agree = page.getByRole('button', { name: /I agree/i })
+  if (await agree.isVisible().catch(() => false)) {
+    await page.getByRole('checkbox').check()
+    await agree.click()
+  }
+  const create = page.getByRole('button', { name: /Create password/i })
+  const enter = page.getByRole('button', { name: /^Enter$/ })
+  await expect(create.or(enter)).toBeVisible()
+  const creating = await create.isVisible()
+  const session = page.waitForResponse((res) => {
+    const path = new URL(res.url()).pathname
+    return (path === '/api/auth/bootstrap' || path === '/api/login') && res.ok()
+  })
+  if (creating) {
+    await page.getByLabel('New password').fill(PASSWORD)
+    await page.getByLabel('Confirm').fill(PASSWORD)
+    await create.click()
+  } else {
+    await page.locator('input[type="password"], input[type="text"]').first().fill(PASSWORD)
+    await enter.click()
+  }
+  await session
+  await expect(page.getByTestId('factory-nav')).toBeVisible()
+}
+
 async function noHorizontalOverflow(page: Page) {
   const box = await page.evaluate(() => {
     const el = document.documentElement
@@ -42,11 +69,7 @@ async function noHorizontalOverflow(page: Page) {
 
 test('factory scene, team, layout, and scrolling ledger', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto('/')
-  await page.getByLabel('New password').fill(PASSWORD)
-  await page.getByLabel('Confirm').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Create password' }).click()
-  await expect(page.getByTestId('factory-nav')).toBeVisible()
+  await signIn(page)
 
   const order = await page.evaluate(() => {
     const cards = [...document.querySelectorAll('.hb-home-actions .hb-home-card')].map((el) =>
@@ -61,14 +84,24 @@ test('factory scene, team, layout, and scrolling ledger', async ({ page }) => {
   expect(order.indexOf('work')).toBeLessThan(order.indexOf('bots'))
 
   await page.getByTestId('factory-nav').click()
-  await expect(page.getByTestId('factory-empty')).toBeVisible()
+  const empty = page.getByTestId('factory-empty')
+  const rows = page.getByTestId('factory-floor-row')
+  await expect(empty.or(rows.first())).toBeVisible()
+  if (await rows.count()) {
+    await expect(rows.first()).toBeVisible()
+  } else {
+    await expect(empty).toBeVisible()
+  }
   await expect(page.getByTestId('factory-create')).toBeVisible()
   await noHorizontalOverflow(page)
 
+  const stamp = Date.now().toString().slice(-6)
+  const floorName = `Audit Floor ${stamp}`
+  const capName = `Cap Display ${stamp}`
   await page.getByTestId('factory-create').click()
   const devcon = page.getByRole('checkbox', { name: /DevCon1 Floor/ })
   await expect(devcon).toBeChecked()
-  await page.getByLabel('Name', { exact: true }).fill('Audit Floor')
+  await page.getByLabel('Name', { exact: true }).fill(floorName)
   await page.getByLabel('Idea', { exact: true }).fill('Headless acceptance for the Factory scene')
   await page.getByTestId('factory-create-submit').click()
   await expect(page.getByTestId('floor-header')).toBeVisible()
@@ -135,27 +168,28 @@ test('factory scene, team, layout, and scrolling ledger', async ({ page }) => {
   await expect(page.getByTestId('floor-percent')).toHaveText('40% verified')
 
   await postJson(page, '/api/factory/floors', {
-    name: 'Cap Display',
+    name: capName,
     idea: 'spend cap is a label only',
     isDevcon1: false,
     spendCap: { value: 1 },
   })
   await page.goto('/factory')
-  await expect(page.getByTestId('factory-floor-row').filter({ hasText: 'Cap Display' })).toContainText('Spend cap 1')
-  await expect(page.getByTestId('factory-floor-row').filter({ hasText: 'Cap Display' }).locator('[aria-label="Blocked"]')).toHaveCount(0)
+  const capRow = page.getByTestId('factory-floor-row').filter({ hasText: capName })
+  await expect(capRow).toContainText('Spend cap 1')
+  await expect(capRow.locator('[aria-label="Blocked"]')).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Home' }).click()
   await expect(page.getByTestId('factory-nav')).toBeVisible()
   await page.locator('.hb-home-card--bots').click()
-  await expect(page.getByText('Audit Floor')).toHaveCount(0)
+  await expect(page.getByText(floorName)).toHaveCount(0)
   await expect(page.getByText('Floor Manager')).toHaveCount(0)
-  await expect(page.getByText('Cap Display')).toHaveCount(0)
+  await expect(page.getByText(capName)).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Home dashboard' }).click()
   await expect(page.getByTestId('factory-nav')).toBeVisible()
   await page.locator('.hb-home-card--work').click()
   await expect(page.getByRole('button', { name: 'Apps' })).toBeVisible()
   await expect(page.getByText('No webhook jobs yet.')).toBeVisible()
-  await expect(page.getByText('Audit Floor')).toHaveCount(0)
+  await expect(page.getByText(floorName)).toHaveCount(0)
   await expect(page.getByText('Floor Manager')).toHaveCount(0)
 })

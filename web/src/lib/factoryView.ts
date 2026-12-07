@@ -63,6 +63,25 @@ export function filterFactoryTargets<T extends { id?: string; name?: string }>(r
   return rows.filter((row) => !isHomeBaseTargetRow(row) && !isInternalFactoryWorkspace(row))
 }
 
+export type FloorTargetRow = { id: string; name: string }
+
+/**
+ * Options for the New Floor target control.
+ * The sign-in list is a cache. A workspace created after that fetch (Notes, while
+ * My App is already registered) must not appear in the dropdown until the load
+ * started when the dialog opens has finished. Until then the control stays hidden
+ * so a non-empty cache is not treated as current.
+ * `projects: null` means that load failed; fall back to the cache.
+ */
+export function floorTargetOptions(
+  cached: FloorTargetRow[],
+  load: { ready: boolean; projects: FloorTargetRow[] | null },
+): { ready: boolean; rows: FloorTargetRow[] } {
+  if (!load.ready) return { ready: false, rows: [] }
+  const source = load.projects ?? cached
+  return { ready: true, rows: filterFactoryTargets(source) }
+}
+
 const STAGE_TITLES: Record<string, string> = {
   feasibility: 'Feasibility',
   spec1: 'Spec 1',

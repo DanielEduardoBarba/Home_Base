@@ -7,6 +7,7 @@ import {
   devcon1SwitchLocked,
   etaLabel,
   filterFactoryTargets,
+  floorTargetOptions,
   nameAlreadyHasRole,
   roleLabel,
   spendCapFromInput,
@@ -39,6 +40,26 @@ describe('factory view helpers', () => {
       { id: 'notes', name: 'Notes' },
     ])
     expect(rows.map((r) => r.id)).toEqual(['notes'])
+  })
+
+  test('New Floor hides a cached workspace list until the dialog load finishes', () => {
+    const cached = [
+      { id: 'myapp', name: 'My App' },
+      { id: 'homebase', name: 'Home Base' },
+    ]
+    const before = floorTargetOptions(cached, { ready: false, projects: null })
+    expect(before.ready).toBe(false)
+    expect(before.rows).toEqual([])
+
+    const after = floorTargetOptions(cached, {
+      ready: true,
+      projects: [...cached, { id: 'notes-1', name: 'Notes' }],
+    })
+    expect(after.ready).toBe(true)
+    expect(after.rows.map((row) => row.name)).toEqual(['My App', 'Notes'])
+
+    const failed = floorTargetOptions(cached, { ready: true, projects: null })
+    expect(failed.rows.map((row) => row.name)).toEqual(['My App'])
   })
 
   test('internal fm- and fx- workspaces are hidden from the New Floor target list', () => {

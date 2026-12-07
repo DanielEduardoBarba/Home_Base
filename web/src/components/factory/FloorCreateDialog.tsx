@@ -1,12 +1,14 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AccessibleDialog } from '../AccessibleDialog'
+import { api } from '../../lib/api'
 import {
   defaultsBlurb,
   devcon1CreateFlag,
   devcon1SwitchLocked,
-  filterFactoryTargets,
+  floorTargetOptions,
+  type FloorTargetRow,
   spendCapFromInput,
 } from '../../lib/factoryView'
 
@@ -37,8 +39,31 @@ export function FloorCreateDialog({
   const [targetId, setTargetId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [targetLoad, setTargetLoad] = useState<{ ready: boolean; projects: FloorTargetRow[] | null }>({
+    ready: false,
+    projects: null,
+  })
   const locked = devcon1SwitchLocked(instanceLocked)
-  const targets = filterFactoryTargets(projects)
+  const { ready: targetsReady, rows: targets } = floorTargetOptions(projects, targetLoad)
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setTargetLoad({ ready: false, projects: null })
+    void api
+      .projects()
+      .then((res) => {
+        if (cancelled) return
+        const rows = (res.projects || []).map((p) => ({ id: p.id, name: p.name }))
+        setTargetLoad({ ready: true, projects: rows })
+      })
+      .catch(() => {
+        if (!cancelled) setTargetLoad({ ready: true, projects: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open])
 
   const flagOn = locked ? true : devcon1
   return (
@@ -123,7 +148,11 @@ export function FloorCreateDialog({
             Display only. Leave blank for no cap. Crossing a shown figure does not block the Floor.
           </p>
         </div>
-        {targets.length > 0 ? (
+        {!targetsReady ? (
+          <p className="text-sm text-mute" role="status">
+            Loading workspaces…
+          </p>
+        ) : targets.length > 0 ? (
           <label className="block text-sm">
             Target workspace
             <select
