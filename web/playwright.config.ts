@@ -4,6 +4,7 @@ const baseURL = process.env.HB_URL || 'http://127.0.0.1:13081'
 
 export default defineConfig({
   testDir: './e2e',
+  testMatch: 'factory-ux.spec.ts',
   timeout: 180_000,
   expect: { timeout: 20_000 },
   fullyParallel: false,

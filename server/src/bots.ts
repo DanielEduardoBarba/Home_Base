@@ -673,13 +673,19 @@ export function isFloorManagerTarget(idOrSlug: string): boolean {
   return Boolean(b && isFloorManagerBot(b));
 }
 
-function argTargetsFloorManager(value: unknown): boolean {
-  if (typeof value === "string") return isFloorManagerTarget(value.trim());
-  if (Array.isArray(value)) return value.some((item) => argTargetsFloorManager(item));
+/** True when id, slug, or project id is any Factory bot, including the Manager. */
+export function isFactoryBotTarget(idOrSlug: string): boolean {
+  const b = findBotRecord(idOrSlug);
+  return Boolean(b && isFactoryBot(b));
+}
+
+function argTargetsFactoryBot(value: unknown): boolean {
+  if (typeof value === "string") return isFactoryBotTarget(value.trim());
+  if (Array.isArray(value)) return value.some((item) => argTargetsFactoryBot(item));
   return false;
 }
 
-/** MCP bot tools must not target the hidden Floor Manager. */
+/** MCP bot tools must not target a Factory bot, including the hidden Floor Manager. */
 export function assertNotFloorManagerArgs(args: Record<string, unknown> | null | undefined): void {
   if (!args) return;
   for (const key of [
@@ -694,7 +700,7 @@ export function assertNotFloorManagerArgs(args: Record<string, unknown> | null |
     "botIds",
     "leadBotId",
   ] as const) {
-    if (argTargetsFloorManager(args[key])) {
+    if (argTargetsFactoryBot(args[key])) {
       throw new HttpError(404, "open it from its Floor");
     }
   }
@@ -724,7 +730,9 @@ function canonicalExistingPath(path: string): string {
 }
 
 function refuseFloorManager(bot: BotProfile): void {
-  if (isFloorManagerBot(bot)) throw new HttpError(404, "open it from its Floor");
+  // Every Factory bot, not only the Floor Manager. Generic bot mutations
+  // would otherwise rename or hard-delete a developer/qa seat (F1-AC7/AC8).
+  if (isFactoryBot(bot)) throw new HttpError(404, "open it from its Floor");
 }
 
 export function getBot(botId: string, opts?: { actor?: unknown }): BotProfile | null {
@@ -834,6 +842,11 @@ export function createHiddenFactoryBot(input: {
   factoryRole: string;
   avatar?: string;
   color?: string;
+  /**
+   * DevCon1 Floors share the devcon1 Chrome profile. Any other Floor stays
+   * unassigned so it gets an isolated profile (F1-AC6).
+   */
+  side?: "devcon1" | "unassigned";
 }): BotProfile {
   const name = String(input.name || "").trim();
   if (!name) throw new HttpError(400, "name required");
@@ -891,7 +904,7 @@ export function createHiddenFactoryBot(input: {
     primaryChatId: chat.id,
     chatMode: "agent",
     skills: normalizeBotSkills({ browser: false, vision: false }),
-    side: "devcon1",
+    side: input.side === "devcon1" ? "devcon1" : "unassigned",
     factoryFloorId,
     factoryRole,
     createdAt: now,
@@ -1165,7 +1178,7 @@ export function addBotMemory(input: {
   const text = String(input.text || "").trim();
   if (!text) throw new HttpError(400, "text required");
   const memoryBot = String(input.botId || "").trim();
-  if (memoryBot && isFloorManagerTarget(memoryBot)) {
+  if (memoryBot && isFactoryBotTarget(memoryBot)) {
     throw new HttpError(404, "open it from its Floor");
   }
   if (text.length > 2000) throw new HttpError(400, "memory text too long (max 2000)");
@@ -1580,7 +1593,7 @@ export async function createBotGroup(input: {
   const store = readStore();
   const bots: BotProfile[] = [];
   for (const id of ids) {
-    if (isFloorManagerTarget(id)) throw new HttpError(404, "open it from its Floor");
+    if (isFactoryBotTarget(id)) throw new HttpError(404, "open it from its Floor");
     const b = store.bots.find((x) => x.id === id || x.slug === id);
     if (!b) throw new HttpError(404, `bot not found: ${id}`);
     bots.push(b);
@@ -1642,7 +1655,7 @@ export function updateBotGroup(
       throw new HttpError(400, "group needs 2–6 bots");
     }
     for (const id of ids) {
-      if (isFloorManagerTarget(id)) throw new HttpError(404, "open it from its Floor");
+      if (isFactoryBotTarget(id)) throw new HttpError(404, "open it from its Floor");
       if (!store.bots.some((b) => b.id === id)) {
         throw new HttpError(404, `bot not found: ${id}`);
       }
@@ -1657,7 +1670,7 @@ export function updateBotGroup(
     g.sectionId = patch.sectionId;
   }
   if (patch.leadBotId !== undefined) {
-    if (patch.leadBotId && isFloorManagerTarget(patch.leadBotId)) {
+    if (patch.leadBotId && isFactoryBotTarget(patch.leadBotId)) {
       throw new HttpError(404, "open it from its Floor");
     }
     if (patch.leadBotId && !g.botIds.includes(patch.leadBotId)) {

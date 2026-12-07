@@ -155,6 +155,7 @@ import {
   getBotsLevelMeta,
   getBotsSettings,
   listBotMemory,
+  isFactoryBotTarget,
   isFloorManagerTarget,
   isFloorManagerWorkspacePath,
   listBotRoster,
@@ -3428,14 +3429,20 @@ app.delete("/api/bots/groups/:groupId", async (c) => {
 });
 
 app.use("/api/bots/:botId", async (c, next) => {
-  if (isFloorManagerTarget(c.req.param("botId") || "")) {
-    throw new HttpError(404, "open it from its Floor");
+  if (isFactoryBotTarget(c.req.param("botId") || "")) {
+    throw new HttpError(404, {
+      message: "open it from its Floor",
+      code: "factory_bot",
+    });
   }
   await next();
 });
 app.use("/api/bots/:botId/*", async (c, next) => {
-  if (isFloorManagerTarget(c.req.param("botId") || "")) {
-    throw new HttpError(404, "open it from its Floor");
+  if (isFactoryBotTarget(c.req.param("botId") || "")) {
+    throw new HttpError(404, {
+      message: "open it from its Floor",
+      code: "factory_bot",
+    });
   }
   await next();
 });

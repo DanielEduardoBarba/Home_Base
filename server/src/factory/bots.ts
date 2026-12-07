@@ -23,6 +23,13 @@ import { isSecretShaped, REDACTED, scrubText } from "./scrub";
 
 export const FLOOR_MANAGER_ROLE = "floor_manager" as const;
 
+/** These roles may appear more than once on a Floor. Every other role is unique. */
+const REPEATABLE_FACTORY_ROLES = new Set(["developer", "qa_tester"]);
+
+function floorBotSide(floor: Floor): "devcon1" | "unassigned" {
+  return floor.isDevcon1 ? "devcon1" : "unassigned";
+}
+
 export { FACTORY_BOTS_PER_FLOOR };
 
 /**
@@ -75,6 +82,7 @@ export function ensureFloorManager(floor: Floor): BotProfile {
     factoryFloorId: floor.id,
     factoryRole: FLOOR_MANAGER_ROLE,
     avatar: "FM",
+    side: floorBotSide(floor),
   });
 
   const entry = appendEntry({
@@ -134,6 +142,12 @@ export function addFactoryBot(
       .toLowerCase()
       .replace(/[^a-z0-9._-]/g, "")
       .slice(0, 48);
+    if (
+      !REPEATABLE_FACTORY_ROLES.has(roleSlug) &&
+      listFloorBots(floorId).some((b) => b.factoryRole === roleSlug)
+    ) {
+      throw new HttpError(409, "that role is already on this Floor");
+    }
     return createHiddenFactoryBot({
       name: name || roleSlug,
       slug: slug || `fx-${roleSlug}`,
@@ -141,6 +155,7 @@ export function addFactoryBot(
       factoryFloorId: floorId,
       factoryRole: roleSlug,
       instructions: `Factory ${roleSlug} for this Floor.`,
+      side: floorBotSide(floor),
     });
   });
 }

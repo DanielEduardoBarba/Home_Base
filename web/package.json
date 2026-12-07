@@ -10,7 +10,8 @@
     "lint": "oxlint",
     "start": "node scripts/dev.mjs",
     "typecheck": "tsc --noEmit",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:audit": "playwright test --config playwright.factory.config.ts"
   },
   "dependencies": {
     "@codemirror/lang-css": "^6.3.1",
