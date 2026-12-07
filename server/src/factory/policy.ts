@@ -2,6 +2,7 @@
  * Floor policy evaluator (§4.3 / F1-AC30 / F1-AC31).
  * Pure function — the only place later phases ask "may this happen".
  */
+import { HttpError } from "../auth";
 import { isHomeBaseTarget, type Floor } from "./floors";
 import {
   DEVCON1_ENVIRONMENT_SCOPE,
@@ -234,6 +235,14 @@ export function evaluateFloorAction(
 
   if (!action) {
     return { allowed: false, reason: "action required", scope };
+  }
+
+  if (
+    mapActionToToggle(action) == null &&
+    action !== "productionDeploy" &&
+    action !== "deploy"
+  ) {
+    throw new HttpError(400, `unknown action: ${action}`);
   }
 
   return {

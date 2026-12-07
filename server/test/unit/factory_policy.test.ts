@@ -2,6 +2,7 @@
  * Factory phase 1 J2 — evaluateFloorAction (F1-AC30 / AC31 / AC15 policy).
  */
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import { HttpError } from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
 import {
   createFloor,
@@ -196,5 +197,23 @@ describe("factory policy evaluator", () => {
     expect(evaluateFloorAction(f, { action: "newPaidAccounts" }).allowed).toBe(
       false,
     );
+  });
+
+  test("unknown action names are rejected with 400", () => {
+    const f = createFloor({
+      name: "PolicyUnknown",
+      idea: "unknown action",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    let err: unknown;
+    try {
+      evaluateFloorAction(f, { action: "notARealAction" });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(HttpError);
+    expect((err as HttpError).status).toBe(400);
+    expect(evaluateFloorAction(f, { action: "" }).allowed).toBe(false);
   });
 });

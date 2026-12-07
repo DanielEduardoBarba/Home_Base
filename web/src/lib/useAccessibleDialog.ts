@@ -3,11 +3,15 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import {
   dialogDomProps,
+  dialogEscapeTarget,
   initialFocusTarget,
   resolveInitialFocusMode,
   trapTabKey,
   type DialogFocusMode,
 } from './accessibleDialog'
+
+type OpenDialog = { close: () => void }
+const openDialogs: OpenDialog[] = []
 
 export type UseAccessibleDialogOptions = {
   open: boolean
@@ -52,11 +56,15 @@ export function useAccessibleDialog<T extends HTMLElement = HTMLDivElement>(
     }
     const raf = window.requestAnimationFrame(focusIn)
 
+    const entry: OpenDialog = { close: () => onCloseRef.current?.() }
+    openDialogs.push(entry)
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (dialogEscapeTarget(openDialogs) !== entry) return
         event.preventDefault()
         event.stopPropagation()
-        onCloseRef.current?.()
+        event.stopImmediatePropagation()
+        entry.close()
         return
       }
       if (event.key === 'Tab') {
@@ -67,6 +75,8 @@ export function useAccessibleDialog<T extends HTMLElement = HTMLDivElement>(
     }
     document.addEventListener('keydown', onKey, true)
     return () => {
+      const at = openDialogs.lastIndexOf(entry)
+      if (at >= 0) openDialogs.splice(at, 1)
       window.cancelAnimationFrame(raf)
       document.removeEventListener('keydown', onKey, true)
       const opener = openerRef.current

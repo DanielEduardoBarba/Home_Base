@@ -52,8 +52,15 @@ export function isHomeBaseTargetRow(row: { id?: string; name?: string }): boolea
   return false
 }
 
+/** Floor Manager and Factory Bot workspaces are internal. They are not Floor targets. */
+export function isInternalFactoryWorkspace(row: { id?: string; name?: string }): boolean {
+  const id = String(row.id || '').trim().toLowerCase()
+  const name = String(row.name || '').trim().toLowerCase()
+  return id.startsWith('fm-') || id.startsWith('fx-') || name.startsWith('fm-') || name.startsWith('fx-')
+}
+
 export function filterFactoryTargets<T extends { id?: string; name?: string }>(rows: T[]): T[] {
-  return rows.filter((row) => !isHomeBaseTargetRow(row))
+  return rows.filter((row) => !isHomeBaseTargetRow(row) && !isInternalFactoryWorkspace(row))
 }
 
 const STAGE_TITLES: Record<string, string> = {
@@ -166,6 +173,8 @@ export function etaLabel(eta: FactoryEta | null | undefined): string {
     return 'unknown'
   }
   if ('minDays' in eta && 'maxDays' in eta) {
+    if (eta.minDays === 0 && eta.maxDays === 0) return 'under one day'
+    if (eta.maxDays < 1) return 'under one day'
     return `${eta.minDays}–${eta.maxDays} days · ${eta.confidence}`
   }
   return 'unknown'

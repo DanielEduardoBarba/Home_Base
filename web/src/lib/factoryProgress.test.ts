@@ -207,6 +207,12 @@ describe('factory progress view helpers', () => {
     expect(line).toBe('0,100 50,60 100,100')
   })
 
+  test('the Floor list is not capped near 380px on phones', () => {
+    const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8')
+    expect(css).toMatch(/\.hb-factory-list\s*\{[^}]*max-height:\s*none/)
+    expect(css).not.toMatch(/\.hb-factory-list\s*\{[^}]*min\(24rem,\s*45vh\)/)
+  })
+
   test('layout CSS scrolls the ledger and does not overflow the page', () => {
     const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8')
     expect(css).toMatch(/\.hb-factory-page[\s\S]*overflow-x:\s*hidden/)

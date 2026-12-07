@@ -483,5 +483,9 @@ export function laterSlots(): Array<{ id: string; label: string; state: 'Not sta
 
 export function etaIsRange(eta: FactoryEta | null | undefined): boolean {
   const label = etaLabel(eta)
-  return label === 'unknown' || /^\d+(?:\.\d+)?–\d+(?:\.\d+)? days · (low|medium|high)$/.test(label)
+  return (
+    label === 'unknown' ||
+    label === 'under one day' ||
+    /^\d+(?:\.\d+)?–\d+(?:\.\d+)? days · (low|medium|high)$/.test(label)
+  )
 }

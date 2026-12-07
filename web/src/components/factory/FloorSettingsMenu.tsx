@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AccessibleDialog } from '../AccessibleDialog'
 import { HoldButton } from '../HoldButton'
 import { IosToggle } from '../IosToggle'
@@ -49,6 +49,8 @@ export function FloorSettingsMenu({
   const [models, setModels] = useState<Array<{ id: string; displayName?: string }>>([])
   const [error, setError] = useState('')
   const [mergeConfirm, setMergeConfirm] = useState(false)
+  const mergeConfirmRef = useRef(false)
+  mergeConfirmRef.current = mergeConfirm
   const panel = open && presentation === 'popover'
   const [retries, setRetries] = useState(String(settings.auditorRetries ?? 2))
   const [rounds, setRounds] = useState(String(settings.recursiveMaxRounds ?? 3))
@@ -58,6 +60,7 @@ export function FloorSettingsMenu({
     if (!panel) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
+      if (mergeConfirmRef.current) return
       event.preventDefault()
       onClose()
     }

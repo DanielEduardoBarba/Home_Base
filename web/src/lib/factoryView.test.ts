@@ -41,11 +41,24 @@ describe('factory view helpers', () => {
     expect(rows.map((r) => r.id)).toEqual(['notes'])
   })
 
+  test('internal fm- and fx- workspaces are hidden from the New Floor target list', () => {
+    const rows = filterFactoryTargets([
+      { id: 'fm-notes', name: 'Floor Manager' },
+      { id: 'fx-notes-developer', name: 'Developer' },
+      { id: 'notes', name: 'fm-shadow' },
+      { id: 'app', name: 'fx-helper' },
+      { id: 'notes-app', name: 'Notes' },
+    ])
+    expect(rows.map((r) => r.id)).toEqual(['notes-app'])
+  })
+
   test('ETA label is a range or unknown, never a date', () => {
     expect(etaLabel({ range: null, confidence: 'unknown' })).toBe('unknown')
     const label = etaLabel({ minDays: 2, maxDays: 5, confidence: 'low' })
     expect(label).toBe('2–5 days · low')
     expect(label).not.toMatch(/\d{4}-\d{2}-\d{2}/)
+    expect(etaLabel({ minDays: 0, maxDays: 0, confidence: 'low' })).toBe('under one day')
+    expect(etaLabel({ minDays: 0, maxDays: 0.4, confidence: 'medium' })).toBe('under one day')
     expect(stageLabel('build')).toBe('BUILD (6 of 11)')
     expect(stageTitle('ui_judge')).toBe('UI judge')
     expect(stageCountLabel('build')).toBe('6 of 11')
@@ -54,6 +67,12 @@ describe('factory view helpers', () => {
     expect(nameAlreadyHasRole('Floor Manager · Notes app', 'Floor Manager')).toBe(true)
     expect(nameAlreadyHasRole('developer', 'Developer')).toBe(true)
     expect(nameAlreadyHasRole('Dev 1', 'Developer')).toBe(false)
+  })
+
+  test('ETA never reads 0–0 days', () => {
+    expect(etaLabel({ minDays: 0, maxDays: 0, confidence: 'high' })).toBe('under one day')
+    expect(etaLabel({ minDays: 0, maxDays: 0, confidence: 'low' })).not.toContain('0–0')
+    expect(etaLabel({ range: null, confidence: 'unknown' })).toBe('unknown')
   })
 
   test('DevCon1 copy names the defaults, and a blank spend cap is display-only', () => {

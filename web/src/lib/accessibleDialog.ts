@@ -24,6 +24,12 @@ export function resolveInitialFocusMode(opts: {
   return opts.confirm ? 'cancel' : 'first'
 }
 
+/** Escape closes only the top dialog. A confirm stacked on Settings stays on Settings. */
+export function dialogEscapeTarget<T>(stack: readonly T[]): T | null {
+  if (!stack.length) return null
+  return stack[stack.length - 1]!
+}
+
 export function nextTabIndex(current: number, count: number, shiftKey: boolean): number {
   if (count <= 0) return 0
   if (shiftKey) return current <= 0 ? count - 1 : current - 1

@@ -6346,13 +6346,14 @@ html.hb-view-max .hb-topbar {
 }
 
 .hb-factory-list {
-  overflow-y: auto;
+  overflow-y: visible;
   overscroll-behavior: contain;
-  max-height: min(24rem, 45vh);
+  max-height: none;
 }
 
 @media (min-width: 640px) {
   .hb-factory-list {
+    overflow-y: auto;
     max-height: min(32rem, 55vh);
   }
 }
