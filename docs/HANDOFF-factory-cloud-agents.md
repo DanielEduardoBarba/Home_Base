@@ -144,3 +144,4 @@ Read docs/HANDOFF-factory-cloud-agents.md. You are the Manager and the only bot 
 - Report only what was observed; never mark untested items passed.
 - Keep messages short: no acks, recaps or progress chatter; every post ends with 'Next owner:'.
 - Copy is humble and client-first ('DevCon1', 'we').
+- Never name or contact the restricted companies (list kept in the bot prompts).
