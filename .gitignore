@@ -21,6 +21,9 @@ __pycache__/
 # Frontend / Bun
 web/node_modules/
 server/node_modules/
+qa/cloud-agents/node_modules/
+qa/cloud-agents/playwright-report/
+qa/cloud-agents/test-results/
 web/dist/
 web/out/
 web/.next/
