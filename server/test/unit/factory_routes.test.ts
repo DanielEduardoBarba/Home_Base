@@ -118,6 +118,47 @@ describe("factory routes auth", () => {
     }
     expect(listFloors({ includeArchived: true })).toHaveLength(0);
   });
+
+  test("a session JWT, a job env token, and a callback bearer are refused on writes", async () => {
+    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+    const jobEnv = "cursor-job-env-token-not-a-session";
+    const callback = "callback-bearer-token-not-a-session";
+    const prevKey = process.env.CURSOR_API_KEY;
+    const prevCb = process.env.HOMEBASE_CALLBACK_AUTH;
+    process.env.CURSOR_API_KEY = jobEnv;
+    process.env.HOMEBASE_CALLBACK_AUTH = `Bearer ${callback}`;
+    try {
+      const bearers = [
+        `Bearer ${session.token}`,
+        `Bearer ${jobEnv}`,
+        `Bearer ${callback}`,
+        process.env.HOMEBASE_CALLBACK_AUTH,
+      ];
+      for (const authorization of bearers) {
+        const res = await app.request(
+          new Request("http://127.0.0.1/api/factory/floors", {
+            method: "POST",
+            headers: {
+              authorization: authorization || "",
+              "content-type": "application/json",
+              origin: "http://127.0.0.1",
+            },
+            body: JSON.stringify({ name: "NoBearer", idea: "refused", actor: { type: "human", id: "bot" } }),
+          }),
+        );
+        expect(res.status).toBe(403);
+        expect(((await res.json()) as { detail?: { code?: string } }).detail?.code).toBe(
+          "bearer_not_for_factory_write",
+        );
+      }
+      expect(listFloors({ includeArchived: true })).toHaveLength(0);
+    } finally {
+      if (prevKey === undefined) delete process.env.CURSOR_API_KEY;
+      else process.env.CURSOR_API_KEY = prevKey;
+      if (prevCb === undefined) delete process.env.HOMEBASE_CALLBACK_AUTH;
+      else process.env.HOMEBASE_CALLBACK_AUTH = prevCb;
+    }
+  });
 });
 
 describe("factory routes mutations", () => {

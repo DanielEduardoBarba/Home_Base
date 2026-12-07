@@ -329,7 +329,10 @@ describe("factory Floor Manager + stub runtime", () => {
     expect((refused as HttpError).status).toBe(400);
     const named = await addFactoryBot(f, "developer", { name: `Dev ${planted}` });
     expect(named.name).not.toContain("sk-");
+    expect(named.slug).not.toContain("sk-");
+    expect(named.label || "").not.toContain("sk-");
     expect(named.factoryRole).toBe("developer");
+    expect(named.instructions).not.toContain("sk-");
     const raw = readFileSync(join(RUNTIME_DIR, "bots.json"), "utf8");
     expect(raw).not.toContain("sk-");
     expect(raw).not.toContain(planted);
