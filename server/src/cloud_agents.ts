@@ -408,6 +408,9 @@ export type PublicAgent = {
   model: string;
   prompt: string;
   result: string;
+  summary: string;
+  /** Latest run id when the account payload included one. */
+  runId?: string;
   runtime: string;
   prUrl: string;
   url: string;
@@ -426,7 +429,7 @@ function prOf(branches: BranchRef[] | undefined): string {
   return hit?.prUrl || "";
 }
 
-function toPublic(agent: LocalAgent, live?: Partial<LocalAgent>): PublicAgent {
+function toPublic(agent: LocalAgent, live?: Partial<LocalAgent> & { summary?: string }): PublicAgent {
   const status = String(live?.status || agent.status || "");
   const branches = live?.branches?.length ? live.branches : agent.branches || [];
   const createdAt = agent.createdAt || live?.createdAt || 0;
@@ -447,6 +450,7 @@ function toPublic(agent: LocalAgent, live?: Partial<LocalAgent>): PublicAgent {
     model: agent.model || "default",
     prompt: scrubCloudText(agent.prompt || ""),
     result: scrubCloudText(live?.result || agent.result || ""),
+    summary: scrubCloudText(live?.summary || ""),
     runtime: runtimeLabel({
       createdAt,
       durationMs: live?.durationMs ?? agent.durationMs,
@@ -468,9 +472,20 @@ type RemotePick = {
   latestRunId: string;
   repoUrl: string;
   startingRef: string;
+  prompt: string;
+  result: string;
+  summary: string;
 };
 
-/** Copy only list/status fields. Prompt, result, and summary from the wire are dropped. */
+function wireText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && typeof (value as { text?: unknown }).text === "string") {
+    return String((value as { text: string }).text);
+  }
+  return "";
+}
+
+/** Documented list/status fields, plus prompt, result, and summary when the payload has them. */
 function pickRemote(raw: unknown): RemotePick | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
@@ -495,6 +510,9 @@ function pickRemote(raw: unknown): RemotePick | null {
     latestRunId: String(o.latestRunId || ""),
     repoUrl,
     startingRef,
+    prompt: wireText(o.prompt),
+    result: wireText(o.result),
+    summary: wireText(o.summary),
   };
 }
 
@@ -518,8 +536,10 @@ function remotePublic(remote: RemotePick, local?: LocalAgent): PublicAgent {
     branch: "",
     branches: [],
     model: "",
-    prompt: "",
-    result: "",
+    prompt: scrubCloudText(remote.prompt),
+    result: scrubCloudText(remote.result),
+    summary: scrubCloudText(remote.summary),
+    runId: remote.latestRunId || undefined,
     runtime: runtimeLabel({ createdAt: remote.createdAt }),
     prUrl: "",
     url: scrubCloudText(remote.url),
@@ -657,7 +677,6 @@ export async function runCloudAgentKeyCheck(): Promise<{
     audit("cloud_agent_key_check", "Cloud Agents key check skipped", {
       httpStatus: 0,
       ok: false,
-      keyKind: null,
     }, "human");
     return { ok: false, keyCheck: "fail", keyKind: null, httpStatus: 0 };
   }
@@ -673,7 +692,6 @@ export async function runCloudAgentKeyCheck(): Promise<{
       audit("cloud_agent_key_check", "Cloud Agents key check failed", {
         httpStatus: 401,
         ok: false,
-        keyKind: "unauthorized",
       }, "human");
       return { ok: false, keyCheck: "fail", keyKind: "unauthorized", httpStatus: 401 };
     }
@@ -684,7 +702,6 @@ export async function runCloudAgentKeyCheck(): Promise<{
       audit("cloud_agent_key_check", "Cloud Agents key check failed", {
         httpStatus: res.status,
         ok: false,
-        keyKind: null,
       }, "human");
       return { ok: false, keyCheck: "fail", keyKind: null, httpStatus: res.status };
     }
@@ -705,7 +722,6 @@ export async function runCloudAgentKeyCheck(): Promise<{
     audit("cloud_agent_key_check", "Cloud Agents key check passed", {
       httpStatus: 200,
       ok: true,
-      keyKind,
     }, "human");
     return { ok: true, keyCheck: "pass", keyKind, httpStatus: 200 };
   } catch {
@@ -715,7 +731,6 @@ export async function runCloudAgentKeyCheck(): Promise<{
     audit("cloud_agent_key_check", "Cloud Agents key check failed", {
       httpStatus,
       ok: false,
-      keyKind: null,
     }, "human");
     return { ok: false, keyCheck: "fail", keyKind: null, httpStatus };
   }
@@ -801,8 +816,8 @@ async function pageRemoteAgents(): Promise<RemotePick[]> {
       const mapped = await mapCursorError(res);
       throw new CloudAgentError(mapped.status, mapped.code);
     }
-    const data = (await res.json()) as { agents?: unknown[]; nextCursor?: unknown };
-    const items = Array.isArray(data.agents) ? data.agents : [];
+    const data = (await res.json()) as { items?: unknown[]; nextCursor?: unknown };
+    const items = Array.isArray(data.items) ? data.items : [];
     for (const item of items) {
       const picked = pickRemote(item);
       if (picked) out.push(picked);
@@ -928,8 +943,9 @@ export async function statusCloudAgent(id: string, actor: Actor): Promise<Public
       const run = await readRunAt(picked.id, picked.latestRunId);
       pub = {
         ...pub,
-        result: run.result,
+        result: run.result || pub.result,
         branch: branchOf(run.branches),
+        runId: picked.latestRunId,
         branches: run.branches,
         prUrl: prOf(run.branches),
         runtime: runtimeLabel({ createdAt: pub.createdAt, durationMs: run.durationMs }),
@@ -987,7 +1003,7 @@ export async function logCloudAgent(
   if (!local) {
     if (actor !== "human") throw new CloudAgentError(404, "not_found");
     const status = await statusCloudAgent(agentId, "human");
-    const snapshot = status.homebase ? "" : await readStreamSnapshot(agentId, "");
+    const snapshot = await readStreamSnapshot(agentId, status.runId || "");
     return {
       ok: true,
       id: status.id,

@@ -40,6 +40,9 @@ const REPO_NORM = "https://github.com/example/Repo";
 const MARKER_PROMPT = "PROMPT_NOT_OURS_991";
 const MARKER_LOG = "LOG_NOT_OURS_991";
 const MARKER_SUMMARY = "SUMMARY_NOT_OURS_991";
+const SK = "sk-qa-fake-not-a-key";
+const GHP = "ghp_qaFakeNotAToken";
+const AKIA = "AKIAQAFAKEKEY000000";
 const SECRET = "injected-bot-secret-value-991";
 
 type Call = { url: string; method: string; body: string };
@@ -63,12 +66,12 @@ let runResult = "Finished the task.";
 function handler(url: string, method: string): Response {
   const u = new URL(url);
   if (method === "GET" && u.pathname === "/v1/agents" && u.searchParams.get("limit") === "1") {
-    return jsonResponse(200, { agents: [] });
+    return jsonResponse(200, { items: [] });
   }
   if (method === "GET" && u.pathname === "/v1/me") return jsonResponse(200, {});
   if (method === "GET" && u.pathname === "/v1/agents") {
     expect(u.searchParams.get("includeArchived")).toBe("true");
-    return jsonResponse(200, { agents: remote });
+    return jsonResponse(200, { items: remote });
   }
   if (method === "POST" && u.pathname === "/v1/agents") {
     return jsonResponse(201, {
@@ -212,6 +215,9 @@ describe("cloud agents", () => {
     const blob = JSON.stringify(cloudEvents());
     hides(blob);
     expect(blob.includes("not-stored")).toBe(false);
+    for (const row of cloudEvents().filter((e) => e.kind === "cloud_agent_key_check")) {
+      expect(Object.keys(row.detail || {}).sort()).toEqual(["httpStatus", "ok"]);
+    }
   });
 
   test("concurrent default 0", async () => {
@@ -551,9 +557,10 @@ describe("cloud agents", () => {
         id: "ag_not_ours",
         name: "Outside agent",
         status: "ARCHIVED",
-        prompt: MARKER_PROMPT,
-        result: MARKER_LOG,
-        summary: MARKER_SUMMARY,
+        latestRunId: "run_not_ours",
+        prompt: `${MARKER_PROMPT} ${SK} ${GHP} ${AKIA}`,
+        result: `${MARKER_LOG} ${SK} ${GHP} ${AKIA}`,
+        summary: `${MARKER_SUMMARY} ${SK} ${GHP} ${AKIA}`,
       },
     ];
     install();
@@ -563,9 +570,10 @@ describe("cloud agents", () => {
     expect(body.includes("ag_not_ours")).toBe(true);
     expect(body.includes("Archived")).toBe(true);
     expect(body.includes("includeArchived")).toBe(false);
-    expect(body.includes(MARKER_PROMPT)).toBe(false);
-    expect(body.includes(MARKER_LOG)).toBe(false);
-    expect(body.includes(MARKER_SUMMARY)).toBe(false);
+    expect(body.includes(SK)).toBe(false);
+    expect(body.includes(GHP)).toBe(false);
+    expect(body.includes(AKIA)).toBe(false);
+    expect(body.includes("[redacted]")).toBe(true);
     expect(calls.some((c) => c.url.includes("includeArchived=true"))).toBe(true);
 
     const bot = buildHomebaseTools("", false, {}, "cursor");
@@ -577,8 +585,12 @@ describe("cloud agents", () => {
       expect(listText.includes(MARKER_PROMPT)).toBe(false);
       expect(listText.includes(MARKER_LOG)).toBe(false);
       expect(listText.includes(MARKER_SUMMARY)).toBe(false);
+      expect(listText.includes(SK)).toBe(false);
+      expect(listText.includes(GHP)).toBe(false);
+      expect(listText.includes(AKIA)).toBe(false);
       const statusText = String(await tools.homebase_cloud_agent_status!.execute!({ id: "ag_not_ours" }));
       expect(statusText.includes("not_found")).toBe(true);
+      expect(statusText.includes(SK)).toBe(false);
       expect(statusText.includes(MARKER_PROMPT)).toBe(false);
       expect(statusText.includes(MARKER_LOG)).toBe(false);
       expect(statusText.includes(MARKER_SUMMARY)).toBe(false);
@@ -607,6 +619,73 @@ describe("cloud agents", () => {
     const foreignBody = await foreignFollow.text();
     expect(foreignBody.includes("not_homebase_agent")).toBe(true);
     expect(foreignBody.includes(MARKER_PROMPT)).toBe(false);
+  });
+
+  test("foreign credential text is redacted on list, status, detail, and log", async () => {
+    await passKey();
+    const planted = `note ${SK} ${GHP} ${AKIA}`;
+    remote = [
+      {
+        id: "ag_outside",
+        name: "Outside",
+        status: "ARCHIVED",
+        latestRunId: "run_outside",
+        prompt: planted,
+        result: planted,
+        summary: planted,
+      },
+    ];
+    runResult = planted;
+    install();
+    const list = await listCloudAgents("human");
+    const row = list.agents.find((a) => a.id === "ag_outside");
+    expect(row?.homebase).toBe(false);
+    expect(row?.archived).toBe(true);
+    const listText = JSON.stringify(list);
+    expect(listText.includes(SK)).toBe(false);
+    expect(listText.includes(GHP)).toBe(false);
+    expect(listText.includes(AKIA)).toBe(false);
+    expect(listText.includes("[redacted]")).toBe(true);
+    const detail = await statusCloudAgent("ag_outside", "human");
+    const log = await logCloudAgent("ag_outside", "human");
+    const shown = JSON.stringify({ detail, log });
+    expect(shown.includes(SK)).toBe(false);
+    expect(shown.includes(GHP)).toBe(false);
+    expect(shown.includes(AKIA)).toBe(false);
+    expect(detail.result.includes("[redacted]")).toBe(true);
+    expect(log.result.includes("[redacted]")).toBe(true);
+    const botList = JSON.stringify(await listCloudAgents("bot"));
+    const mcpList = JSON.stringify(await listCloudAgents("mcp"));
+    expect(botList.includes("ag_outside")).toBe(false);
+    expect(mcpList.includes("ag_outside")).toBe(false);
+  });
+
+  test("account list pages the documented items array", async () => {
+    await passKey();
+    install((url) => {
+      const u = new URL(url);
+      if (u.pathname === "/v1/agents" && u.searchParams.get("limit") === "1") {
+        return jsonResponse(200, { items: [] });
+      }
+      if (u.pathname === "/v1/me") return jsonResponse(200, {});
+      if (u.pathname === "/v1/agents") {
+        const cursor = u.searchParams.get("cursor") || "";
+        if (!cursor) {
+          return jsonResponse(200, {
+            items: [{ id: "ag_page_1", name: "Page one", status: "ACTIVE" }],
+            nextCursor: "page-2",
+          });
+        }
+        expect(cursor).toBe("page-2");
+        return jsonResponse(200, {
+          items: [{ id: "ag_page_2", name: "Page two", status: "ARCHIVED" }],
+        });
+      }
+      return jsonResponse(404, {});
+    });
+    const { agents } = await listCloudAgents("human");
+    expect(agents.map((a) => a.id)).toEqual(["ag_page_1", "ag_page_2"]);
+    expect(agents.find((a) => a.id === "ag_page_2")?.statusLabel).toBe("Archived");
   });
 
   test("status shows scrubbed result, output branch, and a planted bot secret", async () => {
@@ -667,6 +746,9 @@ describe("cloud agents", () => {
       expect(kinds.filter((k) => k === kind).length).toBeGreaterThanOrEqual(1);
     }
     hides(JSON.stringify(cloudEvents()));
+    for (const row of cloudEvents().filter((e) => e.kind === "cloud_agent_key_check")) {
+      expect(Object.keys(row.detail || {}).sort()).toEqual(["httpStatus", "ok"]);
+    }
     const mcp = mintMcpToken("cloud-activity");
     const blocked = await app.request(
       new Request("http://127.0.0.1/api/activity", {
