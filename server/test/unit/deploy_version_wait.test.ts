@@ -387,8 +387,8 @@ describe("failure notice tells the truth", () => {
 });
 
 describe("VERSION", () => {
-  test("is 1.27.4", () => {
-    expect(readFileSync(join(REPO, "VERSION"), "utf8").trim()).toBe("1.27.4");
+  test("is 1.28.0", () => {
+    expect(readFileSync(join(REPO, "VERSION"), "utf8").trim()).toBe("1.28.0");
   });
 });
 
@@ -418,6 +418,8 @@ describe("/api/version build info", () => {
 
   test("the route returns the stamp fields", () => {
     const app = readFileSync(join(REPO, "server/src/app.ts"), "utf8");
-    expect(app).toContain("c.json({ version: readVersion(), backup: isBackupBinary(), botApprovalHook: getBotHookPublicStatus(), ...readBuildInfo() })");
+    expect(app).toContain("version: readVersion()");
+    expect(app).toContain("cursorSdk: readCursorSdkVersion()");
+    expect(app).toContain("...readBuildInfo()");
   });
 });

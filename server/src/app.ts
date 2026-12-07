@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { getBotHookPublicStatus } from "./bot_hooks";
+import { readCursorSdkVersion } from "./cursor_sdk_version";
 import { registerFactoryRoutes } from "./factory/routes";
 import { z } from "zod";
 import {
@@ -372,6 +373,8 @@ app.get("/api/health", (c) => {
     callbackAuthEnvSet: callbackAuthEnvSet(),
     /** 1.27: read-only; is the approval hook registered in the options bot runs get? */
     botApprovalHook: getBotHookPublicStatus(),
+    /** @cursor/sdk package version this process actually loaded (null if unreadable). */
+    cursorSdk: readCursorSdkVersion(),
     ...access,
   });
 });
@@ -392,7 +395,13 @@ app.post("/api/server/identity", async (c) => {
 });
 
 app.get("/api/version", (c) =>
-  c.json({ version: readVersion(), backup: isBackupBinary(), botApprovalHook: getBotHookPublicStatus(), ...readBuildInfo() }),
+  c.json({
+    version: readVersion(),
+    backup: isBackupBinary(),
+    botApprovalHook: getBotHookPublicStatus(),
+    cursorSdk: readCursorSdkVersion(),
+    ...readBuildInfo(),
+  }),
 );
 
 /** Public: SPA polls during deploy / restart (no auth — bar must work on Login too). */

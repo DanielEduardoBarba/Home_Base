@@ -1,7 +1,8 @@
 /**
- * 1.27 — the Cursor SDK is pinned to a version that reports per-call usage
- * (model-call-completed), the lockfile is tracked, and build.sh installs when
- * the pin isn't met and fails the build if it still isn't.
+ * 1.27.2 — @cursor/sdk is pinned to exactly 1.4.2 (no caret). The lockfile is
+ * tracked and build.sh installs with --frozen-lockfile only, then refuses to
+ * build if the installed package is anything else. A caret range once floated
+ * 1.3.1 → 1.5.5 and stalled bot IPC.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -33,36 +34,46 @@ function satisfied(pin: string, have: string | null): boolean {
 }
 
 describe("SDK pin", () => {
-  test("package.json pins >= 1.5.5 and the lockfile is tracked", () => {
+  test("package.json pins exactly 1.4.2 and the lock resolves 1.4.2", () => {
     const pin = String(PKG.dependencies["@cursor/sdk"]);
-    expect(pin).toBe("^1.5.5");
+    expect(pin).toBe("1.4.2");
+    expect(pin.startsWith("^") || pin.startsWith("~") || pin.startsWith(">")).toBe(false);
     expect(readFileSync(join(REPO, ".gitignore"), "utf8")).toContain("!server/bun.lock");
-    expect(readFileSync(join(REPO, "server/bun.lock"), "utf8")).toContain("@cursor/sdk@1.5");
+    const lock = readFileSync(join(REPO, "server/bun.lock"), "utf8");
+    expect(lock).toContain('"@cursor/sdk": "1.4.2"');
+    expect(lock).toContain("@cursor/sdk@1.4.2");
+    expect(lock).not.toContain("@cursor/sdk@1.5");
+    expect(lock).not.toContain("@cursor/sdk@1.3");
   });
 
-  test("the installed SDK meets the pin and really emits model-call-completed", () => {
+  test("the installed SDK is exactly 1.4.2 and emits model-call-completed and onMcpAuthRequest", () => {
     const v = JSON.parse(readFileSync(join(import.meta.dir, "../../node_modules/@cursor/sdk/package.json"), "utf8")).version as string;
-    const [a, b, c] = v.split(".").map(Number);
-    expect(a! * 1e6 + b! * 1e3 + c!).toBeGreaterThanOrEqual(1_005_005);
+    expect(v).toBe("1.4.2");
     const bundle = readFileSync(join(import.meta.dir, "../../node_modules/@cursor/sdk/dist/bundled/index.js"), "utf8");
     expect(bundle).toContain('type:"model-call-completed"');
+    expect(bundle).toContain("onMcpAuthRequest");
   });
 
-  test("build.sh decides: below the pin or missing = reinstall; at/above = fine", () => {
-    expect(satisfied("^1.5.5", "1.3.1")).toBe(false);
-    expect(satisfied("^1.5.5", "1.5.4")).toBe(false);
-    expect(satisfied("^1.5.5", "1.5.5")).toBe(true);
-    expect(satisfied("^1.5.5", "1.10.0")).toBe(true);
-    expect(satisfied("^1.5.5", null)).toBe(false);
+  test("build.sh accepts only an exact match", () => {
+    expect(satisfied("1.4.2", "1.4.2")).toBe(true);
+    expect(satisfied("1.4.2", "1.4.1")).toBe(false);
+    expect(satisfied("1.4.2", "1.4.3")).toBe(false);
+    expect(satisfied("1.4.2", "1.5.5")).toBe(false);
+    expect(satisfied("1.4.2", "1.3.1")).toBe(false);
+    expect(satisfied("1.4.2", null)).toBe(false);
+    // A caret in package.json still extracts 1.4.2; 1.5.5 must not satisfy it.
+    expect(satisfied("^1.4.2", "1.5.5")).toBe(false);
   });
 
-  test("build.sh installs on lockfile/package.json change or a stale SDK, and fails if still wrong", () => {
+  test("build.sh installs with a frozen lockfile only and fails if the SDK is still wrong", () => {
     const ens = fn("ensure_bun_server");
     expect(ens).toContain('"$bun_dir/package.json" -nt "$stamp"');
     expect(ens).toContain('"$bun_dir/bun.lock" -nt "$stamp"');
     expect(ens).toContain("! sdk_pin_satisfied");
     expect(ens).toContain("refusing to build");
     expect(ens).toContain("exit 1");
-    expect(ens).toContain("--frozen-lockfile");
+    expect(ens).toContain("bun install --frozen-lockfile");
+    expect(ens).not.toContain("|| bun install");
+    expect(BUILD).not.toContain("bun install --frozen-lockfile || bun install");
   });
 });
