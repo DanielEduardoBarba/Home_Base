@@ -35,6 +35,8 @@ export function FactoryScene({
   const [createOpen, setCreateOpen] = useState(false)
   const [instanceLocked, setInstanceLocked] = useState(false)
   const [error, setError] = useState('')
+  const [listReady, setListReady] = useState(false)
+  const [detailReady, setDetailReady] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
 
   const loadList = useCallback(async () => {
@@ -64,24 +66,39 @@ export function FactoryScene({
   useEffect(() => {
     let cancelled = false
     if (floorId) {
+      setDetailReady(false)
       void loadDetail(floorId)
         .then(() => {
-          if (!cancelled) setError('')
+          if (!cancelled) {
+            setError('')
+            setDetailReady(true)
+          }
         })
         .catch((err: unknown) => {
-          if (!cancelled) setError(err instanceof Error ? err.message : 'Could not open Floor')
+          if (!cancelled) {
+            setDetail(null)
+            setDetailReady(true)
+            setError(err instanceof Error ? err.message : 'Could not open Floor')
+          }
         })
       return () => {
         cancelled = true
       }
     }
     setDetail(null)
+    setDetailReady(false)
     void loadList()
       .then(() => {
-        if (!cancelled) setError('')
+        if (!cancelled) {
+          setError('')
+          setListReady(true)
+        }
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load Floors')
+        if (!cancelled) {
+          setListReady(true)
+          setError(err instanceof Error ? err.message : 'Could not load Floors')
+        }
       })
     return () => {
       cancelled = true
@@ -103,7 +120,19 @@ export function FactoryScene({
           <span />
         )}
       </div>
-      {error ? <p className="text-sm text-red-600">{error}</p> : null}
+      {error ? (
+        <p className="text-sm text-danger break-words" role="alert">
+          {error}{' '}
+          <button type="button" className="hb-btn text-sm" onClick={() => setReloadToken((n) => n + 1)}>
+            Try again
+          </button>
+        </p>
+      ) : null}
+      {floorId && !detail && !detailReady ? (
+        <p className="text-sm text-mute" role="status">
+          Opening this Floor…
+        </p>
+      ) : null}
       {floorId && detail ? (
         <FloorView
           detail={detail}
@@ -133,10 +162,16 @@ export function FactoryScene({
             />
             Show archived
           </label>
-          <FloorList
-            floors={showArchived ? floors : floors.filter((f) => f.status !== 'archived')}
-            onOpen={onOpenFloor}
-          />
+          {!listReady ? (
+            <p className="text-sm text-mute" role="status">
+              Loading Floors…
+            </p>
+          ) : error && floors.length === 0 ? null : (
+            <FloorList
+              floors={showArchived ? floors : floors.filter((f) => f.status !== 'archived')}
+              onOpen={onOpenFloor}
+            />
+          )}
           {showArchived
             ? floors
                 .filter((f) => f.status === 'archived')

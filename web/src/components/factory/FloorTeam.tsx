@@ -1,10 +1,8 @@
 'use client'
 
 import { useState } from 'react'
-import { canAddFactoryBot } from '../../lib/factoryView'
+import { addableFactoryRoles, canAddFactoryBot, roleLabel } from '../../lib/factoryView'
 import type { FactoryTeamBot } from '../../lib/factoryApi'
-
-const ROLES = ['developer', 'qa_tester', 'spec_writer', 'designer', 'planner', 'qa_manager', 'secrets', 'release']
 
 export function FloorTeam({
   team,
@@ -17,6 +15,8 @@ export function FloorTeam({
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   const open = canAddFactoryBot(team.length)
+  const roles = addableFactoryRoles(team.map((bot) => bot.role))
+  const selected = roles.includes(role) ? role : roles[0] || 'developer'
   return (
     <section className="space-y-2">
       <h3 className="text-sm font-medium">Team</h3>
@@ -24,7 +24,7 @@ export function FloorTeam({
         {team.map((bot) => (
           <li key={bot.id} data-testid="floor-team-bot" className="text-sm flex justify-between gap-2">
             <span className="truncate">{bot.name}</span>
-            <span className="text-mute shrink-0">{bot.role}</span>
+            <span className="text-mute shrink-0">{roleLabel(bot.role)}</span>
           </li>
         ))}
       </ul>
@@ -34,21 +34,28 @@ export function FloorTeam({
           onSubmit={(e) => {
             e.preventDefault()
             setError('')
-            void onAdd(role, name.trim()).catch((err: unknown) =>
+            const label = name.trim() || roleLabel(selected)
+            void onAdd(selected, label).catch((err: unknown) =>
               setError(err instanceof Error ? err.message : 'Could not add'),
             )
           }}
         >
-          <select className="hb-input" value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
-            {ROLES.map((r) => (
+          <select
+            className="hb-input sm:max-w-44"
+            value={selected}
+            onChange={(e) => setRole(e.target.value)}
+            aria-label="Role"
+          >
+            {roles.map((r) => (
               <option key={r} value={r}>
-                {r}
+                {roleLabel(r)}
               </option>
             ))}
           </select>
           <input
             className="hb-input flex-1"
-            placeholder="Name"
+            aria-label="Bot name"
+            placeholder="Optional name"
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
@@ -59,7 +66,11 @@ export function FloorTeam({
       ) : (
         <p className="text-sm text-mute">12 Factory Bots is the maximum on this Floor, including the Floor Manager.</p>
       )}
-      {error ? <p className="text-sm text-red-600">{error}</p> : null}
+      {error ? (
+        <p className="text-sm text-danger break-words" role="alert">
+          {error}
+        </p>
+      ) : null}
     </section>
   )
 }

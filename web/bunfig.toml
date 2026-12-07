@@ -1,0 +1,4 @@
+# Playwright specs live in e2e/ and need a running Home Base.
+# `bun test` stays on the unit files under src/.
+[test]
+root = "src"

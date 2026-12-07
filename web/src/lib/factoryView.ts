@@ -56,11 +56,108 @@ export function filterFactoryTargets<T extends { id?: string; name?: string }>(r
   return rows.filter((row) => !isHomeBaseTargetRow(row))
 }
 
-export function stageLabel(stage: string): string {
+const STAGE_TITLES: Record<string, string> = {
+  feasibility: 'Feasibility',
+  spec1: 'Spec 1',
+  spec2: 'Spec 2',
+  diamond1: 'Diamond 1',
+  plan: 'Plan',
+  build: 'Build',
+  qa: 'QA',
+  ui_judge: 'UI judge',
+  release: 'Release',
+  final_proving: 'Final proving',
+  diamond2: 'Diamond 2',
+}
+
+export function stageTitle(stage: string): string {
+  return STAGE_TITLES[stage] || String(stage || 'Stage')
+}
+
+export function stageCountLabel(stage: string): string {
   const idx = FACTORY_STAGES.indexOf(stage as (typeof FACTORY_STAGES)[number])
   const n = idx >= 0 ? idx + 1 : 0
+  return `${n} of 11`
+}
+
+export function stageLabel(stage: string): string {
   const name = String(stage || 'stage').toUpperCase()
-  return `${name} (${n} of 11)`
+  return `${name} (${stageCountLabel(stage)})`
+}
+
+const ROLE_TITLES: Record<string, string> = {
+  floor_manager: 'Floor Manager',
+  feasibility: 'Feasibility',
+  spec_writer: 'Spec writer',
+  designer: 'Designer',
+  planner: 'Planner',
+  developer: 'Developer',
+  qa_manager: 'QA manager',
+  qa_tester: 'QA tester',
+  secrets: 'Secrets',
+  release: 'Release',
+  auditor: 'Auditor',
+}
+
+export const FACTORY_ADD_ROLES = [
+  'feasibility',
+  'spec_writer',
+  'designer',
+  'planner',
+  'developer',
+  'qa_manager',
+  'qa_tester',
+  'secrets',
+  'release',
+  'auditor',
+] as const
+
+const REPEATABLE_ROLES = new Set(['developer', 'qa_tester'])
+
+export function roleLabel(role: string): string {
+  const key = String(role || '').trim()
+  if (ROLE_TITLES[key]) return ROLE_TITLES[key]
+  return key.replace(/_/g, ' ') || 'Bot'
+}
+
+/** True when the bot name already says the role, so the focus line should not repeat it. */
+export function nameAlreadyHasRole(name: string, roleText: string): boolean {
+  const bot = name.trim().toLowerCase()
+  const role = roleText.trim().toLowerCase()
+  if (!bot || !role) return false
+  return bot.includes(role)
+}
+
+/** Roles still offered in the add-bot control. Developer and QA tester may repeat. */
+export function addableFactoryRoles(taken: string[]): string[] {
+  const used = new Set(taken.map((role) => String(role || '')))
+  return FACTORY_ADD_ROLES.filter((role) => REPEATABLE_ROLES.has(role) || !used.has(role))
+}
+
+export function defaultsBlurb(isDevcon1: boolean, locked = false): string {
+  if (locked) {
+    return 'Locked on for this Home Base. Diamond 2 approval is required. Spend without asking, new paid accounts, auto-merge to development or main, and auto store submit stay off. Secrets, credential setup, and test deploys stay on test and staging only.'
+  }
+  if (isDevcon1) {
+    return 'On: Diamond 2 approval is required. Spend without asking, new paid accounts, auto-merge to development or main, and auto store submit stay off. Secrets, credential setup, and test deploys stay on test and staging only.'
+  }
+  return 'Off: product defaults. The Floor may spend without asking, open paid accounts, and auto-merge to development or main. Diamond 2 approval stays off.'
+}
+
+/** Blank is no cap. A number is stored for display and never enforced. */
+export function spendCapFromInput(
+  raw: string,
+): { ok: true; spendCap?: { value: number } } | { ok: false; error: string } {
+  const text = raw.trim()
+  if (!text) return { ok: true }
+  if (!/^\d+(\.\d+)?$/.test(text)) {
+    return { ok: false, error: 'Spend cap is a number, or leave it blank' }
+  }
+  const value = Number(text)
+  if (!Number.isFinite(value) || value < 0) {
+    return { ok: false, error: 'Spend cap is a number, or leave it blank' }
+  }
+  return { ok: true, spendCap: { value } }
 }
 
 /** Day range and a confidence word. Never a calendar date. */

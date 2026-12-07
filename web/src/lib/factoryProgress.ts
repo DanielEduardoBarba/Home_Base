@@ -242,6 +242,94 @@ export function stageStatusLabel(status: string): string {
   return 'not started'
 }
 
+/** Item ratio stays the server percent. A done stage with no criteria is not "0% · done". */
+export function stageProgressDetail(stage: {
+  percent: number
+  status: string
+  itemWeight: number
+}): string {
+  const status = stageStatusLabel(stage.status)
+  if (stage.itemWeight > 0) {
+    return `${formatStoredPercent(stage.percent)} of criteria · ${status}`
+  }
+  if (stage.status === 'done') return 'Done · no criteria on this stage'
+  return `${status} · no criteria yet`
+}
+
+const LEDGER_KIND_LABELS: Record<string, string> = {
+  floor_created: 'Floor created',
+  floor_archived: 'Floor archived',
+  floor_restored: 'Floor restored',
+  setting_changed: 'Setting changed',
+  bot_added: 'Bot added',
+  claim: 'Claim',
+  signoff: 'Sign-off',
+  items_registered: 'Criteria registered',
+  item_verified: 'Criterion verified',
+  item_failed: 'Criterion failed',
+  item_reopened: 'Criterion reopened',
+  note: 'Note',
+  spot_check: 'Spot check',
+  escalation: 'Escalation',
+  merge: 'Merge',
+  deploy: 'Deploy',
+  secret_ref: 'Secret reference',
+}
+
+export const LEDGER_FILTER_KINDS = [
+  'floor_created',
+  'floor_archived',
+  'floor_restored',
+  'setting_changed',
+  'bot_added',
+  'claim',
+  'signoff',
+  'items_registered',
+  'item_verified',
+  'item_failed',
+  'item_reopened',
+  'note',
+  'escalation',
+  'merge',
+] as const
+
+export function ledgerKindLabel(kind: string): string {
+  return LEDGER_KIND_LABELS[kind] || String(kind || 'Entry').replace(/_/g, ' ')
+}
+
+const FAIL_NOTE_KINDS = new Set(['item_failed', 'item_reopened'])
+
+/**
+ * A fail or reopen stores the reason on the item row and again on the sign-off.
+ * Both rows stay. The reason text is shown on the item row only, unless the
+ * sign-off is on screen by itself.
+ */
+export function ledgerShowsNote(
+  entries: Array<{ kind: string; evidenceNote?: string; claim?: string }>,
+  index: number,
+): boolean {
+  const entry = entries[index]
+  if (!entry) return false
+  const note = String(entry.evidenceNote || entry.claim || '').trim()
+  if (!note) return false
+  if (entry.kind !== 'signoff') return true
+  for (const other of [entries[index - 1], entries[index + 1]]) {
+    if (!other || !FAIL_NOTE_KINDS.has(other.kind)) continue
+    const otherNote = String(other.evidenceNote || other.claim || '').trim()
+    if (otherNote === note) return false
+  }
+  return true
+}
+
+/** Clock time for a ledger row. Not an ETA. */
+export function ledgerTimeLabel(ts: number): string {
+  if (!Number.isFinite(ts)) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`
+}
+
 export function claimCaption(text: string | null | undefined): string {
   const claim = String(text || '').trim()
   if (!claim) return 'No claim yet'
@@ -272,6 +360,8 @@ export type LedgerRowInput = {
   kind: string
   stage?: string
   evidence?: Array<{ type: string; ref: string; kind?: string }>
+  evidenceNote?: string
+  claim?: string
 }
 
 export function ledgerRowView(entry: LedgerRowInput): {
@@ -280,18 +370,21 @@ export function ledgerRowView(entry: LedgerRowInput): {
   evidence: string[]
   kind: string
   stage: string
+  note: string
 } {
   const id = entry.actor.id ? ` ${entry.actor.id}` : ''
   const role = entry.actor.role ? ` (${entry.actor.role})` : ''
   const evidence = (entry.evidence || [])
     .filter((ev) => String(ev.ref || '').trim())
     .map((ev) => (ev.kind ? `${ev.type}:${ev.kind}:${ev.ref}` : `${ev.type}:${ev.ref}`))
+  const note = String(entry.evidenceNote || entry.claim || '').trim()
   return {
     actor: `${entry.actor.type}${id}${role}`,
     time: new Date(entry.ts).toISOString(),
     evidence,
     kind: entry.kind,
     stage: entry.stage || '',
+    note,
   }
 }
 

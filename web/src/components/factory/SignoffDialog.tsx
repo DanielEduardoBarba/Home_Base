@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { AccessibleDialog } from '../AccessibleDialog'
 import type { FactoryProgressItem } from '../../lib/factoryApi'
 import { buildSignoffBody } from '../../lib/factoryProgress'
-import { FACTORY_STAGES } from '../../lib/factoryView'
+import { FACTORY_STAGES, stageCountLabel, stageTitle } from '../../lib/factoryView'
 
 export function SignoffDialog({
   open,
@@ -27,7 +27,13 @@ export function SignoffDialog({
   const [busy, setBusy] = useState(false)
 
   return (
-    <AccessibleDialog open={open} onClose={onClose} title="QA / Ops sign-off" label="QA or Ops sign-off">
+    <AccessibleDialog
+      open={open}
+      onClose={onClose}
+      title="QA / Ops sign-off"
+      label="QA or Ops sign-off"
+      panelClassName="w-full max-w-sm hb-surface p-4 space-y-3 shadow-xl max-h-[min(36rem,85vh)] overflow-y-auto"
+    >
       <form
         className="space-y-3"
         onSubmit={(e) => {
@@ -54,18 +60,27 @@ export function SignoffDialog({
           <select className="mt-1 w-full hb-input" value={stage} onChange={(e) => setStage(e.target.value)}>
             {FACTORY_STAGES.map((s) => (
               <option key={s} value={s}>
-                {s}
+                {stageTitle(s)} · {stageCountLabel(s)}
               </option>
             ))}
           </select>
         </label>
         <label className="block text-sm">
           Item
-          <select className="mt-1 w-full hb-input" value={itemId} onChange={(e) => setItemId(e.target.value)}>
-            <option value="">Stage sign-off</option>
+          <select
+            className="mt-1 w-full hb-input"
+            value={itemId}
+            onChange={(e) => {
+              const next = e.target.value
+              setItemId(next)
+              const item = items.find((row) => row.id === next)
+              if (item) setStage(item.stage)
+            }}
+          >
+            <option value="">Whole stage (pass only)</option>
             {items.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.label} ({item.status})
+                {item.label} · {stageTitle(item.stage)} · {item.status}
               </option>
             ))}
           </select>
@@ -91,9 +106,9 @@ export function SignoffDialog({
               setVerdict(next === 'fail' || next === 'reopen' ? next : 'pass')
             }}
           >
-            <option value="pass">pass</option>
-            <option value="fail">fail</option>
-            <option value="reopen">reopen</option>
+            <option value="pass">Pass</option>
+            <option value="fail">Fail</option>
+            <option value="reopen">Reopen</option>
           </select>
         </label>
         <label className="block text-sm">
@@ -105,7 +120,15 @@ export function SignoffDialog({
             placeholder="reports/qa.txt"
             required
           />
+          <span className="mt-1 block text-xs text-mute">
+            A path or URL for the QA or Ops report. The sign-off is refused without one.
+          </span>
         </label>
+        {verdict !== 'pass' && !itemId ? (
+          <p className="text-sm text-mute break-words">
+            Fail and reopen apply to one criterion. Add a criterion on the Floor, then pick it here.
+          </p>
+        ) : null}
         {verdict === 'fail' || verdict === 'reopen' ? (
           <label className="block text-sm">
             Reason
@@ -117,7 +140,11 @@ export function SignoffDialog({
             />
           </label>
         ) : null}
-        {error ? <p className="text-sm text-red-600 break-words">{error}</p> : null}
+        {error ? (
+          <p className="text-sm text-danger break-words" role="alert">
+            {error}
+          </p>
+        ) : null}
         <button type="submit" className="hb-btn hb-btn-primary" disabled={busy}>
           {busy ? 'Saving…' : 'Record sign-off'}
         </button>

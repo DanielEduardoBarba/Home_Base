@@ -1,11 +1,18 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  addableFactoryRoles,
   canAddFactoryBot,
+  defaultsBlurb,
   devcon1CreateFlag,
   devcon1SwitchLocked,
   etaLabel,
   filterFactoryTargets,
+  nameAlreadyHasRole,
+  roleLabel,
+  spendCapFromInput,
+  stageCountLabel,
   stageLabel,
+  stageTitle,
 } from './factoryView'
 
 describe('factory view helpers', () => {
@@ -40,5 +47,24 @@ describe('factory view helpers', () => {
     expect(label).toBe('2–5 days · low')
     expect(label).not.toMatch(/\d{4}-\d{2}-\d{2}/)
     expect(stageLabel('build')).toBe('BUILD (6 of 11)')
+    expect(stageTitle('ui_judge')).toBe('UI judge')
+    expect(stageCountLabel('build')).toBe('6 of 11')
+    expect(roleLabel('floor_manager')).toBe('Floor Manager')
+    expect(roleLabel('qa_tester')).toBe('QA tester')
+    expect(nameAlreadyHasRole('Floor Manager · Notes app', 'Floor Manager')).toBe(true)
+    expect(nameAlreadyHasRole('developer', 'Developer')).toBe(true)
+    expect(nameAlreadyHasRole('Dev 1', 'Developer')).toBe(false)
+  })
+
+  test('DevCon1 copy names the defaults, and a blank spend cap is display-only', () => {
+    expect(defaultsBlurb(true)).toMatch(/Diamond 2/)
+    expect(defaultsBlurb(true)).toMatch(/Spend without asking/)
+    expect(defaultsBlurb(false)).toMatch(/product defaults/)
+    expect(defaultsBlurb(true, true)).toMatch(/Locked on/)
+    expect(spendCapFromInput('')).toEqual({ ok: true })
+    expect(spendCapFromInput('25')).toEqual({ ok: true, spendCap: { value: 25 } })
+    expect(spendCapFromInput('soon').ok).toBe(false)
+    expect(addableFactoryRoles(['floor_manager', 'spec_writer'])).not.toContain('spec_writer')
+    expect(addableFactoryRoles(['developer'])).toContain('developer')
   })
 })

@@ -8,7 +8,11 @@ import {
   etaLabel,
   formatStoredPercent,
   latestDropBanner,
+  ledgerKindLabel,
   ledgerRowView,
+  ledgerShowsNote,
+  ledgerTimeLabel,
+  stageProgressDetail,
   numberSettingValue,
   scopeChip,
   settingChangeNeedsHold,
@@ -145,6 +149,39 @@ describe('factory progress view helpers', () => {
     expect(row.actor).toContain('dan')
     expect(row.time).toBe('2026-12-06T15:00:00.000Z')
     expect(row.evidence).toEqual(['report:qa_report:reports/qa.txt'])
+    expect(ledgerKindLabel('item_reopened')).toBe('Criterion reopened')
+    expect(ledgerTimeLabel(Date.parse('2026-12-06T15:04:00.000Z'))).toBe('2026-12-06 15:04 UTC')
+    expect(stageProgressDetail({ percent: 0, status: 'done', itemWeight: 0 })).toBe(
+      'Done · no criteria on this stage',
+    )
+    expect(stageProgressDetail({ percent: 50, status: 'in_progress', itemWeight: 2 })).toBe(
+      '50% of criteria · in progress',
+    )
+  })
+
+  test('a fail reason stored on the item and the sign-off is shown once', () => {
+    const pair = [
+      { kind: 'item_failed', evidenceNote: 'Layout still overflows' },
+      { kind: 'signoff', evidenceNote: 'Layout still overflows' },
+    ]
+    expect(ledgerShowsNote(pair, 0)).toBe(true)
+    expect(ledgerShowsNote(pair, 1)).toBe(false)
+    expect(ledgerShowsNote([pair[1]!], 0)).toBe(true)
+    const reopen = [
+      { kind: 'signoff', evidenceNote: 'Needs another pass' },
+      { kind: 'item_reopened', evidenceNote: 'Needs another pass' },
+    ]
+    expect(ledgerShowsNote(reopen, 0)).toBe(false)
+    expect(ledgerShowsNote(reopen, 1)).toBe(true)
+    expect(
+      ledgerShowsNote(
+        [
+          { kind: 'signoff', evidenceNote: 'qa pass' },
+          { kind: 'item_verified', evidenceNote: 'qa pass' },
+        ],
+        0,
+      ),
+    ).toBe(true)
   })
 
   test('settings use a sheet at 390 and a popover at 1280', () => {

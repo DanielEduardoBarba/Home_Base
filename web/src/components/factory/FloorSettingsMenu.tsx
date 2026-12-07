@@ -5,6 +5,7 @@ import { AccessibleDialog } from '../AccessibleDialog'
 import { HoldButton } from '../HoldButton'
 import { IosToggle } from '../IosToggle'
 import { fetchCursorModels, type FactorySettings, type FactorySpendCap } from '../../lib/factoryApi'
+import { defaultsBlurb } from '../../lib/factoryView'
 import {
   SETTING_ROWS,
   devcon1FlagChange,
@@ -46,9 +47,21 @@ export function FloorSettingsMenu({
   const [models, setModels] = useState<Array<{ id: string; displayName?: string }>>([])
   const [error, setError] = useState('')
   const [mergeConfirm, setMergeConfirm] = useState(false)
+  const panel = open && presentation === 'popover'
   const [retries, setRetries] = useState(String(settings.auditorRetries ?? 2))
   const [rounds, setRounds] = useState(String(settings.recursiveMaxRounds ?? 3))
   const cap = spendCapDisplay(spendCap, spendTokens)
+
+  useEffect(() => {
+    if (!panel) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [panel, onClose])
 
   useEffect(() => {
     if (!open) return
@@ -93,11 +106,7 @@ export function FloorSettingsMenu({
           checked={instanceLocked ? true : floorIsDevcon1}
           disabled={instanceLocked}
           label="DevCon1 Floor"
-          hint={
-            instanceLocked
-              ? 'Locked on for this Home Base.'
-              : 'On applies DevCon1 defaults. Off applies product defaults.'
-          }
+          hint={defaultsBlurb(instanceLocked ? true : floorIsDevcon1, instanceLocked)}
           onChange={(next) => {
             const flag = devcon1FlagChange(instanceLocked, next)
             if (!flag.ok) {
@@ -215,7 +224,11 @@ export function FloorSettingsMenu({
         {cap ? cap.text : 'No spend cap shown.'} Crossing a shown figure does not block the Floor or refuse a
         change.
       </p>
-      {error ? <p className="text-sm text-red-600 break-words">{error}</p> : null}
+      {error ? (
+        <p className="text-sm text-danger break-words" role="alert">
+          {error}
+        </p>
+      ) : null}
       <button type="button" className="hb-btn text-sm" onClick={onClose}>
         Close
       </button>
@@ -264,7 +277,14 @@ export function FloorSettingsMenu({
     )
   }
   return (
-    <div className="hb-factory-settings-pop hb-surface p-3 shadow-xl" role="dialog" aria-label="Floor settings">
+    <div
+      className="hb-factory-settings-pop hb-surface p-3 shadow-xl"
+      role="region"
+      aria-labelledby="floor-settings-title"
+    >
+      <h2 id="floor-settings-title" className="font-semibold text-sm mb-2">
+        Floor settings
+      </h2>
       {body}
     </div>
   )

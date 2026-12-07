@@ -13,7 +13,8 @@ export function FloorList({
   if (!floors.length) {
     return (
       <p className="text-sm text-mute px-1" data-testid="factory-empty">
-        No Floors yet. Create one to add a Floor Manager.
+        No Floors yet. A Floor is one product: a team, a ledger, and progress. Create one to add a Floor
+        Manager. Those bots stay out of the Bots list.
       </p>
     )
   }
@@ -52,6 +53,7 @@ export function FloorList({
                 <span className="text-xs text-mute flex flex-wrap gap-x-3">
                   <span data-testid="floor-percent">{percent}%</span>
                   <span data-testid="floor-eta">{eta}</span>
+                  {floor.spend ? <span>Spend {floor.spend.tokens} tokens</span> : null}
                   {floor.spendCap && floor.spendCap.value != null ? (
                     <span>
                       Spend cap {floor.spendCap.value}
