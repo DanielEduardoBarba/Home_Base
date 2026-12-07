@@ -4,6 +4,7 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { HttpError } from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
+import { verifiedHumanFromSession } from "../../src/factory/actor";
 import { createFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import {
   appendEntry,
@@ -15,6 +16,7 @@ import {
   registerItems,
   verifyItem,
   failItem,
+  reopenItem,
   getProgress,
   claimDoesNotChangeProgress,
   _resetProgressForTests,
@@ -27,6 +29,14 @@ import {
 import { writeFileSync } from "node:fs";
 
 const actor = { type: "human" as const, id: "dan" };
+const human = verifiedHumanFromSession({ sub: "dan" });
+const evidence = [{ type: "file" as const, ref: "evidence/check.txt" }];
+const qaReport = [
+  { type: "report" as const, kind: "qa_report" as const, ref: "reports/qa.txt" },
+];
+const opsReport = [
+  { type: "report" as const, kind: "ops_report" as const, ref: "reports/ops.txt" },
+];
 
 beforeEach(() => {
   _resetFloorsForTests();
@@ -61,7 +71,7 @@ describe("factory progress + sign-offs", () => {
     expect(prog.totalWeight).toBe(100);
     expect(prog.percentVerified).toBe(0);
 
-    verifyItem({ floorId: f.id, itemId: items[0]!.id, actor });
+    verifyItem({ floorId: f.id, itemId: items[0]!.id, actor: human, evidence });
     prog = getProgress(f.id, { stage: "build" });
     expect(prog.verifiedWeight).toBe(40);
     expect(prog.percentVerified).toBe(40);
@@ -99,8 +109,13 @@ describe("factory progress + sign-offs", () => {
     expect(blocked.allowed).toBe(false);
     expect(blocked.reason).toMatch(/ledger integrity/i);
     expect(() =>
-      recordSignoff({ floorId: f.id, role: "diamond1", actor }),
-    ).toThrow(HttpError);
+      recordSignoff({
+        floorId: f.id,
+        role: "diamond1",
+        actor: human,
+        evidence: qaReport,
+      }),
+    ).toThrow(/ledger integrity/i);
   });
 
   test("stage sign-off refused while open progress remains; diamond human-only", () => {
@@ -119,16 +134,27 @@ describe("factory progress + sign-offs", () => {
     expect(
       evaluateSignoffGate(f, { role: "stage", stage: "feasibility" }).allowed,
     ).toBe(false);
+    expect(() =>
+      recordSignoff({
+        floorId: f.id,
+        role: "stage",
+        stage: "feasibility",
+        actor: human,
+        evidence: qaReport,
+      }),
+    ).toThrow(/open progress/);
 
-    verifyItem({ floorId: f.id, itemId: item!.id, actor });
+    verifyItem({ floorId: f.id, itemId: item!.id, actor: human, evidence });
     expect(
       evaluateSignoffGate(f, { role: "stage", stage: "feasibility" }).allowed,
     ).toBe(true);
+
     recordSignoff({
       floorId: f.id,
       role: "stage",
       stage: "feasibility",
-      actor,
+      actor: human,
+      evidence: qaReport,
     });
 
     expect(() =>
@@ -136,6 +162,7 @@ describe("factory progress + sign-offs", () => {
         floorId: f.id,
         role: "diamond1",
         actor: { type: "bot", id: "fm" },
+        evidence: qaReport,
       }),
     ).toThrow(HttpError);
 
@@ -144,9 +171,262 @@ describe("factory progress + sign-offs", () => {
     const gate = evaluateStageGate(f);
     expect(gate.allowed).toBe(true);
 
-    failItem({ floorId: f.id, itemId: item!.id, actor, evidenceNote: "regress" });
+    failItem({ floorId: f.id, itemId: item!.id, actor: human, reason: "regress" });
     expect(
       evaluateSignoffGate(f, { role: "stage", stage: "feasibility" }).allowed,
     ).toBe(false);
+  });
+
+  test("a bot sending actor human is refused and does not move progress", () => {
+    const f = createFloor({
+      name: "ActorFloor",
+      idea: "forged actor",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    const [item] = registerItems({
+      floorId: f.id,
+      stage: "build",
+      actor,
+      items: [{ label: "API", weight: 20 }],
+    });
+    const forged = { type: "human" as const, id: "bot-dev" };
+    const before = readEntries(f.id).length;
+
+    expect(() =>
+      verifyItem({
+        floorId: f.id,
+        itemId: item!.id,
+        actor: forged,
+        evidence,
+      }),
+    ).toThrow(/verified human session/);
+    expect(() =>
+      verifyItem({
+        floorId: f.id,
+        itemId: item!.id,
+        actor: "human",
+        evidence,
+      }),
+    ).toThrow(/verified human session/);
+    expect(() =>
+      failItem({ floorId: f.id, itemId: item!.id, actor: forged, reason: "nope" }),
+    ).toThrow(/verified human session/);
+    expect(() =>
+      reopenItem({ floorId: f.id, itemId: item!.id, actor: forged, reason: "nope" }),
+    ).toThrow(/verified human session/);
+    expect(() =>
+      recordSignoff({
+        floorId: f.id,
+        role: "stage",
+        stage: "build",
+        actor: forged,
+        evidence: qaReport,
+      }),
+    ).toThrow(/verified human session/);
+
+    expect(getProgress(f.id).percentVerified).toBe(0);
+    expect(getProgress(f.id).items[0]!.status).toBe("open");
+    expect(readEntries(f.id).filter((e) => e.kind === "signoff")).toHaveLength(0);
+    expect(readEntries(f.id).length).toBe(before);
+  });
+
+  test("verify requires evidence; sign-off requires a QA or Ops report", () => {
+    const f = createFloor({
+      name: "EvidenceFloor",
+      idea: "evidence and report",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    const [item] = registerItems({
+      floorId: f.id,
+      stage: "qa",
+      actor,
+      items: [{ label: "cases", weight: 13 }],
+    });
+    expect(() =>
+      verifyItem({ floorId: f.id, itemId: item!.id, actor: human }),
+    ).toThrow(/evidence required/);
+    expect(getProgress(f.id).percentVerified).toBe(0);
+    expect(getProgress(f.id).items[0]!.status).toBe("open");
+
+    verifyItem({ floorId: f.id, itemId: item!.id, actor: human, evidence });
+    expect(getProgress(f.id).verifiedWeight).toBe(13);
+
+    expect(() =>
+      recordSignoff({
+        floorId: f.id,
+        role: "stage",
+        stage: "qa",
+        actor: human,
+      }),
+    ).toThrow(/QA or Ops report/);
+    expect(() =>
+      recordSignoff({
+        floorId: f.id,
+        role: "stage",
+        stage: "qa",
+        actor: human,
+        evidence,
+      }),
+    ).toThrow(/QA or Ops report/);
+    expect(readEntries(f.id).filter((e) => e.kind === "signoff")).toHaveLength(0);
+
+    recordSignoff({
+      floorId: f.id,
+      role: "stage",
+      stage: "qa",
+      actor: human,
+      evidence: opsReport,
+    });
+    const signoffs = readEntries(f.id).filter((e) => e.kind === "signoff");
+    expect(signoffs).toHaveLength(1);
+    expect(signoffs[0]!.evidence.some((ev) => ev.kind === "ops_report")).toBe(true);
+    expect(signoffs[0]!.actor.type).toBe("human");
+    expect(signoffs[0]!.actor.id).toBe("dan");
+  });
+
+  test("fail and reopen drop verified weight by exactly the item weight, with a reason", () => {
+    const f = createFloor({
+      name: "DropFloor",
+      idea: "visible drops",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    const items = registerItems({
+      floorId: f.id,
+      stage: "build",
+      actor,
+      items: [
+        { label: "API", weight: 40 },
+        { label: "UI", weight: 60 },
+      ],
+    });
+    verifyItem({ floorId: f.id, itemId: items[0]!.id, actor: human, evidence });
+    verifyItem({ floorId: f.id, itemId: items[1]!.id, actor: human, evidence });
+    expect(getProgress(f.id).verifiedWeight).toBe(100);
+
+    failItem({
+      floorId: f.id,
+      itemId: items[0]!.id,
+      actor: human,
+      reason: "API regression",
+    });
+    let prog = getProgress(f.id);
+    expect(prog.verifiedWeight).toBe(60);
+    expect(prog.drops).toHaveLength(1);
+    expect(prog.drops[0]!.delta).toBe(-40);
+    expect(prog.drops[0]!.reason).toBe("API regression");
+    expect(prog.drops[0]!.itemId).toBe(items[0]!.id);
+    expect(prog.drops[0]!.stage).toBe("build");
+
+    reopenItem({
+      floorId: f.id,
+      itemId: items[1]!.id,
+      actor: human,
+      reason: "UI needs another pass",
+    });
+    prog = getProgress(f.id);
+    expect(prog.verifiedWeight).toBe(0);
+    expect(prog.drops).toHaveLength(2);
+    expect(prog.drops[1]!.delta).toBe(-60);
+    expect(prog.drops[1]!.reason).toBe("UI needs another pass");
+    expect(prog.percentVerified).toBe(0);
+  });
+
+  test("the producing bot cannot re-verify its own failed item", () => {
+    const f = createFloor({
+      name: "ProducerFloor",
+      idea: "no self re-verify",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    const [item] = registerItems({
+      floorId: f.id,
+      stage: "build",
+      actor,
+      items: [{ label: "handler", weight: 35, producerBotId: "bot-dev" }],
+    });
+    verifyItem({ floorId: f.id, itemId: item!.id, actor: human, evidence });
+    failItem({
+      floorId: f.id,
+      itemId: item!.id,
+      actor: human,
+      reason: "failed review",
+    });
+    expect(getProgress(f.id).verifiedWeight).toBe(0);
+    expect(getProgress(f.id).items[0]!.status).toBe("failed");
+
+    const producerSession = verifiedHumanFromSession({ sub: "bot-dev" });
+    expect(() =>
+      verifyItem({
+        floorId: f.id,
+        itemId: item!.id,
+        actor: producerSession,
+        evidence,
+      }),
+    ).toThrow(/producing bot cannot re-verify/);
+    expect(getProgress(f.id).items[0]!.status).toBe("failed");
+    expect(getProgress(f.id).verifiedWeight).toBe(0);
+
+    verifyItem({
+      floorId: f.id,
+      itemId: item!.id,
+      actor: verifiedHumanFromSession({ sub: "qa-lead" }),
+      evidence,
+    });
+    expect(getProgress(f.id).items[0]!.status).toBe("verified");
+    expect(getProgress(f.id).verifiedWeight).toBe(35);
+    expect(getProgress(f.id).drops[0]!.reason).toBe("failed review");
+  });
+
+  test("ETA is unknown below 3 verified events and a range with confidence after that, never a date", () => {
+    const f = createFloor({
+      name: "EtaFloor",
+      idea: "eta range",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    const items = registerItems({
+      floorId: f.id,
+      stage: "build",
+      actor,
+      items: Array.from({ length: 16 }, (_, i) => ({ label: `item ${i}`, weight: 1 })),
+    });
+    const verify = (n: number) =>
+      verifyItem({ floorId: f.id, itemId: items[n]!.id, actor: human, evidence });
+
+    verify(0);
+    verify(1);
+    let eta = getProgress(f.id).eta;
+    expect(eta).toEqual({ range: null, confidence: "unknown" });
+    expect(eta).not.toHaveProperty("date");
+    expect(eta).not.toHaveProperty("minDays");
+    expect(JSON.stringify(eta)).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+
+    verify(2);
+    eta = getProgress(f.id).eta;
+    expect(eta.confidence).toBe("low");
+    expect(eta).not.toHaveProperty("date");
+    expect(eta).not.toHaveProperty("range");
+    if (eta.confidence === "unknown") throw new Error("expected a range");
+    expect(typeof eta.minDays).toBe("number");
+    expect(typeof eta.maxDays).toBe("number");
+    expect(eta.maxDays).toBeGreaterThanOrEqual(eta.minDays);
+
+    verify(3);
+    verify(4);
+    eta = getProgress(f.id).eta;
+    expect(eta.confidence).toBe("medium");
+
+    for (let i = 5; i < 15; i++) verify(i);
+    eta = getProgress(f.id).eta;
+    expect(eta.confidence).toBe("high");
+    if (eta.confidence === "unknown") throw new Error("expected a range");
+    expect(eta.maxDays).toBeGreaterThanOrEqual(eta.minDays);
+    expect(JSON.stringify(eta)).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+    expect(Object.keys(eta).sort()).toEqual(["confidence", "maxDays", "minDays"]);
+    // One item still open, so this is a range of days, not a finished date.
+    expect(getProgress(f.id).openWeight).toBe(1);
   });
 });

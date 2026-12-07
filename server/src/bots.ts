@@ -25,6 +25,7 @@ import {
   type Project,
 } from "./config";
 import { HttpError } from "./auth";
+import { isVerifiedHumanActor } from "./factory/actor";
 import { botSkillFilesPrompt } from "./bot_skill_files";
 import { detectSeatUser } from "./shell_env";
 import { chownSeatUser, ensureSeatOwnedDir, validateWorkspaceName } from "./workspace";
@@ -42,6 +43,9 @@ import {
 
 export const BOT_WORKSPACE_MARKER = ".homebase-bot-workspace";
 export const BOT_WORKSPACE_TOMBSTONE = ".homebase-bot-removed";
+
+/** Factory bots per Floor, including the hidden Floor Manager (F1-AC29). */
+export const FACTORY_BOTS_PER_FLOOR = 12;
 
 /** 1.27: workstream (ongoing project state) and entity (people, orgs, accounts) join the typed kinds. */
 export type BotMemoryKind = "preference" | "rule" | "fact" | "work_log" | "workstream" | "entity";
@@ -583,7 +587,40 @@ function publicBot(b: BotProfile): BotProfile {
   return { ...b, skills: normalizeBotSkills(b.skills) };
 }
 
-export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
+function isFactoryBot(b: BotProfile): boolean {
+  return Boolean(String(b.factoryFloorId || "").trim()) || b.factoryRole === "floor_manager";
+}
+
+function isFloorManagerBot(b: BotProfile): boolean {
+  return b.factoryRole === "floor_manager";
+}
+
+function findBotRecord(botId: string): BotProfile | null {
+  const id = String(botId || "").trim();
+  if (!id) return null;
+  return (
+    readStore().bots.find((x) => x.id === id || x.slug === id || x.projectId === id) ??
+    null
+  );
+}
+
+/** Floor-scoped read. Not the Bots roster and not getBot. */
+export function listFactoryBotsForFloor(floorId: string): BotProfile[] {
+  const id = String(floorId || "").trim();
+  if (!id) return [];
+  return readStore()
+    .bots.filter((b) => b.factoryFloorId === id)
+    .map(publicBot);
+}
+
+/** Floor-scoped by-id read for Factory server code. HTTP/MCP use getBot. */
+export function findFactoryBot(botId: string): BotProfile | null {
+  const b = findBotRecord(botId);
+  if (!b || !isFactoryBot(b)) return null;
+  return publicBot(b);
+}
+
+export function listBotRoster(opts: { includeHidden?: boolean; actor?: unknown } = {}): {
   sections: BotSection[];
   bots: BotProfile[];
   groups: BotGroup[];
@@ -597,9 +634,12 @@ export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
 } {
   ensureSharedBrowserTestingMemory();
   const store = readStore();
-  const bots = opts.includeHidden
-    ? store.bots
-    : store.bots.filter((b) => !b.hidden);
+  // Factory bots (including the hidden Floor Manager) stay out of the Bots
+  // roster unless the caller passed a server-derived human session.
+  // includeHidden must not reveal them, and a request-shaped actor cannot.
+  const revealFactory = isVerifiedHumanActor(opts.actor);
+  const pool = revealFactory ? store.bots : store.bots.filter((b) => !isFactoryBot(b));
+  const bots = opts.includeHidden ? pool : pool.filter((b) => !b.hidden);
   const primaryId =
     store.primaryBotId && store.bots.some((b) => b.id === store.primaryBotId)
       ? store.primaryBotId
@@ -620,15 +660,15 @@ export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
     primaryBotId: primaryId,
     collabLevel: normalizeBotLevel(store.collabLevel),
     reasoningDepth: normalizeBotLevel(store.reasoningDepth),
-    hiddenCount: store.bots.filter((b) => b.hidden).length,
+    hiddenCount: store.bots.filter((b) => b.hidden && !isFactoryBot(b)).length,
   };
 }
 
-export function getBot(botId: string): BotProfile | null {
-  const id = String(botId || "").trim();
-  if (!id) return null;
-  const b = readStore().bots.find((x) => x.id === id || x.slug === id || x.projectId === id);
-  return b ? publicBot(b) : null;
+export function getBot(botId: string, opts?: { actor?: unknown }): BotProfile | null {
+  const b = findBotRecord(botId);
+  if (!b) return null;
+  if (isFactoryBot(b) && !isVerifiedHumanActor(opts?.actor)) return null;
+  return publicBot(b);
 }
 
 async function loadCursor() {
@@ -747,6 +787,11 @@ export function createHiddenFactoryBot(input: {
   }
 
   const store = readStore();
+  const onFloor = store.bots.filter((b) => b.factoryFloorId === factoryFloorId).length;
+  if (onFloor >= FACTORY_BOTS_PER_FLOOR) {
+    throw new HttpError(400, "at most 12 Factory Bots per Floor");
+  }
+
   let uniqueSlug = slug;
   let n = 2;
   while (store.bots.some((b) => b.slug === uniqueSlug)) {
@@ -818,6 +863,9 @@ export function updateBot(
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
   if (idx < 0) throw new HttpError(404, "bot not found");
   const bot = store.bots[idx]!;
+  if (patch.hidden === false && isFloorManagerBot(bot)) {
+    throw new HttpError(409, "Floor Manager cannot be unhidden");
+  }
 
   if (patch.name != null) {
     const name = String(patch.name).trim();
@@ -935,6 +983,9 @@ export function deleteBot(botId: string): { ok: true; projectId: string } {
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
   if (idx < 0) throw new HttpError(404, "bot not found");
   const bot = store.bots[idx]!;
+  if (isFloorManagerBot(bot)) {
+    throw new HttpError(409, "Floor Manager cannot be deleted");
+  }
   store.bots.splice(idx, 1);
   delete store.memoryByBotId[bot.id];
   if (store.primaryBotId === bot.id) store.primaryBotId = null;
@@ -1679,7 +1730,9 @@ export async function botChatSend(input: {
   model?: string;
   mode?: BotChatMode;
 }> {
-  const bot = getBot(input.botId);
+  // Internal record: chat dispatch must still find a Factory bot by id.
+  // Listing and getBot stay hidden unless the caller is a verified human.
+  const bot = findBotRecord(input.botId);
   if (!bot) throw new HttpError(404, "bot not found");
   const prompt = String(input.prompt || "").trim();
   if (!prompt) throw new HttpError(400, "prompt required");
@@ -1733,7 +1786,9 @@ export async function botChatSend(input: {
   if (!model) return fail("No model is configured");
 
   try {
-    // Test-only stub runtime: deterministic reply, no Cursor key / SDK spawn.
+    // Test-only stub runtime: both HB_BOT_RUNTIME=stub and
+    // HB_ALLOW_STUB_RUNTIME=1, and never in a production build.
+    // One variable alone falls through to the real runtime for every bot.
     const { isBotRuntimeStubEnabled, stubBotRun } = await import("./bot_runtime");
     if (isBotRuntimeStubEnabled()) {
       const stub = stubBotRun({

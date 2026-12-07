@@ -3,9 +3,10 @@
  * Ledger integrity failure blocks sign-offs. Diamond gates honor Floor settings.
  */
 import { HttpError } from "../auth";
-import type { Actor, Floor, FloorStage } from "./floors";
+import { isVerifiedHumanActor } from "./actor";
+import type { Floor, FloorStage } from "./floors";
 import { getFloor, _replaceFloorRecord, scrubFloor } from "./floors";
-import { appendEntry, readEntries, verifyChain } from "./ledger";
+import { appendEntry, readEntries, verifyChain, type EvidenceRef } from "./ledger";
 import { getProgress } from "./progress";
 import type { FloorSettings } from "./settings";
 import { scrubText } from "./scrub";
@@ -24,13 +25,33 @@ export type SignoffResult = {
   floorId: string;
 };
 
-function scrubActor(actor: Actor): Actor {
-  return {
-    type: actor.type,
-    id: String(actor.id || ""),
-    ...(actor.role ? { role: scrubText(String(actor.role)) } : {}),
-    ...(actor.label ? { label: scrubText(String(actor.label)) } : {}),
-  };
+function requireHumanActor(actor: unknown): { type: "human"; id: string } {
+  if (!isVerifiedHumanActor(actor)) {
+    throw new HttpError(403, "verified human session required");
+  }
+  return { type: "human", id: actor.id };
+}
+
+function requireReport(evidence: EvidenceRef[] | undefined): EvidenceRef[] {
+  if (!Array.isArray(evidence) || evidence.length === 0) {
+    throw new HttpError(400, "sign-off requires a QA or Ops report");
+  }
+  const reports = evidence.filter(
+    (ev) =>
+      ev &&
+      ev.type === "report" &&
+      (ev.kind === "qa_report" || ev.kind === "ops_report") &&
+      String(ev.ref || "").trim().length > 0,
+  );
+  if (!reports.length) {
+    throw new HttpError(400, "sign-off requires a QA or Ops report");
+  }
+  return evidence.map((ev) => ({
+    type: ev.type,
+    ref: String(ev.ref || "").trim(),
+    ...(ev.sha256 ? { sha256: String(ev.sha256) } : {}),
+    ...(ev.kind === "qa_report" || ev.kind === "ops_report" ? { kind: ev.kind } : {}),
+  }));
 }
 
 function settingsOf(floor: Floor): FloorSettings {
@@ -83,18 +104,21 @@ export function evaluateSignoffGate(
 export type RecordSignoffInput = {
   floorId: string;
   role: SignoffRole;
-  actor: Actor;
+  /** Server session actor from verifiedHumanFromSession. Not a request field. */
+  actor: unknown;
   stage?: FloorStage;
   evidenceNote?: string;
+  /** Must include a QA or Ops report. A note alone is not a report. */
+  evidence?: EvidenceRef[];
 };
 
 /** Append a signoff ledger entry when the gate allows it. */
 export function recordSignoff(input: RecordSignoffInput): SignoffResult {
   const floor = getFloor(input.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
-  const who = scrubActor(input.actor);
-  if (!who.id) throw new HttpError(400, "actor.id required");
+  const who = requireHumanActor(input.actor);
   if (!input.role) throw new HttpError(400, "role required");
+  const evidence = requireReport(input.evidence);
 
   const gate = evaluateSignoffGate(floor, {
     role: input.role,
@@ -104,25 +128,19 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
     throw new HttpError(409, gate.reason || "sign-off refused");
   }
 
-  if (
-    (input.role === "diamond1" || input.role === "diamond2") &&
-    who.type !== "human"
-  ) {
-    throw new HttpError(403, "diamond sign-off requires a human actor");
-  }
-
+  // Diamond included: a bot actor is already refused above (verified human only).
   const entry = appendEntry({
     floorId: floor.id,
     kind: "signoff",
     actor: who,
     ...(input.stage ? { stage: input.stage } : {}),
-    evidence: [],
+    evidence,
     evidenceNote:
       input.evidenceNote != null
         ? scrubText(String(input.evidenceNote))
         : `Sign-off: ${input.role}`,
     data: { role: String(input.role) },
-    source: who.type === "bot" ? "bot" : "human",
+    source: "human",
   });
 
   _replaceFloorRecord(

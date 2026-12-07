@@ -5,8 +5,9 @@
 import { HttpError } from "../auth";
 import {
   createHiddenFactoryBot,
-  getBot,
-  listBotRoster,
+  FACTORY_BOTS_PER_FLOOR,
+  findFactoryBot,
+  listFactoryBotsForFloor,
   type BotProfile,
 } from "../bots";
 import {
@@ -22,12 +23,30 @@ import { scrubText } from "./scrub";
 
 export const FLOOR_MANAGER_ROLE = "floor_manager" as const;
 
-/** List Factory bots attached to a Floor (includes hidden). */
+export { FACTORY_BOTS_PER_FLOOR };
+
+/**
+ * Per-floor create queue. Concurrent addFactoryBot calls share one chain so
+ * the cap check and the insert cannot both observe the same count.
+ */
+const floorCreateTail = new Map<string, Promise<void>>();
+
+function withFloorBotCreateLock<T>(floorId: string, fn: () => T): Promise<T> {
+  const prev = floorCreateTail.get(floorId) ?? Promise.resolve();
+  const run = prev.then(() => fn());
+  floorCreateTail.set(
+    floorId,
+    run.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return run;
+}
+
+/** List Factory bots attached to a Floor (includes hidden). Not the Bots roster. */
 export function listFloorBots(floorId: string): BotProfile[] {
-  const id = String(floorId || "").trim();
-  if (!id) return [];
-  const { bots } = listBotRoster({ includeHidden: true });
-  return bots.filter((b) => b.factoryFloorId === id);
+  return listFactoryBotsForFloor(floorId);
 }
 
 export function getFloorManager(floorId: string): BotProfile | null {
@@ -83,8 +102,47 @@ export function ensureFloorManager(floor: Floor): BotProfile {
 }
 
 /**
+ * Add a Factory bot on this Floor. The hidden Floor Manager counts toward the
+ * cap of 12. A 13th add is refused. Creates for one Floor are serialized.
+ */
+export function addFactoryBot(
+  floor: Floor,
+  role: string,
+  opts?: { name?: string },
+): Promise<BotProfile> {
+  const floorId = String(floor?.id || "").trim();
+  if (!floorId || !getFloor(floorId)) throw new HttpError(404, "floor not found");
+  const cleanRole = String(role || "")
+    .trim()
+    .toLowerCase();
+  if (!cleanRole) throw new HttpError(400, "role required");
+  if (cleanRole === FLOOR_MANAGER_ROLE) {
+    throw new HttpError(409, "Floor Manager is created with the Floor");
+  }
+  const roleSlug = cleanRole.replace(/[^a-z0-9._-]/g, "").slice(0, 24);
+  if (!roleSlug) throw new HttpError(400, "role required");
+  return withFloorBotCreateLock(floorId, () => {
+    const name = String(opts?.name || cleanRole)
+      .trim()
+      .slice(0, 64);
+    const slug = `fx-${floor.slug}-${roleSlug}`
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, "")
+      .slice(0, 48);
+    return createHiddenFactoryBot({
+      name: name || roleSlug,
+      slug: slug || `fx-${roleSlug}`,
+      label: roleSlug.slice(0, 48),
+      factoryFloorId: floorId,
+      factoryRole: roleSlug,
+      instructions: `Factory ${roleSlug} for this Floor.`,
+    });
+  });
+}
+
+/**
  * Run the Floor Manager through the stub runtime (or refuse without stub).
- * Used by gating tests — no Cursor key required when HB_BOT_RUNTIME=stub.
+ * Used by gating tests — no Cursor key. Requires both stub env vars.
  */
 export function runFloorManagerStub(
   floorId: string,
@@ -93,7 +151,7 @@ export function runFloorManagerStub(
   if (!isBotRuntimeStubEnabled()) {
     throw new HttpError(
       503,
-      "Floor Manager stub run requires HB_BOT_RUNTIME=stub in a non-production build",
+      "Floor Manager stub run requires HB_BOT_RUNTIME=stub and HB_ALLOW_STUB_RUNTIME=1 in a non-production build",
     );
   }
   const floor = getFloor(floorId);
@@ -109,7 +167,7 @@ export function runFloorManagerStub(
 }
 
 export function floorManagerChatExists(botId: string): boolean {
-  const bot = getBot(botId);
-  if (!bot) return false;
+  const bot = findFactoryBot(botId);
+  if (!bot || bot.factoryRole !== FLOOR_MANAGER_ROLE) return false;
   return Boolean(bot.primaryChatId);
 }

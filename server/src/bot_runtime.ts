@@ -1,8 +1,11 @@
 /**
  * Test-only bot runtime stub (Factory phase 1 J3+J4).
  *
- * Enable in non-production clones: HB_BOT_RUNTIME=stub
- * Default: off. Production/packaged builds ignore the env and stay off.
+ * Enable in non-production clones only when BOTH are set:
+ *   HB_BOT_RUNTIME=stub
+ *   HB_ALLOW_STUB_RUNTIME=1
+ * Either variable alone leaves the real runtime in place.
+ * Production/packaged builds ignore both and stay off.
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -27,7 +30,7 @@ export function _setForceProductionBuildForTests(v: boolean | null): void {
 /**
  * True for packaged/deployed Home Base (no source checkout build.sh, or
  * bundle under /usr/share/homebased). Source trees with build.sh are not
- * production — stubs may run there when HB_BOT_RUNTIME=stub.
+ * production — stubs stay off even if both stub env vars are set.
  */
 export function isProductionBuild(): boolean {
   if (forceProductionForTests != null) return forceProductionForTests;
@@ -44,12 +47,16 @@ export function isProductionBuild(): boolean {
 }
 
 /**
- * Stub runtime is usable only when explicitly requested AND not production.
- * Even if HB_BOT_RUNTIME=stub is set on a packaged box, this returns false.
+ * Stub runtime is usable only when both env vars are set AND this is not a
+ * production build. HB_BOT_RUNTIME=stub alone does not enable it (that used
+ * to fail open in a source checkout and answer every botChatSend).
  */
 export function isBotRuntimeStubEnabled(): boolean {
   if (isProductionBuild()) return false;
-  return String(process.env.HB_BOT_RUNTIME || "").trim().toLowerCase() === "stub";
+  const runtime =
+    String(process.env.HB_BOT_RUNTIME || "").trim().toLowerCase() === "stub";
+  const allow = String(process.env.HB_ALLOW_STUB_RUNTIME || "").trim() === "1";
+  return runtime && allow;
 }
 
 export function stubBotRun(input: {

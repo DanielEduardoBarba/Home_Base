@@ -30,9 +30,20 @@ import {
 export const GENESIS_PREV_HASH = "0".repeat(64);
 
 export type EvidenceRef = {
-  type: "file" | "url" | "commit" | "job" | "run" | "log" | "ledger" | "screenshot";
+  type:
+    | "file"
+    | "url"
+    | "commit"
+    | "job"
+    | "run"
+    | "log"
+    | "ledger"
+    | "screenshot"
+    | "report";
   ref: string;
   sha256?: string;
+  /** Present when type is "report": a QA or Ops report attached to a sign-off. */
+  kind?: "qa_report" | "ops_report";
 };
 
 export type LedgerKind =
@@ -182,10 +193,13 @@ function scrubEntryFields(
     } catch {
       throw new HttpError(400, "evidence ref looks like a secret");
     }
+    const reportKind =
+      ev.kind === "qa_report" || ev.kind === "ops_report" ? ev.kind : undefined;
     evidence.push({
       type: ev.type,
       ref,
       ...(ev.sha256 ? { sha256: scrubText(String(ev.sha256)) } : {}),
+      ...(reportKind ? { kind: reportKind } : {}),
     });
   }
   const evidenceNote =

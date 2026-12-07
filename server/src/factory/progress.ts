@@ -14,9 +14,10 @@ import {
 import { join } from "node:path";
 import { HttpError } from "../auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
+import { isVerifiedHumanActor } from "./actor";
 import type { Actor, FloorStage } from "./floors";
 import { getFloor, _replaceFloorRecord, scrubFloor } from "./floors";
-import { appendEntry, readEntries } from "./ledger";
+import { appendEntry, readEntries, type EvidenceRef } from "./ledger";
 import { scrubText } from "./scrub";
 
 export type ProgressItemStatus = "open" | "verified" | "failed";
@@ -28,16 +29,58 @@ export type ProgressItem = {
   label: string;
   weight: number;
   status: ProgressItemStatus;
+  /** Bot that produced the work. That bot cannot re-verify the item after a fail. */
+  producerBotId?: string;
+  everFailed?: boolean;
   createdAt: number;
   updatedAt: number;
 };
 
-type Store = { version: 1; items: ProgressItem[] };
+/** Visible bar drop when a fail or reopen lowers verified weight (F1-AC25). */
+export type ProgressDrop = {
+  entryId: string;
+  ts: number;
+  stage: FloorStage;
+  itemId?: string;
+  /** Change in verified weight. Negative. Magnitude is the item weight. */
+  delta: number;
+  reason: string;
+};
+
+type StoredDrop = ProgressDrop & { floorId: string };
+
+type VerifiedEvent = {
+  ts: number;
+  floorId: string;
+  stage: FloorStage;
+  itemId: string;
+  weight: number;
+};
+
+/**
+ * ETA is a day range plus a confidence word (F1-AC26).
+ * Fewer than 3 verified events → unknown and no range.
+ * Never a calendar date.
+ */
+export type EtaEstimate =
+  | { range: null; confidence: "unknown" }
+  | {
+      minDays: number;
+      maxDays: number;
+      confidence: "low" | "medium" | "high";
+    };
+
+type Store = {
+  version: 1;
+  items: ProgressItem[];
+  drops: StoredDrop[];
+  verifiedEvents: VerifiedEvent[];
+};
 
 const STORE_PATH = () => join(RUNTIME_DIR, "factory_progress.json");
 
 function emptyStore(): Store {
-  return { version: 1, items: [] };
+  return { version: 1, items: [], drops: [], verifiedEvents: [] };
 }
 
 function readStore(): Store {
@@ -47,7 +90,12 @@ function readStore(): Store {
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<Store>;
     if (!raw || !Array.isArray(raw.items)) return emptyStore();
-    return { version: 1, items: raw.items };
+    return {
+      version: 1,
+      items: raw.items,
+      drops: Array.isArray(raw.drops) ? raw.drops : [],
+      verifiedEvents: Array.isArray(raw.verifiedEvents) ? raw.verifiedEvents : [],
+    };
   } catch {
     return emptyStore();
   }
@@ -101,9 +149,51 @@ function touchFloorHead(floorId: string, seq: number, hash: string): void {
 export type RegisterItemsInput = {
   floorId: string;
   stage: FloorStage;
-  items: Array<{ label: string; weight: number; id?: string }>;
+  items: Array<{ label: string; weight: number; id?: string; producerBotId?: string }>;
   actor: Actor;
 };
+
+const EVIDENCE_TYPES = new Set<EvidenceRef["type"]>([
+  "file",
+  "url",
+  "commit",
+  "job",
+  "run",
+  "log",
+  "ledger",
+  "screenshot",
+  "report",
+]);
+
+/** Session brand only. A body field `{type:"human"}` is not a human session. */
+function requireHumanActor(actor: unknown): Actor {
+  if (!isVerifiedHumanActor(actor)) {
+    throw new HttpError(403, "verified human session required");
+  }
+  return { type: "human", id: actor.id };
+}
+
+function normalizeEvidence(evidence: EvidenceRef[] | undefined): EvidenceRef[] {
+  if (!Array.isArray(evidence) || evidence.length === 0) {
+    throw new HttpError(400, "evidence required");
+  }
+  const out: EvidenceRef[] = [];
+  for (const ev of evidence) {
+    if (!ev) continue;
+    const ref = String(ev.ref || "").trim();
+    if (!ref || !EVIDENCE_TYPES.has(ev.type)) continue;
+    const reportKind =
+      ev.kind === "qa_report" || ev.kind === "ops_report" ? ev.kind : undefined;
+    out.push({
+      type: ev.type,
+      ref,
+      ...(ev.sha256 ? { sha256: String(ev.sha256) } : {}),
+      ...(reportKind ? { kind: reportKind } : {}),
+    });
+  }
+  if (!out.length) throw new HttpError(400, "evidence required");
+  return out;
+}
 
 /** Register checklist items for a stage. Appends items_registered; does not treat claims as progress. */
 export function registerItems(input: RegisterItemsInput): ProgressItem[] {
@@ -123,6 +213,7 @@ export function registerItems(input: RegisterItemsInput): ProgressItem[] {
     if (!Number.isFinite(weight) || weight < 0) {
       throw new HttpError(400, "item weight must be a non-negative number");
     }
+    const producer = String(raw.producerBotId || "").trim();
     const item: ProgressItem = {
       id: String(raw.id || newItemId()),
       floorId: floor.id,
@@ -130,6 +221,9 @@ export function registerItems(input: RegisterItemsInput): ProgressItem[] {
       label,
       weight,
       status: "open",
+      ...(producer
+        ? { producerBotId: scrubText(producer).slice(0, 128) }
+        : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -158,8 +252,13 @@ export function registerItems(input: RegisterItemsInput): ProgressItem[] {
 export type ItemActionInput = {
   floorId: string;
   itemId: string;
-  actor: Actor;
+  /** Server session actor from verifiedHumanFromSession. Not a request field. */
+  actor: unknown;
   evidenceNote?: string;
+  /** Required for fail and reopen. Stored on the visible drop. */
+  reason?: string;
+  /** Required for verify. */
+  evidence?: EvidenceRef[];
 };
 
 function mutateItem(
@@ -169,8 +268,7 @@ function mutateItem(
 ): ProgressItem {
   const floor = getFloor(input.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
-  const who = scrubActor(input.actor);
-  if (!who.id) throw new HttpError(400, "actor.id required");
+  const who = requireHumanActor(input.actor);
 
   const store = readStore();
   const idx = store.items.findIndex(
@@ -178,24 +276,76 @@ function mutateItem(
   );
   if (idx < 0) throw new HttpError(404, "progress item not found");
   const item = { ...store.items[idx]! };
+
+  let evidence: EvidenceRef[] = [];
+  let reason = "";
+  if (kind === "item_verified") {
+    evidence = normalizeEvidence(input.evidence);
+    if (
+      item.producerBotId &&
+      item.producerBotId === who.id &&
+      (item.status === "failed" || item.everFailed === true)
+    ) {
+      throw new HttpError(
+        403,
+        "the producing bot cannot re-verify its own failed item",
+      );
+    }
+  } else {
+    reason = scrubText(String(input.reason || "").trim());
+    if (!reason) throw new HttpError(400, "reason required");
+  }
+
+  const wasVerified = item.status === "verified";
+  const delta = wasVerified ? -item.weight : 0;
   item.status = nextStatus;
+  if (kind === "item_failed") item.everFailed = true;
   item.updatedAt = Date.now();
-  store.items[idx] = item;
-  writeStore(store);
 
   const entry = appendEntry({
     floorId: floor.id,
     kind,
     actor: who,
     stage: item.stage,
-    evidence: [],
+    evidence,
     evidenceNote:
-      input.evidenceNote != null
-        ? scrubText(String(input.evidenceNote))
-        : `${kind} ${item.id}`,
-    data: { itemId: item.id, status: item.status, weight: item.weight },
-    source: who.type === "bot" ? "bot" : "human",
+      kind === "item_verified"
+        ? input.evidenceNote != null
+          ? scrubText(String(input.evidenceNote))
+          : `${kind} ${item.id}`
+        : reason,
+    data: {
+      itemId: item.id,
+      status: item.status,
+      weight: item.weight,
+      ...(reason ? { reason } : {}),
+      ...(delta < 0 ? { delta } : {}),
+    },
+    source: "human",
   });
+
+  store.items[idx] = item;
+  if ((kind === "item_failed" || kind === "item_reopened") && delta < 0) {
+    store.drops.push({
+      floorId: floor.id,
+      entryId: entry.id,
+      ts: entry.ts,
+      stage: item.stage,
+      itemId: item.id,
+      delta,
+      reason,
+    });
+  }
+  if (kind === "item_verified") {
+    store.verifiedEvents.push({
+      ts: entry.ts,
+      floorId: floor.id,
+      stage: item.stage,
+      itemId: item.id,
+      weight: item.weight,
+    });
+  }
+  writeStore(store);
   touchFloorHead(floor.id, entry.seq, entry.hash);
   return item;
 }
@@ -221,7 +371,44 @@ export type ProgressSnapshot = {
   openWeight: number;
   percentVerified: number;
   items: ProgressItem[];
+  /** Bar drops from fail/reopen, newest last. Each carries a reason (F1-AC25). */
+  drops: ProgressDrop[];
+  /** Day range with confidence, or unknown. Never a calendar date (F1-AC26). */
+  eta: EtaEstimate;
 };
+
+function roundDays(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/**
+ * Verified-weight per elapsed day. Sample size picks confidence:
+ * under 3 events → unknown; under 5 → low; 5–14 → medium; 15+ → high.
+ * Span is at least one day so a same-timestamp burst cannot invent a date.
+ */
+export function computeEta(
+  events: Array<{ ts: number; weight: number }>,
+  verifiedWeight: number,
+  totalWeight: number,
+): EtaEstimate {
+  if (events.length < 3) return { range: null, confidence: "unknown" };
+  const confidence: "low" | "medium" | "high" =
+    events.length >= 15 ? "high" : events.length >= 5 ? "medium" : "low";
+  const first = events[0]!.ts;
+  const last = events[events.length - 1]!.ts;
+  const spanDays = Math.max((last - first) / 86_400_000, 1);
+  const done = verifiedWeight > 0 ? verifiedWeight : events.reduce((s, e) => s + e.weight, 0);
+  const rate = done / spanDays;
+  const remaining = Math.max(0, totalWeight - verifiedWeight);
+  const mid = rate > 0 ? remaining / rate : 0;
+  const [lo, hi] =
+    confidence === "high" ? [0.85, 1.15] : confidence === "medium" ? [0.75, 1.5] : [0.5, 2];
+  return {
+    minDays: roundDays(mid * lo),
+    maxDays: roundDays(mid * hi),
+    confidence,
+  };
+}
 
 /** Progress is derived from registered items only — ledger claims never count. */
 export function getProgress(
@@ -251,6 +438,20 @@ export function getProgress(
   const percentVerified =
     totalWeight > 0 ? Math.round((verifiedWeight / totalWeight) * 1000) / 10 : 0;
 
+  const drops = store.drops
+    .filter((d) => d.floorId === id && (!opts.stage || d.stage === opts.stage))
+    .map((d) => ({
+      entryId: d.entryId,
+      ts: d.ts,
+      stage: d.stage,
+      ...(d.itemId ? { itemId: d.itemId } : {}),
+      delta: d.delta,
+      reason: d.reason,
+    }));
+  const events = store.verifiedEvents.filter(
+    (e) => e.floorId === id && (!opts.stage || e.stage === opts.stage),
+  );
+
   return {
     floorId: id,
     ...(opts.stage ? { stage: opts.stage } : {}),
@@ -260,6 +461,8 @@ export function getProgress(
     openWeight,
     percentVerified,
     items: items.map((i) => ({ ...i })),
+    drops,
+    eta: computeEta(events, verifiedWeight, totalWeight),
   };
 }
 
