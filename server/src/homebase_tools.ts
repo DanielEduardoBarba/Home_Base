@@ -134,6 +134,7 @@ export const HUMAN_ONLY_CAPABILITIES = [
   "System soft / hard reset",
   "Bots roster / prefs writes (create/customize in Web GUI; seatmates cannot change own settings — except bot routines via homebase_bot_routine_*)",
   "Cloud Agents caps, repo allowlist, protected branches, and AI provider",
+  "Factory: create / archive / restore Floors, change toggles, sign off stages",
 ] as const;
 
 /** Fine-tunable MCP feature groups (master toggle is separate). */
@@ -146,7 +147,8 @@ export type McpFeatureId =
   | "browser"
   | "presence"
   | "bots"
-  | "cloudAgents";
+  | "cloudAgents"
+  | "factory";
 
 export type McpFeatures = Record<McpFeatureId, boolean>;
 
@@ -160,6 +162,7 @@ export const MCP_FEATURE_DEFAULTS: McpFeatures = {
   presence: true,
   bots: true,
   cloudAgents: true,
+  factory: true,
 };
 
 export const MCP_FEATURE_META: {
@@ -222,6 +225,12 @@ export const MCP_FEATURE_META: {
     id: "cloudAgents",
     label: "Cloud Agents",
     hint: "Launch and manage Cursor Cloud Agents this Home Base started (approval and caps for bots)",
+    defaultOn: true,
+  },
+  {
+    id: "factory",
+    label: "Factory",
+    hint: "Read Floors, teams, and the ledger. Creating or changing a Floor stays in the Web GUI.",
     defaultOn: true,
   },
 ];
@@ -372,6 +381,9 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_cloud_agent_status: "cloudAgents",
   homebase_cloud_agent_followup: "cloudAgents",
   homebase_cloud_agent_cancel: "cloudAgents",
+  homebase_factory_floor_list: "factory",
+  homebase_factory_floor_get: "factory",
+  homebase_factory_ledger_read: "factory",
 };
 
 export function normalizeMcpFeatures(
@@ -4577,6 +4589,65 @@ export function buildHomebaseTools(
     /* provider gate unavailable — omit the tools */
   }
 
+  // Operator MCP only. Read tools call the Factory store. No create/archive/sign-off tool.
+  if (surface === "mcp") {
+    tools.homebase_factory_floor_list = {
+      description:
+        "List Factory Floors (non-archived unless includeArchived). Read-only. Progress and spend cap are display-only.",
+      parameters: {
+        type: "object",
+        properties: { includeArchived: { type: "boolean" } },
+      },
+      execute: async (args) => {
+        const { factoryFloorListPayload } = await import("./factory/tools");
+        return json(
+          factoryFloorListPayload({ includeArchived: args.includeArchived === true }),
+        );
+      },
+    };
+    tools.homebase_factory_floor_get = {
+      description:
+        "Read one Factory Floor, including its team (id, role, name), progress, and ledger integrity. Read-only.",
+      parameters: {
+        type: "object",
+        properties: { floorId: { type: "string" } },
+        required: ["floorId"],
+      },
+      execute: async (args) => {
+        const { factoryFloorGetPayload } = await import("./factory/tools");
+        return json(factoryFloorGetPayload(String(args.floorId || args.id || "")));
+      },
+    };
+    tools.homebase_factory_ledger_read = {
+      description:
+        "Read a Factory Floor ledger page. Read-only. Optional afterSeq, limit, kind, stage, actor.",
+      parameters: {
+        type: "object",
+        properties: {
+          floorId: { type: "string" },
+          afterSeq: { type: "number" },
+          limit: { type: "number" },
+          kind: { type: "string" },
+          stage: { type: "string" },
+          actor: { type: "string" },
+        },
+        required: ["floorId"],
+      },
+      execute: async (args) => {
+        const { factoryLedgerReadPayload } = await import("./factory/tools");
+        return json(
+          factoryLedgerReadPayload(String(args.floorId || ""), {
+            afterSeq: Number(args.afterSeq || 0) || 0,
+            limit: Number(args.limit || 50) || 50,
+            kind: args.kind != null ? String(args.kind) : "",
+            stage: args.stage != null ? String(args.stage) : "",
+            actor: args.actor != null ? String(args.actor) : "",
+          }),
+        );
+      },
+    };
+  }
+
   return tools;
 }
 
@@ -4628,7 +4699,13 @@ export function mcpToolCatalog(features?: McpFeatures): {
 }
 
 /** MCP surface tools after feature filtering. */
-const ADMIN_MCP_ONLY = new Set(["homebase_bot_chat_read", "homebase_bot_approvals_list"]);
+const ADMIN_MCP_ONLY = new Set([
+  "homebase_bot_chat_read",
+  "homebase_bot_approvals_list",
+  "homebase_factory_floor_list",
+  "homebase_factory_floor_get",
+  "homebase_factory_ledger_read",
+]);
 
 export function buildMcpTools(
   features?: McpFeatures,
@@ -4644,6 +4721,23 @@ export function buildMcpTools(
     def.execute = async (args) => {
       const { requireAdminMcp } = await import("./mcp_admin");
       requireAdminMcp(args);
+      return inner(args);
+    };
+  }
+  for (const [name, def] of Object.entries(tools)) {
+    if (!name.startsWith("homebase_bot_")) continue;
+    const inner = def.execute;
+    def.execute = async (args) => {
+      const { assertNotFloorManagerArgs } = await import("./bots");
+      const { HttpError } = await import("./auth");
+      try {
+        assertNotFloorManagerArgs(args);
+      } catch (err) {
+        if (err instanceof HttpError) {
+          return JSON.stringify({ error: "bot not found", code: "factory_bot" });
+        }
+        throw err;
+      }
       return inner(args);
     };
   }

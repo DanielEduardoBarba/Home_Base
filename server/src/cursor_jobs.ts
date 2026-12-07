@@ -1126,6 +1126,10 @@ export async function startCursorJob(opts: {
 }): Promise<CursorJob> {
   const projectId = String(opts.projectId || "").trim();
   const prompt = String(opts.prompt || "").trim();
+  const { isFloorManagerTarget, isFloorManagerWorkspacePath } = await import("./bots");
+  if (isFloorManagerTarget(projectId) || (opts.cwd && isFloorManagerWorkspacePath(String(opts.cwd)))) {
+    throw new Error("open it from its Floor");
+  }
   if (!projectId) throw new Error("projectId required");
   if (!prompt) throw new Error("prompt required");
   if (!deps.configured()) {

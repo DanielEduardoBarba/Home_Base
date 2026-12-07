@@ -24,6 +24,9 @@ server/node_modules/
 web/dist/
 web/out/
 web/.next/
+web/test-results/
+web/playwright-report/
+web/blob-report/
 bun.lock
 !server/bun.lock
 

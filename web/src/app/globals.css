@@ -741,6 +741,37 @@ html[data-safe-top='1'] {
   color: var(--hb-mute);
 }
 
+.hb-input {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 2.25rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hb-line);
+  background: var(--hb-panel-2);
+  color: var(--hb-text);
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+.hb-input::placeholder {
+  color: var(--hb-mute);
+  opacity: 1;
+}
+
+.hb-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--hb-accent) 70%, var(--hb-line));
+  box-shadow: 0 0 0 3px var(--hb-focus-ring);
+}
+
+textarea.hb-input {
+  min-height: 5rem;
+  resize: vertical;
+  line-height: 1.4;
+}
+
 .hb-btn {
   border-radius: 0.55rem;
   font-weight: 600;
@@ -6307,6 +6338,106 @@ html.hb-view-max .hb-topbar {
   50% {
     opacity: 0.55;
   }
+}
+
+/* —— Factory —— */
+.hb-home-card--factory .hb-home-card-icon {
+  --hb-card-tone: #b45309;
+}
+
+.hb-factory-list {
+  overflow-y: visible;
+  overscroll-behavior: contain;
+  max-height: none;
+}
+
+@media (min-width: 640px) {
+  .hb-factory-list {
+    overflow-y: auto;
+    max-height: min(32rem, 55vh);
+  }
+}
+
+.hb-factory-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  height: 100%;
+  padding: 0.75rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 420px) {
+  .hb-factory-page {
+    padding: 0.65rem;
+  }
+}
+
+.hb-factory-floor-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (min-width: 1280px) {
+  .hb-factory-floor-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+.hb-factory-ledger {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(24rem, 45vh);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hb-factory-stages {
+  display: flex;
+  gap: 0.4rem;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  max-width: 100%;
+  padding-bottom: 0.25rem;
+  scroll-snap-type: x proximity;
+}
+
+.hb-factory-stage {
+  flex: 0 0 auto;
+  width: 8.75rem;
+  max-width: 72vw;
+  scroll-snap-align: start;
+}
+
+.hb-factory-spark {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: 2.5rem;
+}
+
+.hb-factory-settings-pop {
+  position: static;
+  flex: 1 0 100%;
+  width: 100%;
+  max-width: 36rem;
+  min-width: 0;
+  margin-top: 0.35rem;
+  max-height: min(32rem, 70vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* —— Home Base Bots —— */

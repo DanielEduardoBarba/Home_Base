@@ -92,6 +92,10 @@ const HomeAgentTab = dynamic(
   () => import('./components/HomeAgentTab').then((m) => m.HomeAgentTab),
   { ssr: false, loading: tabFallback },
 )
+const FactoryScene = dynamic(
+  () => import('./components/factory/FactoryScene').then((m) => m.FactoryScene),
+  { ssr: false, loading: tabFallback },
+)
 const HomeBotsTab = dynamic(
   () => import('./components/HomeBotsTab').then((m) => m.HomeBotsTab),
   { ssr: false, loading: tabFallback },
@@ -244,12 +248,14 @@ function AuthedApp() {
     tab,
     workItem,
     selectedId,
+    floorId,
     routesReady,
     bootstrapped,
     setArea,
     setTab,
     setWorkItem,
     setSelectedId,
+    setFloorId,
     setRoutesReady,
     setBootstrapped,
     applyScene,
@@ -321,9 +327,15 @@ function AuthedApp() {
       tab: boot.loc.tab,
       workItem: boot.loc.workItem,
       selectedId: boot.loc.selectedId,
+      floorId: boot.loc.floorId || '',
     })
     if (boot.loc.selectedId) writeWorkPlace(boot.loc.selectedId, { item: boot.loc.workItem })
-    const canonical = serializeAppPath({ area, tab: boot.loc.tab, workItem: boot.loc.workItem })
+    const canonical = serializeAppPath({
+      area,
+      tab: boot.loc.tab,
+      workItem: boot.loc.workItem,
+      ...(boot.loc.floorId ? { floorId: boot.loc.floorId } : {}),
+    })
     if (window.location.pathname !== canonical) {
       window.history.replaceState({ hb: true }, '', canonical)
     }
@@ -361,12 +373,13 @@ function AuthedApp() {
     const target = coerceArea(next)
     setNotFoundPath(null)
     writeLastArea(target)
+    setFloorId('')
     setArea(target)
     setMoreOpen(false)
     closeInbox()
     logActivity('nav', `Area → ${target}`, { area: target })
     presenceHeartbeat({ area: target, tab })
-  }, [area, closeInbox, notFoundPath, tab])
+  }, [area, closeInbox, notFoundPath, setFloorId, tab])
 
   useEffect(() => {
     if (tab === 'view') setViewVisited(true)
@@ -539,17 +552,20 @@ function AuthedApp() {
       area,
       tab,
       workItem,
+      floorId,
       currentPath: window.location.pathname,
     })
     if (!decision.write) return
     window.history.pushState({ hb: true }, '', decision.path)
-  }, [area, tab, workItem, routesReady, bootstrapped, notFoundPath])
+  }, [area, tab, workItem, floorId, routesReady, bootstrapped, notFoundPath])
 
   useEffect(() => {
     const onPop = () => {
       void (async () => {
         if (!(await confirmNavigation())) {
-          const path = notFoundPath || serializeAppPath({ area, tab, workItem })
+          const path =
+            notFoundPath ||
+            serializeAppPath({ area, tab, workItem, ...(floorId ? { floorId } : {}) })
           window.history.pushState({ hb: true }, '', path)
           return
         }
@@ -562,6 +578,7 @@ function AuthedApp() {
         setNotFoundPath(null)
         const nextArea = coerceArea(parsed.loc.area)
         setArea(nextArea)
+        setFloorId(parsed.loc.floorId || '')
         setTab(parsed.loc.tab)
         setWorkItem(parsed.loc.workItem)
         writeLastArea(nextArea)
@@ -570,7 +587,7 @@ function AuthedApp() {
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [area, tab, workItem, notFoundPath])
+  }, [area, floorId, setFloorId, tab, workItem, notFoundPath])
 
   const selectProject = useCallback(async (id: string) => {
     if (id === selectedId) return
@@ -815,6 +832,10 @@ function AuthedApp() {
               unlockAudio()
               goArea('homework')
             }}
+            onOpenFactory={() => {
+              unlockAudio()
+              goArea('factory')
+            }}
             onOpenAccess={() => {
               unlockAudio()
               goArea('access')
@@ -906,6 +927,30 @@ function AuthedApp() {
             selectedId={selectedId}
             onSelect={selectProject}
             onHome={() => goArea('home')}
+          />
+        </main>
+        <ToastStack />
+        <NotificationCenter />
+      </div>
+    )
+  }
+
+  if (area === 'factory') {
+    return (
+      <div className="hb-app-shell h-full flex flex-col">
+        <PullToRefresh onRefresh={refresh} />
+        {refreshing && (
+          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
+            <div className="hb-spinner" />
+          </div>
+        )}
+        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
+          <FactoryScene
+            floorId={floorId}
+            projects={projects}
+            onHome={() => void goArea('home')}
+            onOpenFloor={(id) => setFloorId(id)}
+            onCloseFloor={() => setFloorId('')}
           />
         </main>
         <ToastStack />

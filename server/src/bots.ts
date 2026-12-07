@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
@@ -25,6 +26,7 @@ import {
   type Project,
 } from "./config";
 import { HttpError } from "./auth";
+import { isVerifiedHumanActor } from "./factory/actor";
 import { botSkillFilesPrompt } from "./bot_skill_files";
 import { detectSeatUser } from "./shell_env";
 import { chownSeatUser, ensureSeatOwnedDir, validateWorkspaceName } from "./workspace";
@@ -42,6 +44,9 @@ import {
 
 export const BOT_WORKSPACE_MARKER = ".homebase-bot-workspace";
 export const BOT_WORKSPACE_TOMBSTONE = ".homebase-bot-removed";
+
+/** Factory bots per Floor, including the hidden Floor Manager (F1-AC29). */
+export const FACTORY_BOTS_PER_FLOOR = 12;
 
 /** 1.27: workstream (ongoing project state) and entity (people, orgs, accounts) join the typed kinds. */
 export type BotMemoryKind = "preference" | "rule" | "fact" | "work_log" | "workstream" | "entity";
@@ -213,6 +218,10 @@ export type BotProfile = {
    * set or clear it. The operator's chat-read tool is scoped by this flag.
    */
   isTest?: boolean;
+  /** Factory Floor id when this seatmate is a Factory / Floor Manager bot (J4). */
+  factoryFloorId?: string;
+  /** Factory role, e.g. floor_manager (J4). */
+  factoryRole?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -451,6 +460,9 @@ export function setPrimaryBot(botId: string | null): { primaryBotId: string | nu
   if (botId == null || !String(botId).trim()) {
     store.primaryBotId = null;
   } else {
+    if (isFloorManagerTarget(String(botId))) {
+      throw new HttpError(404, "open it from its Floor");
+    }
     const bot = store.bots.find((b) => b.id === botId || b.slug === botId);
     if (!bot) throw new HttpError(404, "bot not found");
     store.primaryBotId = bot.id;
@@ -596,7 +608,40 @@ function publicBot(b: BotProfile): BotProfile {
   return { ...b, skills: normalizeBotSkills(b.skills) };
 }
 
-export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
+function isFactoryBot(b: BotProfile): boolean {
+  return Boolean(String(b.factoryFloorId || "").trim()) || b.factoryRole === "floor_manager";
+}
+
+function isFloorManagerBot(b: BotProfile): boolean {
+  return b.factoryRole === "floor_manager";
+}
+
+function findBotRecord(botId: string): BotProfile | null {
+  const id = String(botId || "").trim();
+  if (!id) return null;
+  return (
+    readStore().bots.find((x) => x.id === id || x.slug === id || x.projectId === id) ??
+    null
+  );
+}
+
+/** Floor-scoped read. Not the Bots roster and not getBot. */
+export function listFactoryBotsForFloor(floorId: string): BotProfile[] {
+  const id = String(floorId || "").trim();
+  if (!id) return [];
+  return readStore()
+    .bots.filter((b) => b.factoryFloorId === id)
+    .map(publicBot);
+}
+
+/** Floor-scoped by-id read for Factory server code. HTTP/MCP use getBot. */
+export function findFactoryBot(botId: string): BotProfile | null {
+  const b = findBotRecord(botId);
+  if (!b || !isFactoryBot(b)) return null;
+  return publicBot(b);
+}
+
+export function listBotRoster(opts: { includeHidden?: boolean; actor?: unknown } = {}): {
   sections: BotSection[];
   bots: BotProfile[];
   groups: BotGroup[];
@@ -610,9 +655,12 @@ export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
 } {
   ensureSharedBrowserTestingMemory();
   const store = readStore();
-  const bots = opts.includeHidden
-    ? store.bots
-    : store.bots.filter((b) => !b.hidden);
+  // Factory bots (including the hidden Floor Manager) stay out of the Bots
+  // roster unless the caller passed a server-derived human session.
+  // includeHidden must not reveal them, and a request-shaped actor cannot.
+  const revealFactory = isVerifiedHumanActor(opts.actor);
+  const pool = revealFactory ? store.bots : store.bots.filter((b) => !isFactoryBot(b));
+  const bots = opts.includeHidden ? pool : pool.filter((b) => !b.hidden);
   const primaryId =
     store.primaryBotId && store.bots.some((b) => b.id === store.primaryBotId)
       ? store.primaryBotId
@@ -633,15 +681,82 @@ export function listBotRoster(opts: { includeHidden?: boolean } = {}): {
     primaryBotId: primaryId,
     collabLevel: normalizeBotLevel(store.collabLevel),
     reasoningDepth: normalizeBotLevel(store.reasoningDepth),
-    hiddenCount: store.bots.filter((b) => b.hidden).length,
+    hiddenCount: store.bots.filter((b) => b.hidden && !isFactoryBot(b)).length,
   };
 }
 
-export function getBot(botId: string): BotProfile | null {
-  const id = String(botId || "").trim();
-  if (!id) return null;
-  const b = readStore().bots.find((x) => x.id === id || x.slug === id || x.projectId === id);
-  return b ? publicBot(b) : null;
+export function isFloorManagerTarget(idOrSlug: string): boolean {
+  const b = findBotRecord(idOrSlug);
+  return Boolean(b && isFloorManagerBot(b));
+}
+
+/** True when id, slug, or project id is any Factory bot, including the Manager. */
+export function isFactoryBotTarget(idOrSlug: string): boolean {
+  const b = findBotRecord(idOrSlug);
+  return Boolean(b && isFactoryBot(b));
+}
+
+function argTargetsFactoryBot(value: unknown): boolean {
+  if (typeof value === "string") return isFactoryBotTarget(value.trim());
+  if (Array.isArray(value)) return value.some((item) => argTargetsFactoryBot(item));
+  return false;
+}
+
+/** MCP bot tools must not target a Factory bot, including the hidden Floor Manager. */
+export function assertNotFloorManagerArgs(args: Record<string, unknown> | null | undefined): void {
+  if (!args) return;
+  for (const key of [
+    "botId",
+    "id",
+    "bot",
+    "slug",
+    "name",
+    "readerBotId",
+    "targetBotId",
+    "projectId",
+    "botIds",
+    "leadBotId",
+  ] as const) {
+    if (argTargetsFactoryBot(args[key])) {
+      throw new HttpError(404, "open it from its Floor");
+    }
+  }
+}
+
+/** True when a path is the Floor Manager workspace or a child of it. */
+export function isFloorManagerWorkspacePath(path: string): boolean {
+  const raw = String(path || "").trim();
+  if (!raw) return false;
+  const abs = canonicalExistingPath(raw);
+  for (const bot of readStore().bots) {
+    if (!isFloorManagerBot(bot)) continue;
+    const root = canonicalExistingPath(bot.workspacePath);
+    if (abs === root || abs.startsWith(root + "/")) return true;
+  }
+  return false;
+}
+
+function canonicalExistingPath(path: string): string {
+  const abs = resolve(path);
+  try {
+    if (existsSync(abs)) return realpathSync(abs);
+  } catch {
+    /* keep the normalized path */
+  }
+  return abs;
+}
+
+function refuseFloorManager(bot: BotProfile): void {
+  // Every Factory bot, not only the Floor Manager. Generic bot mutations
+  // would otherwise rename or hard-delete a developer/qa seat (F1-AC7/AC8).
+  if (isFactoryBot(bot)) throw new HttpError(404, "open it from its Floor");
+}
+
+export function getBot(botId: string, opts?: { actor?: unknown }): BotProfile | null {
+  const b = findBotRecord(botId);
+  if (!b) return null;
+  if (isFactoryBot(b) && !isVerifiedHumanActor(opts?.actor)) return null;
+  return publicBot(b);
 }
 
 async function loadCursor() {
@@ -731,6 +846,93 @@ export async function createBot(input: {
   return publicBot(bot);
 }
 
+/**
+ * Sync helper for Factory Floor Manager / Factory bots (phase 1 J4).
+ * Always hidden from the sidebar; tagged with factoryFloorId + factoryRole.
+ */
+export function createHiddenFactoryBot(input: {
+  name: string;
+  slug: string;
+  label?: string;
+  instructions?: string;
+  factoryFloorId: string;
+  factoryRole: string;
+  avatar?: string;
+  color?: string;
+  /**
+   * DevCon1 Floors share the devcon1 Chrome profile. Any other Floor stays
+   * unassigned so it gets an isolated profile (F1-AC6).
+   */
+  side?: "devcon1" | "unassigned";
+}): BotProfile {
+  const name = String(input.name || "").trim();
+  if (!name) throw new HttpError(400, "name required");
+  const slug = String(input.slug || "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .toLowerCase();
+  const nameErr = validateWorkspaceName(slug);
+  if (nameErr) throw new HttpError(400, nameErr);
+  const factoryFloorId = String(input.factoryFloorId || "").trim();
+  const factoryRole = String(input.factoryRole || "").trim();
+  if (!factoryFloorId || !factoryRole) {
+    throw new HttpError(400, "factoryFloorId and factoryRole required");
+  }
+
+  const store = readStore();
+  const onFloor = store.bots.filter((b) => b.factoryFloorId === factoryFloorId).length;
+  if (onFloor >= FACTORY_BOTS_PER_FLOOR) {
+    throw new HttpError(400, "at most 12 Factory Bots per Floor");
+  }
+
+  let uniqueSlug = slug;
+  let n = 2;
+  while (store.bots.some((b) => b.slug === uniqueSlug)) {
+    uniqueSlug = `${slug.slice(0, 40)}-${n}`;
+    n += 1;
+  }
+
+  // Dynamic import avoided: createChat is sync.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { createChat } = require("./cursor") as typeof import("./cursor");
+  const { path: workspacePath, project } = ensureBotFolder(uniqueSlug);
+  const chat = createChat(project.id, {
+    title: name,
+    cwd: workspacePath,
+    origin: "agent",
+  });
+
+  const now = Date.now();
+  const bot: BotProfile = {
+    id: newId(),
+    name,
+    slug: uniqueSlug,
+    label: input.label ? String(input.label).trim().slice(0, 48) : undefined,
+    color: String(input.color || pickColor(store.bots.length)).slice(0, 16),
+    avatar: String(input.avatar || "FM").slice(0, 4),
+    instructions: String(
+      input.instructions || "Factory Floor Manager.",
+    ).slice(0, 8000),
+    sectionId: null,
+    pinned: false,
+    hidden: true,
+    projectId: project.id,
+    workspacePath,
+    primaryChatId: chat.id,
+    chatMode: "agent",
+    skills: normalizeBotSkills({ browser: false, vision: false }),
+    side: input.side === "devcon1" ? "devcon1" : "unassigned",
+    factoryFloorId,
+    factoryRole,
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.bots.push(bot);
+  store.memoryByBotId[bot.id] = store.memoryByBotId[bot.id] || [];
+  writeStore(store);
+  return publicBot(bot);
+}
+
 export function updateBot(
   botId: string,
   patch: Partial<{
@@ -754,6 +956,7 @@ export function updateBot(
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
   if (idx < 0) throw new HttpError(404, "bot not found");
   const bot = store.bots[idx]!;
+  refuseFloorManager(bot);
 
   if (patch.name != null) {
     const name = String(patch.name).trim();
@@ -832,6 +1035,8 @@ export function renameBotSlugInStore(
   rawSlug: unknown,
 ): { bot: BotProfile; oldPath: string; newPath: string } {
   const slug = normalizeBotSlug(rawSlug);
+  const existing = findBotRecord(botId);
+  if (existing) refuseFloorManager(existing);
   const store = readStore();
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
   if (idx < 0) throw new HttpError(404, "bot not found");
@@ -866,7 +1071,7 @@ export function renameBotSlugInStore(
   return { bot: publicBot(bot), oldPath, newPath };
 }
 
-export function deleteBot(botId: string): { ok: true; projectId: string } {
+function removeBotRecord(botId: string): BotProfile {
   const store = readStore();
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
   if (idx < 0) throw new HttpError(404, "bot not found");
@@ -900,7 +1105,32 @@ export function deleteBot(botId: string): { ok: true; projectId: string } {
   } catch {
     /* ignore */
   }
+  return bot;
+}
+
+export function deleteBot(botId: string): { ok: true; projectId: string } {
+  const existing = findBotRecord(botId);
+  if (!existing) throw new HttpError(404, "bot not found");
+  refuseFloorManager(existing);
+  const bot = removeBotRecord(existing.id);
   return { ok: true, projectId: bot.projectId };
+}
+
+/** Drop Factory bots left behind when Floor create rolls back. Not a user delete. */
+export function discardFloorBots(floorId: string): number {
+  const id = String(floorId || "").trim();
+  if (!id) return 0;
+  const victims = readStore()
+    .bots.filter((b) => b.factoryFloorId === id)
+    .map((b) => b.id);
+  for (const botId of victims) {
+    try {
+      removeBotRecord(botId);
+    } catch {
+      /* keep going so the floor record can still be removed */
+    }
+  }
+  return victims.length;
 }
 
 export function upsertBotSection(input: {
@@ -964,6 +1194,10 @@ export function addBotMemory(input: {
 }): BotMemoryItem {
   const text = String(input.text || "").trim();
   if (!text) throw new HttpError(400, "text required");
+  const memoryBot = String(input.botId || "").trim();
+  if (memoryBot && isFactoryBotTarget(memoryBot)) {
+    throw new HttpError(404, "open it from its Floor");
+  }
   if (text.length > 2000) throw new HttpError(400, "memory text too long (max 2000)");
   const kind: BotMemoryKind = normalizeMemoryKind(input.kind);
   const now = Date.now();
@@ -1376,6 +1610,7 @@ export async function createBotGroup(input: {
   const store = readStore();
   const bots: BotProfile[] = [];
   for (const id of ids) {
+    if (isFactoryBotTarget(id)) throw new HttpError(404, "open it from its Floor");
     const b = store.bots.find((x) => x.id === id || x.slug === id);
     if (!b) throw new HttpError(404, `bot not found: ${id}`);
     bots.push(b);
@@ -1437,6 +1672,7 @@ export function updateBotGroup(
       throw new HttpError(400, "group needs 2–6 bots");
     }
     for (const id of ids) {
+      if (isFactoryBotTarget(id)) throw new HttpError(404, "open it from its Floor");
       if (!store.bots.some((b) => b.id === id)) {
         throw new HttpError(404, `bot not found: ${id}`);
       }
@@ -1451,6 +1687,9 @@ export function updateBotGroup(
     g.sectionId = patch.sectionId;
   }
   if (patch.leadBotId !== undefined) {
+    if (patch.leadBotId && isFactoryBotTarget(patch.leadBotId)) {
+      throw new HttpError(404, "open it from its Floor");
+    }
     if (patch.leadBotId && !g.botIds.includes(patch.leadBotId)) {
       throw new HttpError(400, "lead must be a member of the group");
     }
@@ -1480,8 +1719,11 @@ export function groupMembers(group: BotGroup): BotProfile[] {
   const store = readStore();
   return group.botIds
     .map((id) => store.bots.find((b) => b.id === id))
-    .filter(Boolean)
-    .map((b) => publicBot(b as BotProfile));
+    .filter((b): b is BotProfile => {
+      if (!b) return false;
+      return !isFloorManagerBot(b);
+    })
+    .map((b) => publicBot(b));
 }
 
 /**
@@ -1508,6 +1750,7 @@ export async function ensureGroupSeat(groupId: string, botId: string): Promise<s
   if (!g) throw new HttpError(404, "group not found");
   const bot = store.bots.find((b) => b.id === botId);
   if (!bot || !g.botIds.includes(bot.id)) throw new HttpError(404, "bot is not in this group");
+  if (isFloorManagerBot(bot)) throw new HttpError(404, "open it from its Floor");
   const { createChat, getWorkspace, markSeatChat } = await loadCursor();
   const existing = g.seats?.[bot.id];
   if (existing && getWorkspace(bot.projectId).tabs.some((t) => t.id === existing)) {
@@ -1605,6 +1848,8 @@ export async function botChatSend(input: {
   mode?: BotChatMode | string;
   /** Optional one-shot model for this run (does not persist). */
   model?: string;
+  /** Set only by the Factory floor route. Generic callers cannot drive the Floor Manager. */
+  factoryInternal?: boolean;
 }): Promise<{
   ok: boolean;
   botId: string;
@@ -1615,8 +1860,13 @@ export async function botChatSend(input: {
   model?: string;
   mode?: BotChatMode;
 }> {
-  const bot = getBot(input.botId);
+  // Internal record: chat dispatch must still find a Factory bot by id.
+  // Listing and getBot stay hidden unless the caller is a verified human.
+  const bot = findBotRecord(input.botId);
   if (!bot) throw new HttpError(404, "bot not found");
+  if (isFloorManagerBot(bot) && input.factoryInternal !== true) {
+    throw new HttpError(404, "open it from its Floor");
+  }
   const prompt = String(input.prompt || "").trim();
   if (!prompt) throw new HttpError(400, "prompt required");
 
@@ -1669,6 +1919,45 @@ export async function botChatSend(input: {
   if (!model) return fail("No model is configured");
 
   try {
+    // Test-only stub runtime: both HB_BOT_RUNTIME=stub and
+    // HB_ALLOW_STUB_RUNTIME=1, and never in a production build.
+    // One variable alone falls through to the real runtime for every bot.
+    const { isBotRuntimeStubEnabled, stubBotRun } = await import("./bot_runtime");
+    if (isBotRuntimeStubEnabled()) {
+      const stub = stubBotRun({
+        prompt,
+        botId: bot.id,
+        role: bot.factoryRole || "bot",
+      });
+      // Append a deterministic assistant row so tests can assert without SDK.
+      try {
+        const { saveChatWorkspace } = await loadCursor();
+        const ws2 = getWorkspace(bot.projectId);
+        const tab = ws2.tabs.find((t) => t.id === chatId);
+        if (tab) {
+          tab.messages.push({
+            id: `stub-${Date.now().toString(36)}`,
+            role: "assistant",
+            text: stub.reply,
+            at: Date.now(),
+            model: stub.model,
+          } as (typeof tab.messages)[number]);
+          saveChatWorkspace(bot.projectId, { now: true });
+        }
+      } catch {
+        /* best-effort transcript */
+      }
+      return {
+        ok: true,
+        botId: bot.id,
+        projectId: bot.projectId,
+        chatId,
+        status: "started" as const,
+        model: stub.model,
+        mode,
+      };
+    }
+
     // The bot's persona/memory is injected by the run itself (wrapPrompt), so
     // only the controller's words land in the transcript. Queue behind any
     // in-flight work instead of cancelling it — a routine or remote controller

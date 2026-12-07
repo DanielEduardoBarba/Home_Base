@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   dialogDomProps,
+  dialogEscapeTarget,
   findCancelElement,
   focusableElements,
   initialFocusTarget,
@@ -17,6 +18,14 @@ describe('resolveInitialFocusMode', () => {
   })
   test('explicit initialFocus wins over confirm', () => {
     expect(resolveInitialFocusMode({ confirm: true, initialFocus: 'first' })).toBe('first')
+  })
+})
+
+describe('dialogEscapeTarget', () => {
+  test('Escape on a confirm dialog closes only the confirm, not Settings', () => {
+    expect(dialogEscapeTarget(['settings', 'confirm'])).toBe('confirm')
+    expect(dialogEscapeTarget(['settings'])).toBe('settings')
+    expect(dialogEscapeTarget([])).toBeNull()
   })
 })
 

@@ -47,7 +47,13 @@ export function requireAdminMcp(args?: Record<string, unknown>): void {
 }
 
 /** Operator read tools that must not accept a run secret or bot token in args. */
-export const ADMIN_MCP_ONLY_TOOLS = new Set(["homebase_bot_chat_read", "homebase_bot_approvals_list"]);
+export const ADMIN_MCP_ONLY_TOOLS = new Set([
+  "homebase_bot_chat_read",
+  "homebase_bot_approvals_list",
+  "homebase_factory_floor_list",
+  "homebase_factory_floor_get",
+  "homebase_factory_ledger_read",
+]);
 
 /** If this tools/call slipped a run hook secret or bot token into args, why (else null). */
 export function forbiddenAdminReadToolArgs(

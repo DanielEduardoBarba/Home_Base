@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { getBotHookPublicStatus } from "./bot_hooks";
 import { readCursorSdkVersion } from "./cursor_sdk_version";
+import { registerFactoryRoutes } from "./factory/routes";
 import { z } from "zod";
 import {
   appPinStatus,
@@ -154,6 +155,9 @@ import {
   getBotsLevelMeta,
   getBotsSettings,
   listBotMemory,
+  isFactoryBotTarget,
+  isFloorManagerTarget,
+  isFloorManagerWorkspacePath,
   listBotRoster,
   setBotsSettings,
   setPrimaryBot,
@@ -2273,6 +2277,19 @@ app.post("/api/internal/notify", async (c) => {
   return c.json({ ok: true, id: item.id });
 });
 
+app.use("/api/cursor/:projectId", async (c, next) => {
+  if (isFloorManagerTarget(c.req.param("projectId") || "")) {
+    throw new HttpError(404, "open it from its Floor");
+  }
+  await next();
+});
+app.use("/api/cursor/:projectId/*", async (c, next) => {
+  if (isFloorManagerTarget(c.req.param("projectId") || "")) {
+    throw new HttpError(404, "open it from its Floor");
+  }
+  await next();
+});
+
 app.get("/api/cursor/:projectId/chats", async (c) => {
   const projectId = c.req.param("projectId");
   await requireAuth(c);
@@ -2288,6 +2305,9 @@ app.post("/api/cursor/:projectId/chats", async (c) => {
       cwd: z.string().max(500).optional(),
     })
     .parse(await readJson(c).catch(() => ({})));
+  if (body.cwd && isFloorManagerWorkspacePath(body.cwd)) {
+    throw new HttpError(404, "open it from its Floor");
+  }
   const tab = createChat(projectId, {
     title: body.title,
     cwd: body.cwd,
@@ -3410,6 +3430,25 @@ app.delete("/api/bots/groups/:groupId", async (c) => {
   return c.json(deleteBotGroup(c.req.param("groupId")));
 });
 
+app.use("/api/bots/:botId", async (c, next) => {
+  if (isFactoryBotTarget(c.req.param("botId") || "")) {
+    throw new HttpError(404, {
+      message: "open it from its Floor",
+      code: "factory_bot",
+    });
+  }
+  await next();
+});
+app.use("/api/bots/:botId/*", async (c, next) => {
+  if (isFactoryBotTarget(c.req.param("botId") || "")) {
+    throw new HttpError(404, {
+      message: "open it from its Floor",
+      code: "factory_bot",
+    });
+  }
+  await next();
+});
+
 app.get("/api/bots/:botId/memory", async (c) => {
   await requireAuth(c);
   return c.json(listBotMemory(c.req.param("botId")));
@@ -3933,6 +3972,7 @@ app.post("/api/contingency/execute", async (c) => {
 });
 
 registerCloudAgentRoutes(app);
+registerFactoryRoutes(app);
 
 app.get("*", async (c) => {
   const path = new URL(c.req.url).pathname;

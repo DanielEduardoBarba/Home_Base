@@ -12,6 +12,7 @@ type Props = {
   hostLink?: 'live' | 'reconnecting' | 'unreachable'
   vpnActive?: boolean | null
   onOpenHomework: () => void
+  onOpenFactory: () => void
   onOpenAccess: () => void
   onOpenAgent: () => void
   onOpenBots: () => void
@@ -29,17 +30,20 @@ function HomeCard({
   badge,
   icon,
   onClick,
+  testId,
 }: {
-  tone: 'work' | 'agent' | 'bots' | 'vision' | 'usage' | 'settings' | 'access' | 'contingency' | 'cloud'
+  tone: 'work' | 'agent' | 'bots' | 'vision' | 'usage' | 'settings' | 'access' | 'contingency' | 'cloud' | 'factory'
   label: string
   desc: string
   badge?: string
   icon: ReactNode
   onClick: () => void
+  testId?: string
 }) {
   return (
     <button
       type="button"
+      data-testid={testId}
       className={`hb-home-card hb-home-card--${tone}${badge ? ' hb-home-card--advanced' : ''}`}
       onClick={onClick}
     >
@@ -70,6 +74,7 @@ export function HomeDashboard({
   hostLink = 'live',
   vpnActive = null,
   onOpenHomework,
+  onOpenFactory,
   onOpenAccess,
   onOpenAgent,
   onOpenBots,
@@ -128,6 +133,19 @@ export function HomeDashboard({
         </header>
 
         <div className="hb-home-actions" role="navigation" aria-label="Areas">
+          <HomeCard
+            tone="factory"
+            testId="factory-nav"
+            label="Factory"
+            desc="Floors, teams, and progress. Bots here stay out of the Bots list."
+            onClick={onOpenFactory}
+            icon={
+              <>
+                <path d="M4 20V9l8-5 8 5v11" />
+                <path d="M9 20v-6h6v6" />
+              </>
+            }
+          />
           <HomeCard
             tone="work"
             label="Work"
