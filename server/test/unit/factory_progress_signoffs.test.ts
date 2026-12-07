@@ -20,6 +20,7 @@ import {
   failItem,
   reopenItem,
   getProgress,
+  computeEta,
   claimDoesNotChangeProgress,
   _resetProgressForTests,
 } from "../../src/factory/progress";
@@ -28,7 +29,7 @@ import {
   recordSignoff,
   evaluateStageGate,
 } from "../../src/factory/signoffs";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const actor = { type: "human" as const, id: "dan" };
 const human = verifiedHumanFromSession({ sub: "dan" });
@@ -76,7 +77,7 @@ describe("factory progress + sign-offs", () => {
     verifyItem({ floorId: f.id, itemId: items[0]!.id, actor: human, evidence });
     prog = getProgress(f.id, { stage: "build" });
     expect(prog.verifiedWeight).toBe(40);
-    expect(prog.percentVerified).toBe(40);
+    expect(prog.percentVerified).toBe(17.5);
 
     appendEntry({
       floorId: f.id,
@@ -88,7 +89,7 @@ describe("factory progress + sign-offs", () => {
       source: "bot",
     });
     expect(claimDoesNotChangeProgress(f.id)).toBe(true);
-    expect(getProgress(f.id, { stage: "build" }).percentVerified).toBe(40);
+    expect(getProgress(f.id, { stage: "build" }).percentVerified).toBe(17.5);
     expect(readEntries(f.id).some((e) => e.kind === "claim")).toBe(true);
   });
 
@@ -317,7 +318,7 @@ describe("factory progress + sign-offs", () => {
     let prog = getProgress(f.id);
     expect(prog.verifiedWeight).toBe(60);
     expect(prog.drops).toHaveLength(1);
-    expect(prog.drops[0]!.delta).toBe(-40);
+    expect(prog.drops[0]!.delta).toBe(-17.5);
     expect(prog.drops[0]!.reason).toBe("API regression");
     expect(prog.drops[0]!.itemId).toBe(items[0]!.id);
     expect(prog.drops[0]!.stage).toBe("build");
@@ -331,7 +332,7 @@ describe("factory progress + sign-offs", () => {
     prog = getProgress(f.id);
     expect(prog.verifiedWeight).toBe(0);
     expect(prog.drops).toHaveLength(2);
-    expect(prog.drops[1]!.delta).toBe(-60);
+    expect(prog.drops[1]!.delta).toBe(-17.5);
     expect(prog.drops[1]!.reason).toBe("UI needs another pass");
     expect(prog.percentVerified).toBe(0);
   });
@@ -457,7 +458,7 @@ describe("factory progress + sign-offs", () => {
     });
     verifyItem({ floorId: f.id, itemId: item!.id, actor: human, evidence });
     let prog = getProgress(f.id);
-    expect(prog.percentVerified).toBe(100);
+    expect(prog.percentVerified).toBe(35);
     const build = prog.stages.find((s) => s.stage === "build");
     expect(build?.percent).toBe(100);
     expect(build?.status).not.toBe("done");
@@ -474,7 +475,94 @@ describe("factory progress + sign-offs", () => {
     prog = getProgress(f.id);
     expect(prog.stages.find((s) => s.stage === "build")?.status).toBe("done");
     expect(prog.stages.find((s) => s.stage === "qa")?.status).toBe("not_started");
-    expect(prog.percentVerified).toBe(100);
+    expect(prog.percentVerified).toBe(35);
+  });
+
+  test("verifying the 2 Build items with every other stage not started gives 35%, not 100%", () => {
+    const f = createFloor({
+      name: "WeightedBuild",
+      idea: "stage weights",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    const items = registerItems({
+      floorId: f.id,
+      stage: "build",
+      actor,
+      items: [
+        { label: "API", weight: 1 },
+        { label: "UI", weight: 99 },
+      ],
+    });
+    verifyItem({ floorId: f.id, itemId: items[0]!.id, actor: human, evidence });
+    let prog = getProgress(f.id);
+    expect(prog.percentVerified).toBe(17.5);
+    expect(prog.history.map((point) => point.percent)).toEqual([17.5]);
+    verifyItem({ floorId: f.id, itemId: items[1]!.id, actor: human, evidence });
+    prog = getProgress(f.id);
+    expect(prog.percentVerified).toBe(35);
+    expect(prog.percentVerified).not.toBe(100);
+    expect(prog.stages.find((s) => s.stage === "build")?.percent).toBe(100);
+    expect(prog.stages.find((s) => s.stage === "feasibility")?.percent).toBe(0);
+    expect(prog.history.map((point) => point.percent)).toEqual([17.5, 35]);
+    failItem({
+      floorId: f.id,
+      itemId: items[0]!.id,
+      actor: human,
+      reason: "API regression",
+    });
+    prog = getProgress(f.id);
+    expect(prog.percentVerified).toBe(17.5);
+    expect(prog.drops[0]!.delta).toBe(-17.5);
+    expect(prog.history.at(-1)?.percent).toBe(17.5);
+  });
+
+  test("an empty stage counts its weight only after a human qa or ops pass on a valid chain", () => {
+    const f = createFloor({
+      name: "EmptyStage",
+      idea: "sign-off weight",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    recordSignoff({
+      floorId: f.id,
+      role: "stage",
+      stage: "feasibility",
+      actor: human,
+      evidence: qaReport,
+    });
+    expect(getProgress(f.id).percentVerified).toBe(0);
+    recordSignoff({
+      floorId: f.id,
+      role: "qa",
+      stage: "feasibility",
+      actor: human,
+      evidence: qaReport,
+      verdict: "pass",
+    });
+    expect(getProgress(f.id).percentVerified).toBe(5);
+    const path = _ledgerPathForTests(f.id);
+    const lines = readFileSync(path, "utf8").trim().split("\n");
+    const last = JSON.parse(lines[lines.length - 1]!) as { hash: string };
+    last.hash = "0".repeat(64);
+    lines[lines.length - 1] = JSON.stringify(last);
+    writeFileSync(path, lines.join("\n") + "\n");
+    expect(getProgress(f.id).percentVerified).toBe(0);
+  });
+
+  test("a collapsed ETA is unknown instead of 0–0 days", () => {
+    const eta = computeEta(
+      [
+        { ts: 1, weight: 1 },
+        { ts: 2, weight: 1 },
+        { ts: 3, weight: 1 },
+      ],
+      3,
+      3,
+    );
+    expect(eta).toEqual({ range: null, confidence: "unknown" });
+    expect(eta).not.toHaveProperty("minDays");
+    expect(eta).not.toHaveProperty("maxDays");
   });
 
   test("a wrapped actor is not a verified human, and the minter is not on the general module", () => {

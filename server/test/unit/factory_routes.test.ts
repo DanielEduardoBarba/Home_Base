@@ -394,7 +394,7 @@ describe("factory routes mutations", () => {
       evidence: report,
     });
     expect(verified.status).toBe(200);
-    expect(getProgress(floorId).percentVerified).toBe(100);
+    expect(getProgress(floorId).percentVerified).toBe(35);
 
     const bare = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
       stage: "build",
@@ -404,7 +404,7 @@ describe("factory routes mutations", () => {
       reason: "regressed",
     });
     expect(bare.status).toBe(400);
-    expect(getProgress(floorId).percentVerified).toBe(100);
+    expect(getProgress(floorId).percentVerified).toBe(35);
     expect(getProgress(floorId).drops).toHaveLength(0);
 
     const dropped = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {

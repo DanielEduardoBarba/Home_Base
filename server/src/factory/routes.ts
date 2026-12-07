@@ -432,6 +432,7 @@ export function registerFactoryRoutes(app: Hono): void {
           stage: item.stage,
           evidence,
           evidenceNote: reason,
+          verdict: verdict === "reopen" ? "reopen" : "fail",
         });
         return c.json({ ...signed, verdict, item });
       }
@@ -449,6 +450,7 @@ export function registerFactoryRoutes(app: Hono): void {
           actor: human,
           stage: item.stage,
           evidence,
+          verdict: "pass",
           ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
         });
         return c.json({ ...signed, verdict: "pass", item });
@@ -459,6 +461,7 @@ export function registerFactoryRoutes(app: Hono): void {
         actor: human,
         ...(body.stage ? { stage: stageOf(body.stage) } : {}),
         evidence,
+        verdict: "pass",
         ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
       });
       return c.json({ ...signed, verdict: "pass" });

@@ -18,6 +18,21 @@ import {
 export const DEVCON1_ENVIRONMENT_SCOPE = ["test", "staging"] as const;
 export type Devcon1Environment = (typeof DEVCON1_ENVIRONMENT_SCOPE)[number];
 
+/** Default plan weights. Tunable per Floor; any supplied table must sum to 100. */
+export const DEFAULT_STAGE_WEIGHTS: Record<FloorStage, number> = {
+  feasibility: 5,
+  spec1: 10,
+  spec2: 10,
+  diamond1: 2,
+  plan: 5,
+  build: 35,
+  qa: 13,
+  ui_judge: 5,
+  release: 5,
+  final_proving: 8,
+  diamond2: 2,
+};
+
 export type FloorSettings = {
   defaultModel: string;
   auditorRetries: number;
@@ -41,8 +56,8 @@ export type FloorSettings = {
   /** Fixed `["test","staging"]` for DevCon1-scoped toggles when isDevcon1. */
   environmentScope: Devcon1Environment[];
   /**
-   * Optional per-stage weights; when present values must be ≥0 and sum to 100.
-   * Not part of the §4.3 defaults table — validated on patch when supplied.
+   * Per-stage plan weights. Defaults sum to 100. A Floor may replace the table;
+   * a supplied table must still sum to 100.
    */
   stageWeights?: Partial<Record<FloorStage, number>>;
 };
@@ -156,6 +171,7 @@ function productDefaults(): FloorSettings {
     diamond1Required: true,
     diamond2Required: false,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
+    stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };
 }
 
@@ -182,6 +198,7 @@ function devcon1Defaults(): FloorSettings {
     diamond1Required: true,
     diamond2Required: true,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
+    stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };
 }
 
@@ -511,12 +528,11 @@ export function settingsForCreate(
   const extra = scrubSettings(supplied) as Record<string, unknown>;
   const out: Record<string, unknown> = { ...extra };
   for (const key of KNOWN_SETTING_KEYS) {
-    if (key === "stageWeights") continue; // only if caller supplied
+    if (key === "stageWeights") continue;
     out[key] = (defaults as Record<string, unknown>)[key];
   }
-  if (extra.stageWeights != null) {
-    out.stageWeights = extra.stageWeights;
-  }
+  out.stageWeights =
+    extra.stageWeights != null ? extra.stageWeights : { ...DEFAULT_STAGE_WEIGHTS };
   if (isDevcon1) {
     out.environmentScope = [...DEVCON1_ENVIRONMENT_SCOPE];
   }

@@ -110,6 +110,8 @@ export type RecordSignoffInput = {
   evidenceNote?: string;
   /** Must include a QA or Ops report. A note alone is not a report. */
   evidence?: EvidenceRef[];
+  /** pass fills an empty stage. fail and reopen do not. */
+  verdict?: "pass" | "fail" | "reopen";
 };
 
 /** Append a signoff ledger entry when the gate allows it. */
@@ -139,7 +141,10 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
       input.evidenceNote != null
         ? scrubText(String(input.evidenceNote))
         : `Sign-off: ${input.role}`,
-    data: { role: String(input.role) },
+    data: {
+      role: String(input.role),
+      ...(input.verdict ? { verdict: input.verdict } : {}),
+    },
     source: "human",
   });
 
