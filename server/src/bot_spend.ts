@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, chmodSy
 import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { HttpError } from "./auth";
+import { readCursorSdkVersion, reportTokenSpend } from "./cursor_sdk_version";
 
 const STORE_PATH = join(RUNTIME_DIR, "bot_spend.json");
 
@@ -132,15 +133,21 @@ function usageFor(s: Store, botId: string, now: number): BotSpendUsage {
   return s.usage[botId]!;
 }
 
-export function getBotSpend(botId: string, now = Date.now()): {
+export function getBotSpend(botId: string, now = Date.now(), sdkVersion?: string | null): {
   cap: BotSpendCap | null;
-  usage: BotSpendUsage;
+  usage: BotSpendUsage & { tokensKnown: boolean };
   over: boolean;
   reason: string;
   /** Set when an existing token cap is below the minimum (it keeps working as set). */
   warning?: string;
   /** Set when the token cap is too small for real work (about 2 model calls at 50,000). */
   capLabel?: string;
+  /**
+   * False on SDK 1.3.x (no model-call-completed). `tokenSpend` is then "unknown",
+   * never 0 and never "$0". Omit `sdkVersion` to use the package actually loaded.
+   */
+  tokensKnown: boolean;
+  tokenSpend: number | "unknown";
 } {
   const s = readStore();
   const usage = { ...usageFor(s, botId, now) };
@@ -148,7 +155,18 @@ export function getBotSpend(botId: string, now = Date.now()): {
   const reason = overReason(cap, usage, botId);
   const warning = capWarning(cap);
   const capLabel = spendCapLabel(cap?.maxTokens);
-  return { cap, usage, over: !!reason, reason, ...(warning ? { warning } : {}), ...(capLabel ? { capLabel } : {}) };
+  const version = sdkVersion === undefined ? readCursorSdkVersion() : sdkVersion;
+  const reported = reportTokenSpend(usage.tokens, version);
+  return {
+    cap,
+    usage: { ...usage, tokensKnown: reported.tokensKnown },
+    over: !!reason,
+    reason,
+    ...(warning ? { warning } : {}),
+    ...(capLabel ? { capLabel } : {}),
+    tokensKnown: reported.tokensKnown,
+    tokenSpend: reported.tokenSpend,
+  };
 }
 
 /**

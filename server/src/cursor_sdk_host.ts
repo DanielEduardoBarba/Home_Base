@@ -110,6 +110,32 @@ export async function probeSdkOwnerChildUid(
   }
 }
 
+type PumpWaiter = {
+  reject: (e: Error) => void;
+  promise?: Promise<unknown>;
+};
+
+/**
+ * Settle every in-flight IPC waiter when the pump dies (ipc bad size, EOF, …).
+ * A `.catch` is attached before `reject` so a done-promise that `send()` created
+ * but the caller has not awaited yet cannot become an unhandledRejection.
+ */
+export function failSdkPumpWaiters(
+  pumpError: Error,
+  groups: Array<Iterable<PumpWaiter>>,
+): void {
+  for (const group of groups) {
+    for (const w of group) {
+      if (w.promise) void w.promise.catch(() => undefined);
+      try {
+        w.reject(pumpError);
+      } catch {
+        /* one waiter must not strand the rest */
+      }
+    }
+  }
+}
+
 type WorkerSession = {
   ready: SdkWorkerReady;
   proc: Subprocess;
@@ -225,21 +251,33 @@ async function spawnSdkWorkerSession(
   const buf = { cur: new Uint8Array(0) };
 
   void (async () => {
-    const err = proc.stderr;
-    if (err && typeof err !== "number") {
-      const r = (err as ReadableStream<Uint8Array>).getReader();
-      const dec = new TextDecoder();
-      for (;;) {
-        const { done, value } = await r.read();
-        if (done) break;
-        const line = dec.decode(value).trim();
-        if (line) appendTrace("info", `sdk-worker: ${line}`, "cursor");
+    try {
+      const err = proc.stderr;
+      if (err && typeof err !== "number") {
+        const r = (err as ReadableStream<Uint8Array>).getReader();
+        const dec = new TextDecoder();
+        for (;;) {
+          const { done, value } = await r.read();
+          if (done) break;
+          const line = dec.decode(value).trim();
+          if (line) appendTrace("info", `sdk-worker: ${line}`, "cursor");
+        }
       }
+    } catch (e) {
+      appendTrace(
+        "warn",
+        `sdk-worker stderr ended: ${e instanceof Error ? e.message : String(e)}`,
+        "cursor",
+      );
     }
   })();
 
+  // Attach a handler before the race so a late readFrame rejection (the loser
+  // after the child exits) cannot surface as an unhandledRejection.
+  const readyRead = readFrame(reader, buf);
+  void readyRead.catch(() => undefined);
   const readyMsg = await Promise.race([
-    readFrame(reader, buf),
+    readyRead,
     proc.exited.then((code) => {
       throw new Error(`sdk-worker exited before ready (${code ?? "?"})`);
     }),
@@ -355,7 +393,7 @@ export async function createOwnerSdkAgentHandle(opts: {
 
   const waiters = new Map<
     string,
-    { resolve: (m: Json) => void; reject: (e: Error) => void }
+    { resolve: (m: Json) => void; reject: (e: Error) => void; promise: Promise<unknown> }
   >();
   const runDeltas = new Map<
     string,
@@ -370,6 +408,7 @@ export async function createOwnerSdkAgentHandle(opts: {
         error?: { message?: string; code?: string };
       }) => void;
       reject: (e: Error) => void;
+      promise: Promise<unknown>;
     }
   >();
 
@@ -452,33 +491,49 @@ export async function createOwnerSdkAgentHandle(opts: {
     } catch (e) {
       pumpError =
         e instanceof Error ? e : new Error(String(e ?? "sdk-worker pump end"));
-      for (const w of waiters.values()) w.reject(pumpError);
+      // Mark every waiter handled before reject so a frame error (ipc bad size)
+      // cannot become an unhandledRejection when send() has not returned yet.
+      failSdkPumpWaiters(pumpError, [waiters.values(), runDone.values()]);
       waiters.clear();
-      for (const w of runDone.values()) w.reject(pumpError);
       runDone.clear();
     }
   })();
+  void pump.catch((err) => {
+    appendTrace(
+      "error",
+      `sdk-worker pump: ${err instanceof Error ? err.message : String(err)}`,
+      "cursor",
+    );
+  });
 
   const request = (obj: Json, timeoutMs = 120_000): Promise<Json> => {
     if (pumpError) return Promise.reject(pumpError);
     const reqId = `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-    return new Promise<Json>((resolve, reject) => {
-      const t = setTimeout(() => {
-        waiters.delete(reqId);
-        reject(new Error(`sdk-worker request timeout (${obj.type})`));
-      }, timeoutMs);
-      waiters.set(reqId, {
-        resolve: (m) => {
-          clearTimeout(t);
-          resolve(m);
-        },
-        reject: (e) => {
-          clearTimeout(t);
-          reject(e);
-        },
-      });
-      session.send({ ...obj, reqId });
+    let resolveW!: (m: Json) => void;
+    let rejectW!: (e: Error) => void;
+    const promise = new Promise<Json>((resolve, reject) => {
+      resolveW = resolve;
+      rejectW = reject;
     });
+    // Handled even if the caller has not awaited yet (pump can reject first).
+    void promise.catch(() => undefined);
+    const t = setTimeout(() => {
+      waiters.delete(reqId);
+      rejectW(new Error(`sdk-worker request timeout (${obj.type})`));
+    }, timeoutMs);
+    waiters.set(reqId, {
+      resolve: (m) => {
+        clearTimeout(t);
+        resolveW(m);
+      },
+      reject: (e) => {
+        clearTimeout(t);
+        rejectW(e);
+      },
+      promise,
+    });
+    session.send({ ...obj, reqId });
+    return promise;
   };
 
   const created = await request(buildWorkerCreateMessage({ ...opts, toolMeta }));
@@ -493,13 +548,24 @@ export async function createOwnerSdkAgentHandle(opts: {
       if (options?.onDelta) {
         runDeltas.set(runId, (update) => options.onDelta!({ update }));
       }
+      let resolveDone!: (r: {
+        status?: string;
+        result?: string;
+        error?: { message?: string; code?: string };
+      }) => void;
+      let rejectDone!: (e: Error) => void;
       const donePromise = new Promise<{
         status?: string;
         result?: string;
         error?: { message?: string; code?: string };
       }>((resolve, reject) => {
-        runDone.set(runId, { resolve, reject });
+        resolveDone = resolve;
+        rejectDone = reject;
       });
+      // send() may throw before the caller reaches wait(); the rejection must
+      // still be handled or Bun logs unhandledRejection and the chat looks hung.
+      void donePromise.catch(() => undefined);
+      runDone.set(runId, { resolve: resolveDone, reject: rejectDone, promise: donePromise });
       const started = await request({
         type: "send",
         runId,

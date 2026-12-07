@@ -20,6 +20,7 @@ import {
 } from "./pty";
 import { startSecurityMonitor } from "./security";
 import { ensureAskpass, sudoAskpassEnv } from "./sudo";
+import { readCursorSdkVersion } from "./cursor_sdk_version";
 import { appendTrace } from "./trace";
 import { viewHub } from "./view";
 import {
@@ -692,9 +693,15 @@ function gracefulExit(signal: string): void {
 process.on("SIGTERM", () => gracefulExit("SIGTERM"));
 process.on("SIGINT", () => gracefulExit("SIGINT"));
 
+const cursorSdkVersion = readCursorSdkVersion() ?? "unknown";
+logInfo(
+  `Home Base Bun listening on ${hostname}:${port} v${readVersion()} cursor-sdk ${cursorSdkVersion}` +
+    (httpsServer ? ` (+ HTTPS :${httpsServer.port})` : ""),
+  "boot",
+);
 appendTrace(
   "info",
-  `Home Base Bun listening on ${hostname}:${port} v${readVersion()}` +
+  `Home Base Bun listening on ${hostname}:${port} v${readVersion()} cursor-sdk ${cursorSdkVersion}` +
     (httpsServer ? ` (+ HTTPS :${httpsServer.port})` : ""),
   "boot",
 );
