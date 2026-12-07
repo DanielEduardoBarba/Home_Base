@@ -1,0 +1,445 @@
+/**
+ * Factory Floor store (§4.2 / §5).
+ * create / get / list / archive / restore — no delete export (structural).
+ * Settings defaults / instance-lock are J2; this job stores isDevcon1 as given.
+ */
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { HttpError } from "../auth";
+import {
+  BUNDLE_ROOT,
+  ROOT,
+  RUNTIME_DIR,
+  ensureRuntimeDirs,
+  loadProjects,
+  slugId,
+} from "../config";
+import { validateWorkspaceName } from "../workspace";
+import { appendEntry, GENESIS_PREV_HASH } from "./ledger";
+import { scrubText } from "./scrub";
+
+export type FloorStage =
+  | "feasibility"
+  | "spec1"
+  | "spec2"
+  | "diamond1"
+  | "plan"
+  | "build"
+  | "qa"
+  | "ui_judge"
+  | "release"
+  | "final_proving"
+  | "diamond2";
+
+export type Actor = {
+  type: "human" | "bot" | "system";
+  id: string;
+  role?: string;
+  label?: string;
+};
+
+/** Phase 1 stub; J2 fills defaults / instance-lock. */
+export type FloorSettings = Record<string, unknown>;
+
+/**
+ * Secret reference only (§4.5) — no value / hint / length / hash.
+ * Store itself is phase 4; type ships in phase 1 for scrub/shape tests.
+ */
+export type SecretRef = {
+  id: string;
+  floorId: string;
+  name: string;
+  environment: "test" | "staging" | "production";
+  location: {
+    store: "homebase_vault" | "eas" | "github_actions" | "other";
+    path?: string;
+  };
+  createdBy: Actor;
+  createdAt: number;
+  rotatedAt?: number;
+  revokedAt?: number;
+  lastUsedAt?: number;
+};
+
+export type Floor = {
+  id: string;
+  slug: string;
+  name: string;
+  idea: string;
+  isDevcon1: boolean;
+  status: "active" | "archived";
+  stage: FloorStage;
+  settings: FloorSettings;
+  spendCap?: { period?: string; value?: number; unit?: string };
+  workspaceProjectId?: string;
+  createdBy: Actor;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt?: number;
+  archivedBy?: Actor;
+  restoredAt?: number;
+  restoredBy?: Actor;
+  ledgerHead: { seq: number; hash: string };
+};
+
+type Store = { version: 1; floors: Floor[] };
+
+const STORE_PATH = () => join(RUNTIME_DIR, "factory_floors.json");
+const START_STAGE: FloorStage = "feasibility";
+
+function emptyStore(): Store {
+  return { version: 1, floors: [] };
+}
+
+function readStore(): Store {
+  ensureRuntimeDirs();
+  const path = STORE_PATH();
+  if (!existsSync(path)) return emptyStore();
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<Store>;
+    if (!raw || !Array.isArray(raw.floors)) return emptyStore();
+    return { version: 1, floors: raw.floors };
+  } catch {
+    return emptyStore();
+  }
+}
+
+function writeStore(store: Store): void {
+  ensureRuntimeDirs();
+  mkdirSync(RUNTIME_DIR, { recursive: true });
+  const path = STORE_PATH();
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(store, null, 2) + "\n", { mode: 0o600 });
+  try {
+    chmodSync(tmp, 0o600);
+  } catch {
+    /* ignore */
+  }
+  renameSync(tmp, path);
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    /* ignore */
+  }
+}
+
+function newFloorId(): string {
+  return `fl_${randomBytes(8).toString("hex")}`;
+}
+
+function uniqueSlug(base: string, taken: Set<string>): string {
+  let slug = base;
+  let n = 2;
+  while (taken.has(slug)) {
+    const suffix = `-${n}`;
+    slug = (base.slice(0, Math.max(1, 64 - suffix.length)) + suffix).toLowerCase();
+    n += 1;
+  }
+  return slug;
+}
+
+function normalizeName(name: unknown): string {
+  return String(name || "").trim();
+}
+
+function normalizeIdea(idea: unknown): string {
+  return String(idea || "").trim();
+}
+
+/**
+ * True when the target is the running Home Base project, or a checkout
+ * named / remoted as Home_Base — create/retarget must refuse it (F1-AC30).
+ */
+export function isHomeBaseTarget(input: {
+  projectId?: string | null;
+  path?: string | null;
+  name?: string | null;
+  remoteUrl?: string | null;
+}): boolean {
+  const projectId = String(input.projectId || "").trim().toLowerCase();
+  if (projectId === "homebase" || projectId === "home_base") return true;
+
+  const name = String(input.name || "").trim().toLowerCase();
+  if (name === "home base" || name === "home_base" || name === "homebase") return true;
+
+  const remote = String(input.remoteUrl || "").trim().toLowerCase();
+  if (remote) {
+    // github.com/…/Home_Base(.git) or ssh …:…/Home_Base.git
+    if (/(^|\/)home_base(\.git)?$/.test(remote.replace(/\/+$/, ""))) return true;
+    if (remote.includes("/home_base.git") || remote.includes("/home_base/")) return true;
+  }
+
+  const pathRaw = String(input.path || "").trim();
+  if (pathRaw) {
+    const abs = resolve(pathRaw);
+    const roots = [resolve(ROOT), resolve(BUNDLE_ROOT)].filter(Boolean);
+    for (const r of roots) {
+      if (abs === r) return true;
+    }
+    const base = basename(abs).toLowerCase();
+    if (base === "home_base" || base === "homebase") return true;
+
+    // Registered Home Base project path / id
+    try {
+      for (const p of loadProjects().values()) {
+        if (resolve(p.path) === abs) {
+          const id = String(p.id || "").toLowerCase();
+          const pname = String(p.name || "").toLowerCase();
+          if (
+            id === "homebase" ||
+            id === "home_base" ||
+            pname === "home base" ||
+            pname === "home_base"
+          ) {
+            return true;
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (projectId) {
+    try {
+      const p = loadProjects().get(projectId) || loadProjects().get(String(input.projectId));
+      if (p) {
+        return isHomeBaseTarget({
+          path: p.path,
+          name: p.name,
+          projectId: "", // already matched id above; avoid recurse on id
+        });
+      }
+      // Also try common aliases
+      const byAlias = loadProjects().get("homebase");
+      if (byAlias && projectId === String(byAlias.id).toLowerCase()) return true;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return false;
+}
+
+export type CreateFloorInput = {
+  name: string;
+  idea: string;
+  createdBy: Actor;
+  isDevcon1?: boolean;
+  settings?: FloorSettings;
+  spendCap?: Floor["spendCap"];
+  workspaceProjectId?: string;
+  /** Optional path/remote checked with workspaceProjectId for AC30. */
+  workspacePath?: string;
+  workspaceRemoteUrl?: string;
+  workspaceName?: string;
+  slug?: string;
+};
+
+export function createFloor(input: CreateFloorInput): Floor {
+  const name = normalizeName(input.name);
+  const ideaRaw = normalizeIdea(input.idea);
+  if (!name || !ideaRaw) {
+    throw new HttpError(400, "name and idea are required");
+  }
+  if (name.length > 64) throw new HttpError(400, "name too long (max 64)");
+  if (ideaRaw.length > 4000) throw new HttpError(400, "idea too long (max 4000)");
+
+  const idea = scrubText(ideaRaw);
+
+  if (
+    isHomeBaseTarget({
+      projectId: input.workspaceProjectId,
+      path: input.workspacePath,
+      remoteUrl: input.workspaceRemoteUrl,
+      name: input.workspaceName,
+    })
+  ) {
+    throw new HttpError(400, "a Floor may not target Home Base itself");
+  }
+
+  const store = readStore();
+  const taken = new Set(store.floors.map((f) => f.slug));
+  const slugBase = String(input.slug || slugId(name) || "floor")
+    .trim()
+    .toLowerCase();
+  const nameErr = validateWorkspaceName(slugBase);
+  if (nameErr) throw new HttpError(400, nameErr);
+  const slug = uniqueSlug(slugBase, taken);
+
+  const now = Date.now();
+  const createdBy: Actor = {
+    type: input.createdBy?.type || "human",
+    id: String(input.createdBy?.id || "").trim(),
+    ...(input.createdBy?.role ? { role: String(input.createdBy.role) } : {}),
+    ...(input.createdBy?.label ? { label: String(input.createdBy.label) } : {}),
+  };
+  if (!createdBy.id) throw new HttpError(400, "createdBy.id required");
+
+  // isDevcon1 defaults on if omitted; instance-lock forcing is J2.
+  const isDevcon1 = input.isDevcon1 !== false;
+
+  const floor: Floor = {
+    id: newFloorId(),
+    slug,
+    name,
+    idea,
+    isDevcon1,
+    status: "active",
+    stage: START_STAGE,
+    settings: input.settings && typeof input.settings === "object" ? { ...input.settings } : {},
+    ...(input.spendCap ? { spendCap: { ...input.spendCap } } : {}),
+    ...(input.workspaceProjectId
+      ? { workspaceProjectId: String(input.workspaceProjectId) }
+      : {}),
+    createdBy,
+    createdAt: now,
+    updatedAt: now,
+    ledgerHead: { seq: 0, hash: GENESIS_PREV_HASH },
+  };
+
+  store.floors.push(floor);
+  writeStore(store);
+
+  const entry = appendEntry({
+    floorId: floor.id,
+    kind: "floor_created",
+    actor: createdBy,
+    evidence: [],
+    evidenceNote: "Floor created",
+    stage: floor.stage,
+    data: { name: floor.name, slug: floor.slug, isDevcon1: floor.isDevcon1 },
+    source: "human",
+  });
+
+  floor.ledgerHead = { seq: entry.seq, hash: entry.hash };
+  floor.updatedAt = Date.now();
+  const again = readStore();
+  const idx = again.floors.findIndex((f) => f.id === floor.id);
+  if (idx >= 0) {
+    again.floors[idx] = floor;
+    writeStore(again);
+  }
+
+  return { ...floor };
+}
+
+export function getFloor(idOrSlug: string): Floor | null {
+  const key = String(idOrSlug || "").trim();
+  if (!key) return null;
+  const store = readStore();
+  const found = store.floors.find((f) => f.id === key || f.slug === key);
+  return found ? { ...found } : null;
+}
+
+export function listFloors(opts: { includeArchived?: boolean } = {}): Floor[] {
+  const store = readStore();
+  const floors = opts.includeArchived
+    ? store.floors
+    : store.floors.filter((f) => f.status !== "archived");
+  return floors.map((f) => ({ ...f }));
+}
+
+export function archiveFloor(idOrSlug: string, actor: Actor): Floor {
+  const store = readStore();
+  const idx = store.floors.findIndex(
+    (f) => f.id === idOrSlug || f.slug === idOrSlug,
+  );
+  if (idx < 0) throw new HttpError(404, "floor not found");
+  const floor = store.floors[idx]!;
+  const who: Actor = {
+    type: actor?.type || "human",
+    id: String(actor?.id || "").trim(),
+    ...(actor?.role ? { role: String(actor.role) } : {}),
+    ...(actor?.label ? { label: String(actor.label) } : {}),
+  };
+  if (!who.id) throw new HttpError(400, "actor.id required");
+
+  const now = Date.now();
+  floor.status = "archived";
+  floor.archivedAt = now;
+  floor.archivedBy = who;
+  floor.updatedAt = now;
+  store.floors[idx] = floor;
+  writeStore(store);
+
+  const entry = appendEntry({
+    floorId: floor.id,
+    kind: "floor_archived",
+    actor: who,
+    evidence: [],
+    evidenceNote: "Floor archived",
+    stage: floor.stage,
+    source: "human",
+  });
+  floor.ledgerHead = { seq: entry.seq, hash: entry.hash };
+  floor.updatedAt = Date.now();
+  store.floors[idx] = floor;
+  writeStore(store);
+  return { ...floor };
+}
+
+export function restoreFloor(idOrSlug: string, actor: Actor): Floor {
+  const store = readStore();
+  const idx = store.floors.findIndex(
+    (f) => f.id === idOrSlug || f.slug === idOrSlug,
+  );
+  if (idx < 0) throw new HttpError(404, "floor not found");
+  const floor = store.floors[idx]!;
+  const who: Actor = {
+    type: actor?.type || "human",
+    id: String(actor?.id || "").trim(),
+    ...(actor?.role ? { role: String(actor.role) } : {}),
+    ...(actor?.label ? { label: String(actor.label) } : {}),
+  };
+  if (!who.id) throw new HttpError(400, "actor.id required");
+
+  const now = Date.now();
+  floor.status = "active";
+  floor.restoredAt = now;
+  floor.restoredBy = who;
+  floor.updatedAt = now;
+  store.floors[idx] = floor;
+  writeStore(store);
+
+  const entry = appendEntry({
+    floorId: floor.id,
+    kind: "floor_restored",
+    actor: who,
+    evidence: [],
+    evidenceNote: "Floor restored",
+    stage: floor.stage,
+    source: "human",
+  });
+  floor.ledgerHead = { seq: entry.seq, hash: entry.hash };
+  floor.updatedAt = Date.now();
+  store.floors[idx] = floor;
+  writeStore(store);
+  return { ...floor };
+}
+
+/** Test helper — empty the Floor store (does not wipe ledgers). */
+export function _resetFloorsForTests(): void {
+  writeStore(emptyStore());
+}
+
+/** Persist a Floor's ledgerHead after an external append (later jobs). */
+export function _setLedgerHeadForTests(
+  floorId: string,
+  head: { seq: number; hash: string },
+): void {
+  const store = readStore();
+  const idx = store.floors.findIndex((f) => f.id === floorId);
+  if (idx < 0) return;
+  store.floors[idx]!.ledgerHead = head;
+  store.floors[idx]!.updatedAt = Date.now();
+  writeStore(store);
+}
