@@ -912,7 +912,8 @@ export const api = {
     }),
   shareHide: () =>
     request<{ ok: boolean; active: boolean }>('/api/share/hide', { method: 'POST' }),
-  projects: () => request<{ projects: Project[] }>('/api/projects'),
+  projects: () =>
+    request<{ projects: Project[] }>('/api/projects', { cache: 'no-store' }),
   presets: () =>
     request<{ presets: { id: string; name: string }[] }>('/api/presets'),
   hostStat: (path: string) =>
