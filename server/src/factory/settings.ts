@@ -132,7 +132,8 @@ function devcon1Defaults(): FloorSettings {
     browserAccountCreation: true, // free/test; inert until phase 6
     setupCredentials: true, // test/staging only
     newPaidAccounts: false,
-    autoMergeDevelopmentGrok: true,
+    // OFF until phase 2 Auditor gate ships (plan §10 / line ~241 Ops correction).
+    autoMergeDevelopmentGrok: false,
     autoDeployTest: true, // test/staging only
     autoMergeDevelopmentMain: false,
     autoStoreSubmit: false,

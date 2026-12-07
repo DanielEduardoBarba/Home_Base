@@ -213,6 +213,10 @@ export type BotProfile = {
    * set or clear it. The operator's chat-read tool is scoped by this flag.
    */
   isTest?: boolean;
+  /** Factory Floor id when this seatmate is a Factory / Floor Manager bot (J4). */
+  factoryFloorId?: string;
+  /** Factory role, e.g. floor_manager (J4). */
+  factoryRole?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -705,6 +709,83 @@ export async function createBot(input: {
     ...(input.browserProfile === "own" ? { browserProfile: "own" as const } : {}),
     side: normalizeBotSide(input.side),
     ...(input.isTest === true ? { isTest: true } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.bots.push(bot);
+  store.memoryByBotId[bot.id] = store.memoryByBotId[bot.id] || [];
+  writeStore(store);
+  return publicBot(bot);
+}
+
+/**
+ * Sync helper for Factory Floor Manager / Factory bots (phase 1 J4).
+ * Always hidden from the sidebar; tagged with factoryFloorId + factoryRole.
+ */
+export function createHiddenFactoryBot(input: {
+  name: string;
+  slug: string;
+  label?: string;
+  instructions?: string;
+  factoryFloorId: string;
+  factoryRole: string;
+  avatar?: string;
+  color?: string;
+}): BotProfile {
+  const name = String(input.name || "").trim();
+  if (!name) throw new HttpError(400, "name required");
+  const slug = String(input.slug || "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .toLowerCase();
+  const nameErr = validateWorkspaceName(slug);
+  if (nameErr) throw new HttpError(400, nameErr);
+  const factoryFloorId = String(input.factoryFloorId || "").trim();
+  const factoryRole = String(input.factoryRole || "").trim();
+  if (!factoryFloorId || !factoryRole) {
+    throw new HttpError(400, "factoryFloorId and factoryRole required");
+  }
+
+  const store = readStore();
+  let uniqueSlug = slug;
+  let n = 2;
+  while (store.bots.some((b) => b.slug === uniqueSlug)) {
+    uniqueSlug = `${slug.slice(0, 40)}-${n}`;
+    n += 1;
+  }
+
+  // Dynamic import avoided: createChat is sync.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { createChat } = require("./cursor") as typeof import("./cursor");
+  const { path: workspacePath, project } = ensureBotFolder(uniqueSlug);
+  const chat = createChat(project.id, {
+    title: name,
+    cwd: workspacePath,
+    origin: "agent",
+  });
+
+  const now = Date.now();
+  const bot: BotProfile = {
+    id: newId(),
+    name,
+    slug: uniqueSlug,
+    label: input.label ? String(input.label).trim().slice(0, 48) : undefined,
+    color: String(input.color || pickColor(store.bots.length)).slice(0, 16),
+    avatar: String(input.avatar || "FM").slice(0, 4),
+    instructions: String(
+      input.instructions || "Factory Floor Manager.",
+    ).slice(0, 8000),
+    sectionId: null,
+    pinned: false,
+    hidden: true,
+    projectId: project.id,
+    workspacePath,
+    primaryChatId: chat.id,
+    chatMode: "agent",
+    skills: normalizeBotSkills({ browser: false, vision: false }),
+    side: "devcon1",
+    factoryFloorId,
+    factoryRole,
     createdAt: now,
     updatedAt: now,
   };
@@ -1652,6 +1733,43 @@ export async function botChatSend(input: {
   if (!model) return fail("No model is configured");
 
   try {
+    // Test-only stub runtime: deterministic reply, no Cursor key / SDK spawn.
+    const { isBotRuntimeStubEnabled, stubBotRun } = await import("./bot_runtime");
+    if (isBotRuntimeStubEnabled()) {
+      const stub = stubBotRun({
+        prompt,
+        botId: bot.id,
+        role: bot.factoryRole || "bot",
+      });
+      // Append a deterministic assistant row so tests can assert without SDK.
+      try {
+        const { saveChatWorkspace } = await loadCursor();
+        const ws2 = getWorkspace(bot.projectId);
+        const tab = ws2.tabs.find((t) => t.id === chatId);
+        if (tab) {
+          tab.messages.push({
+            id: `stub-${Date.now().toString(36)}`,
+            role: "assistant",
+            text: stub.reply,
+            at: Date.now(),
+            model: stub.model,
+          } as (typeof tab.messages)[number]);
+          saveChatWorkspace(bot.projectId, { now: true });
+        }
+      } catch {
+        /* best-effort transcript */
+      }
+      return {
+        ok: true,
+        botId: bot.id,
+        projectId: bot.projectId,
+        chatId,
+        status: "started" as const,
+        model: stub.model,
+        mode,
+      };
+    }
+
     // The bot's persona/memory is injected by the run itself (wrapPrompt), so
     // only the controller's words land in the transcript. Queue behind any
     // in-flight work instead of cancelling it — a routine or remote controller

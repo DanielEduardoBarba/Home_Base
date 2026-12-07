@@ -278,7 +278,13 @@ export type CreateFloorInput = {
   idea: string;
   createdBy: Actor;
   isDevcon1?: boolean;
-  settings?: FloorSettings;
+  /**
+   * Optional create-time extras. Known FloorSettings keys are overwritten by
+   * server defaults; opaque keys are scrubbed and kept (F1-AC16). Typed as a
+   * record so tests can plant nested scrub fixtures without loosening
+   * FloorSettings itself.
+   */
+  settings?: Record<string, unknown>;
   spendCap?: Floor["spendCap"];
   workspaceProjectId?: string;
   /** Optional path/remote checked with workspaceProjectId for AC30. */
@@ -379,7 +385,11 @@ export function createFloor(input: CreateFloorInput): Floor {
     writeStore(again);
   }
 
-  return scrubFloor(floor);
+  // F1-AC28: Floor Manager is present on the new Floor immediately (hidden).
+  const { ensureFloorManager } = require("./bots") as typeof import("./bots");
+  ensureFloorManager(scrubFloor(getFloor(floor.id) || floor));
+
+  return scrubFloor(getFloor(floor.id) || floor);
 }
 
 export function getFloor(idOrSlug: string): Floor | null {

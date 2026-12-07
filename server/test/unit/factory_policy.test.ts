@@ -2,6 +2,7 @@
  * Factory phase 1 J2 — evaluateFloorAction (F1-AC30 / AC31 / AC15 policy).
  */
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import { _resetBotsStoreForTests } from "../../src/bots";
 import {
   createFloor,
   _resetFloorsForTests,
@@ -19,6 +20,7 @@ const actor = { type: "human" as const, id: "dan" };
 beforeEach(() => {
   _resetFloorsForTests();
   _resetLedgerForTests();
+  _resetBotsStoreForTests();
   _setFactoryInstanceForTests(false);
 });
 
@@ -116,9 +118,10 @@ describe("factory policy evaluator", () => {
     expect(
       evaluateFloorAction(f, { action: "autoStoreSubmit" }).allowed,
     ).toBe(false);
+    // DevCon1: autoMergeDevelopmentGrok stays OFF until phase 2 Auditor gate.
     expect(
       evaluateFloorAction(f, { action: "autoMergeDevelopmentGrok" }).allowed,
-    ).toBe(true);
+    ).toBe(false);
   });
 
   test("Home Base target is refused (F1-AC30)", () => {
@@ -149,8 +152,9 @@ describe("factory policy evaluator", () => {
       idea: "display only",
       createdBy: actor,
       spendCap: { value: 1 },
+      isDevcon1: false,
     });
-    // Over "cap" with an otherwise-allowed action
+    // Over "cap" with an otherwise-allowed action (product Floor: grok merge ON)
     const res = evaluateFloorAction(f, {
       action: "autoMergeDevelopmentGrok",
       spend: 1_000_000,

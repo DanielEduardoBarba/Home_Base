@@ -5,6 +5,7 @@ import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RUNTIME_DIR } from "../../src/config";
+import { _resetBotsStoreForTests } from "../../src/bots";
 import {
   createFloor,
   getFloor,
@@ -32,6 +33,7 @@ const botActor = { type: "bot" as const, id: "bot_fm", role: "floor_manager" };
 beforeEach(() => {
   _resetFloorsForTests();
   _resetLedgerForTests();
+  _resetBotsStoreForTests();
   _setFactoryInstanceForTests(false);
 });
 
@@ -49,7 +51,7 @@ function expectDevcon1Defaults(s: Record<string, unknown>) {
   expect(s.browserAccountCreation).toBe(true);
   expect(s.setupCredentials).toBe(true);
   expect(s.newPaidAccounts).toBe(false);
-  expect(s.autoMergeDevelopmentGrok).toBe(true);
+  expect(s.autoMergeDevelopmentGrok).toBe(false);
   expect(s.autoDeployTest).toBe(true);
   expect(s.autoMergeDevelopmentMain).toBe(false);
   expect(s.autoStoreSubmit).toBe(false);
@@ -85,6 +87,11 @@ function expectProductDefaults(s: Record<string, unknown>) {
 }
 
 describe("factory settings defaults + instance lock", () => {
+  test("autoMergeDevelopmentGrok: DevCon1/internal OFF, Product ON", () => {
+    expect(defaultsFor(true).autoMergeDevelopmentGrok).toBe(false);
+    expect(defaultsFor(false).autoMergeDevelopmentGrok).toBe(true);
+  });
+
   test("both default sets exactly per §4.3 / Manny list", () => {
     expectDevcon1Defaults(defaultsFor(true) as unknown as Record<string, unknown>);
     expectProductDefaults(defaultsFor(false) as unknown as Record<string, unknown>);

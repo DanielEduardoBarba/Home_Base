@@ -5,6 +5,7 @@ import { describe, expect, test, beforeEach } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BUNDLE_ROOT, ROOT, RUNTIME_DIR } from "../../src/config";
+import { _resetBotsStoreForTests } from "../../src/bots";
 import * as floorsMod from "../../src/factory/floors";
 import {
   archiveFloor,
@@ -16,6 +17,7 @@ import {
   _resetFloorsForTests,
   type SecretRef,
 } from "../../src/factory/floors";
+import { getFloorManager } from "../../src/factory/bots";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
 
 const FLOORS_STORE = () => join(RUNTIME_DIR, "factory_floors.json");
@@ -28,6 +30,7 @@ const actor = { type: "human" as const, id: "dan" };
 beforeEach(() => {
   _resetFloorsForTests();
   _resetLedgerForTests();
+  _resetBotsStoreForTests();
 });
 
 describe("factory floors store", () => {
@@ -44,7 +47,9 @@ describe("factory floors store", () => {
     expect(f.stage).toBe("feasibility");
     expect(f.isDevcon1).toBe(true);
     expect(f.createdBy).toEqual(actor);
-    expect(f.ledgerHead.seq).toBe(1);
+    // floor_created + Floor Manager bot_added (F1-AC28)
+    expect(f.ledgerHead.seq).toBeGreaterThanOrEqual(2);
+    expect(getFloorManager(f.id)?.hidden).toBe(true);
 
     expect(listFloors().map((x) => x.id)).toContain(f.id);
     expect(getFloor(f.id)?.id).toBe(f.id);

@@ -3,6 +3,7 @@
  */
 import { describe, expect, test, beforeEach } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
+import { _resetBotsStoreForTests } from "../../src/bots";
 import * as ledgerMod from "../../src/factory/ledger";
 import {
   appendEntry,
@@ -19,6 +20,7 @@ const botActor = { type: "bot" as const, id: "bot_auditor", role: "auditor" };
 beforeEach(() => {
   _resetFloorsForTests();
   _resetLedgerForTests();
+  _resetBotsStoreForTests();
 });
 
 describe("factory ledger", () => {
@@ -41,7 +43,8 @@ describe("factory ledger", () => {
     const path = _ledgerPathForTests(floor.id);
     const before = readFileSync(path, "utf8");
     const linesBefore = before.split("\n").filter(Boolean);
-    expect(linesBefore.length).toBe(1);
+    // floor_created + Floor Manager bot_added
+    expect(linesBefore.length).toBe(2);
     const row1Before = linesBefore[0]!;
 
     appendEntry({
@@ -49,13 +52,13 @@ describe("factory ledger", () => {
       kind: "note",
       actor,
       evidence: [],
-      evidenceNote: "second note",
+      evidenceNote: "extra note",
       ask: "anything new?",
     });
 
     const after = readFileSync(path, "utf8");
     const linesAfter = after.split("\n").filter(Boolean);
-    expect(linesAfter.length).toBe(2);
+    expect(linesAfter.length).toBe(3);
     expect(linesAfter[0]).toBe(row1Before);
 
     const parsed = JSON.parse(row1Before);
@@ -88,11 +91,17 @@ describe("factory ledger", () => {
 
     // Simulate reload: read fresh from disk (no in-memory entry cache).
     const rows = readEntries(floor.id);
-    expect(rows.map((r) => r.seq)).toEqual([1, 2, 3]);
-    expect(rows.map((r) => r.kind)).toEqual(["floor_created", "note", "claim"]);
+    expect(rows.map((r) => r.seq)).toEqual([1, 2, 3, 4]);
+    expect(rows.map((r) => r.kind)).toEqual([
+      "floor_created",
+      "bot_added",
+      "note",
+      "claim",
+    ]);
     expect(rows[0]!.prevHash).toBe("0".repeat(64));
     expect(rows[1]!.prevHash).toBe(rows[0]!.hash);
     expect(rows[2]!.prevHash).toBe(rows[1]!.hash);
+    expect(rows[3]!.prevHash).toBe(rows[2]!.hash);
     expect(verifyChain(floor.id).ok).toBe(true);
   });
 
