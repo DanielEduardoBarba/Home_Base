@@ -2,7 +2,7 @@
  * Phase 1 limit: four spend/release toggles stay off on every path.
  * autoMergeDevelopmentGrok remains the only one of that family that can be enabled, and only with confirm.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { app } from "../../src/app";
@@ -202,6 +202,48 @@ describe("phase 1 locked-off toggles", () => {
       expect(again.floors.find((f) => f.id === floor.id)!.settings[key]).toBe(false);
     });
   }
+
+  test("stored factory_floors.json with all four phase-1 locks true is rewritten false on disk", () => {
+    const floor = createFloor({
+      name: "DiskRewrite",
+      idea: "all four true",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    const path = join(RUNTIME_DIR, "factory_floors.json");
+    const stored = JSON.parse(readFileSync(path, "utf8")) as {
+      floors: Array<{ id: string; settings: Record<string, boolean> }>;
+    };
+    const row = stored.floors.find((f) => f.id === floor.id)!;
+    row.settings.spendWithoutAsking = true;
+    row.settings.newPaidAccounts = true;
+    row.settings.autoMergeDevelopmentMain = true;
+    row.settings.autoStoreSubmit = true;
+    writeFileSync(path, JSON.stringify(stored, null, 2) + "\n");
+
+    const planted = readFileSync(path, "utf8");
+    expect(planted).toContain('"spendWithoutAsking": true');
+    expect(planted).toContain('"newPaidAccounts": true');
+    expect(planted).toContain('"autoMergeDevelopmentMain": true');
+    expect(planted).toContain('"autoStoreSubmit": true');
+
+    expect(getFloor(floor.id)).not.toBeNull();
+
+    const raw = readFileSync(path, "utf8");
+    const disk = JSON.parse(raw) as {
+      floors: Array<{ id: string; settings: Record<string, boolean> }>;
+    };
+    const settings = disk.floors.find((f) => f.id === floor.id)!.settings;
+    expect(settings.spendWithoutAsking).toBe(false);
+    expect(settings.newPaidAccounts).toBe(false);
+    expect(settings.autoMergeDevelopmentMain).toBe(false);
+    expect(settings.autoStoreSubmit).toBe(false);
+    expect(raw).not.toContain('"spendWithoutAsking": true');
+    expect(raw).not.toContain('"newPaidAccounts": true');
+    expect(raw).not.toContain('"autoMergeDevelopmentMain": true');
+    expect(raw).not.toContain('"autoStoreSubmit": true');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
 
   test("development_grok auto-merge turns on only with confirm", () => {
     const floor = createFloor({
