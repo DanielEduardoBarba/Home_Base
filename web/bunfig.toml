@@ -1,0 +1,4 @@
+[test]
+# Playwright specs live in e2e/ and run via scripts/factory-ui-audit.mjs.
+# `bun test` stays the unit suite under src/.
+root = "src"
