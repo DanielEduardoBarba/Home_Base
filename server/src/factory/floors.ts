@@ -1,7 +1,7 @@
 /**
  * Factory Floor store (§4.2 / §5).
- * create / get / list / archive / restore — no delete export (structural).
- * Settings defaults / instance-lock are J2; this job stores isDevcon1 as given.
+ * create / get / list / archive / restore / rename — no delete export (structural).
+ * Settings defaults + instance-lock via factory/settings + factory/instance (J2).
  */
 import { randomBytes } from "node:crypto";
 import {
@@ -25,6 +25,11 @@ import {
 import { validateWorkspaceName } from "../workspace";
 import { appendEntry, GENESIS_PREV_HASH } from "./ledger";
 import { scrubData, scrubText } from "./scrub";
+import {
+  resolveCreateIsDevcon1,
+  settingsForCreate,
+  type FloorSettings,
+} from "./settings";
 
 export type FloorStage =
   | "feasibility"
@@ -46,8 +51,7 @@ export type Actor = {
   label?: string;
 };
 
-/** Phase 1 stub; J2 fills defaults / instance-lock. */
-export type FloorSettings = Record<string, unknown>;
+export type { FloorSettings };
 
 /**
  * Secret reference only (§4.5) — no value / hint / length / hash.
@@ -163,15 +167,15 @@ function scrubActor(actor: Actor): Actor {
   };
 }
 
-function scrubSettings(settings: unknown): FloorSettings {
+export function scrubSettings(settings: unknown): FloorSettings {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
-    return {};
+    return {} as FloorSettings;
   }
   return scrubData({ ...(settings as Record<string, unknown>) }) as FloorSettings;
 }
 
 /** Scrub user-supplied Floor strings on store and on return (F1-AC16). */
-function scrubFloor(floor: Floor): Floor {
+export function scrubFloor(floor: Floor): Floor {
   return {
     ...floor,
     name: scrubText(String(floor.name || "")),
@@ -181,6 +185,17 @@ function scrubFloor(floor: Floor): Floor {
     ...(floor.archivedBy ? { archivedBy: scrubActor(floor.archivedBy) } : {}),
     ...(floor.restoredBy ? { restoredBy: scrubActor(floor.restoredBy) } : {}),
   };
+}
+
+/** Replace a Floor record in the store (settings / rename paths). */
+export function _replaceFloorRecord(floor: Floor): Floor {
+  const store = readStore();
+  const idx = store.floors.findIndex((f) => f.id === floor.id);
+  if (idx < 0) throw new HttpError(404, "floor not found");
+  const cleaned = scrubFloor(floor);
+  store.floors[idx] = cleaned;
+  writeStore(store);
+  return scrubFloor(cleaned);
 }
 
 /**
@@ -315,8 +330,12 @@ export function createFloor(input: CreateFloorInput): Floor {
   });
   if (!createdBy.id) throw new HttpError(400, "createdBy.id required");
 
-  // isDevcon1 defaults on if omitted; instance-lock forcing is J2.
-  const isDevcon1 = input.isDevcon1 !== false;
+  // omit → on; DevCon1 instance locks on (explicit off → 403).
+  const isDevcon1 = resolveCreateIsDevcon1(input.isDevcon1);
+  const settings = settingsForCreate(
+    isDevcon1,
+    input.settings as Record<string, unknown> | undefined,
+  );
 
   const floor: Floor = {
     id: newFloorId(),
@@ -326,7 +345,7 @@ export function createFloor(input: CreateFloorInput): Floor {
     isDevcon1,
     status: "active",
     stage: START_STAGE,
-    settings: scrubSettings(input.settings),
+    settings,
     ...(input.spendCap ? { spendCap: { ...input.spendCap } } : {}),
     ...(input.workspaceProjectId
       ? { workspaceProjectId: String(input.workspaceProjectId) }
@@ -455,6 +474,44 @@ export function restoreFloor(idOrSlug: string, actor: Actor): Floor {
   store.floors[idx] = floor;
   writeStore(store);
   return scrubFloor(floor);
+}
+
+/**
+ * Rename a Floor (name only; slug stays stable). Scrubs on store + return (F1-AC16).
+ * Human actor only (same standing rule as settings writes).
+ */
+export function renameFloor(
+  idOrSlug: string,
+  nameInput: string,
+  actor: Actor,
+): Floor {
+  const who = scrubActor({
+    type: actor?.type || "human",
+    id: String(actor?.id || "").trim(),
+    ...(actor?.role ? { role: String(actor.role) } : {}),
+    ...(actor?.label ? { label: String(actor.label) } : {}),
+  });
+  if (!who.id) throw new HttpError(400, "actor.id required");
+  if (who.type !== "human") {
+    throw new HttpError(403, "only a human session can rename a Floor");
+  }
+
+  const nameRaw = normalizeName(nameInput);
+  if (!nameRaw) throw new HttpError(400, "name is required");
+  if (nameRaw.length > 64) throw new HttpError(400, "name too long (max 64)");
+  const name = scrubText(nameRaw);
+
+  const store = readStore();
+  const idx = store.floors.findIndex(
+    (f) => f.id === idOrSlug || f.slug === idOrSlug,
+  );
+  if (idx < 0) throw new HttpError(404, "floor not found");
+  const floor = scrubFloor(store.floors[idx]!);
+  floor.name = name;
+  floor.updatedAt = Date.now();
+  store.floors[idx] = scrubFloor(floor);
+  writeStore(store);
+  return scrubFloor(store.floors[idx]!);
 }
 
 /** Test helper — empty the Floor store (does not wipe ledgers). */

@@ -1,0 +1,444 @@
+/**
+ * FloorSettings, defaultsFor, validation, and applySettingsPatch (§4.3 / F1-AC15).
+ * Server applies defaults at create from isDevcon1 — UI shows, never decides.
+ */
+import { HttpError } from "../auth";
+import { appendEntry } from "./ledger";
+import { isDevcon1Instance } from "./instance";
+import { scrubData, scrubText } from "./scrub";
+import type { Actor, Floor, FloorStage } from "./floors";
+import {
+  getFloor,
+  scrubFloor,
+  scrubSettings,
+  _replaceFloorRecord,
+} from "./floors";
+
+/** Environments allowed for DevCon1-scoped toggles (fixed). */
+export const DEVCON1_ENVIRONMENT_SCOPE = ["test", "staging"] as const;
+export type Devcon1Environment = (typeof DEVCON1_ENVIRONMENT_SCOPE)[number];
+
+export type FloorSettings = {
+  defaultModel: string;
+  auditorRetries: number;
+  recursiveMaxRounds: number;
+  autoCreateBots: boolean;
+  createSecrets: boolean;
+  vaultAccountLookup: boolean;
+  browserAccountCreation: boolean;
+  setupCredentials: boolean;
+  newPaidAccounts: boolean;
+  autoMergeDevelopmentGrok: boolean;
+  autoDeployTest: boolean;
+  autoMergeDevelopmentMain: boolean;
+  autoStoreSubmit: boolean;
+  autoRollback: boolean;
+  assetsViaChatGpt: boolean;
+  spendWithoutAsking: boolean;
+  mailerEscalations: boolean;
+  diamond1Required: boolean;
+  diamond2Required: boolean;
+  /** Fixed `["test","staging"]` for DevCon1-scoped toggles when isDevcon1. */
+  environmentScope: Devcon1Environment[];
+  /**
+   * Optional per-stage weights; when present values must be ≥0 and sum to 100.
+   * Not part of the §4.3 defaults table — validated on patch when supplied.
+   */
+  stageWeights?: Partial<Record<FloorStage, number>>;
+};
+
+/** Known boolean autonomy / gate toggles. */
+export const TOGGLE_KEYS = [
+  "autoCreateBots",
+  "createSecrets",
+  "vaultAccountLookup",
+  "browserAccountCreation",
+  "setupCredentials",
+  "newPaidAccounts",
+  "autoMergeDevelopmentGrok",
+  "autoDeployTest",
+  "autoMergeDevelopmentMain",
+  "autoStoreSubmit",
+  "autoRollback",
+  "assetsViaChatGpt",
+  "spendWithoutAsking",
+  "mailerEscalations",
+  "diamond1Required",
+  "diamond2Required",
+] as const;
+
+export type ToggleKey = (typeof TOGGLE_KEYS)[number];
+
+/**
+ * On a DevCon1 Floor, changing these (or turning diamond2Required off)
+ * requires a human + confirmRestricted:true → else 409.
+ */
+export const RESTRICTED_TOGGLE_KEYS = [
+  "spendWithoutAsking",
+  "newPaidAccounts",
+  "autoMergeDevelopmentMain",
+  "autoStoreSubmit",
+] as const;
+
+export type RestrictedToggleKey = (typeof RESTRICTED_TOGGLE_KEYS)[number];
+
+const AUDITOR_RETRIES_MIN = 0;
+const AUDITOR_RETRIES_MAX = 10;
+const RECURSIVE_ROUNDS_MIN = 1;
+const RECURSIVE_ROUNDS_MAX = 20;
+
+const KNOWN_SETTING_KEYS = new Set<string>([
+  "defaultModel",
+  "auditorRetries",
+  "recursiveMaxRounds",
+  "environmentScope",
+  "stageWeights",
+  ...TOGGLE_KEYS,
+]);
+
+function productDefaults(): FloorSettings {
+  return {
+    defaultModel: "auto",
+    auditorRetries: 2,
+    recursiveMaxRounds: 3,
+    autoCreateBots: true,
+    createSecrets: true,
+    vaultAccountLookup: true,
+    browserAccountCreation: true,
+    setupCredentials: true,
+    newPaidAccounts: true,
+    autoMergeDevelopmentGrok: true,
+    autoDeployTest: true,
+    autoMergeDevelopmentMain: true,
+    autoStoreSubmit: true,
+    autoRollback: true,
+    assetsViaChatGpt: true,
+    spendWithoutAsking: true,
+    mailerEscalations: true,
+    diamond1Required: true,
+    diamond2Required: false,
+    environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
+  };
+}
+
+function devcon1Defaults(): FloorSettings {
+  return {
+    defaultModel: "auto",
+    auditorRetries: 2,
+    recursiveMaxRounds: 3,
+    autoCreateBots: true,
+    createSecrets: true, // test/staging only (environmentScope)
+    vaultAccountLookup: true, // free/test accounts only
+    browserAccountCreation: true, // free/test; inert until phase 6
+    setupCredentials: true, // test/staging only
+    newPaidAccounts: false,
+    autoMergeDevelopmentGrok: true,
+    autoDeployTest: true, // test/staging only
+    autoMergeDevelopmentMain: false,
+    autoStoreSubmit: false,
+    autoRollback: true,
+    assetsViaChatGpt: true,
+    spendWithoutAsking: false,
+    mailerEscalations: true,
+    diamond1Required: true,
+    diamond2Required: true,
+    environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
+  };
+}
+
+/** Server-side defaults for a Floor from its DevCon1 flag (F1-AC15). */
+export function defaultsFor(isDevcon1: boolean): FloorSettings {
+  return isDevcon1 ? devcon1Defaults() : productDefaults();
+}
+
+/**
+ * Resolve isDevcon1 at create: omit → on; DevCon1 instance locks on
+ * (explicit off → 403); other installs honor explicit off.
+ */
+export function resolveCreateIsDevcon1(inputFlag: boolean | undefined): boolean {
+  if (isDevcon1Instance()) {
+    if (inputFlag === false) {
+      throw new HttpError(403, "DevCon1 Floor flag is locked on this instance");
+    }
+    return true;
+  }
+  return inputFlag !== false;
+}
+
+export function validateSettings(settings: FloorSettings): void {
+  if (typeof settings.defaultModel !== "string" || !settings.defaultModel.trim()) {
+    throw new HttpError(400, "defaultModel must be a non-empty string");
+  }
+  if (
+    typeof settings.auditorRetries !== "number" ||
+    !Number.isFinite(settings.auditorRetries) ||
+    settings.auditorRetries < AUDITOR_RETRIES_MIN ||
+    settings.auditorRetries > AUDITOR_RETRIES_MAX ||
+    !Number.isInteger(settings.auditorRetries)
+  ) {
+    throw new HttpError(
+      400,
+      `auditorRetries must be an integer ${AUDITOR_RETRIES_MIN}..${AUDITOR_RETRIES_MAX}`,
+    );
+  }
+  if (
+    typeof settings.recursiveMaxRounds !== "number" ||
+    !Number.isFinite(settings.recursiveMaxRounds) ||
+    settings.recursiveMaxRounds < RECURSIVE_ROUNDS_MIN ||
+    settings.recursiveMaxRounds > RECURSIVE_ROUNDS_MAX ||
+    !Number.isInteger(settings.recursiveMaxRounds)
+  ) {
+    throw new HttpError(
+      400,
+      `recursiveMaxRounds must be an integer ${RECURSIVE_ROUNDS_MIN}..${RECURSIVE_ROUNDS_MAX}`,
+    );
+  }
+  for (const key of TOGGLE_KEYS) {
+    if (typeof settings[key] !== "boolean") {
+      throw new HttpError(400, `${key} must be boolean`);
+    }
+  }
+  if (!Array.isArray(settings.environmentScope)) {
+    throw new HttpError(400, "environmentScope must be an array");
+  }
+  for (const env of settings.environmentScope) {
+    if (env !== "test" && env !== "staging") {
+      throw new HttpError(400, "environmentScope entries must be test|staging");
+    }
+  }
+  if (settings.stageWeights != null) {
+    validateStageWeights(settings.stageWeights);
+  }
+}
+
+function validateStageWeights(weights: Partial<Record<FloorStage, number>>): void {
+  if (!weights || typeof weights !== "object" || Array.isArray(weights)) {
+    throw new HttpError(400, "stageWeights must be an object");
+  }
+  let sum = 0;
+  for (const [k, v] of Object.entries(weights)) {
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+      throw new HttpError(400, `stageWeights.${k} must be a non-negative number`);
+    }
+    sum += v;
+  }
+  // Allow empty object (sum 0) only when no keys; otherwise must sum exactly 100.
+  if (Object.keys(weights).length > 0 && Math.abs(sum - 100) > 1e-9) {
+    throw new HttpError(400, "stageWeights must sum to 100");
+  }
+}
+
+function asFloorSettings(raw: unknown): FloorSettings {
+  const base = defaultsFor(true);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base;
+  return { ...base, ...(raw as Partial<FloorSettings>) } as FloorSettings;
+}
+
+function isRestrictedChange(
+  floorIsDevcon1: boolean,
+  key: string,
+  oldVal: unknown,
+  newVal: unknown,
+): boolean {
+  if (!floorIsDevcon1) return false;
+  if ((RESTRICTED_TOGGLE_KEYS as readonly string[]).includes(key)) {
+    return oldVal !== newVal;
+  }
+  if (key === "diamond2Required" && oldVal === true && newVal === false) {
+    return true;
+  }
+  return false;
+}
+
+export type SettingsPatch = Partial<FloorSettings> & {
+  isDevcon1?: boolean;
+};
+
+export type ApplySettingsPatchOpts = {
+  actor: Actor;
+  confirmRestricted?: boolean;
+  /**
+   * Display-only spend figure (AC31). Accepted so callers can pass it;
+   * never used to refuse a write or change Floor status in phase 1.
+   */
+  spend?: number;
+};
+
+/**
+ * Patch Floor settings (and optional isDevcon1). Human actor only (F1-AC11).
+ * Restricted DevCon1 toggles need confirmRestricted:true → else 409.
+ * Each changed key appends ledger setting_changed (key, old, new, actor).
+ */
+export function applySettingsPatch(
+  idOrSlug: string,
+  patch: SettingsPatch,
+  opts: ApplySettingsPatchOpts,
+): Floor {
+  // AC31: spend figure is ignored — must not refuse.
+  void opts.spend;
+
+  const actor = opts.actor;
+  if (!actor || actor.type !== "human" || !String(actor.id || "").trim()) {
+    throw new HttpError(403, "only a human session can change Floor settings");
+  }
+
+  const existing = getFloor(idOrSlug);
+  if (!existing) throw new HttpError(404, "floor not found");
+
+  const patchObj =
+    patch && typeof patch === "object" && !Array.isArray(patch) ? { ...patch } : {};
+  const scrubbedPatch = scrubData(patchObj) as SettingsPatch;
+
+  let nextIsDevcon1 = existing.isDevcon1;
+  if (Object.prototype.hasOwnProperty.call(scrubbedPatch, "isDevcon1")) {
+    const requested = Boolean(scrubbedPatch.isDevcon1);
+    if (isDevcon1Instance() && requested === false) {
+      throw new HttpError(403, "DevCon1 Floor flag is locked on this instance");
+    }
+    nextIsDevcon1 = requested;
+  }
+
+  // When the DevCon1 flag flips, re-seed known defaults for the new mode.
+  let nextSettings: FloorSettings =
+    nextIsDevcon1 !== existing.isDevcon1
+      ? defaultsFor(nextIsDevcon1)
+      : asFloorSettings(existing.settings);
+
+  // DevCon1 Floors keep environmentScope fixed.
+  if (nextIsDevcon1) {
+    nextSettings = {
+      ...nextSettings,
+      environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
+    };
+  }
+
+  const changes: Array<{ key: string; old: unknown; new: unknown }> = [];
+  let needsConfirm = false;
+
+  for (const [key, rawVal] of Object.entries(scrubbedPatch)) {
+    if (key === "isDevcon1") {
+      if (nextIsDevcon1 !== existing.isDevcon1) {
+        changes.push({
+          key: "isDevcon1",
+          old: existing.isDevcon1,
+          new: nextIsDevcon1,
+        });
+      }
+      continue;
+    }
+    if (key === "environmentScope" && nextIsDevcon1) {
+      // Ignore attempts to widen scope on a DevCon1 Floor.
+      continue;
+    }
+    if (key === "stageWeights") {
+      const oldW = nextSettings.stageWeights;
+      const newW = rawVal as FloorSettings["stageWeights"];
+      if (newW != null) validateStageWeights(newW);
+      nextSettings = { ...nextSettings, stageWeights: newW };
+      changes.push({ key, old: oldW ?? null, new: newW ?? null });
+      continue;
+    }
+    if (!KNOWN_SETTING_KEYS.has(key)) {
+      // Allow scrubbed opaque extras (theme, notes) without toggling policy.
+      (nextSettings as Record<string, unknown>)[key] = rawVal;
+      changes.push({
+        key,
+        old: (existing.settings as Record<string, unknown>)[key] ?? null,
+        new: rawVal,
+      });
+      continue;
+    }
+    const oldVal = (nextSettings as Record<string, unknown>)[key];
+    if (oldVal === rawVal) continue;
+    if (isRestrictedChange(nextIsDevcon1, key, oldVal, rawVal)) {
+      needsConfirm = true;
+    }
+    (nextSettings as Record<string, unknown>)[key] = rawVal;
+    changes.push({ key, old: oldVal, new: rawVal });
+  }
+
+  if (needsConfirm && opts.confirmRestricted !== true) {
+    throw new HttpError(409, "confirmRestricted required for restricted toggle change");
+  }
+
+  // Force environmentScope on DevCon1 after merges.
+  if (nextIsDevcon1) {
+    nextSettings.environmentScope = [...DEVCON1_ENVIRONMENT_SCOPE];
+  }
+
+  validateSettings(nextSettings);
+  const cleaned = scrubSettings(nextSettings) as FloorSettings;
+  validateSettings(cleaned);
+
+  const who: Actor = {
+    type: "human",
+    id: String(actor.id).trim(),
+    ...(actor.role ? { role: scrubText(String(actor.role)) } : {}),
+    ...(actor.label ? { label: scrubText(String(actor.label)) } : {}),
+  };
+
+  const now = Date.now();
+  let floor: Floor = scrubFloor({
+    ...existing,
+    isDevcon1: nextIsDevcon1,
+    settings: cleaned,
+    updatedAt: now,
+  });
+
+  floor = _replaceFloorRecord(floor);
+
+  for (const ch of changes) {
+    const entry = appendEntry({
+      floorId: floor.id,
+      kind: "setting_changed",
+      actor: who,
+      evidence: [],
+      evidenceNote: `setting ${ch.key} changed`,
+      stage: floor.stage,
+      data: {
+        key: ch.key,
+        old: ch.old,
+        new: ch.new,
+        actor: { type: who.type, id: who.id },
+      },
+      source: "human",
+    });
+    floor = {
+      ...floor,
+      ledgerHead: { seq: entry.seq, hash: entry.hash },
+      updatedAt: Date.now(),
+    };
+  }
+
+  if (changes.length > 0) {
+    floor = _replaceFloorRecord(scrubFloor(floor));
+  }
+
+  return scrubFloor(floor);
+}
+
+/**
+ * Build create-time settings: server defaults win over any UI-supplied known keys;
+ * opaque extras from input are scrubbed and kept (F1-AC16).
+ */
+export function settingsForCreate(
+  isDevcon1: boolean,
+  inputSettings?: Record<string, unknown> | null,
+): FloorSettings {
+  const defaults = defaultsFor(isDevcon1);
+  const extra = scrubSettings(inputSettings || {}) as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...extra };
+  for (const key of KNOWN_SETTING_KEYS) {
+    if (key === "stageWeights") continue; // only if caller supplied
+    out[key] = (defaults as Record<string, unknown>)[key];
+  }
+  if (extra.stageWeights != null) {
+    out.stageWeights = extra.stageWeights;
+  }
+  if (isDevcon1) {
+    out.environmentScope = [...DEVCON1_ENVIRONMENT_SCOPE];
+  }
+  const settings = out as FloorSettings;
+  validateSettings(settings);
+  return scrubSettings(settings) as FloorSettings;
+}

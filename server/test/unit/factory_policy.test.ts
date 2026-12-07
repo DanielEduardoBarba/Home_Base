@@ -1,0 +1,198 @@
+/**
+ * Factory phase 1 J2 — evaluateFloorAction (F1-AC30 / AC31 / AC15 policy).
+ */
+import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import {
+  createFloor,
+  _resetFloorsForTests,
+} from "../../src/factory/floors";
+import { _resetLedgerForTests } from "../../src/factory/ledger";
+import { _setFactoryInstanceForTests } from "../../src/factory/instance";
+import { applySettingsPatch } from "../../src/factory/settings";
+import {
+  EVALUATE_FLOOR_ACTION_CALL_SITES,
+  evaluateFloorAction,
+} from "../../src/factory/policy";
+
+const actor = { type: "human" as const, id: "dan" };
+
+beforeEach(() => {
+  _resetFloorsForTests();
+  _resetLedgerForTests();
+  _setFactoryInstanceForTests(false);
+});
+
+afterEach(() => {
+  _setFactoryInstanceForTests(undefined);
+});
+
+describe("factory policy evaluator", () => {
+  test("list-of-automation-call-sites is initially empty (later phases register)", () => {
+    // Documented registry: every future production caller of evaluateFloorAction
+    // must append an id here. Phase 1 runs none of the automations.
+    expect(Array.isArray(EVALUATE_FLOOR_ACTION_CALL_SITES)).toBe(true);
+    expect(EVALUATE_FLOOR_ACTION_CALL_SITES).toEqual([]);
+  });
+
+  test("DevCon1 production deploy/secret/credential-setup refused", () => {
+    const f = createFloor({
+      name: "PolicyDev1",
+      idea: "gates",
+      createdBy: actor,
+    });
+    expect(f.isDevcon1).toBe(true);
+
+    expect(
+      evaluateFloorAction(f, { action: "productionDeploy", env: "production" })
+        .allowed,
+    ).toBe(false);
+    expect(
+      evaluateFloorAction(f, { action: "deploy", env: "production" }).allowed,
+    ).toBe(false);
+    expect(
+      evaluateFloorAction(f, { action: "createSecrets", env: "production" })
+        .allowed,
+    ).toBe(false);
+    expect(
+      evaluateFloorAction(f, { action: "setupCredentials", env: "production" })
+        .allowed,
+    ).toBe(false);
+
+    // test/staging still allowed while toggles are on
+    expect(
+      evaluateFloorAction(f, { action: "createSecrets", env: "test" }).allowed,
+    ).toBe(true);
+    expect(
+      evaluateFloorAction(f, { action: "setupCredentials", env: "staging" })
+        .allowed,
+    ).toBe(true);
+    expect(
+      evaluateFloorAction(f, { action: "autoDeployTest", env: "test" }).allowed,
+    ).toBe(true);
+  });
+
+  test("spend-without-asking and paid-account actions refused while toggles off", () => {
+    const f = createFloor({
+      name: "PolicySpend",
+      idea: "off toggles",
+      createdBy: actor,
+    });
+    expect(f.settings.spendWithoutAsking).toBe(false);
+    expect(f.settings.newPaidAccounts).toBe(false);
+
+    const spend = evaluateFloorAction(f, { action: "spendWithoutAsking" });
+    expect(spend.allowed).toBe(false);
+    expect(spend.reason).toContain("spendWithoutAsking");
+
+    const paid = evaluateFloorAction(f, { action: "newPaidAccounts" });
+    expect(paid.allowed).toBe(false);
+
+    const alias = evaluateFloorAction(f, { action: "createPaidAccount" });
+    expect(alias.allowed).toBe(false);
+
+    // After enabling with confirm, allowed
+    const on = applySettingsPatch(
+      f.id,
+      { spendWithoutAsking: true, newPaidAccounts: true },
+      { actor, confirmRestricted: true },
+    );
+    expect(
+      evaluateFloorAction(on, { action: "spendWithoutAsking" }).allowed,
+    ).toBe(true);
+    expect(evaluateFloorAction(on, { action: "newPaidAccounts" }).allowed).toBe(
+      true,
+    );
+  });
+
+  test("main merge / store submit refused while off on DevCon1", () => {
+    const f = createFloor({
+      name: "PolicyMerge",
+      idea: "merge gates",
+      createdBy: actor,
+    });
+    expect(
+      evaluateFloorAction(f, { action: "autoMergeDevelopmentMain" }).allowed,
+    ).toBe(false);
+    expect(
+      evaluateFloorAction(f, { action: "autoStoreSubmit" }).allowed,
+    ).toBe(false);
+    expect(
+      evaluateFloorAction(f, { action: "autoMergeDevelopmentGrok" }).allowed,
+    ).toBe(true);
+  });
+
+  test("Home Base target is refused (F1-AC30)", () => {
+    const f = createFloor({
+      name: "PolicyHB",
+      idea: "no self target",
+      createdBy: actor,
+    });
+    const res = evaluateFloorAction(f, {
+      action: "autoDeployTest",
+      env: "test",
+      target: { projectId: "home_base" },
+    });
+    expect(res.allowed).toBe(false);
+    expect(res.reason).toMatch(/Home Base/i);
+
+    const ok = evaluateFloorAction(f, {
+      action: "autoDeployTest",
+      env: "test",
+      target: { projectId: "fixture_app", path: "/tmp/fixture-repo-xyz" },
+    });
+    expect(ok.allowed).toBe(true);
+  });
+
+  test("spend-cap figure does not refuse (F1-AC31)", () => {
+    const f = createFloor({
+      name: "PolicyCap",
+      idea: "display only",
+      createdBy: actor,
+      spendCap: { value: 1 },
+    });
+    // Over "cap" with an otherwise-allowed action
+    const res = evaluateFloorAction(f, {
+      action: "autoMergeDevelopmentGrok",
+      spend: 1_000_000,
+    });
+    expect(res.allowed).toBe(true);
+    expect(f.status).toBe("active");
+  });
+
+  test("scope chips present for DevCon1-scoped actions", () => {
+    const f = createFloor({
+      name: "PolicyScope",
+      idea: "chips",
+      createdBy: actor,
+    });
+    const res = evaluateFloorAction(f, {
+      action: "createSecrets",
+      env: "test",
+    });
+    expect(res.scope?.environments).toEqual(["test", "staging"]);
+
+    const acct = evaluateFloorAction(f, {
+      action: "vaultAccountLookup",
+      accountKind: "paid",
+    });
+    expect(acct.allowed).toBe(false);
+    expect(acct.scope?.accountKinds).toEqual(["free", "test"]);
+  });
+
+  test("product floor allows spend/paid by default", () => {
+    const f = createFloor({
+      name: "PolicyProduct",
+      idea: "product defaults",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    expect(f.settings.spendWithoutAsking).toBe(true);
+    expect(f.settings.diamond2Required).toBe(false);
+    expect(
+      evaluateFloorAction(f, { action: "spendWithoutAsking" }).allowed,
+    ).toBe(true);
+    expect(evaluateFloorAction(f, { action: "newPaidAccounts" }).allowed).toBe(
+      true,
+    );
+  });
+});
