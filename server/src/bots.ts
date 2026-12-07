@@ -669,19 +669,27 @@ export function isFloorManagerTarget(idOrSlug: string): boolean {
   return Boolean(b && isFloorManagerBot(b));
 }
 
+/** True when id, slug, or project id is any Factory bot, including the Manager. */
+export function isFactoryBotTarget(idOrSlug: string): boolean {
+  const b = findBotRecord(idOrSlug);
+  return Boolean(b && isFactoryBot(b));
+}
+
 /** MCP bot tools must not target the hidden Floor Manager. */
 export function assertNotFloorManagerArgs(args: Record<string, unknown> | null | undefined): void {
   if (!args) return;
   for (const key of ["botId", "id", "bot", "slug", "name", "readerBotId", "targetBotId"] as const) {
     const value = args[key];
-    if (typeof value === "string" && isFloorManagerTarget(value.trim())) {
+    if (typeof value === "string" && isFactoryBotTarget(value.trim())) {
       throw new HttpError(404, "open it from its Floor");
     }
   }
 }
 
 function refuseFloorManager(bot: BotProfile): void {
-  if (isFloorManagerBot(bot)) throw new HttpError(404, "open it from its Floor");
+  // Every Factory bot, not only the Floor Manager. Generic bot mutations
+  // would otherwise rename or hard-delete a developer/qa seat (F1-AC7/AC8).
+  if (isFactoryBot(bot)) throw new HttpError(404, "open it from its Floor");
 }
 
 export function getBot(botId: string, opts?: { actor?: unknown }): BotProfile | null {
@@ -791,6 +799,11 @@ export function createHiddenFactoryBot(input: {
   factoryRole: string;
   avatar?: string;
   color?: string;
+  /**
+   * DevCon1 Floors share the devcon1 Chrome profile. Any other Floor stays
+   * unassigned so it gets an isolated profile (F1-AC6).
+   */
+  side?: "devcon1" | "unassigned";
 }): BotProfile {
   const name = String(input.name || "").trim();
   if (!name) throw new HttpError(400, "name required");
@@ -848,7 +861,7 @@ export function createHiddenFactoryBot(input: {
     primaryChatId: chat.id,
     chatMode: "agent",
     skills: normalizeBotSkills({ browser: false, vision: false }),
-    side: "devcon1",
+    side: input.side === "devcon1" ? "devcon1" : "unassigned",
     factoryFloorId,
     factoryRole,
     createdAt: now,
@@ -1098,7 +1111,7 @@ export function addBotMemory(input: {
   const text = String(input.text || "").trim();
   if (!text) throw new HttpError(400, "text required");
   const memoryBot = String(input.botId || "").trim();
-  if (memoryBot && isFloorManagerTarget(memoryBot)) {
+  if (memoryBot && isFactoryBotTarget(memoryBot)) {
     throw new HttpError(404, "open it from its Floor");
   }
   if (text.length > 2000) throw new HttpError(400, "memory text too long (max 2000)");
