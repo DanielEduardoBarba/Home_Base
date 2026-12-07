@@ -120,6 +120,14 @@ export function roleLabel(role: string): string {
   return key.replace(/_/g, ' ') || 'Bot'
 }
 
+/** True when the bot name already says the role, so the focus line should not repeat it. */
+export function nameAlreadyHasRole(name: string, roleText: string): boolean {
+  const bot = name.trim().toLowerCase()
+  const role = roleText.trim().toLowerCase()
+  if (!bot || !role) return false
+  return bot.includes(role)
+}
+
 /** Roles still offered in the add-bot control. Developer and QA tester may repeat. */
 export function addableFactoryRoles(taken: string[]): string[] {
   const used = new Set(taken.map((role) => String(role || '')))

@@ -15,7 +15,7 @@ import {
   spendCapDisplay,
   stageProgressDetail,
 } from '../../lib/factoryProgress'
-import { FACTORY_STAGES, roleLabel, stageCountLabel, stageTitle } from '../../lib/factoryView'
+import { FACTORY_STAGES, nameAlreadyHasRole, roleLabel, stageCountLabel, stageTitle } from '../../lib/factoryView'
 
 export function ProgressView({
   progress,
@@ -82,13 +82,18 @@ export function ProgressView({
       <section className="min-w-0">
         <h3 className="text-sm font-medium">Development focus</h3>
         <ul className="text-sm flex flex-col gap-1">
-          {focus.map((bot) => (
-            <li key={bot.id} className="break-words">
-              <span className="font-medium">{bot.name}</span>
-              <span className="text-mute"> · {roleLabel(bot.role)} · </span>
-              {bot.caption || claimCaption('')}
-            </li>
-          ))}
+          {focus.map((bot) => {
+            const role = roleLabel(bot.role)
+            const caption = bot.caption || claimCaption('')
+            return (
+              <li key={bot.id} className="break-words">
+                <span className="font-medium">{bot.name}</span>
+                {nameAlreadyHasRole(bot.name, role) ? null : <span className="text-mute"> · {role}</span>}
+                <span className="text-mute"> · </span>
+                {caption}
+              </li>
+            )
+          })}
         </ul>
       </section>
       <section className="min-w-0">

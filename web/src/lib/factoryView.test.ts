@@ -7,6 +7,7 @@ import {
   devcon1SwitchLocked,
   etaLabel,
   filterFactoryTargets,
+  nameAlreadyHasRole,
   roleLabel,
   spendCapFromInput,
   stageCountLabel,
@@ -50,6 +51,9 @@ describe('factory view helpers', () => {
     expect(stageCountLabel('build')).toBe('6 of 11')
     expect(roleLabel('floor_manager')).toBe('Floor Manager')
     expect(roleLabel('qa_tester')).toBe('QA tester')
+    expect(nameAlreadyHasRole('Floor Manager · Notes app', 'Floor Manager')).toBe(true)
+    expect(nameAlreadyHasRole('developer', 'Developer')).toBe(true)
+    expect(nameAlreadyHasRole('Dev 1', 'Developer')).toBe(false)
   })
 
   test('DevCon1 copy names the defaults, and a blank spend cap is display-only', () => {
