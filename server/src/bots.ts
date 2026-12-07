@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
@@ -442,6 +443,9 @@ export function setPrimaryBot(botId: string | null): { primaryBotId: string | nu
   if (botId == null || !String(botId).trim()) {
     store.primaryBotId = null;
   } else {
+    if (isFloorManagerTarget(String(botId))) {
+      throw new HttpError(404, "open it from its Floor");
+    }
     const bot = store.bots.find((b) => b.id === botId || b.slug === botId);
     if (!bot) throw new HttpError(404, "bot not found");
     store.primaryBotId = bot.id;
@@ -669,15 +673,54 @@ export function isFloorManagerTarget(idOrSlug: string): boolean {
   return Boolean(b && isFloorManagerBot(b));
 }
 
+function argTargetsFloorManager(value: unknown): boolean {
+  if (typeof value === "string") return isFloorManagerTarget(value.trim());
+  if (Array.isArray(value)) return value.some((item) => argTargetsFloorManager(item));
+  return false;
+}
+
 /** MCP bot tools must not target the hidden Floor Manager. */
 export function assertNotFloorManagerArgs(args: Record<string, unknown> | null | undefined): void {
   if (!args) return;
-  for (const key of ["botId", "id", "bot", "slug", "name", "readerBotId", "targetBotId"] as const) {
-    const value = args[key];
-    if (typeof value === "string" && isFloorManagerTarget(value.trim())) {
+  for (const key of [
+    "botId",
+    "id",
+    "bot",
+    "slug",
+    "name",
+    "readerBotId",
+    "targetBotId",
+    "projectId",
+    "botIds",
+    "leadBotId",
+  ] as const) {
+    if (argTargetsFloorManager(args[key])) {
       throw new HttpError(404, "open it from its Floor");
     }
   }
+}
+
+/** True when a path is the Floor Manager workspace or a child of it. */
+export function isFloorManagerWorkspacePath(path: string): boolean {
+  const raw = String(path || "").trim();
+  if (!raw) return false;
+  const abs = canonicalExistingPath(raw);
+  for (const bot of readStore().bots) {
+    if (!isFloorManagerBot(bot)) continue;
+    const root = canonicalExistingPath(bot.workspacePath);
+    if (abs === root || abs.startsWith(root + "/")) return true;
+  }
+  return false;
+}
+
+function canonicalExistingPath(path: string): string {
+  const abs = resolve(path);
+  try {
+    if (existsSync(abs)) return realpathSync(abs);
+  } catch {
+    /* keep the normalized path */
+  }
+  return abs;
 }
 
 function refuseFloorManager(bot: BotProfile): void {
@@ -998,12 +1041,11 @@ export function renameBotSlugInStore(
   return { bot: publicBot(bot), oldPath, newPath };
 }
 
-export function deleteBot(botId: string): { ok: true; projectId: string } {
+function removeBotRecord(botId: string): BotProfile {
   const store = readStore();
   const idx = store.bots.findIndex((b) => b.id === botId || b.slug === botId);
   if (idx < 0) throw new HttpError(404, "bot not found");
   const bot = store.bots[idx]!;
-  refuseFloorManager(bot);
   store.bots.splice(idx, 1);
   delete store.memoryByBotId[bot.id];
   if (store.primaryBotId === bot.id) store.primaryBotId = null;
@@ -1033,7 +1075,32 @@ export function deleteBot(botId: string): { ok: true; projectId: string } {
   } catch {
     /* ignore */
   }
+  return bot;
+}
+
+export function deleteBot(botId: string): { ok: true; projectId: string } {
+  const existing = findBotRecord(botId);
+  if (!existing) throw new HttpError(404, "bot not found");
+  refuseFloorManager(existing);
+  const bot = removeBotRecord(existing.id);
   return { ok: true, projectId: bot.projectId };
+}
+
+/** Drop Factory bots left behind when Floor create rolls back. Not a user delete. */
+export function discardFloorBots(floorId: string): number {
+  const id = String(floorId || "").trim();
+  if (!id) return 0;
+  const victims = readStore()
+    .bots.filter((b) => b.factoryFloorId === id)
+    .map((b) => b.id);
+  for (const botId of victims) {
+    try {
+      removeBotRecord(botId);
+    } catch {
+      /* keep going so the floor record can still be removed */
+    }
+  }
+  return victims.length;
 }
 
 export function upsertBotSection(input: {
@@ -1513,6 +1580,7 @@ export async function createBotGroup(input: {
   const store = readStore();
   const bots: BotProfile[] = [];
   for (const id of ids) {
+    if (isFloorManagerTarget(id)) throw new HttpError(404, "open it from its Floor");
     const b = store.bots.find((x) => x.id === id || x.slug === id);
     if (!b) throw new HttpError(404, `bot not found: ${id}`);
     bots.push(b);
@@ -1574,6 +1642,7 @@ export function updateBotGroup(
       throw new HttpError(400, "group needs 2–6 bots");
     }
     for (const id of ids) {
+      if (isFloorManagerTarget(id)) throw new HttpError(404, "open it from its Floor");
       if (!store.bots.some((b) => b.id === id)) {
         throw new HttpError(404, `bot not found: ${id}`);
       }
@@ -1588,6 +1657,9 @@ export function updateBotGroup(
     g.sectionId = patch.sectionId;
   }
   if (patch.leadBotId !== undefined) {
+    if (patch.leadBotId && isFloorManagerTarget(patch.leadBotId)) {
+      throw new HttpError(404, "open it from its Floor");
+    }
     if (patch.leadBotId && !g.botIds.includes(patch.leadBotId)) {
       throw new HttpError(400, "lead must be a member of the group");
     }
@@ -1617,8 +1689,11 @@ export function groupMembers(group: BotGroup): BotProfile[] {
   const store = readStore();
   return group.botIds
     .map((id) => store.bots.find((b) => b.id === id))
-    .filter(Boolean)
-    .map((b) => publicBot(b as BotProfile));
+    .filter((b): b is BotProfile => {
+      if (!b) return false;
+      return !isFloorManagerBot(b);
+    })
+    .map((b) => publicBot(b));
 }
 
 /**
@@ -1645,6 +1720,7 @@ export async function ensureGroupSeat(groupId: string, botId: string): Promise<s
   if (!g) throw new HttpError(404, "group not found");
   const bot = store.bots.find((b) => b.id === botId);
   if (!bot || !g.botIds.includes(bot.id)) throw new HttpError(404, "bot is not in this group");
+  if (isFloorManagerBot(bot)) throw new HttpError(404, "open it from its Floor");
   const { createChat, getWorkspace, markSeatChat } = await loadCursor();
   const existing = g.seats?.[bot.id];
   if (existing && getWorkspace(bot.projectId).tabs.some((t) => t.id === existing)) {

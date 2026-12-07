@@ -11,7 +11,7 @@ export const REDACTED = "[redacted]";
 
 /** Extra planted shapes the central redactor may miss (OpenAI sk-, GitHub ghp_). */
 const PLANTED_SECRET_RE =
-  /\b(sk-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9_]{20,}|ghu_[A-Za-z0-9_]{20,}|ghs_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+\S+)/gi;
+  /\b(sk-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9_]{20,}|ghu_[A-Za-z0-9_]{20,}|ghs_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|Bearer\s+\S+|-----BEGIN [A-Z0-9 ]+-----)/gi;
 
 export function scrubText(text: string): string {
   let s = redactSecrets(String(text || ""));

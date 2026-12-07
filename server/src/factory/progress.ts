@@ -18,7 +18,7 @@ import { isVerifiedHumanActor } from "./actor";
 import type { Actor, FloorStage } from "./floors";
 import { getFloor, _replaceFloorRecord, scrubFloor } from "./floors";
 import { appendEntry, readEntries, type EvidenceRef } from "./ledger";
-import { scrubText } from "./scrub";
+import { isSecretShaped, scrubText } from "./scrub";
 
 export type ProgressItemStatus = "open" | "verified" | "failed";
 
@@ -214,8 +214,12 @@ export function registerItems(input: RegisterItemsInput): ProgressItem[] {
       throw new HttpError(400, "item weight must be a non-negative number");
     }
     const producer = String(raw.producerBotId || "").trim();
+    const idRaw = String(raw.id || "").trim();
+    if (idRaw && (isSecretShaped(idRaw) || /[\/\\\u0000]|\.\./.test(idRaw))) {
+      throw new HttpError(400, "item id looks like a secret or is unsafe");
+    }
     const item: ProgressItem = {
-      id: String(raw.id || newItemId()),
+      id: idRaw || newItemId(),
       floorId: floor.id,
       stage: input.stage,
       label,

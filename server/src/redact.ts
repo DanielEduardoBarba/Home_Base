@@ -35,9 +35,10 @@ export function redactSecrets(text: string): string {
     }
   }
   s = s.replace(
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g,
     "[redacted]",
   );
+  s = s.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[redacted]");
   // Bearer / JWT / MCP tokens first so "callbackAuth=Bearer <token>" cannot
   // leave the token behind after a key=value match stops at the first space.
   s = s.replace(/\bBearer\s+\S+/gi, "[redacted]");

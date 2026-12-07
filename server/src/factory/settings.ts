@@ -305,10 +305,32 @@ export function applySettingsPatch(
   }
 
   // When the DevCon1 flag flips, re-seed known defaults for the new mode.
-  let nextSettings: FloorSettings =
-    nextIsDevcon1 !== existing.isDevcon1
-      ? defaultsFor(nextIsDevcon1)
-      : asFloorSettings(existing.settings);
+  // Leaving DevCon1 mode turns product defaults on, including auto-merge and
+  // the restricted spend/account toggles. Those still need the same confirm
+  // as flipping the toggles themselves.
+  const flagFlip = nextIsDevcon1 !== existing.isDevcon1;
+  if (flagFlip) {
+    const seeded = defaultsFor(nextIsDevcon1);
+    const prev = asFloorSettings(existing.settings);
+    if (
+      seeded.autoMergeDevelopmentGrok === true &&
+      prev.autoMergeDevelopmentGrok !== true &&
+      opts.confirmAutoMergeDevelopmentGrok !== true
+    ) {
+      throw new HttpError(409, "confirm required to enable auto-merge to development_grok");
+    }
+    if (existing.isDevcon1 && !nextIsDevcon1) {
+      const opensRestricted = (RESTRICTED_TOGGLE_KEYS as readonly string[]).some(
+        (key) => seeded[key as RestrictedToggleKey] === true && prev[key as RestrictedToggleKey] !== true,
+      );
+      if (opensRestricted && opts.confirmRestricted !== true) {
+        throw new HttpError(409, "confirmRestricted required for restricted toggle change");
+      }
+    }
+  }
+  let nextSettings: FloorSettings = flagFlip
+    ? defaultsFor(nextIsDevcon1)
+    : asFloorSettings(existing.settings);
 
   // DevCon1 Floors keep environmentScope fixed.
   if (nextIsDevcon1) {

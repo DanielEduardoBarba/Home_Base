@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
@@ -24,7 +25,7 @@ import {
 } from "../config";
 import { validateWorkspaceName } from "../workspace";
 import { appendEntry, dropFloorLedgerFile, GENESIS_PREV_HASH } from "./ledger";
-import { REDACTED, scrubData, scrubText } from "./scrub";
+import { REDACTED, isSecretShaped, scrubData, scrubText } from "./scrub";
 import {
   resolveCreateIsDevcon1,
   settingsForCreate,
@@ -158,6 +159,13 @@ function normalizeIdea(idea: unknown): string {
   return String(idea || "").trim();
 }
 
+/** Reject CR/LF and other controls so a name cannot break a log line or a path. */
+function assertPlainText(value: string, label: string): void {
+  if (/[\u0000-\u001F\u007F]/.test(value)) {
+    throw new HttpError(400, `${label} has invalid characters`);
+  }
+}
+
 function scrubActor(actor: Actor): Actor {
   return {
     type: actor.type,
@@ -189,13 +197,30 @@ export function scrubFloor(floor: Floor): Floor {
 }
 
 function scrubSpendCap(cap: NonNullable<Floor["spendCap"]>): NonNullable<Floor["spendCap"]> {
-  const unit = cap.unit != null ? cleanSpendText(String(cap.unit), "spend cap unit") : undefined;
-  const period = cap.period != null ? cleanSpendText(String(cap.period), "spend cap period") : undefined;
-  return {
-    ...cap,
-    ...(unit !== undefined ? { unit } : {}),
-    ...(period !== undefined ? { period } : {}),
-  };
+  const out: NonNullable<Floor["spendCap"]> = {};
+  if (cap.unit != null) out.unit = cleanSpendText(String(cap.unit), "spend cap unit");
+  if (cap.period != null) out.period = cleanSpendText(String(cap.period), "spend cap period");
+  if (cap.value != null) {
+    const raw = cap.value as unknown;
+    if (typeof raw === "string" && (isSecretShaped(raw) || scrubText(raw) !== raw.trim())) {
+      throw new HttpError(400, "spend cap value looks like a secret");
+    }
+    const n = typeof raw === "number" ? raw : Number(raw);
+    if (!Number.isFinite(n)) throw new HttpError(400, "spend cap value must be a number");
+    out.value = n;
+  }
+  return out;
+}
+
+function cleanWorkspaceProjectId(raw: string): string {
+  const cleaned = scrubText(String(raw || "").trim()).slice(0, 200);
+  if (!cleaned || cleaned === REDACTED) {
+    throw new HttpError(400, "workspaceProjectId looks like a secret");
+  }
+  if (/[\/\\\u0000]|\.\./.test(cleaned)) {
+    throw new HttpError(400, "workspaceProjectId looks unsafe");
+  }
+  return cleaned;
 }
 
 /** Scrub a free-text spend field. A value that is only a secret is refused. */
@@ -243,10 +268,10 @@ export function isHomeBaseTarget(input: {
 
   const pathRaw = String(input.path || "").trim();
   if (pathRaw) {
-    const abs = resolve(pathRaw);
-    const roots = [resolve(ROOT), resolve(BUNDLE_ROOT)].filter(Boolean);
+    const abs = canonicalTargetPath(pathRaw);
+    const roots = [ROOT, BUNDLE_ROOT].filter(Boolean);
     for (const r of roots) {
-      if (abs === r) return true;
+      if (pathInside(r, abs)) return true;
     }
     const base = basename(abs).toLowerCase();
     if (base === "home_base" || base === "homebase") return true;
@@ -254,7 +279,7 @@ export function isHomeBaseTarget(input: {
     // Registered Home Base project path / id
     try {
       for (const p of loadProjects().values()) {
-        if (resolve(p.path) === abs) {
+        if (canonicalTargetPath(p.path) === abs || pathInside(p.path, abs)) {
           const id = String(p.id || "").toLowerCase();
           const pname = String(p.name || "").toLowerCase();
           if (
@@ -293,6 +318,21 @@ export function isHomeBaseTarget(input: {
   return false;
 }
 
+function canonicalTargetPath(pathRaw: string): string {
+  const abs = resolve(pathRaw);
+  try {
+    if (existsSync(abs)) return realpathSync(abs);
+  } catch {
+    /* keep the normalized path */
+  }
+  return abs;
+}
+
+function pathInside(root: string, abs: string): boolean {
+  const r = canonicalTargetPath(root);
+  return abs === r || abs.startsWith(r + "/");
+}
+
 export type CreateFloorInput = {
   name: string;
   idea: string;
@@ -325,6 +365,8 @@ export function createFloor(input: CreateFloorInput): Floor {
 
   const name = scrubText(nameRaw);
   const idea = scrubText(ideaRaw);
+  assertPlainText(name, "name");
+  assertPlainText(idea, "idea");
 
   if (
     isHomeBaseTarget({
@@ -374,7 +416,7 @@ export function createFloor(input: CreateFloorInput): Floor {
     settings,
     ...(input.spendCap ? { spendCap: scrubSpendCap(input.spendCap) } : {}),
     ...(input.workspaceProjectId
-      ? { workspaceProjectId: String(input.workspaceProjectId) }
+      ? { workspaceProjectId: cleanWorkspaceProjectId(String(input.workspaceProjectId)) }
       : {}),
     createdBy,
     createdAt: now,
@@ -408,10 +450,16 @@ export function createFloor(input: CreateFloorInput): Floor {
   // F1-AC28: Floor Manager is present on the new Floor immediately (hidden).
   // If that create fails, the Floor is not left saved.
   const { ensureFloorManager } = require("./bots") as typeof import("./bots");
+  const { discardFloorBots } = require("../bots") as typeof import("../bots");
   try {
     const createManager = floorManagerCreateForTests || ensureFloorManager;
     createManager(scrubFloor(getFloor(floor.id) || floor));
   } catch (err) {
+    try {
+      discardFloorBots(floor.id);
+    } catch {
+      /* the floor record is still removed below */
+    }
     const storeNow = readStore();
     storeNow.floors = storeNow.floors.filter((f) => f.id !== floor.id);
     writeStore(storeNow);
