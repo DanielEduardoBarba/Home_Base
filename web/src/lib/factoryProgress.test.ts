@@ -8,7 +8,10 @@ import {
   etaLabel,
   formatStoredPercent,
   latestDropBanner,
+  ledgerKindLabel,
   ledgerRowView,
+  ledgerTimeLabel,
+  stageProgressDetail,
   numberSettingValue,
   scopeChip,
   settingChangeNeedsHold,
@@ -145,6 +148,14 @@ describe('factory progress view helpers', () => {
     expect(row.actor).toContain('dan')
     expect(row.time).toBe('2026-12-06T15:00:00.000Z')
     expect(row.evidence).toEqual(['report:qa_report:reports/qa.txt'])
+    expect(ledgerKindLabel('item_reopened')).toBe('Criterion reopened')
+    expect(ledgerTimeLabel(Date.parse('2026-12-06T15:04:00.000Z'))).toBe('2026-12-06 15:04 UTC')
+    expect(stageProgressDetail({ percent: 0, status: 'done', itemWeight: 0 })).toBe(
+      'Done · no criteria on this stage',
+    )
+    expect(stageProgressDetail({ percent: 50, status: 'in_progress', itemWeight: 2 })).toBe(
+      '50% of criteria · in progress',
+    )
   })
 
   test('settings use a sheet at 390 and a popover at 1280', () => {

@@ -188,6 +188,7 @@ export function registerFactoryRoutes(app: Hono): void {
       return {
         ...floor,
         progress: progressSummary(floor),
+        spend: floorSpend(floor.id),
         spendCap: floor.spendCap ?? null,
         blocked: !chain.ok || openEscalation,
       };

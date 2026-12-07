@@ -17,6 +17,7 @@ export type FactoryFloor = {
   spendCap?: FactorySpendCap
   progress?: { percentVerified: number; eta: FactoryEta; drops?: unknown[] }
   blocked?: boolean
+  spend?: { tokens: number; turns: number }
 }
 
 export type FactoryTeamBot = {
@@ -128,7 +129,15 @@ export const createFactoryFloor = (body: {
   isDevcon1?: boolean
   workspaceProjectId?: string
   workspaceName?: string
+  spendCap?: { value: number }
 }) => call<{ floor: FactoryFloor; manager: FactoryTeamBot | null }>('POST', '/api/factory/floors', body)
+
+export const registerFactoryItems = (id: string, stage: string, label: string) =>
+  call<{ items: FactoryProgressItem[] }>(
+    'POST',
+    `/api/factory/floors/${encodeURIComponent(id)}/items`,
+    { stage, items: [{ label, weight: 1 }] },
+  )
 
 export const fetchFactoryFloor = (id: string) =>
   call<FactoryFloorDetail>('GET', `/api/factory/floors/${encodeURIComponent(id)}`)

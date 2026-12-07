@@ -1,20 +1,8 @@
 'use client'
 
-import { FACTORY_STAGES } from '../../lib/factoryView'
-import { ledgerRowView } from '../../lib/factoryProgress'
+import { FACTORY_STAGES, stageTitle } from '../../lib/factoryView'
+import { LEDGER_FILTER_KINDS, ledgerKindLabel, ledgerRowView, ledgerTimeLabel } from '../../lib/factoryProgress'
 import type { FactoryLedgerEntry } from '../../lib/factoryApi'
-
-const KINDS = [
-  'floor_created',
-  'setting_changed',
-  'bot_added',
-  'claim',
-  'signoff',
-  'note',
-  'item_verified',
-  'item_failed',
-  'item_reopened',
-]
 
 export function LedgerPanel({
   entries,
@@ -40,9 +28,9 @@ export function LedgerPanel({
           onChange={(e) => onChange({ kind: e.target.value, stage, actor })}
         >
           <option value="">All kinds</option>
-          {KINDS.map((k) => (
+          {LEDGER_FILTER_KINDS.map((k) => (
             <option key={k} value={k}>
-              {k}
+              {ledgerKindLabel(k)}
             </option>
           ))}
         </select>
@@ -55,7 +43,7 @@ export function LedgerPanel({
           <option value="">All stages</option>
           {FACTORY_STAGES.map((s) => (
             <option key={s} value={s}>
-              {s}
+              {stageTitle(s)}
             </option>
           ))}
         </select>
@@ -77,14 +65,17 @@ export function LedgerPanel({
             {entries.map((entry) => {
               const row = ledgerRowView(entry)
               return (
-                <li key={entry.id} data-testid="floor-ledger-row" className="text-xs break-words min-w-0">
+                <li key={entry.id} id={`ledger-${entry.id}`} data-testid="floor-ledger-row" className="text-xs break-words min-w-0">
                   <p>
-                    {row.actor} · {row.time}
+                    <a className="underline underline-offset-2" href={`#ledger-${entry.id}`}>
+                      {ledgerKindLabel(row.kind)}
+                    </a>
+                    {row.stage ? ` · ${stageTitle(row.stage)}` : ''}
                   </p>
                   <p className="text-mute">
-                    {row.kind}
-                    {row.stage ? ` · ${row.stage}` : ''}
+                    {row.actor} · <time dateTime={row.time}>{ledgerTimeLabel(entry.ts)}</time>
                   </p>
+                  {row.note ? <p className="break-words">{row.note}</p> : null}
                   {row.evidence.length ? (
                     <ul>
                       {row.evidence.map((ref) => (
@@ -93,9 +84,7 @@ export function LedgerPanel({
                         </li>
                       ))}
                     </ul>
-                  ) : (
-                    <p className="text-mute">No evidence refs</p>
-                  )}
+                  ) : null}
                 </li>
               )
             })}

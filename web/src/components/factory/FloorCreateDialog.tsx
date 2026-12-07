@@ -2,7 +2,13 @@
 
 import { useState } from 'react'
 import { AccessibleDialog } from '../AccessibleDialog'
-import { devcon1CreateFlag, devcon1SwitchLocked, filterFactoryTargets } from '../../lib/factoryView'
+import {
+  defaultsBlurb,
+  devcon1CreateFlag,
+  devcon1SwitchLocked,
+  filterFactoryTargets,
+  spendCapFromInput,
+} from '../../lib/factoryView'
 
 export function FloorCreateDialog({
   open,
@@ -21,24 +27,38 @@ export function FloorCreateDialog({
     isDevcon1?: boolean
     workspaceProjectId?: string
     workspaceName?: string
+    spendCap?: { value: number }
   }) => Promise<void>
 }) {
   const [name, setName] = useState('')
   const [idea, setIdea] = useState('')
   const [devcon1, setDevcon1] = useState(true)
+  const [spendCap, setSpendCap] = useState('')
   const [targetId, setTargetId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const locked = devcon1SwitchLocked(instanceLocked)
   const targets = filterFactoryTargets(projects)
 
+  const flagOn = locked ? true : devcon1
   return (
-    <AccessibleDialog open={open} onClose={onClose} title="New Floor" label="New Floor">
+    <AccessibleDialog
+      open={open}
+      onClose={onClose}
+      title="New Floor"
+      label="New Floor"
+      panelClassName="w-full max-w-sm hb-surface p-4 space-y-3 shadow-xl max-h-[min(36rem,85vh)] overflow-y-auto"
+    >
       <form
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault()
-          const flag = devcon1CreateFlag(locked, locked ? true : devcon1)
+          const cap = spendCapFromInput(spendCap)
+          if (!cap.ok) {
+            setError(cap.error)
+            return
+          }
+          const flag = devcon1CreateFlag(locked, flagOn)
           const target = targets.find((p) => p.id === targetId)
           setBusy(true)
           setError('')
@@ -46,6 +66,7 @@ export function FloorCreateDialog({
             name: name.trim(),
             idea: idea.trim(),
             ...flag,
+            ...(cap.spendCap ? { spendCap: cap.spendCap } : {}),
             ...(target ? { workspaceProjectId: target.id, workspaceName: target.name } : {}),
           })
             .then(() => onClose())
@@ -72,20 +93,36 @@ export function FloorCreateDialog({
             required
           />
         </label>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={locked ? true : devcon1}
-            disabled={locked}
-            onChange={(e) => {
-              if (!locked) setDevcon1(e.target.checked)
-            }}
-          />
-          DevCon1 Floor
-          <span className="text-mute text-xs">
-            {locked ? 'Locked on for this Home Base.' : 'On applies DevCon1 defaults. Off applies product defaults.'}
-          </span>
-        </label>
+        <div className="text-sm">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={flagOn}
+              disabled={locked}
+              onChange={(e) => {
+                if (!locked) setDevcon1(e.target.checked)
+              }}
+            />
+            DevCon1 Floor
+          </label>
+          <p className="mt-1 text-xs text-mute break-words">{defaultsBlurb(flagOn, locked)}</p>
+        </div>
+        <div className="text-sm">
+          <label className="block">
+            Spend cap
+            <input
+              className="mt-1 w-full hb-input"
+              inputMode="decimal"
+              value={spendCap}
+              onChange={(e) => setSpendCap(e.target.value)}
+              placeholder="Optional"
+              aria-describedby="factory-spend-cap-hint"
+            />
+          </label>
+          <p id="factory-spend-cap-hint" className="mt-1 text-xs text-mute">
+            Display only. Leave blank for no cap. Crossing a shown figure does not block the Floor.
+          </p>
+        </div>
         {targets.length > 0 ? (
           <label className="block text-sm">
             Target workspace
@@ -103,7 +140,11 @@ export function FloorCreateDialog({
             </select>
           </label>
         ) : null}
-        {error ? <p className="text-sm text-red-600">{error}</p> : null}
+        {error ? (
+          <p className="text-sm text-danger break-words" role="alert">
+            {error}
+          </p>
+        ) : null}
         <button type="submit" className="hb-btn hb-btn-primary" disabled={busy} data-testid="factory-create-submit">
           {busy ? 'Creating…' : 'Create Floor'}
         </button>
