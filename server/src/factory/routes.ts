@@ -150,11 +150,16 @@ export function registerFactoryRoutes(app: Hono): void {
     await humanActor(c);
     const includeArchived =
       c.req.query("includeArchived") === "1" || c.req.query("includeArchived") === "true";
-    const floors = listFloors({ includeArchived }).map((floor) => ({
-      ...floor,
-      progress: progressSummary(floor),
-      spendCap: floor.spendCap ?? null,
-    }));
+    const floors = listFloors({ includeArchived }).map((floor) => {
+      const chain = verifyChain(floor.id);
+      const openEscalation = readEntries(floor.id).some((e) => e.kind === "escalation");
+      return {
+        ...floor,
+        progress: progressSummary(floor),
+        spendCap: floor.spendCap ?? null,
+        blocked: !chain.ok || openEscalation,
+      };
+    });
     return c.json({ floors });
   });
 

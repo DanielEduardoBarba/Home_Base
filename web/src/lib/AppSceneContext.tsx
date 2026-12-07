@@ -32,12 +32,14 @@ type AppSceneContextValue = {
   tab: Tab
   workItem: WorkItem
   selectedId: string
+  floorId: string
   routesReady: boolean
   bootstrapped: boolean
   setArea: (area: AppArea) => void
   setTab: (tab: Tab) => void
   setWorkItem: (item: WorkItem) => void
   setSelectedId: (id: string) => void
+  setFloorId: (id: string) => void
   setRoutesReady: (ready: boolean) => void
   setBootstrapped: (done: boolean) => void
   applyScene: (patch: Partial<AppSceneSnapshot>) => void
@@ -68,6 +70,7 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
   const [tab, setTabState] = useState<Tab>(initial.tab)
   const [workItem, setWorkItemState] = useState<WorkItem>(initial.workItem)
   const [selectedId, setSelectedIdState] = useState(initial.selectedId)
+  const [floorId, setFloorIdState] = useState(initial.floorId || '')
   const [routesReady, setRoutesReady] = useState(false)
   const [bootstrapped, setBootstrapped] = useState(false)
 
@@ -90,6 +93,10 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
     if (id) writeLastProjectId(id)
   }, [])
 
+  const setFloorId = useCallback((id: string) => {
+    setFloorIdState(id)
+  }, [])
+
   const applyScene = useCallback((patch: Partial<AppSceneSnapshot>) => {
     if (patch.area !== undefined) {
       setAreaState(patch.area)
@@ -104,12 +111,19 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
       setSelectedIdState(patch.selectedId)
       if (patch.selectedId) writeLastProjectId(patch.selectedId)
     }
+    if (patch.floorId !== undefined) setFloorIdState(patch.floorId)
   }, [])
 
   useEffect(() => {
-    const snap: AppSceneSnapshot = { area, tab, workItem, selectedId }
+    const snap: AppSceneSnapshot = {
+      area,
+      tab,
+      workItem,
+      selectedId,
+      ...(floorId ? { floorId } : {}),
+    }
     writeAppSceneSnapshot(snap)
-  }, [area, tab, workItem, selectedId])
+  }, [area, tab, workItem, selectedId, floorId])
 
   const value = useMemo<AppSceneContextValue>(
     () => ({
@@ -117,12 +131,14 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
       tab,
       workItem,
       selectedId,
+      floorId,
       routesReady,
       bootstrapped,
       setArea,
       setTab,
       setWorkItem,
       setSelectedId,
+      setFloorId,
       setRoutesReady,
       setBootstrapped,
       applyScene,
@@ -132,12 +148,14 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
       tab,
       workItem,
       selectedId,
+      floorId,
       routesReady,
       bootstrapped,
       setArea,
       setTab,
       setWorkItem,
       setSelectedId,
+      setFloorId,
       applyScene,
     ],
   )

@@ -1,4 +1,4 @@
-/** Top-level areas after login (dashboard / homework / access / agent / bots / vision / usage / contingency / settings). */
+/** Top-level areas after login (dashboard / homework / access / agent / bots / vision / usage / contingency / settings / factory). */
 export type AppArea =
   | 'home'
   | 'homework'
@@ -9,6 +9,7 @@ export type AppArea =
   | 'usage'
   | 'contingency'
   | 'settings'
+  | 'factory'
 
 export type BotMemoryKind = 'preference' | 'rule' | 'fact' | 'work_log' | 'workstream' | 'entity'
 

@@ -24,6 +24,7 @@ const VALID_AREAS: AppArea[] = [
   'usage',
   'contingency',
   'settings',
+  'factory',
 ]
 
 const AGENT_RECENT_KEY = 'hb-agent-recent-dirs'

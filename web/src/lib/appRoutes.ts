@@ -5,6 +5,8 @@ export type AppLocation = {
   area: AppArea
   tab: Tab
   workItem: WorkItem
+  /** Set for /factory/:floorId. Absent on the Floor list. */
+  floorId?: string
 }
 
 export type ParseResult =
@@ -55,6 +57,19 @@ export function parseAppPath(pathname: string): ParseResult {
     return { kind: 'ok', loc: { area: 'homework', tab: 'logs', workItem: 'apps' } }
   }
 
+  if (head === 'factory') {
+    if (parts.length === 1) {
+      return { kind: 'ok', loc: { area: 'factory', tab: 'work', workItem: 'apps' } }
+    }
+    if (parts.length === 2 && /^[A-Za-z0-9_-]+$/.test(parts[1] || '')) {
+      return {
+        kind: 'ok',
+        loc: { area: 'factory', tab: 'work', workItem: 'apps', floorId: parts[1] },
+      }
+    }
+    return unknown()
+  }
+
   if (head === 'work' || head === 'homework') {
     if (parts.length === 1) {
       return { kind: 'ok', loc: { area: 'homework', tab: 'work', workItem: 'apps' } }
@@ -75,6 +90,7 @@ export function parseAppPath(pathname: string): ParseResult {
 
 export function serializeAppPath(loc: AppLocation): string {
   if (loc.area === 'home') return '/'
+  if (loc.area === 'factory') return loc.floorId ? `/factory/${loc.floorId}` : '/factory'
   if (loc.area === 'access') return '/access'
   if (loc.area === 'agent') return '/agent'
   if (loc.area === 'bots') return '/bots'

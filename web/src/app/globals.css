@@ -6309,6 +6309,38 @@ html.hb-view-max .hb-topbar {
   }
 }
 
+/* —— Factory —— */
+.hb-home-card--factory .hb-home-card-icon {
+  --hb-card-tone: #b45309;
+}
+
+.hb-factory-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(24rem, 45vh);
+}
+
+@media (min-width: 640px) {
+  .hb-factory-list {
+    max-height: min(32rem, 55vh);
+  }
+}
+
+.hb-factory-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 0;
+  height: 100%;
+  padding: 0.75rem;
+}
+
+@media (max-width: 420px) {
+  .hb-factory-page {
+    padding: 0.65rem;
+  }
+}
+
 /* —— Home Base Bots —— */
 .hb-home-card--bots .hb-home-card-icon {
   --hb-card-tone: #0d9488;

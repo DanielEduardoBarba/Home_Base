@@ -6,6 +6,7 @@ const KNOWN_SLUGS: string[][] = [
   ['access'],
   ['agent'],
   ['bots'],
+  ['factory'],
   ['vision'],
   ['usage'],
   ['contingency'],

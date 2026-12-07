@@ -11,6 +11,8 @@ describe('parseAppPath / serializeAppPath', () => {
     ['/vision', { area: 'vision', tab: 'work', workItem: 'apps' }],
     ['/doodle', { area: 'home', tab: 'work', workItem: 'apps' }],
     ['/usage', { area: 'usage', tab: 'work', workItem: 'apps' }],
+    ['/factory', { area: 'factory', tab: 'work', workItem: 'apps' }],
+    ['/factory/fl_abc', { area: 'factory', tab: 'work', workItem: 'apps', floorId: 'fl_abc' }],
     ['/settings', { area: 'settings', tab: 'work', workItem: 'apps' }],
     ['/work', { area: 'homework', tab: 'work', workItem: 'apps' }],
     ['/homework', { area: 'homework', tab: 'work', workItem: 'apps' }],
@@ -32,7 +34,7 @@ describe('parseAppPath / serializeAppPath', () => {
   }
 
   test('unknown paths are not-found', () => {
-    for (const path of ['/nope', '/work/unknown', '/api/trace', '/files', '/work/files/extra']) {
+    for (const path of ['/nope', '/work/unknown', '/api/trace', '/files', '/work/files/extra', '/factory/a/b']) {
       const r = parseAppPath(path)
       expect(r.kind).toBe('notfound')
       if (r.kind === 'notfound') expect(r.path).toBe(path)
@@ -62,5 +64,10 @@ describe('parseAppPath / serializeAppPath', () => {
     }
     expect(serializeAppPath({ area: 'home', tab: 'work', workItem: 'apps' })).toBe('/')
     expect(serializeAppPath({ area: 'homework', tab: 'work', workItem: 'files' })).toBe('/work/files')
+    expect(serializeAppPath({ area: 'factory', tab: 'work', workItem: 'apps' })).toBe('/factory')
+    expect(serializeAppPath({ area: 'factory', tab: 'work', workItem: 'apps', floorId: 'fl_abc' })).toBe(
+      '/factory/fl_abc',
+    )
+    expect(serializeAppPath({ area: 'bots', tab: 'work', workItem: 'apps' })).toBe('/bots')
   })
 })
