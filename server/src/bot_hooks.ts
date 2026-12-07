@@ -1,7 +1,7 @@
 /**
  * 1.27 (B1) — Home Base's approval hook for bot runs.
  *
- * @cursor/sdk 1.5.5 has no programmatic `hooks` option. Hooks only load from
+ * @cursor/sdk 1.4.2 has no programmatic `hooks` option. Hooks only load from
  * hooks.json files, and only for the layers named in `settingSources`
  * (project | user | mdm). Without any of them the SDK does not even create
  * its hooks adapter, so scripts/hb-hook-approve never ran for a bot run.

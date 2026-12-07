@@ -141,14 +141,14 @@ describe("bot approval hook is attached to the real SDK options", () => {
     expect(inspectSdkAgentHooks(o.create).ok).toBe(true);
   });
 
-  test("the installed SDK really loads hooks this way (contract with @cursor/sdk 1.5.5)", () => {
+  test("the installed SDK really loads hooks this way (contract with @cursor/sdk 1.4.2)", () => {
     const src = readFileSync(join(import.meta.dir, "../../node_modules/@cursor/sdk/dist/esm/977.js"), "utf8");
     // hooks adapter only when project / user / mdm is on
-    expect(src).toContain('AD(c,"project")||AD(c,"user")||AD(c,"mdm")');
+    expect(src).toContain('kB(i,"project")||kB(i,"user")||kB(i,"mdm")');
     // project layer reads <root>/.cursor/hooks.json
-    expect(src).toContain('(0,i.join)(r,".cursor","hooks.json")');
+    expect(src).toContain('(0,s.join)(r,".cursor","hooks.json")');
     // user layer reads ~/.cursor/hooks.json (so "user" must stay off)
-    expect(src).toContain('(0,i.join)((0,s.homedir)(),".cursor","hooks.json")');
+    expect(src).toContain('(0,s.join)((0,o.homedir)(),".cursor","hooks.json")');
     for (const ev of BOT_HOOK_EVENTS) expect(src).toContain(`${ev}:"${ev}"`);
     expect(src).toContain("failClosed");
   });

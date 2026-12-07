@@ -5,7 +5,7 @@
  * settingSources: "user" is never used (it would load the host's own MCP
  * config and hooks). Bot runs get `["project"]` ONLY together with a
  * Home Base-written `.cursor/hooks.json` (bot_hooks.ts) — that is the one way
- * SDK 1.5.5 registers the approval hook.
+ * SDK 1.4.2 registers the approval hook.
  *
  * The SDK refuses a resume that has fewer options than the original send
  * (resume_options_missing), so create and resume always get the same set.
@@ -14,6 +14,7 @@ import type { InlineMcpServer } from "./bot_connectors";
 import { BotHookError, inspectBotHookFiles, installBotHooks, workspaceIsolationProblems, type BotHookConfig } from "./bot_hooks";
 import { sdkProjectRoot } from "./bot_hook_gitroot";
 import type { McpAuthDecisionLike, McpAuthRequestLike } from "./bot_connector_auth";
+import { mcpAuthFailClosedReason, readCursorSdkVersion } from "./cursor_sdk_version";
 
 export type SdkAgentOptionsInput = {
   apiKey: string;
@@ -26,6 +27,11 @@ export type SdkAgentOptionsInput = {
   /** Bot runs: register Home Base's approval hook (project layer, isolated hooks.json). */
   hook?: BotHookConfig;
   /**
+   * Test seam. Omit in production so the guard uses the SDK version actually
+   * loaded. Pass "1.3.1" to simulate the pre-onMcpAuthRequest surface.
+   */
+  sdkVersion?: string | null;
+  /**
    * This is a bot run: it must have the hook. When `hook` is missing the
    * builder throws instead of returning ungated options (fail closed).
    */
@@ -36,7 +42,7 @@ export type SdkAgentOptionsInput = {
  * What the SDK will actually do with these options: the same object a run
  * gets (create or resume). Used by the builder itself (every bot run), the
  * boot self-check and the tests, so there is no separate config to drift.
- * SDK 1.5.5: hooks attach only when settingSources has project/user/mdm, and
+ * SDK 1.4.2: hooks attach only when settingSources has project/user/mdm, and
  * the project layer reads `<local.cwd>/.cursor/hooks.json`.
  */
 export function inspectSdkAgentHooks(
@@ -66,6 +72,11 @@ export function buildSdkAgentOptions(input: SdkAgentOptionsInput): {
   create: Record<string, unknown>;
   resume: Record<string, unknown>;
 } {
+  // 1.3.x cannot run the sign-in callback. Refuse before writing hooks or creating an agent.
+  // Inert on 1.4.2+, which has onMcpAuthRequest.
+  const sdkVersion = input.sdkVersion === undefined ? readCursorSdkVersion() : input.sdkVersion;
+  const blocked = mcpAuthFailClosedReason(input.mcpServers, sdkVersion);
+  if (blocked) throw new Error(blocked);
   const local: Record<string, unknown> = { cwd: input.cwd, customTools: input.customTools };
   if (input.onMcpAuthRequest) local.onMcpAuthRequest = input.onMcpAuthRequest;
   const gated = Boolean(input.botRun || input.hook);

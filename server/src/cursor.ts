@@ -407,6 +407,34 @@ function botStallMs(projectId: string): number {
   return 20 * 60_000;
 }
 
+/**
+ * How long a bot chat waits for the first stream token before it stops and
+ * shows an error. Human Agent chats keep the long stall watchdog only.
+ * `HOMEBASE_BOT_FIRST_TOKEN_MS=0` disables it. Default 60s.
+ */
+export function botFirstTokenMs(projectId: string): number {
+  if (!isBotProjectId(projectId)) return 0;
+  const raw = Number(process.env.HOMEBASE_BOT_FIRST_TOKEN_MS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  return 60_000;
+}
+
+export function botFirstTokenTimeoutMessage(ms: number): string {
+  const secs = Math.max(1, Math.round(ms / 1000));
+  return (
+    `No reply arrived within ${secs}s — the agent stream produced no tokens, ` +
+    `so this chat was stopped instead of hanging. Send again to retry.`
+  );
+}
+
+/** Framed SDK IPC failures (bad size, EOF, torn JSON). */
+export function isIpcStreamError(raw: unknown): boolean {
+  return /json parse|ipc json|ipc bad size|ipc EOF|ipc error/i.test(String(raw ?? ""));
+}
+
+export const IPC_STREAM_ERROR_TEXT =
+  "Agent stream interrupted (connection error). The chat was stopped so it does not hang. Send again.";
+
 /** Trim agent/CLI error text for job status + webhooks (no secrets). */
 export function trimAgentError(raw: unknown, max = MAX_AGENT_ERROR_CHARS): string {
   let s = String(raw ?? "").trim();
@@ -2468,10 +2496,22 @@ async function releaseGitrootHooksFor(projectId: string, chatId: string | undefi
   }
 }
 
+let agentFactoryForTests: ((
+  opts: Parameters<typeof createAgentHandleInner>[0],
+) => ReturnType<typeof createAgentHandleInner>) | null = null;
+
+/** Test seam: replace Agent.create/resume so stall and IPC paths run without a Cursor key. */
+export function _setAgentFactoryForTests(
+  fn: typeof agentFactoryForTests,
+): void {
+  agentFactoryForTests = fn;
+}
+
 /** B1: a bot run whose approval hook is not registered is refused (and counted for /api/health). */
 async function createAgentHandle(
   opts: Parameters<typeof createAgentHandleInner>[0],
 ): ReturnType<typeof createAgentHandleInner> {
+  if (agentFactoryForTests) return agentFactoryForTests(opts);
   try {
     return await createAgentHandleInner(opts);
   } catch (e) {
@@ -3757,9 +3797,12 @@ export async function handleCursorMessage(
 /** Public entry for MCP / automation job handoff (same as internal chat send). */
 export type CursorRunStartResult = { ok: true } | { ok: false; error: string };
 
-/** Record a start failure on the chat so bot_chat_read (and the UI) can see it. */
-export function appendChatStartFailure(projectId: string, chatId: string, message: string): void {
-  let text = String(message || "Run failed to start");
+/**
+ * Persist a system error row. Bots chat renders `note: "error"`; other system
+ * rows are hidden. Returns the stored text, or "" when nothing was written.
+ */
+export function appendChatErrorNote(projectId: string, chatId: string, message: string): string {
+  let text = String(message || "Run failed");
   try {
     const { scrubSecretShapes } = require("./bot_chat_read") as typeof import("./bot_chat_read");
     text = scrubSecretShapes(text);
@@ -3767,7 +3810,7 @@ export function appendChatStartFailure(projectId: string, chatId: string, messag
     /* still record the message */
   }
   text = text.slice(0, 2000);
-  if (!projectId || !chatId || !text) return;
+  if (!projectId || !chatId || !text) return "";
   try {
     const ws = loadWorkspace(projectId);
     let tab = ws.tabs.find((t) => t.id === chatId);
@@ -3784,7 +3827,7 @@ export function appendChatStartFailure(projectId: string, chatId: string, messag
       ws.tabs.push(tab);
     }
     const last = tab.messages[tab.messages.length - 1];
-    if (last?.role === "system" && last.note === "error" && String(last.text || "") === text) return;
+    if (last?.role === "system" && last.note === "error" && String(last.text || "") === text) return text;
     tab.messages.push({
       id: `hb-start-fail-${randomBytes(4).toString("hex")}`,
       role: "system",
@@ -3795,10 +3838,17 @@ export function appendChatStartFailure(projectId: string, chatId: string, messag
     tab.updatedAt = Date.now();
     saveWorkspace(projectId);
     broadcast(projectId, { type: "tab", tab });
-    broadcast(projectId, { type: "error", error: text, chatId, recoverable: true });
+    return text;
   } catch {
-    /* never break the caller */
+    return "";
   }
+}
+
+/** Record a start failure on the chat so bot_chat_read (and the UI) can see it. */
+export function appendChatStartFailure(projectId: string, chatId: string, message: string): void {
+  const text = appendChatErrorNote(projectId, chatId, message || "Run failed to start");
+  if (!text) return;
+  broadcast(projectId, { type: "error", error: text, chatId, recoverable: true });
 }
 
 export async function startCursorRun(
@@ -4132,6 +4182,43 @@ async function startRun(
   let outcome: CursorRunSettled["outcome"] = "done";
   let outcomeError = "";
   let stalled = false;
+  let sawToken = false;
+  let firstTokenTimedOut = false;
+  const firstTokenMs = botFirstTokenMs(projectId);
+  let firstTokenTimer: ReturnType<typeof setTimeout> | null = null;
+  let rejectFirstToken: ((e: Error) => void) | null = null;
+  const firstTokenBarrier = new Promise<never>((_, reject) => {
+    rejectFirstToken = reject;
+  });
+  // The barrier rejects only on timeout. If send() already won the race, that
+  // rejection must not become an unhandledRejection.
+  void firstTokenBarrier.catch(() => undefined);
+  const clearFirstTokenTimer = () => {
+    if (firstTokenTimer) clearTimeout(firstTokenTimer);
+    firstTokenTimer = null;
+  };
+  const noteFirstToken = () => {
+    if (sawToken) return;
+    sawToken = true;
+    clearFirstTokenTimer();
+  };
+  const armFirstTokenTimer = () => {
+    if (firstTokenMs <= 0 || firstTokenTimer || sawToken) return;
+    firstTokenTimer = setTimeout(() => {
+      if (sawToken || ac.signal.aborted || firstTokenTimedOut) return;
+      firstTokenTimedOut = true;
+      appendTrace(
+        "warn",
+        `bot run ${key} produced no tokens within ${Math.max(1, Math.round(firstTokenMs / 1000))}s — stopping`,
+        "cursor",
+      );
+      ac.abort();
+      rejectFirstToken?.(new Error(botFirstTokenTimeoutMessage(firstTokenMs)));
+    }, firstTokenMs);
+    if (firstTokenTimer && typeof firstTokenTimer === "object" && "unref" in firstTokenTimer) {
+      firstTokenTimer.unref();
+    }
+  };
   runActivityAt.set(key, Date.now());
   const stallMs = botStallMs(projectId);
   const stallTimer =
@@ -4248,6 +4335,7 @@ async function startRun(
       mode: opts.mode === "plan" ? "plan" : "agent",
       onDelta: async ({ update }: { update: Record<string, unknown> }) => {
         runActivityAt.set(key, Date.now());
+        noteFirstToken();
         if (ac.signal.aborted) return;
         try {
           recordUsageFromUpdate(update, {
@@ -4553,9 +4641,20 @@ async function startRun(
       },
     };
 
+    const sendWithWatch = (ag: typeof agent): Promise<AgentRun> => {
+      const p = ag.send(sdkMessage, sendOpts);
+      void p
+        .then((late) => {
+          if (firstTokenTimedOut) void Promise.resolve(late.cancel?.()).catch(() => undefined);
+        })
+        .catch(() => undefined);
+      return firstTokenMs > 0 ? Promise.race([p, firstTokenBarrier]) : p;
+    };
+
+    armFirstTokenTimer();
     let run: AgentRun;
     try {
-      run = await agent.send(sdkMessage, sendOpts);
+      run = await sendWithWatch(agent);
     } catch (sendErr) {
       if (!isAgentBusyError(sendErr) || !agentId) throw sendErr;
       appendTrace(
@@ -4570,7 +4669,7 @@ async function startRun(
       });
       await clearStuckAgentRuns(agentId, cwd);
       try {
-        run = await agent.send(sdkMessage, sendOpts);
+        run = await sendWithWatch(agent);
       } catch (retryErr) {
         if (!isAgentBusyError(retryErr)) throw retryErr;
         // Last resort: drop the stuck agent id and start a fresh conversation thread.
@@ -4597,7 +4696,7 @@ async function startRun(
             mode: opts.mode,
           });
         }
-        run = await agent.send(sdkMessage, sendOpts);
+        run = await sendWithWatch(agent);
       }
     }
 
@@ -4615,13 +4714,10 @@ async function startRun(
       const msg = e instanceof Error ? e.message : String(e);
       // Framed SDK IPC used to surface Bun's raw "JSON Parse error: Expected '}'"
       // when concurrent onDelta writes interleaved. Treat as recoverable run error.
-      if (/json parse|ipc json|ipc bad size|ipc EOF/i.test(msg)) {
+      if (isIpcStreamError(msg)) {
         return {
           status: "error" as const,
-          error: {
-            message:
-              "Agent stream interrupted — press Stop if needed, then send again.",
-          },
+          error: { message: IPC_STREAM_ERROR_TEXT },
         };
       }
       throw e;
@@ -4669,7 +4765,28 @@ async function startRun(
     finalizeInterruptedTools(tab, "cancelled");
 
     const runStatus = String(result?.status || "").toLowerCase();
-    if (stalled) {
+    if (firstTokenTimedOut) {
+      const detail = botFirstTokenTimeoutMessage(firstTokenMs);
+      outcome = "error";
+      outcomeError = detail;
+      setLastCursorRunError(key, detail);
+      appendChatErrorNote(projectId, opts.chatId, detail);
+      broadcast(projectId, {
+        type: "error",
+        error: detail,
+        chatId: opts.chatId,
+        recoverable: true,
+        firstToken: true,
+      });
+      if (!opts.quiet) {
+        pushNotification("Bot stalled", detail.slice(0, 120), {
+          level: "error",
+          category: "cursor",
+          meta: { projectId, chatId: opts.chatId },
+        });
+      }
+      jobRunFailure = new Error(detail);
+    } else if (stalled) {
       const mins = Math.max(1, Math.round(stallMs / 60_000));
       const detail =
         `Stopped after ${mins} min with no activity so this chat does not hang. ` +
@@ -4699,6 +4816,9 @@ async function startRun(
       outcome = "error";
       outcomeError = detail;
       setLastCursorRunError(key, detail);
+      if (isIpcStreamError(result.error?.message) || detail === IPC_STREAM_ERROR_TEXT) {
+        appendChatErrorNote(projectId, opts.chatId, detail);
+      }
       broadcast(projectId, {
         type: "error",
         error: detail,
@@ -4738,10 +4858,17 @@ async function startRun(
   } catch (e) {
     const err = e instanceof Error ? e.message : String(e);
     const busy = isAgentBusyError(e);
-    const publicErr = busy
-      ? "Agent had a stuck run — cleared locks; press Stop if it persists, then send again."
-      : trimAgentError(err) || err;
+    const publicErr = firstTokenTimedOut
+      ? botFirstTokenTimeoutMessage(firstTokenMs)
+      : busy
+        ? "Agent had a stuck run — cleared locks; press Stop if it persists, then send again."
+        : isIpcStreamError(err)
+          ? IPC_STREAM_ERROR_TEXT
+          : trimAgentError(err) || err;
     if (!startNotified) notifyStart({ ok: false, error: publicErr });
+    else if (firstTokenTimedOut || isIpcStreamError(err)) {
+      appendChatErrorNote(projectId, opts.chatId, publicErr);
+    }
     outcome = "error";
     outcomeError = publicErr;
     setLastCursorRunError(key, publicErr);
@@ -4753,6 +4880,7 @@ async function startRun(
       chatId: opts.chatId,
       recoverable: true,
       busy,
+      ...(firstTokenTimedOut ? { firstToken: true } : {}),
     });
     // Auto-clear SDK orphans after locking-protocol / busy failures so the next
     // send does not immediately hit the same lock.
@@ -4768,6 +4896,7 @@ async function startRun(
     }
     jobRunFailure = e instanceof Error ? e : new Error(publicErr);
   } finally {
+    clearFirstTokenTimer();
     if (stallTimer) clearInterval(stallTimer);
     // Option (c) (flag on only): put the repo-root hooks.json/mcp.json back, success or failure.
     await releaseGitrootHooksFor(projectId, opts.chatId);
