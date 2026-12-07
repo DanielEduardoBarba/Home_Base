@@ -337,6 +337,11 @@ export async function replayApprovedAction(card: UnattendedCard, deps: ReplayDep
 }
 
 async function defaultRunner(card: UnattendedCard): Promise<ReplayStarted> {
+  if (card.kind === "cloud_agent") {
+    const { fulfillApprovedCloudAgent } = await import("./cloud_agents");
+    await fulfillApprovedCloudAgent(card.command || "");
+    return { watching: false };
+  }
   const a = card.action;
   if (a.kind === "bot_run_prefs" && a.botId && a.prefs) {
     const { setBotRunPrefs } = await import("./bots");

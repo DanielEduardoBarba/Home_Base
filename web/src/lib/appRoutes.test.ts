@@ -12,6 +12,7 @@ describe('parseAppPath / serializeAppPath', () => {
     ['/doodle', { area: 'home', tab: 'work', workItem: 'apps' }],
     ['/usage', { area: 'usage', tab: 'work', workItem: 'apps' }],
     ['/settings', { area: 'settings', tab: 'work', workItem: 'apps' }],
+    ['/cloud-agents', { area: 'cloud-agents', tab: 'work', workItem: 'apps' }],
     ['/work', { area: 'homework', tab: 'work', workItem: 'apps' }],
     ['/homework', { area: 'homework', tab: 'work', workItem: 'apps' }],
     ['/work/apps', { area: 'homework', tab: 'work', workItem: 'apps' }],
@@ -48,6 +49,7 @@ describe('parseAppPath / serializeAppPath', () => {
       { area: 'homework', tab: 'view', workItem: 'apps' },
       { area: 'homework', tab: 'logs', workItem: 'shell' },
       { area: 'settings', tab: 'work', workItem: 'apps' },
+      { area: 'cloud-agents', tab: 'work', workItem: 'apps' },
       { area: 'usage', tab: 'work', workItem: 'apps' },
     ]
     for (const loc of locs) {

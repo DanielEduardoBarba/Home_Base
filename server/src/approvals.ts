@@ -168,6 +168,11 @@ export function resolveApproval(id: string, allow: boolean): boolean {
   if (stored) {
     if (!allow) {
       patchUnattendedCard(id, { status: "declined" });
+      if (stored.kind === "cloud_agent") {
+        void import("./cloud_agents")
+          .then((m) => m.noteCloudAgentDeclined())
+          .catch(() => undefined);
+      }
       return true;
     }
     patchUnattendedCard(id, { status: "allowed" });
@@ -267,8 +272,9 @@ export async function requestApproval(opts: {
   sourceLabel?: string;
 }): Promise<{ permission: string; user_message: string; agent_message: string }> {
   // Mode switches + browser login assists must always get an explicit human OK.
+  // cloud_agent is force-human: policy "auto" must not allow it.
   const forceAsk =
-    opts.kind === "mode_switch" || opts.kind === "browser_assist";
+    opts.kind === "mode_switch" || opts.kind === "browser_assist" || opts.kind === "cloud_agent";
 
   // 1.27 (H4): a one-time token minted when the operator approved this exact action.
   if (!forceAsk && (opts.kind === "shell" || opts.kind === "tool")) {
@@ -302,7 +308,8 @@ export async function requestApproval(opts: {
     };
   }
 
-  if (opts.unattended && !forceAsk) {
+  // Cloud agent asks are unattended (24h card) and still never auto-allowed.
+  if (opts.unattended && (!forceAsk || opts.kind === "cloud_agent")) {
     return await parkUnattendedApproval(opts);
   }
 

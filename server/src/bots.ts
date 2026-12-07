@@ -248,6 +248,8 @@ export type BotsSettings = {
    * depth 5 only). Off by default; the operator decides.
    */
   verifyFromDepth3: boolean;
+  /** Cloud Agents provider. Default cursor. Any other value hides that feature. */
+  aiProvider: string;
 };
 
 type Store = {
@@ -257,6 +259,7 @@ type Store = {
   collabLevel?: number;
   reasoningDepth?: number;
   verifyFromDepth3?: boolean;
+  aiProvider?: string;
   /**
    * One-time 1.25.2 migration: stored dial values of 5 → 3. After the flag is
    * set, operator-chosen 5 sticks.
@@ -310,6 +313,14 @@ function normalizeDefaultModel(raw: unknown): string {
   return s || "auto";
 }
 
+/** Cloud Agents gate. Missing or junk stays on cursor. */
+function normalizeAiProvider(raw: unknown): string {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (!s) return "cursor";
+  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(s)) return "cursor";
+  return s;
+}
+
 function readStore(): Store {
   ensureRuntimeDirs();
   const path = STORE_PATH();
@@ -324,6 +335,7 @@ function readStore(): Store {
       collabLevel: normalizeBotLevel(raw.collabLevel),
       reasoningDepth: normalizeBotLevel(raw.reasoningDepth),
       ...(raw.verifyFromDepth3 === true ? { verifyFromDepth3: true } : {}),
+      ...(typeof raw.aiProvider === "string" && raw.aiProvider ? { aiProvider: normalizeAiProvider(raw.aiProvider) } : {}),
       levelsMigratedV1252: raw.levelsMigratedV1252 === true,
       sidesMigrated: raw.sidesMigrated === true,
       ...(raw.sidesMigrationLog ? { sidesMigrationLog: raw.sidesMigrationLog } : {}),
@@ -382,6 +394,7 @@ export function getBotsSettings(): BotsSettings {
     collabLevel: normalizeBotLevel(store.collabLevel),
     reasoningDepth: normalizeBotLevel(store.reasoningDepth),
     verifyFromDepth3: store.verifyFromDepth3 === true,
+    aiProvider: normalizeAiProvider(store.aiProvider),
   };
 }
 
@@ -399,6 +412,7 @@ export function setBotsSettings(patch: {
   collabLevel?: unknown;
   reasoningDepth?: unknown;
   verifyFromDepth3?: unknown;
+  aiProvider?: unknown;
 }): BotsSettings {
   const store = readStore();
   if (patch.defaultModel !== undefined) {
@@ -413,6 +427,9 @@ export function setBotsSettings(patch: {
   if (patch.verifyFromDepth3 !== undefined) {
     if (patch.verifyFromDepth3 === true) store.verifyFromDepth3 = true;
     else delete store.verifyFromDepth3;
+  }
+  if (patch.aiProvider !== undefined) {
+    store.aiProvider = normalizeAiProvider(patch.aiProvider);
   }
   writeStore(store);
   return getBotsSettings();
