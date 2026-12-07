@@ -1,7 +1,7 @@
 /** 1.26 — per-bot spending cap form helpers (pure, tested). */
 export type SpendPeriod = 'day' | 'week' | 'month'
 export type BotSpendCap = { period: SpendPeriod; maxTokens?: number; maxTurns?: number; updatedAt?: number }
-export type BotSpendUsage = { window: string; tokens: number; turns: number }
+export type BotSpendUsage = { window: string; tokens: number; turns: number; tokensKnown?: boolean }
 export type BotSpendState = { cap: BotSpendCap | null; usage: BotSpendUsage; over: boolean; reason: string; warning?: string; capLabel?: string }
 
 /** Smallest token cap a NEW cap may have (a model call is ~17,000 tokens, mostly context). */
@@ -45,7 +45,9 @@ export function spendSummary(s: BotSpendState | null): string {
   if (!s) return ''
   const per = s.cap?.period || 'day'
   const parts = [`${s.usage.turns} turn${s.usage.turns === 1 ? '' : 's'}`]
-  if (s.usage.tokens) parts.push(`${s.usage.tokens.toLocaleString('en-US')} tokens`)
+  // SDK 1.3.x never emits model-call-completed. Missing usage is unknown, never 0 or $0.
+  if (s.usage.tokensKnown === false) parts.push('tokens unknown')
+  else if (s.usage.tokens) parts.push(`${s.usage.tokens.toLocaleString('en-US')} tokens`)
   const used = `Used this ${per}: ${parts.join(', ')}.`
   if (!s.cap) return `${used} No cap set.`
   return s.over ? `${used} Paused at its cap (${s.reason}).` : used
