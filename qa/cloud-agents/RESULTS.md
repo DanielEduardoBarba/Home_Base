@@ -63,3 +63,53 @@ bun test qa/cloud-agents/release-checks.test.ts
 bun -e 'import { cloudAgentsFixtureHtml } from "./web/src/components/cloudAgentsLayout.ts"; await Bun.write("/tmp/qa-cloud-agents-scene.html", cloudAgentsFixtureHtml())'
 cd qa/cloud-agents && bun install && QA_SCENE_HTML=/tmp/qa-cloud-agents-scene.html bunx playwright test
 ```
+
+## Retest 1dcfd1d (Factory 10e4f4a merged into 2ce66f3)
+
+- Head: `1dcfd1deb07de72e53f0a6f776c352b54faca565`
+- VERSION: **1.29.0**
+- Not merged into this branch. The suite ran in a detached worktree of that commit.
+- No call to `api.cursor.com`.
+
+### CA table
+
+| CA | Result |
+|---|---|
+| CA1–CA16, CA-A | PASS |
+
+Same evidence as the 2ce66f3 run: caps, approval, scope pin, scrub of `sk-` / `ghp_` / `AKIA` / PEM / JWT, key-check detail only `httpStatus` and `ok`, list `items` plus a followed `nextCursor`, Dan's uncapped launch. Playwright 390 and 1280 passed.
+
+### Merge regression
+
+| Check | Result | Evidence |
+|---|---|---|
+| Cloud Agents routes and tools | PASS | `GET`/`POST /api/cloud-agents` and settings are mounted. All five `homebase_cloud_agent_*` tools execute on the bot surface and the MCP surface. |
+| AC24 weights | PASS | Two verified Build items, weights 1 and 99, report `percentVerified` 35, not 100. |
+| Phase-1 hard-off | PASS | `autoMergeDevelopmentMain`, `autoStoreSubmit`, `spendWithoutAsking`, and `newPaidAccounts` PATCH with `confirmRestricted: true` return 403 and stay false. |
+| autoMergeDevelopmentGrok | PASS | PATCH without confirm returns 409 and stays false. |
+| Hidden Floor Manager | PASS | `GET /api/bots/<manager id>` returns 404. |
+| Home dashboard | PASS | Chromium render of `HomeDashboard` shows Factory and Cloud Agents. Console errors: none. |
+
+### Suites
+
+| Suite | Result |
+|---|---|
+| Server unit (`bun test server/test/unit`) | 1075 pass, 197 skip, 43 fail |
+| Factory unit (inside that run, plus the regression file) | PASS except `factory_gate_parity` “same shell hook payload”, which dies on the trusted-git path |
+| `cloud_agents.test.ts` | PASS (included in the server run and the focused run) |
+| Web (`bun test web/src`) | 291 pass |
+| `tsc --noEmit` server and web | PASS |
+| `@cursor/sdk` | exactly `1.4.2`. `server/bun.lock` has no `1.5.5` and no `1.3.1` |
+| `build.sh` | server and homevisitor use `--frozen-lockfile` with no unfrozen fallback |
+| Boot health | `version` 1.29.0, `cursorSdk` 1.4.2, `cloudAgents` present, `botApprovalHook` present |
+| `app.ts` | no conflict markers |
+
+The 43 server failures match base `328f638` on the checks that exist there: `bot_hooks` refuses because `git` is `/usr/bin/git` rather than the trusted-bin link, and “port already in use” does not throw. The other failures are git-command timeouts and the same trusted-git path. No new Cloud Agents or Factory assertion failed outside that environment class.
+
+### Findings
+
+None in the product. The server-unit failures are the expected bwrap / trusted-git / port environment.
+
+### UNTESTED
+
+A live `GET /v1/agents` with a real Cursor key, including agents that were not started through this API.

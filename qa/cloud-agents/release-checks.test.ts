@@ -1,5 +1,5 @@
 /**
- * Release checks for e4d246b: SDK pin, frozen install, boot health, app.ts, VERSION.
+ * Release checks for 1dcfd1d: SDK pin, frozen install, boot health, app.ts, VERSION.
  * Does not call api.cursor.com.
  */
 import { mkdtempSync } from "node:fs";
@@ -15,10 +15,10 @@ delete process.env.HOMEBASE_TRUSTED_PROXIES;
 
 const repo = join(import.meta.dir, "../..");
 
-describe("2ce66f3 release checks", () => {
-  test("VERSION is 1.27.2", async () => {
+describe("1dcfd1d release checks", () => {
+  test("VERSION is 1.29.0", async () => {
     const version = (await Bun.file(join(repo, "VERSION")).text()).trim();
-    expect(version).toBe("1.27.2");
+    expect(version).toBe("1.29.0");
   });
 
   test("@cursor/sdk is exactly 1.4.2 in package.json and the lockfile", async () => {
@@ -80,7 +80,7 @@ describe("2ce66f3 release checks", () => {
       cursorSdk?: string;
       botApprovalHook?: { ok?: boolean | null };
     };
-    expect(body.version).toBe("1.27.2");
+    expect(body.version).toBe("1.29.0");
     expect(body.cloudAgents?.keyCheck).toBe("unknown");
     expect(body.cursorSdk).toBe("1.4.2");
     expect(body.botApprovalHook).toBeTruthy();
