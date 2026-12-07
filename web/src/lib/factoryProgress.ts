@@ -297,6 +297,30 @@ export function ledgerKindLabel(kind: string): string {
   return LEDGER_KIND_LABELS[kind] || String(kind || 'Entry').replace(/_/g, ' ')
 }
 
+const FAIL_NOTE_KINDS = new Set(['item_failed', 'item_reopened'])
+
+/**
+ * A fail or reopen stores the reason on the item row and again on the sign-off.
+ * Both rows stay. The reason text is shown on the item row only, unless the
+ * sign-off is on screen by itself.
+ */
+export function ledgerShowsNote(
+  entries: Array<{ kind: string; evidenceNote?: string; claim?: string }>,
+  index: number,
+): boolean {
+  const entry = entries[index]
+  if (!entry) return false
+  const note = String(entry.evidenceNote || entry.claim || '').trim()
+  if (!note) return false
+  if (entry.kind !== 'signoff') return true
+  for (const other of [entries[index - 1], entries[index + 1]]) {
+    if (!other || !FAIL_NOTE_KINDS.has(other.kind)) continue
+    const otherNote = String(other.evidenceNote || other.claim || '').trim()
+    if (otherNote === note) return false
+  }
+  return true
+}
+
 /** Clock time for a ledger row. Not an ETA. */
 export function ledgerTimeLabel(ts: number): string {
   if (!Number.isFinite(ts)) return ''

@@ -1,7 +1,13 @@
 'use client'
 
 import { FACTORY_STAGES, stageTitle } from '../../lib/factoryView'
-import { LEDGER_FILTER_KINDS, ledgerKindLabel, ledgerRowView, ledgerTimeLabel } from '../../lib/factoryProgress'
+import {
+  LEDGER_FILTER_KINDS,
+  ledgerKindLabel,
+  ledgerRowView,
+  ledgerShowsNote,
+  ledgerTimeLabel,
+} from '../../lib/factoryProgress'
 import type { FactoryLedgerEntry } from '../../lib/factoryApi'
 
 export function LedgerPanel({
@@ -62,8 +68,9 @@ export function LedgerPanel({
       <div className="hb-factory-ledger" data-testid="floor-ledger">
         {entries.length ? (
           <ul className="flex flex-col gap-2">
-            {entries.map((entry) => {
+            {entries.map((entry, index) => {
               const row = ledgerRowView(entry)
+              const showNote = ledgerShowsNote(entries, index)
               return (
                 <li key={entry.id} id={`ledger-${entry.id}`} data-testid="floor-ledger-row" className="text-xs break-words min-w-0">
                   <p>
@@ -75,7 +82,7 @@ export function LedgerPanel({
                   <p className="text-mute">
                     {row.actor} · <time dateTime={row.time}>{ledgerTimeLabel(entry.ts)}</time>
                   </p>
-                  {row.note ? <p className="break-words">{row.note}</p> : null}
+                  {showNote && row.note ? <p className="break-words">{row.note}</p> : null}
                   {row.evidence.length ? (
                     <ul>
                       {row.evidence.map((ref) => (
