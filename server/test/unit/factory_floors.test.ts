@@ -2,7 +2,9 @@
  * Factory phase 1 J1 — Floor store (create/list/archive/restore, module shape, AC30).
  */
 import { describe, expect, test, beforeEach } from "bun:test";
-import { BUNDLE_ROOT, ROOT } from "../../src/config";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { BUNDLE_ROOT, ROOT, RUNTIME_DIR } from "../../src/config";
 import * as floorsMod from "../../src/factory/floors";
 import {
   archiveFloor,
@@ -15,6 +17,11 @@ import {
   type SecretRef,
 } from "../../src/factory/floors";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
+
+const FLOORS_STORE = () => join(RUNTIME_DIR, "factory_floors.json");
+const PLANTED_SK = "sk-abcdefghijklmnopqrstuvwxyz012345";
+const PLANTED_GHP = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+const PLANTED_BEARER = "Bearer eyJhbGciOiJIUzI1NiJ9.aaa.bbb";
 
 const actor = { type: "human" as const, id: "dan" };
 
@@ -165,5 +172,59 @@ describe("factory floors store", () => {
     expect(keys).not.toContain("hash");
     expect(keys).not.toContain("secret");
     expect(JSON.stringify(ref)).not.toMatch(/hunter2|sk-|ghp_|Bearer /i);
+  });
+
+  test("F1-AC16: scrub name + nested settings on store and return", () => {
+    // name ≤64: plant all three shapes in the Floor name.
+    const dirtyName = `A ${PLANTED_SK.slice(0, 18)} ${PLANTED_GHP.slice(0, 24)} Bearer t`;
+    expect(dirtyName.length).toBeLessThanOrEqual(64);
+
+    const floor = createFloor({
+      name: dirtyName,
+      idea: "scrub gap closeout",
+      createdBy: actor,
+      settings: {
+        theme: "dark",
+        nested: {
+          apiKey: PLANTED_SK,
+          deeper: { token: PLANTED_GHP, auth: PLANTED_BEARER },
+        },
+      },
+    });
+
+    expect(floor.name).not.toContain("sk-");
+    expect(floor.name).not.toContain("ghp_");
+    expect(floor.name).not.toMatch(/Bearer\s+\S/i);
+    expect(JSON.stringify(floor.settings)).not.toContain(PLANTED_SK);
+    expect(JSON.stringify(floor.settings)).not.toContain(PLANTED_GHP);
+    expect(JSON.stringify(floor.settings)).not.toMatch(/Bearer\s+eyJ/);
+    expect(JSON.stringify(floor.settings)).toContain("[redacted]");
+
+    const storeRaw = readFileSync(FLOORS_STORE(), "utf8");
+    expect(storeRaw).not.toContain(PLANTED_SK);
+    expect(storeRaw).not.toContain(PLANTED_GHP);
+    expect(storeRaw).not.toMatch(/Bearer\s+eyJ/);
+    expect(storeRaw).not.toContain("Bearer t");
+
+    const got = getFloor(floor.id)!;
+    expect(got.name).not.toContain("sk-");
+    expect(JSON.stringify(got.settings)).not.toContain(PLANTED_SK);
+
+    // archive/restore return paths must not reintroduce unsanitized strings
+    const archived = archiveFloor(floor.id, {
+      ...actor,
+      label: `ops ${PLANTED_SK}`,
+    });
+    expect(archived.name).not.toContain("sk-");
+    expect(JSON.stringify(archived.settings)).not.toContain(PLANTED_GHP);
+    expect(archived.archivedBy?.label).not.toContain("sk-");
+
+    const restored = restoreFloor(floor.id, actor);
+    expect(restored.name).not.toContain("ghp_");
+    expect(JSON.stringify(restored.settings)).not.toMatch(/Bearer\s+eyJ/);
+
+    const storeAfter = readFileSync(FLOORS_STORE(), "utf8");
+    expect(storeAfter).not.toContain(PLANTED_SK);
+    expect(storeAfter).not.toContain(PLANTED_GHP);
   });
 });

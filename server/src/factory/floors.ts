@@ -24,7 +24,7 @@ import {
 } from "../config";
 import { validateWorkspaceName } from "../workspace";
 import { appendEntry, GENESIS_PREV_HASH } from "./ledger";
-import { scrubText } from "./scrub";
+import { scrubData, scrubText } from "./scrub";
 
 export type FloorStage =
   | "feasibility"
@@ -154,6 +154,35 @@ function normalizeIdea(idea: unknown): string {
   return String(idea || "").trim();
 }
 
+function scrubActor(actor: Actor): Actor {
+  return {
+    type: actor.type,
+    id: String(actor.id || "").trim(),
+    ...(actor.role ? { role: scrubText(String(actor.role)) } : {}),
+    ...(actor.label ? { label: scrubText(String(actor.label)) } : {}),
+  };
+}
+
+function scrubSettings(settings: unknown): FloorSettings {
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+    return {};
+  }
+  return scrubData({ ...(settings as Record<string, unknown>) }) as FloorSettings;
+}
+
+/** Scrub user-supplied Floor strings on store and on return (F1-AC16). */
+function scrubFloor(floor: Floor): Floor {
+  return {
+    ...floor,
+    name: scrubText(String(floor.name || "")),
+    idea: scrubText(String(floor.idea || "")),
+    settings: scrubSettings(floor.settings),
+    createdBy: scrubActor(floor.createdBy),
+    ...(floor.archivedBy ? { archivedBy: scrubActor(floor.archivedBy) } : {}),
+    ...(floor.restoredBy ? { restoredBy: scrubActor(floor.restoredBy) } : {}),
+  };
+}
+
 /**
  * True when the target is the running Home Base project, or a checkout
  * named / remoted as Home_Base — create/retarget must refuse it (F1-AC30).
@@ -245,14 +274,15 @@ export type CreateFloorInput = {
 };
 
 export function createFloor(input: CreateFloorInput): Floor {
-  const name = normalizeName(input.name);
+  const nameRaw = normalizeName(input.name);
   const ideaRaw = normalizeIdea(input.idea);
-  if (!name || !ideaRaw) {
+  if (!nameRaw || !ideaRaw) {
     throw new HttpError(400, "name and idea are required");
   }
-  if (name.length > 64) throw new HttpError(400, "name too long (max 64)");
+  if (nameRaw.length > 64) throw new HttpError(400, "name too long (max 64)");
   if (ideaRaw.length > 4000) throw new HttpError(400, "idea too long (max 4000)");
 
+  const name = scrubText(nameRaw);
   const idea = scrubText(ideaRaw);
 
   if (
@@ -268,6 +298,7 @@ export function createFloor(input: CreateFloorInput): Floor {
 
   const store = readStore();
   const taken = new Set(store.floors.map((f) => f.slug));
+  // Prefer caller slug; else derive from scrubbed name so secret shapes never seed slugs.
   const slugBase = String(input.slug || slugId(name) || "floor")
     .trim()
     .toLowerCase();
@@ -276,12 +307,12 @@ export function createFloor(input: CreateFloorInput): Floor {
   const slug = uniqueSlug(slugBase, taken);
 
   const now = Date.now();
-  const createdBy: Actor = {
+  const createdBy = scrubActor({
     type: input.createdBy?.type || "human",
     id: String(input.createdBy?.id || "").trim(),
     ...(input.createdBy?.role ? { role: String(input.createdBy.role) } : {}),
     ...(input.createdBy?.label ? { label: String(input.createdBy.label) } : {}),
-  };
+  });
   if (!createdBy.id) throw new HttpError(400, "createdBy.id required");
 
   // isDevcon1 defaults on if omitted; instance-lock forcing is J2.
@@ -295,7 +326,7 @@ export function createFloor(input: CreateFloorInput): Floor {
     isDevcon1,
     status: "active",
     stage: START_STAGE,
-    settings: input.settings && typeof input.settings === "object" ? { ...input.settings } : {},
+    settings: scrubSettings(input.settings),
     ...(input.spendCap ? { spendCap: { ...input.spendCap } } : {}),
     ...(input.workspaceProjectId
       ? { workspaceProjectId: String(input.workspaceProjectId) }
@@ -329,7 +360,7 @@ export function createFloor(input: CreateFloorInput): Floor {
     writeStore(again);
   }
 
-  return { ...floor };
+  return scrubFloor(floor);
 }
 
 export function getFloor(idOrSlug: string): Floor | null {
@@ -337,7 +368,7 @@ export function getFloor(idOrSlug: string): Floor | null {
   if (!key) return null;
   const store = readStore();
   const found = store.floors.find((f) => f.id === key || f.slug === key);
-  return found ? { ...found } : null;
+  return found ? scrubFloor(found) : null;
 }
 
 export function listFloors(opts: { includeArchived?: boolean } = {}): Floor[] {
@@ -345,7 +376,7 @@ export function listFloors(opts: { includeArchived?: boolean } = {}): Floor[] {
   const floors = opts.includeArchived
     ? store.floors
     : store.floors.filter((f) => f.status !== "archived");
-  return floors.map((f) => ({ ...f }));
+  return floors.map((f) => scrubFloor(f));
 }
 
 export function archiveFloor(idOrSlug: string, actor: Actor): Floor {
@@ -354,13 +385,13 @@ export function archiveFloor(idOrSlug: string, actor: Actor): Floor {
     (f) => f.id === idOrSlug || f.slug === idOrSlug,
   );
   if (idx < 0) throw new HttpError(404, "floor not found");
-  const floor = store.floors[idx]!;
-  const who: Actor = {
+  const floor = scrubFloor(store.floors[idx]!);
+  const who = scrubActor({
     type: actor?.type || "human",
     id: String(actor?.id || "").trim(),
     ...(actor?.role ? { role: String(actor.role) } : {}),
     ...(actor?.label ? { label: String(actor.label) } : {}),
-  };
+  });
   if (!who.id) throw new HttpError(400, "actor.id required");
 
   const now = Date.now();
@@ -384,7 +415,7 @@ export function archiveFloor(idOrSlug: string, actor: Actor): Floor {
   floor.updatedAt = Date.now();
   store.floors[idx] = floor;
   writeStore(store);
-  return { ...floor };
+  return scrubFloor(floor);
 }
 
 export function restoreFloor(idOrSlug: string, actor: Actor): Floor {
@@ -393,13 +424,13 @@ export function restoreFloor(idOrSlug: string, actor: Actor): Floor {
     (f) => f.id === idOrSlug || f.slug === idOrSlug,
   );
   if (idx < 0) throw new HttpError(404, "floor not found");
-  const floor = store.floors[idx]!;
-  const who: Actor = {
+  const floor = scrubFloor(store.floors[idx]!);
+  const who = scrubActor({
     type: actor?.type || "human",
     id: String(actor?.id || "").trim(),
     ...(actor?.role ? { role: String(actor.role) } : {}),
     ...(actor?.label ? { label: String(actor.label) } : {}),
-  };
+  });
   if (!who.id) throw new HttpError(400, "actor.id required");
 
   const now = Date.now();
@@ -423,7 +454,7 @@ export function restoreFloor(idOrSlug: string, actor: Actor): Floor {
   floor.updatedAt = Date.now();
   store.floors[idx] = floor;
   writeStore(store);
-  return { ...floor };
+  return scrubFloor(floor);
 }
 
 /** Test helper — empty the Floor store (does not wipe ledgers). */

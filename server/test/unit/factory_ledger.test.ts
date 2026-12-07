@@ -133,22 +133,33 @@ describe("factory ledger", () => {
     const plantedAsk = "key sk-abcdefghijklmnopqrstuvwxyz012345 use it";
     const plantedClaim = "token ghp_abcdefghijklmnopqrstuvwxyz0123456789";
     const plantedNote = "header Bearer eyJhbGciOiJIUzI1NiJ9.aaa.bbb";
+    const plantedStep = "step sk-abcdefghijklmnopqrstuvwxyz012345";
 
     const entry = appendEntry({
       floorId: floor.id,
       kind: "note",
-      actor,
+      actor: {
+        ...actor,
+        label: "label ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      },
       evidence: [],
       evidenceNote: plantedNote,
       ask: plantedAsk,
       claim: plantedClaim,
-      data: { hint: "sk-abcdefghijklmnopqrstuvwxyz012345" },
+      step: plantedStep,
+      data: {
+        hint: "sk-abcdefghijklmnopqrstuvwxyz012345",
+        nested: { auth: "Bearer eyJhbGciOiJIUzI1NiJ9.aaa.bbb" },
+      },
     });
 
     expect(entry.ask).not.toContain("sk-");
     expect(entry.claim).not.toContain("ghp_");
     expect(entry.evidenceNote).not.toMatch(/Bearer\s+\S/i);
+    expect(entry.step).not.toContain("sk-");
+    expect(entry.actor.label).not.toContain("ghp_");
     expect(JSON.stringify(entry.data)).not.toContain("sk-");
+    expect(JSON.stringify(entry.data)).not.toMatch(/Bearer\s+eyJ/);
     expect(entry.ask).toContain("[redacted]");
     expect(entry.claim).toContain("[redacted]");
 
@@ -161,6 +172,8 @@ describe("factory ledger", () => {
     const last = reloaded[reloaded.length - 1]!;
     expect(last.ask).not.toContain("sk-");
     expect(last.claim).not.toContain("ghp_");
+    expect(last.step).not.toContain("sk-");
+    expect(last.actor.label).not.toContain("ghp_");
   });
 
   test("evidence [] requires evidenceNote", () => {

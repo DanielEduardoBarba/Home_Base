@@ -237,9 +237,19 @@ function tailMeta(floorId: string): { seq: number; hash: string } {
   return { seq: 0, hash: GENESIS_PREV_HASH };
 }
 
+function scrubActorFields(actor: Actor): Actor {
+  return {
+    type: actor.type,
+    id: String(actor.id || ""),
+    ...(actor.role ? { role: scrubText(String(actor.role)) } : {}),
+    ...(actor.label ? { label: scrubText(String(actor.label)) } : {}),
+  };
+}
+
 function scrubEntryOnRead(entry: LedgerEntry): LedgerEntry {
   return {
     ...entry,
+    actor: scrubActorFields(entry.actor),
     ...(entry.ask != null ? { ask: scrubText(entry.ask) } : {}),
     ...(entry.claim != null ? { claim: scrubText(entry.claim) } : {}),
     ...(entry.evidenceNote != null ? { evidenceNote: scrubText(entry.evidenceNote) } : {}),
@@ -250,6 +260,9 @@ function scrubEntryOnRead(entry: LedgerEntry): LedgerEntry {
     })),
     ...(entry.data != null
       ? { data: scrubData(entry.data) as Record<string, unknown> }
+      : {}),
+    ...(entry.crossCheck
+      ? { crossCheck: scrubData(entry.crossCheck) as LedgerCrossCheck }
       : {}),
   };
 }
@@ -269,12 +282,12 @@ export function appendEntry(input: AppendEntryInput): LedgerEntry {
     const ts = input.ts ?? Date.now();
     const { seq: lastSeq, hash: prevHash } = tailMeta(floorId);
     const seq = lastSeq + 1;
-    const actor: Actor = {
+    const actor = scrubActorFields({
       type: input.actor.type,
       id: String(input.actor.id),
       ...(input.actor.role ? { role: String(input.actor.role) } : {}),
       ...(input.actor.label ? { label: String(input.actor.label) } : {}),
-    };
+    });
     const withoutHash: Omit<LedgerEntry, "hash"> = {
       id: newLedgerId(ts),
       seq,
@@ -288,7 +301,9 @@ export function appendEntry(input: AppendEntryInput): LedgerEntry {
       ...(input.cost ? { cost: input.cost } : {}),
       ...(input.retries != null ? { retries: input.retries } : {}),
       // Phase 1 reserves crossCheck; never self-fill — only persist if caller passed it.
-      ...(input.crossCheck ? { crossCheck: input.crossCheck } : {}),
+      ...(input.crossCheck
+        ? { crossCheck: scrubData(input.crossCheck) as LedgerCrossCheck }
+        : {}),
     };
     const hash = hashEntry(prevHash, withoutHash);
     const entry: LedgerEntry = { ...withoutHash, hash };
