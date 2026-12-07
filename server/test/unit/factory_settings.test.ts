@@ -156,7 +156,7 @@ describe("factory settings defaults + instance lock", () => {
     const back = applySettingsPatch(
       off.id,
       { isDevcon1: false },
-      { actor },
+      { actor, confirmAutoMergeDevelopmentGrok: true, confirmRestricted: true },
     );
     expect(back.isDevcon1).toBe(false);
     expectProductDefaults(back.settings as unknown as Record<string, unknown>);
