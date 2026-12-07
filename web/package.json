@@ -9,7 +9,8 @@
     "build": "next build && node scripts/compress-export.mjs",
     "lint": "oxlint",
     "start": "node scripts/dev.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@codemirror/lang-css": "^6.3.1",
@@ -32,6 +33,7 @@
     "xterm": "^5.3.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "^24.13.3",
     "@types/qrcode": "^1.5.6",
