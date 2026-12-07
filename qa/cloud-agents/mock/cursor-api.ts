@@ -35,6 +35,8 @@ export type MockMode = {
   leaveRunsBusy: boolean;
   /** Cancel returns 409 run_not_cancellable. */
   runNotCancellable: boolean;
+  /** Allow cancel of a finished run. Default matches the API: terminal runs are not cancellable. */
+  cancelTerminal: boolean;
 };
 
 type RunStatus =
@@ -96,6 +98,7 @@ const DEFAULT_MODE: MockMode = {
   streamExpired: false,
   leaveRunsBusy: false,
   runNotCancellable: false,
+  cancelTerminal: false,
 };
 
 function nowIso(): string {
@@ -509,7 +512,7 @@ export function startMock(opts?: { port?: number }): MockHandle {
       if (!agent) return error(404, "agent_not_found", "Agent not found");
       const run = agent.runs.find((r) => r.id === decodeURIComponent(cancel[2]!));
       if (!run) return error(404, "run_not_found", "Run not found");
-      if (mode.runNotCancellable || !run.cancellable) {
+      if (mode.runNotCancellable || (!run.cancellable && !mode.cancelTerminal)) {
         return error(409, "run_not_cancellable", "Run cannot be cancelled");
       }
       const ts = nowIso();

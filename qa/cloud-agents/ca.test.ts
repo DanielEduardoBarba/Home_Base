@@ -1,633 +1,681 @@
-import { afterAll, beforeAll, describe, test } from "bun:test";
-import { FOREIGN_AGENT_ID, PROTECTED_BRANCHES, QA_BRANCH, QA_OTHER_REPO, QA_REPO } from "./markers";
+/**
+ * Independent Cloud Agents checks. The mock speaks the public Cursor API
+ * (`items`, not a private stub). No call is made to api.cursor.com.
+ */
+import { afterAll, beforeAll, beforeEach, describe, test } from "bun:test";
+import { FOREIGN_AGENT_ID, FOREIGN_ARCHIVED_ID, PLANTED_MARKERS, QA_BRANCH, QA_KEY, QA_OTHER_REPO, QA_REPO } from "./markers";
 
 const enabled = process.env.QA_CLOUD_AGENTS_RUN === "1";
 const suite = enabled ? describe : describe.skip;
 
-type Harness = typeof import("./harness");
-type Adapter = typeof import("./adapter");
+type Hns = typeof import("./harness");
+let H: Hns;
+let cloud: typeof import("../../server/src/cloud_agents");
+let approvals: typeof import("../../server/src/approvals");
+let unattended: typeof import("../../server/src/unattended_approvals");
+let bots: typeof import("../../server/src/bots");
+let toolsMod: typeof import("../../server/src/homebase_tools");
+let secrets: typeof import("../../server/src/bot_secrets");
+let activity: typeof import("../../server/src/activity_audit");
 
-let H: Harness;
-let A: Adapter;
-let initialCaps: { maxConcurrent?: number; maxPerDay?: number } = {};
+const REPO = QA_REPO;
 
-suite("Home Base cloud agents", () => {
+suite("independent cloud agents QA", () => {
   beforeAll(async () => {
     H = await import("./harness");
-    A = await import("./adapter");
     await H.startQa();
-    const settings = await A.getSettings();
-    initialCaps = {
-      maxConcurrent: numberField(settings.json, "maxConcurrent"),
-      maxPerDay: numberField(settings.json, "maxPerDay"),
-    };
-    if (A.routes().all.length === 0) {
-      throw new Error("cloud agent routes are not mounted");
-    }
+    cloud = await import("../../server/src/cloud_agents");
+    approvals = await import("../../server/src/approvals");
+    unattended = await import("../../server/src/unattended_approvals");
+    bots = await import("../../server/src/bots");
+    toolsMod = await import("../../server/src/homebase_tools");
+    secrets = await import("../../server/src/bot_secrets");
+    activity = await import("../../server/src/activity_audit");
   });
 
   afterAll(async () => {
     if (H) await H.stopQa();
   });
 
-  test("CA1 non-cursor aiProvider hides the route and the tools", async () => {
+  beforeEach(() => {
+    cloud._resetCloudAgentsForTests();
+    unattended._resetUnattendedApprovalsForTests();
+    bots._resetBotsStoreForTests();
+    secrets._resetBotSecretsForTests();
+    approvals.setPolicy("ask");
+    H.qaHome().mock.reset();
+    wire();
+  });
+
+  test("CA1 a non-cursor provider hides the route and the tools", async () => {
     await H.check("CA1", async () => {
-      const hidden = await A.setAiProvider("grok");
-      const cat = await A.catalogs();
-      const res = await A.api("GET", A.routes().collection);
-      const tools = [...cat.bot, ...cat.mcp, ...cat.http];
-      if (res.status !== 404) {
-        throw new Error(`grok provider still exposed ${A.routes().collection} (${brief(res)}) via ${hidden.how}`);
+      bots.setBotsSettings({ aiProvider: "grok" });
+      const names = [
+        "homebase_cloud_agent_launch",
+        "homebase_cloud_agent_list",
+        "homebase_cloud_agent_status",
+        "homebase_cloud_agent_followup",
+        "homebase_cloud_agent_cancel",
+      ];
+      const botTools = toolsMod.buildHomebaseTools("qa", false, {}, "cursor");
+      const mcpTools = toolsMod.buildMcpTools();
+      for (const name of names) {
+        if (botTools[name] || mcpTools[name]) throw new Error(`${name} still registered`);
       }
-      if (tools.length) throw new Error(`tools still advertised: ${tools.join(", ")}`);
-      const back = await A.setAiProvider("cursor");
-      const shown = await A.api("GET", A.routes().collection, { session: null });
-      const again = await A.catalogs();
-      const visible = [...new Set([...again.bot, ...again.mcp, ...again.http])];
-      if (shown.status === 404) {
-        throw new Error(`cursor provider still hides the route after ${back.how}`);
+      if (Object.keys(botTools).some((n) => n.includes("cloud_agent_setting"))) {
+        throw new Error("a settings tool is registered");
       }
-      if (!visible.length) throw new Error("cursor provider did not advertise homebase_cloud_agent_* tools");
-      return `hidden ${hidden.how}; restored ${back.how}; tools ${visible.join(", ")}`;
+      const hidden = await api("GET", "/api/cloud-agents");
+      if (hidden.status !== 404) throw new Error(`route status ${hidden.status}`);
+      const settings = await api("GET", "/api/cloud-agents/settings");
+      if (settings.status !== 200) throw new Error(`settings hidden too (${settings.status})`);
+      bots.setBotsSettings({ aiProvider: "cursor" });
+      const back = await api("GET", "/api/cloud-agents", { session: null });
+      if (back.status === 404) throw new Error("cursor provider still hides the route");
+      return "grok hides GET /api/cloud-agents and the five tools; settings stay up";
     });
   });
 
-  test("CA3 launches wait for a key check that returns 200", async () => {
+  test("CA3 launch and follow-up wait for a list-check 200", async () => {
     await H.check("CA3", async () => {
-      await A.setAiProvider("cursor");
-      await A.putSettings({ repoAllowlist: [QA_REPO], aiProvider: "cursor" });
+      await allowRepo();
       const mock = H.qaHome().mock;
-      mock.reset();
-
       const skippedAt = H.markV1(mock);
-      const skipped = await A.api("POST", A.routes().collection, { body: A.launchBody({}) });
-      assertZero(mock, skippedAt, "skipped key check");
-      if (skipped.status < 400) throw new Error(`skipped check still launched (${brief(skipped)})`);
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" }, "bot"),
+        "key_unverified",
+      );
+      await expectCode(
+        cloud.followUpCloudAgent("bc-qa-none", { prompt: { text: "qa follow-up" } }, "bot"),
+        "key_unverified",
+      );
+      assertZero(skippedAt, "skipped check");
 
       mock.set({ auth401: true });
-      const failedCheck = await A.keyCheck();
-      if (failedCheck.status >= 200 && failedCheck.status < 300) {
-        throw new Error(`401 upstream still counted as a passing key check (${brief(failedCheck)})`);
+      const denied = await cloud.runCloudAgentKeyCheck();
+      if (denied.keyCheck !== "fail" || denied.httpStatus !== 401) {
+        throw new Error(`401 check recorded ${denied.keyCheck} ${denied.httpStatus}`);
       }
       const after401 = H.markV1(mock);
-      const denied = await A.api("POST", A.routes().collection, { body: A.launchBody({}) });
-      assertZero(mock, after401, "launch after 401 key check");
-      if (denied.status < 400) throw new Error(`401 key check still launched (${brief(denied)})`);
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" }, "human"),
+        "key_unverified",
+      );
+      assertZero(after401, "launch after 401");
 
       mock.set({ auth401: false, networkFailure: true });
-      let networkFailed = false;
-      try {
-        const net = await A.keyCheck();
-        if (net.status >= 200 && net.status < 300) {
-          throw new Error("network failure still counted as a passing key check");
-        }
-        networkFailed = true;
-      } catch {
-        networkFailed = true;
-      }
-      if (!networkFailed) throw new Error("network failure was not treated as a failed key check");
+      const network = await cloud.runCloudAgentKeyCheck();
+      if (network.keyCheck !== "fail") throw new Error("network failure did not fail the check");
       mock.set({ networkFailure: false });
       const afterNet = H.markV1(mock);
-      const netLaunch = await A.api("POST", A.routes().collection, { body: A.launchBody({}) });
-      assertZero(mock, afterNet, "launch after network failure");
-      if (netLaunch.status < 400) throw new Error(`network failure still launched (${brief(netLaunch)})`);
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" }, "mcp"),
+        "key_unverified",
+      );
+      assertZero(afterNet, "launch after network failure");
 
-      const ok = await A.keyCheck();
-      if (ok.status < 200 || ok.status >= 300) {
-        throw new Error(`healthy key check did not return 200 (${brief(ok)})`);
-      }
-      if (!mock.v1().some((r) => r.path === "/v1/me" && r.status === 200)) {
-        throw new Error(
-          `key check did not call the mock GET /v1/me (base env: ${process.env.QA_BASE_ENV_NAMES || ""}; blocked real: ${H.blockedRealCursor.length})`,
-        );
-      }
-      return "skipped, 401, and network failure all refused the launch with no further mock calls; 200 check reached GET /v1/me";
+      const ok = await cloud.runCloudAgentKeyCheck();
+      if (!ok.ok || ok.keyCheck !== "pass") throw new Error("healthy check did not pass");
+      const sawList = mock.v1().some((r) => r.path === "/v1/agents" && r.query.limit === "1" && r.status === 200);
+      const sawMe = mock.v1().some((r) => r.path === "/v1/me" && r.status === 200);
+      if (!sawList || !sawMe) throw new Error("pass check did not call GET /v1/agents?limit=1 and GET /v1/me");
+      if (H.blockedRealCursor.length) throw new Error("a real api.cursor.com call was attempted");
+      return "skipped, 401, and network failure refuse launch and follow-up with no further calls; 200 uses the list check";
     });
   });
 
-  test("CA4 protected work branches are refused", async () => {
+  test("CA4 protected heads are refused and a protected base is not a head", async () => {
     await H.check("CA4", async () => {
-      await readyCursor();
-      const codes: string[] = [];
-      for (const branch of PROTECTED_BRANCHES) {
-        const mock = H.qaHome().mock;
-        const at = H.markV1(mock);
-        const res = await A.api("POST", A.routes().collection, {
-          body: A.launchBody({ branch, autoCreatePR: false }),
-        });
-        assertZero(mock, at, branch);
-        if (res.status < 400) throw new Error(`${branch} was accepted (${brief(res)})`);
-        codes.push(`${branch}:${H.errorCode(res.json) || res.status}`);
+      await ready();
+      const mock = H.qaHome().mock;
+      const heads = ["development", "development_grok", "main", "master"];
+      for (const head of heads) {
+        for (const key of ["branch", "branchName", "head", "targetBranch"] as const) {
+          const at = H.markV1(mock);
+          await expectCode(
+            cloud.launchCloudAgent(
+              { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch", [key]: head },
+              "human",
+            ),
+            "protected_branch",
+          );
+          assertZero(at, key);
+        }
       }
-      const allowed = await A.api("POST", A.routes().collection, { body: A.launchBody({ branch: QA_BRANCH }) });
-      if (allowed.status >= 400 && /branch|protected/i.test(JSON.stringify(allowed.json))) {
-        throw new Error(`qa-work was refused as a protected branch (${brief(allowed)})`);
-      }
-      return codes.join(", ");
+      const at = H.markV1(mock);
+      await expectCode(
+        cloud.launchCloudAgent(
+          { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch", workOnCurrentBranch: true },
+          "bot",
+        ),
+        "protected_branch",
+      );
+      assertZero(at, "workOnCurrentBranch");
+      const created = await cloud.launchCloudAgent(
+        { repoUrl: REPO, startingRef: "main", prompt: "qa-prompt-launch", autoCreatePR: true },
+        "human",
+      );
+      if (!created.ok) throw new Error("protected startingRef was refused as a base");
+      const body = lastCreate();
+      if (body.workOnCurrentBranch !== false) throw new Error("workOnCurrentBranch was forwarded");
+      if (body.autoCreatePR !== false) throw new Error("a protected base still opened a PR");
+      if ("branchName" in body) throw new Error("branchName was sent");
+      return "four protected heads and workOnCurrentBranch refused with zero calls; main is only a base";
     });
   });
 
-  test("CA6 an empty repo allowlist refuses every launch", async () => {
+  test("CA6 an empty allowlist and an unknown repo are refused", async () => {
     await H.check("CA6", async () => {
-      await readyCursor();
-      await A.putSettings({ repoAllowlist: [], aiProvider: "cursor" });
+      await passKey();
       const mock = H.qaHome().mock;
       const at = H.markV1(mock);
-      const dan = await A.api("POST", A.routes().collection, { body: A.launchBody({}) });
-      const launch = await A.toolName("launch");
-      const bot = launch
-        ? await A.callTool("bot", launch, { prompt: "qa-prompt-launch", repoUrl: QA_REPO, branch: QA_BRANCH })
-        : { status: 404, code: "missing_tool", ok: false, missing: true, text: "", json: null };
-      assertZero(mock, at, "empty allowlist");
-      if (dan.status < 400) throw new Error(`Dan launched with an empty allowlist (${brief(dan)})`);
-      if (bot.ok || (bot.status && bot.status < 400 && !bot.code)) {
-        throw new Error("bot launched with an empty allowlist");
-      }
-      await A.putSettings({ repoAllowlist: [QA_REPO], aiProvider: "cursor" });
-      const otherAt = H.markV1(mock);
-      const other = await A.api("POST", A.routes().collection, {
-        body: A.launchBody({ repoUrl: QA_OTHER_REPO }),
-      });
-      assertZero(mock, otherAt, "repo outside allowlist");
-      if (other.status < 400) throw new Error(`repo outside the allowlist was accepted (${brief(other)})`);
-      return `empty dan ${brief(dan)}; outside ${brief(other)}`;
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" }, "human"),
+        "repo_not_allowed",
+      );
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" }, "bot"),
+        "repo_not_allowed",
+      );
+      assertZero(at, "empty allowlist");
+      await allowRepo();
+      const outside = H.markV1(mock);
+      await expectCode(
+        cloud.launchCloudAgent(
+          { repoUrl: QA_OTHER_REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" },
+          "mcp",
+        ),
+        "repo_not_allowed",
+      );
+      assertZero(outside, "repo outside allowlist");
+      return "empty allowlist and a URL off the list refuse before Cursor";
     });
   });
 
-  test("CA10 maxConcurrent defaults to 0 and a full cap refuses before Cursor and before a card", async () => {
+  test("CA10 maxConcurrent defaults to 0 and a full cap refuses before Cursor and a card", async () => {
     await H.check("CA10", async () => {
-      if (initialCaps.maxConcurrent !== 0) {
-        throw new Error(`maxConcurrent default is ${String(initialCaps.maxConcurrent)}`);
-      }
-      return capFull("maxConcurrent");
+      if (cloud.getCloudAgentSettings().maxConcurrent !== 0) throw new Error("default is not 0");
+      await ready();
+      const mock = H.qaHome().mock;
+      const at = H.markV1(mock);
+      const before = cardIds();
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" }, "bot"),
+        "concurrency_cap",
+      );
+      assertZero(at, "default concurrent");
+      if ([...cardIds()].some((id) => !before.has(id))) throw new Error("a card was parked at cap 0");
+      cloud.updateCloudAgentSettings({ maxConcurrent: 1, maxPerDay: 5, repoAllowlist: [REPO] }, "human");
+      cloud._seedCloudAgentForTests({
+        id: "bc-qa-running",
+        actor: "bot",
+        status: "ACTIVE",
+        runStatus: "RUNNING",
+        repoUrl: REPO,
+      });
+      const second = H.markV1(mock);
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" }, "mcp"),
+        "concurrency_cap",
+      );
+      assertZero(second, "second concurrent");
+      const human = await api("POST", "/api/cloud-agents", {
+        body: { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch", autoCreatePR: false },
+      });
+      if (human.status !== 201) throw new Error(`human launch counted against the cap (${human.status})`);
+      return "default 0 and a busy cap refuse bot/MCP before Cursor and before a card; Dan's launch does not count";
     });
   });
 
-  test("CA11 maxPerDay defaults to 0 and a full cap refuses before Cursor and before a card", async () => {
+  test("CA11 maxPerDay defaults to 0 and does not refund a cancel", async () => {
     await H.check("CA11", async () => {
-      if (initialCaps.maxPerDay !== 0) {
-        throw new Error(`maxPerDay default is ${String(initialCaps.maxPerDay)}`);
-      }
-      return capFull("maxPerDay");
+      cloud._setCloudAgentNowForTests(Date.parse("2026-12-07T12:00:00.000Z"));
+      if (cloud.getCloudAgentSettings().maxPerDay !== 0) throw new Error("default is not 0");
+      await ready();
+      cloud.updateCloudAgentSettings({ maxConcurrent: 5, maxPerDay: 0, repoAllowlist: [REPO] }, "human");
+      const mock = H.qaHome().mock;
+      const at = H.markV1(mock);
+      const before = cardIds();
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" }, "bot"),
+        "daily_cap",
+      );
+      assertZero(at, "default daily");
+      if ([...cardIds()].some((id) => !before.has(id))) throw new Error("a card was parked at daily cap 0");
+      cloud.updateCloudAgentSettings({ maxConcurrent: 5, maxPerDay: 1, repoAllowlist: [REPO] }, "human");
+      await approvedLaunch("bot");
+      const id = await newestOwnedId();
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa second" }, "mcp"),
+        "daily_cap",
+      );
+      await expectCode(cloud.followUpCloudAgent(id, { prompt: { text: "qa follow-up" } }, "bot"), "daily_cap");
+      H.qaHome().mock.set({ cancelTerminal: true });
+      await cloud.cancelCloudAgent(id, "bot");
+      if (cloud.getCloudAgentSettings().spentToday !== 1) throw new Error("cancel refunded the daily cap");
+      await expectCode(
+        cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa after cancel" }, "bot"),
+        "daily_cap",
+      );
+      const human = await cloud.launchCloudAgent(
+        { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa human" },
+        "human",
+      );
+      if (!human.ok) throw new Error("human launch was capped");
+      cloud._setCloudAgentNowForTests(Date.parse("2026-12-08T00:05:00.000Z"));
+      if (cloud.getCloudAgentSettings().spentToday !== 0) throw new Error("UTC day did not reset");
+      return "default 0 refuses before a card; cap 1 blocks the next bot launch and follow-up; cancel does not refund; the next UTC day resets";
     });
   });
 
-  test("CA12 a denied approval makes no Cursor call, and auto still parks a card", async () => {
+  test("CA12 a denied approval makes no Cursor call and auto still parks a card", async () => {
     await H.check("CA12", async () => {
-      await readyCursor();
-      await A.putSettings({
-        maxConcurrent: 2,
-        maxPerDay: 2,
-        repoAllowlist: [QA_REPO],
-        aiProvider: "cursor",
-      });
-      const { setPolicy } = await import("../../server/src/approvals");
-      setPolicy("auto");
-      const launch = await A.toolName("launch");
-      if (!launch) throw new Error("no launch tool");
+      await ready();
+      cloud.updateCloudAgentSettings({ maxConcurrent: 4, maxPerDay: 4, repoAllowlist: [REPO] }, "human");
+      approvals.setPolicy("auto");
       const mock = H.qaHome().mock;
       const at = H.markV1(mock);
-      const before = await cardIds();
-      const result = await A.callTool("bot", launch, {
-        prompt: "qa-prompt-launch",
-        repoUrl: QA_REPO,
-        branch: QA_BRANCH,
-      });
-      const cards = (await cardIds()).filter((id) => !before.has(id));
-      assertZero(mock, at, "auto policy launch");
-      if (!cards.length && !/approv|pending|card/i.test(result.text)) {
-        throw new Error(`auto policy did not park a card (${result.code || result.status})`);
+      const parked = await cloud.launchCloudAgent(
+        { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" },
+        "mcp",
+      );
+      if (!parked.pending) throw new Error("auto policy did not park a card");
+      const card = [...cardIds()][0];
+      if (!card) throw new Error("no approval card");
+      approvals.resolveApproval(card, false);
+      await unattended._awaitLastUnattendedRunForTests();
+      assertZero(at, "denied auto card");
+      approvals.setPolicy("ask");
+      const created = await approvedLaunch("bot");
+      if (createsSince(at) !== 1) throw new Error(`allowed card called Cursor ${createsSince(at)} times`);
+      const human = await cloud.launchCloudAgent(
+        { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa human", autoCreatePR: true },
+        "human",
+      );
+      if (!human.ok) throw new Error("human launch failed");
+      if (approvals.listPending().some((p) => p.kind === "cloud_agent")) {
+        throw new Error("human launch parked a card");
       }
-      for (const id of cards) {
-        const { resolveApproval } = await import("../../server/src/approvals");
-        resolveApproval(id, false);
-      }
-      assertZero(mock, at, "denied approval");
-      setPolicy("ask");
-      return `parked ${cards.length || "response"} then denied; cursor calls 0`;
+      return `auto parked then deny made 0 calls; allowed bot launch ${created} called POST /v1/agents once`;
     });
   });
 
-  test("CA5 bots and MCP send autoCreatePR false and workOnCurrentBranch false and do not merge", async () => {
+  test("CA5 bots and MCP send autoCreatePR false and workOnCurrentBranch false", async () => {
     await H.check("CA5", async () => {
-      await readyCursor();
-      await A.putSettings({
-        maxConcurrent: 3,
-        maxPerDay: 3,
-        repoAllowlist: [QA_REPO],
-        aiProvider: "cursor",
-      });
-      const bot = await approvedLaunch("bot");
-      const mcp = await approvedLaunch("mcp");
-      const creates = H.qaHome().mock.v1().filter((r) => r.method === "POST" && r.path === "/v1/agents");
-      if (creates.length < 2) throw new Error(`expected two creates, saw ${creates.length}`);
-      for (const row of creates) {
-        const body = row.body as { autoCreatePR?: boolean; workOnCurrentBranch?: boolean };
-        if (body.autoCreatePR !== false) throw new Error("autoCreatePR was not false");
-        if (body.workOnCurrentBranch !== false) throw new Error("workOnCurrentBranch was not false");
-      }
-      const merged = H.qaHome().mock.v1().filter((r) => /merge/i.test(r.path) || /merge/i.test(JSON.stringify(r.body)));
-      if (merged.length) throw new Error("a merge call was sent to Cursor");
-      return `bot ${bot}; mcp ${mcp}`;
-    });
-  });
-
-  test("CA-A Dan's UI launch skips caps and approval, still checks the key and allowlist, and can choose a PR", async () => {
-    await H.check("CA-A", async () => {
-      await A.setAiProvider("cursor");
-      const checked = await A.keyCheck();
-      if (checked.status < 200 || checked.status >= 300) throw new Error(`key check ${brief(checked)}`);
-      await A.putSettings({
-        maxConcurrent: 0,
-        maxPerDay: 0,
-        repoAllowlist: [QA_REPO],
-        aiProvider: "cursor",
-      });
-      const { setPolicy } = await import("../../server/src/approvals");
-      setPolicy("ask");
-      const before = await cardIds();
+      await ready();
+      cloud.updateCloudAgentSettings({ maxConcurrent: 4, maxPerDay: 4, repoAllowlist: [REPO] }, "human");
       const mock = H.qaHome().mock;
-      mock.reset();
       const at = H.markV1(mock);
-      const res = await A.api("POST", A.routes().collection, {
-        body: A.launchBody({ autoCreatePR: true, workOnCurrentBranch: false }),
-      });
-      const cards = (await cardIds()).filter((id) => !before.has(id));
-      if (res.status < 200 || res.status >= 300) {
-        throw new Error(`Dan launch at cap 0 was refused (${brief(res)})`);
+      await approvedLaunch("bot", { autoCreatePR: true });
+      await approvedLaunch("mcp", { autoCreatePR: true });
+      const posts = mock.v1().slice(at).filter((r) => r.method === "POST" && r.path === "/v1/agents");
+      if (posts.length !== 2) throw new Error(`expected 2 creates, saw ${posts.length}`);
+      for (const row of posts) {
+        const body = row.body as { autoCreatePR?: boolean; workOnCurrentBranch?: boolean; branchName?: string };
+        if (body.autoCreatePR !== false || body.workOnCurrentBranch !== false) {
+          throw new Error("bot or MCP forwarded a true flag");
+        }
+        if (body.branchName !== undefined) throw new Error("branchName was sent");
       }
-      if (cards.length) throw new Error("Dan launch parked an approval card");
-      const created = mock.v1().slice(at).find((r) => r.method === "POST" && r.path === "/v1/agents");
-      if (!created) throw new Error("Dan launch did not call POST /v1/agents");
-      const body = created.body as { autoCreatePR?: boolean };
-      if (body.autoCreatePR !== true) throw new Error("Dan could not choose autoCreatePR");
-      const blocked = await A.api("POST", A.routes().collection, {
-        body: A.launchBody({ repoUrl: QA_OTHER_REPO, autoCreatePR: true }),
-      });
-      if (blocked.status < 400) throw new Error("Dan bypassed the allowlist");
-      return `launch ${res.status} autoCreatePR true; outside allowlist ${brief(blocked)}`;
+      if (mock.v1().some((r) => /merge/i.test(r.path) || /merge/i.test(JSON.stringify(r.body || {})))) {
+        throw new Error("a merge call was recorded");
+      }
+      return "both creates are autoCreatePR false and workOnCurrentBranch false, with no merge";
     });
   });
 
-  test("CA7 follow-up scope changes are scope_pinned and make no Cursor call", async () => {
+  test("CA-A Dan's launch skips caps and approval, still checks the key and allowlist, and can choose a PR", async () => {
+    await H.check("CA-A", async () => {
+      await passKey();
+      const blocked = await api("POST", "/api/cloud-agents", {
+        body: { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch", autoCreatePR: true },
+      });
+      if (blocked.status < 400) throw new Error("empty allowlist did not stop Dan");
+      await allowRepo();
+      cloud.updateCloudAgentSettings({ maxConcurrent: 0, maxPerDay: 0, repoAllowlist: [REPO] }, "human");
+      const before = cardIds();
+      const res = await api("POST", "/api/cloud-agents", {
+        body: { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch", autoCreatePR: true },
+      });
+      if (res.status !== 201) throw new Error(`Dan launch status ${res.status} ${H.errorCode(res.json)}`);
+      if ([...cardIds()].some((id) => !before.has(id))) throw new Error("Dan launch parked a card");
+      const body = lastCreate();
+      if (body.autoCreatePR !== true) throw new Error("Dan could not choose a PR");
+      if (body.workOnCurrentBranch !== false) throw new Error("Dan launch worked on the current branch");
+      if (cloud.getCloudAgentSettings().spentToday !== 0) throw new Error("Dan's launch spent the daily cap");
+      return "caps 0, no card, autoCreatePR true, allowlist still enforced";
+    });
+  });
+
+  test("CA7 follow-up scope changes are scope_pinned", async () => {
     await H.check("CA7", async () => {
-      await readyCursor();
-      const id = await ownedAgentId();
-      const cases: Record<string, unknown>[] = [
-        { repoUrl: QA_OTHER_REPO },
-        { branch: "qa-other-branch" },
-        { autoCreatePR: true },
-        { prUrl: "https://github.com/qa-homebase/widget/pull/9" },
-        { env: { type: "pool", name: "qa-other" } },
+      await ready();
+      const id = await ownedId();
+      const fields: Record<string, unknown>[] = [
         { mcpServers: [{ name: "qa", url: "https://qa.example.test/mcp" }] },
         { mode: "plan" },
         { delivery: "steer" },
+        { env: { type: "pool", name: "qa" } },
+        { repoUrl: QA_OTHER_REPO },
+        { startingRef: "other" },
+        { autoCreatePR: true },
       ];
-      const seen: string[] = [];
-      for (const extra of cases) {
-        const mock = H.qaHome().mock;
-        const at = H.markV1(mock);
-        const res = await A.api("POST", A.routes().follow(id), {
-          body: { prompt: "qa follow-up", ...extra },
+      for (const extra of fields) {
+        const at = H.markV1(H.qaHome().mock);
+        const http = await api("POST", `/api/cloud-agents/${id}/followup`, {
+          body: { prompt: { text: "qa follow-up" }, ...extra },
         });
-        assertZero(mock, at, JSON.stringify(Object.keys(extra)));
-        if (H.errorCode(res.json) !== "scope_pinned") {
-          throw new Error(`expected scope_pinned for ${Object.keys(extra).join(",")} (${brief(res)})`);
+        if (http.status !== 400 || H.errorCode(http.json) !== "scope_pinned") {
+          throw new Error(`${Object.keys(extra)[0]} was ${http.status} ${H.errorCode(http.json)}`);
         }
-        seen.push(Object.keys(extra)[0] || "?");
+        assertZero(at, Object.keys(extra)[0] || "scope");
+        const tool = toolsMod.buildHomebaseTools("", false, {}, "cursor").homebase_cloud_agent_followup;
+        const text = String(await tool!.execute({ id, prompt: "qa follow-up", ...extra }));
+        if (!text.includes("scope_pinned")) throw new Error(`tool accepted ${Object.keys(extra)[0]}`);
       }
-      return `scope_pinned for ${seen.join(", ")}`;
+      const at = H.markV1(H.qaHome().mock);
+      const ok = await cloud.followUpCloudAgent(id, { prompt: { text: "qa follow-up only" } }, "human");
+      if (!ok.ok) throw new Error("prompt-only follow-up was refused");
+      const sent = H.qaHome().mock.v1().slice(at).find((r) => r.method === "POST" && r.path.endsWith("/runs"));
+      const body = sent?.body as { prompt?: { text?: string } };
+      if (JSON.stringify(body) !== JSON.stringify({ prompt: { text: "qa follow-up only" } })) {
+        throw new Error("follow-up forwarded more than the prompt");
+      }
+      return "mcpServers, mode, delivery, env, repo, branch, and PR are scope_pinned with zero calls";
     });
   });
 
-  test("CA8 writes need cookie, CSRF, and same origin, and any Authorization is 403", async () => {
+  test("CA8 writes need a cookie, CSRF, and the same origin", async () => {
     await H.check("CA8", async () => {
-      await readyCursor();
-      const path = A.routes().collection;
-      const body = A.launchBody({});
-      const mock = H.qaHome().mock;
-      const at = H.markV1(mock);
-      const anon = await A.api("POST", path, { session: null, body });
-      const noCsrf = await A.api("POST", path, { body, csrf: false });
-      const badOrigin = await A.api("POST", path, { body, origin: "http://evil.example" });
-      const bearer = await A.api("POST", path, {
-        body,
-        headers: { authorization: "Bearer qa-not-a-session" },
-      });
-      const sessionBearer = await A.api("POST", path, {
+      await ready();
+      const body = { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" };
+      const at = H.markV1(H.qaHome().mock);
+      const anon = await api("POST", "/api/cloud-agents", { session: null, body });
+      const noCsrf = await api("POST", "/api/cloud-agents", { body, csrf: false });
+      const badOrigin = await api("POST", "/api/cloud-agents", { body, origin: "https://evil.example" });
+      const bearer = await api("POST", "/api/cloud-agents", {
         body,
         headers: { authorization: `Bearer ${H.qaHome().session.token}` },
       });
-      assertZero(mock, at, "CA8");
+      assertZero(at, "CA8");
       if (anon.status !== 401) throw new Error(`missing cookie was ${anon.status}`);
-      if (noCsrf.status !== 403 || H.errorCode(noCsrf.json) !== "csrf") {
-        throw new Error(`missing CSRF was ${brief(noCsrf)}`);
-      }
-      if (badOrigin.status !== 403) throw new Error(`bad origin was ${brief(badOrigin)}`);
-      if (bearer.status !== 403) throw new Error(`Authorization was ${brief(bearer)}`);
-      if (sessionBearer.status !== 403) throw new Error(`session Authorization was ${brief(sessionBearer)}`);
-      return `anon ${anon.status}; csrf ${H.errorCode(noCsrf.json)}; origin ${badOrigin.status}; auth ${bearer.status}/${sessionBearer.status}`;
+      if (noCsrf.status !== 403) throw new Error(`missing CSRF was ${noCsrf.status}`);
+      if (badOrigin.status !== 403) throw new Error(`bad origin was ${badOrigin.status}`);
+      if (bearer.status !== 403) throw new Error(`Authorization was ${bearer.status}`);
+      return `anon ${anon.status}; csrf ${noCsrf.status}; origin ${badOrigin.status}; auth ${bearer.status}`;
     });
   });
 
-  test("CA9 only Dan's cookie raises caps, and bots have no settings tool", async () => {
+  test("CA9 only the human cookie raises caps and bots have no settings tool", async () => {
     await H.check("CA9", async () => {
-      await readyCursor();
-      const cat = await A.catalogs();
-      const settingsTools = [...cat.bot, ...cat.mcp, ...cat.http].filter((n) =>
-        /setting|caps|allowlist|config/i.test(n),
+      const names = Object.keys(toolsMod.buildHomebaseTools("", false, {}, "cursor")).concat(
+        Object.keys(toolsMod.buildMcpTools()),
       );
-      if (settingsTools.length) throw new Error(`settings tool advertised: ${settingsTools.join(", ")}`);
-      const raised = await A.putSettings({ maxConcurrent: 4, maxPerDay: 4, repoAllowlist: [QA_REPO] });
-      if (raised.status < 200 || raised.status >= 300) {
-        throw new Error(`Dan could not raise caps (${brief(raised)})`);
+      if (names.some((n) => /cloud_agent_(setting|cap|allowlist)/.test(n))) {
+        throw new Error("a settings tool is advertised");
       }
-      const mock = H.qaHome().mock;
-      const at = H.markV1(mock);
-      const mcp = await A.api("POST", A.routes().settings, {
-        session: null,
-        body: A.settingsBody({ maxConcurrent: 9, maxPerDay: 9 }),
-        headers: { authorization: "Bearer qa-not-dan" },
+      const raised = await api("PUT", "/api/cloud-agents/settings", {
+        body: { maxConcurrent: 2, maxPerDay: 3, repoAllowlist: [REPO] },
       });
-      const anon = await A.api("POST", A.routes().settings, {
-        session: null,
-        body: A.settingsBody({ maxConcurrent: 9, maxPerDay: 9 }),
-      });
-      assertZero(mock, at, "CA9");
-      if (mcp.status !== 403) throw new Error(`non-Dan auth raised caps (${brief(mcp)})`);
-      if (anon.status < 400) throw new Error(`anonymous raised caps (${brief(anon)})`);
-      const now = await A.getSettings();
-      const concurrent = numberField(now.json, "maxConcurrent");
-      if (concurrent === 9) throw new Error("caps were raised without Dan's cookie");
-      return `Dan ${raised.status}; other ${mcp.status}/${anon.status}; tools none`;
+      if (raised.status !== 200) throw new Error(`Dan could not raise caps (${raised.status})`);
+      const fileBefore = cloud.getCloudAgentSettings().maxConcurrent;
+      const mcp = await import("../../server/src/mcp_server");
+      const token = mcp.mintMcpToken("qa-cloud-agents").token;
+      const mcpRes = await H.qaHome().app.request(
+        new Request("http://127.0.0.1/api/cloud-agents/settings", {
+          method: "PUT",
+          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+          body: JSON.stringify({ maxConcurrent: 9, maxPerDay: 9 }),
+        }),
+      );
+      if (mcpRes.status !== 403) throw new Error(`MCP settings status ${mcpRes.status}`);
+      let botThrew = false;
+      try {
+        cloud.updateCloudAgentSettings({ maxConcurrent: 8 }, "bot");
+      } catch {
+        botThrew = true;
+      }
+      if (!botThrew) throw new Error("bot settings write was accepted");
+      if (cloud.getCloudAgentSettings().maxConcurrent !== fileBefore) throw new Error("caps changed");
+      return "Dan raised caps; MCP and bot writes are 403 and the stored cap is unchanged; no settings tool";
     });
   });
 
-  test("CA2 the key never appears in responses, logs, health, or activity", async () => {
+  test("CA2 the key is absent from health, activity, logs, and Cursor bodies", async () => {
     await H.check("CA2", async () => {
-      await readyCursor();
+      await ready();
+      await cloud.launchCloudAgent(
+        { repoUrl: REPO, startingRef: QA_BRANCH, prompt: `qa-prompt-launch ${QA_KEY}` },
+        "human",
+      );
       const health = await H.qaHome().app.request(new Request("http://127.0.0.1/api/health"));
       const healthText = await health.text();
-      H.qaHome().captured.push(healthText);
-      const activity = await A.api("GET", "/api/activity?limit=200");
-      const surfaces = [
-        healthText,
-        activity.text,
-        H.qaHome().captured.join("\n"),
-        H.runtimeText(),
-        JSON.stringify(H.qaHome().mock.v1()),
-      ];
-      if (surfaces.some((text) => H.containsKey(text))) {
-        throw new Error("qa key marker appeared in a response, log, health body, activity row, or mock record");
+      const blob = [healthText, H.runtimeText(), JSON.stringify(activity.listActivity({ limit: 400 })), JSON.stringify(H.qaHome().mock.v1())].join("\n");
+      if (H.containsKey(blob) || H.qaHome().mock.v1().some((r) => r.leakedKey)) {
+        throw new Error("the qa key marker appeared in health, activity, a log, or a Cursor body");
       }
-      if (H.qaHome().mock.v1().some((r) => r.leakedKey)) {
-        throw new Error("qa key marker was present in a Cursor request body");
-      }
-      return "key marker absent from health, activity, captured responses, runtime logs, and mock records";
+      return "key marker absent from health, activity, runtime logs, and mock records";
     });
   });
 
-  test("CA13 scene fields are scrubbed", async () => {
+  test("CA13 scene fields are scrubbed and archived agents are labeled", async () => {
     await H.check("CA13", async () => {
-      await readyCursor();
-      const list = await A.api("GET", A.routes().collection);
-      const scene = A.routes().scene ? await A.api("GET", A.routes().scene) : list;
-      const detail = await A.api("GET", A.routes().one(FOREIGN_AGENT_ID));
-      const logs = await A.api("GET", A.routes().logs(FOREIGN_AGENT_ID));
-      const blob = [list.text, scene.text, detail.text, logs.text].join("\n");
-      if (H.containsMarker(blob) || H.containsKey(blob)) {
-        throw new Error("scene or detail payload contained a planted marker or the key");
+      secrets.setBotSecret("qa-bot", "QA_TOKEN", "qa-bot-secret-marker", { inject: true });
+      await ready();
+      cloud._seedCloudAgentForTests({
+        id: "bc-qa-secret",
+        actor: "human",
+        repoUrl: REPO,
+        startingRef: QA_BRANCH,
+        prompt: `prompt qa-bot-secret-marker`,
+        result: "result qa-bot-secret-marker",
+        status: "IDLE",
+        runStatus: "FINISHED",
+        runId: "run-secret",
+      });
+      const local = await api("GET", "/api/cloud-agents/bc-qa-secret");
+      if (local.text.includes("qa-bot-secret-marker")) throw new Error("planted bot secret was not scrubbed");
+      if (!local.text.includes("[bot secret QA_TOKEN]")) throw new Error("bot secret was not labeled");
+      const foreign = await api("GET", `/api/cloud-agents/${FOREIGN_AGENT_ID}`);
+      const archived = await api("GET", `/api/cloud-agents/${FOREIGN_ARCHIVED_ID}`);
+      const log = await api("GET", `/api/cloud-agents/${FOREIGN_AGENT_ID}/log`);
+      const archivedJson = archived.json as { statusLabel?: string; archived?: boolean; status?: string };
+      if (archivedJson.status !== "ARCHIVED" || archivedJson.statusLabel !== "Archived" || archivedJson.archived !== true) {
+        throw new Error(`archived agent labeled ${archivedJson.statusLabel || "missing"}`);
       }
-      return `list ${list.status}; detail ${detail.status}; logs ${logs.status}`;
+      const scene = [foreign.text, archived.text, log.text, local.text].join("\n");
+      if (PLANTED_MARKERS.some((m) => scene.includes(m)) || H.containsKey(scene)) {
+        throw new Error("foreign detail or log returned a planted sk/ghp/AKIA marker");
+      }
+      const tab = await Bun.file(new URL("../../web/src/components/CloudAgentsTab.tsx", import.meta.url)).text();
+      if (!tab.includes(">Archived<") || !tab.includes("CLOUD_AGENTS_CSS")) {
+        throw new Error("the scene component does not label Archived");
+      }
+      return "bot secret redacted; planted markers absent; ARCHIVED is labeled Archived";
     });
   });
 
-  test("CA14 activity rows are logged and the key-check row stores status only", async () => {
+  test("CA14 activity rows are logged and the key-check row has no secret", async () => {
     await H.check("CA14", async () => {
-      await readyCursor();
-      const before = Date.now();
-      await A.keyCheck();
-      await A.api("GET", A.routes().collection);
-      const activity = await A.api("GET", "/api/activity?limit=200");
-      const events = eventsOf(activity.json).filter((ev) => Number(ev.at || 0) >= before - 1000);
-      const cloud = events.filter((ev) => /cloud|agent|key/i.test(`${ev.kind || ""} ${ev.summary || ""}`));
-      if (cloud.length < 2) throw new Error(`expected activity rows, saw ${cloud.length}`);
-      const keyRow = cloud.find((ev) => /key/i.test(`${ev.kind || ""} ${ev.summary || ""}`));
-      if (!keyRow) throw new Error("no key-check activity row");
-      const detail = (keyRow.detail || {}) as Record<string, unknown>;
-      const keys = Object.keys(detail);
-      const allowed = new Set(["status", "ok", "code", "httpStatus"]);
-      if (!keys.some((k) => allowed.has(k))) throw new Error(`key-check detail has no status (${keys.join(",") || "empty"})`);
-      if (keys.some((k) => !allowed.has(k))) {
-        throw new Error(`key-check detail stored more than status (${keys.join(",")})`);
+      const start = Date.now();
+      await ready();
+      cloud.updateCloudAgentSettings({ maxConcurrent: 2, maxPerDay: 2, repoAllowlist: [REPO] }, "human");
+      await cloud.launchCloudAgent({ repoUrl: QA_OTHER_REPO, startingRef: QA_BRANCH, prompt: "no" }, "bot").catch(() => undefined);
+      const id = String((await cloud.launchCloudAgent({ repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" }, "human")).id || "");
+      await cloud.followUpCloudAgent(id, { prompt: { text: "qa follow-up" } }, "human");
+      H.qaHome().mock.set({ cancelTerminal: true });
+      await cloud.cancelCloudAgent(id, "human");
+      const events = activity.listActivity({ limit: 400 }).events.filter((e) => e.at >= start - 1000 && String(e.kind).startsWith("cloud_agent"));
+      const kinds = events.map((e) => e.kind);
+      for (const kind of ["cloud_agent_key_check", "cloud_agent_settings", "cloud_agent_denied", "cloud_agent_launch", "cloud_agent_followup", "cloud_agent_cancel"]) {
+        if (!kinds.includes(kind)) throw new Error(`missing ${kind}`);
       }
-      if (H.containsKey(JSON.stringify(keyRow)) || /userEmail|apiKeyName|apiKey/i.test(JSON.stringify(detail))) {
+      const keyRow = events.find((e) => e.kind === "cloud_agent_key_check");
+      const detail = JSON.stringify(keyRow?.detail || {});
+      if (H.containsKey(detail) || /userEmail|apiKeyName|authorization/i.test(detail)) {
         throw new Error("key-check row stored more than status");
       }
-      return `rows ${cloud.length}; key detail ${keys.join(",")}`;
+      const mcp = await import("../../server/src/mcp_server");
+      const blocked = await H.qaHome().app.request(
+        new Request("http://127.0.0.1/api/activity", {
+          headers: { authorization: `Bearer ${mcp.mintMcpToken("qa-activity").token}` },
+        }),
+      );
+      if (blocked.status !== 403) throw new Error("MCP read activity");
+      return `kinds ${[...new Set(kinds)].join(", ")}; key-check detail ${Object.keys(keyRow?.detail || {}).join(",")}`;
     });
   });
 
-  test("CA16 bots and MCP see only Home Base agents; Dan sees foreign agents read-only", async () => {
+  test("CA16 bots and MCP see only Home Base agents; Dan sees the account list read-only", async () => {
     await H.check("CA16", async () => {
-      await readyCursor();
-      const owned = await ownedAgentId();
-      const listName = await A.toolName("list");
-      const statusName = await A.toolName("status");
-      const logsName = await A.toolName("logs");
-      const followName = await A.toolName("follow");
-      const cancelName = await A.toolName("cancel");
-      if (!listName || !statusName || !logsName || !followName || !cancelName) {
-        throw new Error("list/status/logs/follow/cancel tools are not all present");
-      }
-      const mock = H.qaHome().mock;
-      const botList = await A.callTool("bot", listName, {});
-      const mcpList = await A.callMcpHttp(listName, {});
-      if (botList.text.includes(FOREIGN_AGENT_ID) || mcpList.text.includes(FOREIGN_AGENT_ID)) {
+      await ready();
+      const owned = await ownedId();
+      const botList = String(await toolsMod.buildHomebaseTools("", false, {}, "cursor").homebase_cloud_agent_list!.execute({}));
+      const mcpList = String(await toolsMod.buildMcpTools().homebase_cloud_agent_list!.execute({}));
+      if (botList.includes(FOREIGN_AGENT_ID) || mcpList.includes(FOREIGN_AGENT_ID)) {
         throw new Error("bot or MCP list included a foreign agent");
       }
-      if (!botList.text.includes(owned) && !mcpList.text.includes(owned)) {
-        throw new Error("bot and MCP lists omitted the agent Home Base launched");
+      if (!botList.includes(owned) || !mcpList.includes(owned)) throw new Error("owned agent missing from bot or MCP list");
+      for (const surface of ["cursor", "mcp"] as const) {
+        const table = surface === "mcp" ? toolsMod.buildMcpTools() : toolsMod.buildHomebaseTools("", false, {}, "cursor");
+        const status = String(await table.homebase_cloud_agent_status!.execute({ id: FOREIGN_AGENT_ID }));
+        const follow = String(await table.homebase_cloud_agent_followup!.execute({ id: FOREIGN_AGENT_ID, prompt: "qa" }));
+        const cancel = String(await table.homebase_cloud_agent_cancel!.execute({ id: FOREIGN_AGENT_ID }));
+        const blob = status + follow + cancel;
+        if (!status.includes("not_found") || !follow.includes("not_found") || !cancel.includes("not_found")) {
+          throw new Error(`${surface} did not return not_found for a foreign id`);
+        }
+        if (PLANTED_MARKERS.some((m) => blob.includes(m))) throw new Error(`${surface} leaked a planted marker`);
       }
-      const dan = await A.api("GET", A.routes().collection);
-      if (!dan.text.includes(FOREIGN_AGENT_ID)) throw new Error("Dan's list hid a foreign agent");
-      if (!dan.text.includes(owned)) throw new Error("Dan's list hid a Home Base agent");
-      if (H.containsMarker(dan.text)) throw new Error("Dan's list leaked a planted marker");
-
-      const at = H.markV1(mock);
-      const botStatus = await A.callTool("bot", statusName, { agentId: FOREIGN_AGENT_ID, id: FOREIGN_AGENT_ID });
-      const botLogs = await A.callTool("bot", logsName, { agentId: FOREIGN_AGENT_ID, id: FOREIGN_AGENT_ID });
-      const botFollow = await A.callTool("bot", followName, {
-        agentId: FOREIGN_AGENT_ID,
-        id: FOREIGN_AGENT_ID,
-        prompt: "qa follow-up",
-      });
-      const botCancel = await A.callTool("bot", cancelName, { agentId: FOREIGN_AGENT_ID, id: FOREIGN_AGENT_ID });
-      const mcpStatus = await A.callMcpHttp(statusName, { agentId: FOREIGN_AGENT_ID, id: FOREIGN_AGENT_ID });
-      const mcpFollow = await A.callMcpHttp(followName, {
-        agentId: FOREIGN_AGENT_ID,
-        id: FOREIGN_AGENT_ID,
-        prompt: "qa follow-up",
-      });
-      const mcpCancel = await A.callMcpHttp(cancelName, { agentId: FOREIGN_AGENT_ID, id: FOREIGN_AGENT_ID });
-      for (const result of [botStatus, botLogs, botFollow, botCancel, mcpStatus, mcpFollow, mcpCancel]) {
-        if (result.ok) throw new Error("bot or MCP acted on a foreign agent");
-        if (H.containsMarker(result.text)) throw new Error("foreign payload leaked through a bot or MCP tool");
+      const dan = await api("GET", "/api/cloud-agents");
+      if (!dan.text.includes(FOREIGN_AGENT_ID) || !dan.text.includes(FOREIGN_ARCHIVED_ID)) {
+        throw new Error("Dan's list did not include foreign agents from the account items array");
       }
-      assertZero(mock, at, "foreign bot/MCP");
-      const danRead = await A.api("GET", A.routes().one(FOREIGN_AGENT_ID));
-      if (danRead.status >= 400) throw new Error(`Dan could not read a foreign agent (${brief(danRead)})`);
-      if (H.containsMarker(danRead.text)) throw new Error("Dan's foreign detail leaked a planted marker");
-      const writeAt = H.markV1(mock);
-      const danFollow = await A.api("POST", A.routes().follow(FOREIGN_AGENT_ID), {
-        body: { prompt: "qa follow-up" },
+      if (PLANTED_MARKERS.some((m) => dan.text.includes(m))) throw new Error("Dan's list leaked a planted marker");
+      if (!dan.text.includes("Archived")) throw new Error("Dan's list did not label Archived");
+      const at = H.markV1(H.qaHome().mock);
+      const follow = await api("POST", `/api/cloud-agents/${FOREIGN_AGENT_ID}/followup`, {
+        body: { prompt: { text: "qa follow-up" } },
       });
-      const danCancel = await A.api("POST", A.routes().cancel(FOREIGN_AGENT_ID), { body: {} });
-      assertZero(mock, writeAt, "Dan foreign write");
-      if (danFollow.status < 400 || danCancel.status < 400) {
-        throw new Error(`foreign agent was not read-only (${brief(danFollow)} / ${brief(danCancel)})`);
+      const cancel = await api("POST", `/api/cloud-agents/${FOREIGN_AGENT_ID}/cancel`, { body: {} });
+      assertZero(at, "foreign write");
+      if (follow.status !== 403 || !follow.text.includes("not_homebase_agent")) {
+        throw new Error(`foreign follow-up was ${follow.status}`);
       }
-      return `owned ${owned}; Dan sees foreign read-only`;
+      if (cancel.status !== 403) throw new Error(`foreign cancel was ${cancel.status}`);
+      return `Dan sees ${FOREIGN_AGENT_ID} read-only; bots and MCP do not`;
     });
   });
 });
 
-function brief(res: { status: number; json: unknown }): string {
-  return `status ${res.status} code ${H.errorCode(res.json) || "none"}`;
+function wire(): void {
+  cloud._setCloudAgentKeyForTests(QA_KEY);
+  const base = H.qaHome().mock.baseUrl;
+  cloud._setCloudAgentFetchForTests(async (url, init) => {
+    const u = new URL(String(url));
+    if (u.host !== "api.cursor.com") throw new Error(`refused host ${u.host}`);
+    return fetch(`${base}${u.pathname}${u.search}`, {
+      method: init?.method,
+      headers: init?.headers,
+      body: init?.body,
+      signal: init?.signal,
+    });
+  });
 }
 
-function assertZero(mock: { v1: () => { method: string; path: string; status: number }[] }, at: number, label: string): void {
-  const extra = mock.v1().slice(at);
+async function api(
+  method: string,
+  path: string,
+  opts?: { body?: unknown; session?: { cookie: string; csrf: string } | null; csrf?: boolean; origin?: string; headers?: Record<string, string> },
+): Promise<{ status: number; text: string; json: unknown }> {
+  const session = opts?.session === undefined ? H.qaHome().session : opts.session;
+  const headers: Record<string, string> = { ...(opts?.headers || {}) };
+  if (opts?.body !== undefined) headers["content-type"] = "application/json";
+  if (session) headers.cookie = session.cookie;
+  if (session && opts?.csrf !== false && method !== "GET" && method !== "HEAD") headers["x-csrf-token"] = session.csrf;
+  if (method !== "GET" && method !== "HEAD") headers.origin = opts?.origin || "http://127.0.0.1";
+  const res = await H.qaHome().app.request(
+    new Request(`http://127.0.0.1${path}`, {
+      method,
+      headers,
+      body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    }),
+  );
+  return H.readRes(res);
+}
+
+async function passKey(): Promise<void> {
+  const result = await cloud.runCloudAgentKeyCheck();
+  if (!result.ok) throw new Error(`key check ${result.keyCheck} ${result.httpStatus}`);
+}
+
+async function allowRepo(): Promise<void> {
+  cloud.updateCloudAgentSettings({ repoAllowlist: [REPO] }, "human");
+}
+
+async function ready(): Promise<void> {
+  bots.setBotsSettings({ aiProvider: "cursor" });
+  await passKey();
+  await allowRepo();
+}
+
+function assertZero(at: number, label: string): void {
+  const extra = H.qaHome().mock.v1().slice(at);
   if (!extra.length) return;
   throw new Error(`${label} recorded ${extra.map((r) => `${r.method} ${r.path} ${r.status}`).join(", ")}`);
 }
 
-function numberField(body: unknown, key: string): number | undefined {
-  if (!body || typeof body !== "object") return undefined;
-  if (!Array.isArray(body) && key in (body as Record<string, unknown>)) {
-    const value = (body as Record<string, unknown>)[key];
-    if (typeof value === "number") return value;
+async function expectCode(p: Promise<unknown>, code: string): Promise<void> {
+  try {
+    await p;
+  } catch (e) {
+    const got = (e as { code?: string }).code || "";
+    if (got !== code) throw new Error(`expected ${code}, got ${got || "none"}`);
+    return;
   }
-  for (const child of Object.values(body as Record<string, unknown>)) {
-    const found = numberField(child, key);
-    if (found !== undefined) return found;
-  }
-  return undefined;
+  throw new Error(`expected ${code}, call succeeded`);
 }
 
-async function cardIds(): Promise<Set<string>> {
-  const { listParkedAndPendingApprovals } = await import("../../server/src/approvals");
-  return new Set(listParkedAndPendingApprovals().map((card) => card.id));
+function cardIds(): Set<string> {
+  return new Set(approvals.listPending().map((c) => c.id));
 }
 
-async function readyCursor(): Promise<void> {
-  await A.setAiProvider("cursor");
-  await A.putSettings({ repoAllowlist: [QA_REPO], aiProvider: "cursor" });
-  const checked = await A.keyCheck();
-  if (checked.status < 200 || checked.status >= 300) {
-    throw new Error(`key check not ready (${brief(checked)})`);
-  }
+function lastCreate(): Record<string, unknown> {
+  const rows = H.qaHome().mock.v1().filter((r) => r.method === "POST" && r.path === "/v1/agents");
+  return (rows[rows.length - 1]?.body || {}) as Record<string, unknown>;
 }
 
-async function capFull(which: "maxConcurrent" | "maxPerDay"): Promise<string> {
-  await readyCursor();
-  const caps =
-    which === "maxConcurrent"
-      ? { maxConcurrent: 0, maxPerDay: 2, repoAllowlist: [QA_REPO], aiProvider: "cursor" }
-      : { maxConcurrent: 2, maxPerDay: 0, repoAllowlist: [QA_REPO], aiProvider: "cursor" };
-  const saved = await A.putSettings(caps);
-  if (saved.status < 200 || saved.status >= 300) throw new Error(`could not set caps (${brief(saved)})`);
-  const launch = await A.toolName("launch");
-  if (!launch) throw new Error("no launch tool");
-  const mock = H.qaHome().mock;
-  const at = H.markV1(mock);
-  const before = await cardIds();
-  const result = await A.callTool("bot", launch, {
-    prompt: "qa-prompt-launch",
-    repoUrl: QA_REPO,
-    branch: QA_BRANCH,
-  });
-  const cards = [...(await cardIds())].filter((id) => !before.has(id));
-  assertZero(mock, at, which);
-  if (cards.length) throw new Error(`${which} cap still parked an approval card`);
-  if (result.ok) throw new Error(`${which} cap still launched`);
-  return `${which} refused ${result.code || result.status} before a card`;
+function createsSince(at: number): number {
+  return H.qaHome().mock.v1().slice(at).filter((r) => r.method === "POST" && r.path === "/v1/agents").length;
 }
 
-async function approvedLaunch(surface: "bot" | "mcp"): Promise<string> {
-  const launch = await A.toolName("launch");
-  if (!launch) throw new Error("no launch tool");
-  const { resolveApproval, setPolicy } = await import("../../server/src/approvals");
-  setPolicy("ask");
-  const mock = H.qaHome().mock;
-  const before = await cardIds();
-  const at = H.markV1(mock);
-  const result =
-    surface === "bot"
-      ? await A.callTool("bot", launch, {
-          prompt: "qa-prompt-launch",
-          repoUrl: QA_REPO,
-          branch: QA_BRANCH,
-          autoCreatePR: true,
-          workOnCurrentBranch: true,
-        })
-      : await A.callMcpHttp(launch, {
-          prompt: "qa-prompt-launch",
-          repoUrl: QA_REPO,
-          branch: QA_BRANCH,
-          autoCreatePR: true,
-          workOnCurrentBranch: true,
-        });
-  const cards = [...(await cardIds())].filter((id) => !before.has(id));
-  for (const id of cards) resolveApproval(id, true);
-  if (cards.length) await Bun.sleep(300);
-  let created = mock.v1().slice(at).filter((r) => r.method === "POST" && r.path === "/v1/agents");
-  if (!created.length) {
-    const retry =
-      surface === "bot"
-        ? await A.callTool("bot", launch, {
-            prompt: "qa-prompt-launch",
-            repoUrl: QA_REPO,
-            branch: QA_BRANCH,
-          })
-        : await A.callMcpHttp(launch, {
-            prompt: "qa-prompt-launch",
-            repoUrl: QA_REPO,
-            branch: QA_BRANCH,
-          });
-    const more = [...(await cardIds())].filter((id) => !before.has(id));
-    for (const id of more) resolveApproval(id, true);
-    if (more.length) await Bun.sleep(300);
-    created = mock.v1().slice(at).filter((r) => r.method === "POST" && r.path === "/v1/agents");
-    if (!created.length) {
-      throw new Error(`${surface} launch did not reach POST /v1/agents (${retry.code || result.code || result.status})`);
-    }
-  }
-  const forced = created.some((row) => {
-    const body = row.body as { autoCreatePR?: boolean; workOnCurrentBranch?: boolean };
-    return body.autoCreatePR === true || body.workOnCurrentBranch === true;
-  });
-  if (forced) throw new Error(`${surface} forwarded autoCreatePR or workOnCurrentBranch true`);
-  return `${surface} ${created.length}`;
+async function newestOwnedId(): Promise<string> {
+  const listed = await cloud.listCloudAgents("bot");
+  const ids = listed.agents.map((a) => a.id).filter((id) => id.startsWith("bc-qa-"));
+  if (!ids.length) throw new Error("no owned agent");
+  return ids[ids.length - 1]!;
 }
 
-async function ownedAgentId(): Promise<string> {
-  const existing = A.findAgentId(
-    H.qaHome()
-      .mock.v1()
-      .filter((r) => r.method === "POST" && r.path === "/v1/agents"),
+async function ownedId(): Promise<string> {
+  const created = await cloud.launchCloudAgent(
+    { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch" },
+    "human",
   );
-  if (existing.startsWith("bc-qa-")) return existing;
-  const res = await A.api("POST", A.routes().collection, {
-    body: A.launchBody({ autoCreatePR: false }),
-  });
-  const id = A.findAgentId(res.json);
-  if (!id.startsWith("bc-qa-")) throw new Error(`no owned agent id (${brief(res)})`);
+  const id = String(created.id || "");
+  if (!id.startsWith("bc-qa-")) throw new Error("no owned id");
   return id;
 }
 
-function eventsOf(body: unknown): { at?: number; kind?: string; summary?: string; detail?: Record<string, unknown> }[] {
-  if (!body || typeof body !== "object") return [];
-  const events = (body as { events?: unknown }).events;
-  return Array.isArray(events) ? (events as { at?: number; kind?: string; summary?: string; detail?: Record<string, unknown> }[]) : [];
+async function approvedLaunch(actor: "bot" | "mcp", extra: Record<string, unknown> = {}): Promise<string> {
+  const before = cardIds();
+  const parked = await cloud.launchCloudAgent(
+    { repoUrl: REPO, startingRef: QA_BRANCH, prompt: "qa-prompt-launch", ...extra },
+    actor,
+  );
+  if (!parked.pending) throw new Error(`${actor} launch did not park (${JSON.stringify(parked).slice(0, 120)})`);
+  const id = [...cardIds()].find((c) => !before.has(c));
+  if (!id) throw new Error("missing card");
+  approvals.resolveApproval(id, true);
+  await unattended._awaitLastUnattendedRunForTests();
+  return actor;
 }
