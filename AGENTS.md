@@ -145,7 +145,8 @@ Writable state: `/var/lib/homebased` (`HOMEBASE_HOME`). Unit **homebased** runs 
 
 - **Supports:** local Cursor agents (Home Base context + `homebase_*` in-process tools), optional network **MCP** at `/mcp` (master ON; feature groups incl. presence ON / vision OFF / isolated Chrome browser OFF; MCP tokens blocked from Web `/api`; Home Visitor desktop window (`homevisitor` binary) for VPN/LAN remotes only — Grok-style blob via `homebase_presence_express` mood/form/color/energy/bubble + presence chat; activity without expression shows active for 20s; human-only activity audit), project actions/PTY, Files, View, Vision (Armed), Isolated Chrome (`homebase_browser_*`), WireGuard/Cloudflare, Home Access, optional email alerts (suspicious auth + AI-away), durable chats under `.runtime/chats/`. Grok bot paste guide: `docs/GROK_MCP.md`.
 - **Self-deploy / restart:** `./build.sh --deploy` from a Chat/Shell PTY under homebased schedules a detached systemd oneshot (not killed by `KillMode=control-group`). API `POST /api/system/restart/homebased` and tool `homebase_restart_homebased` use `systemd-run --on-active=1s` the same way.
-- **Does not:** Cursor IDE buffer sync, cloud agents, public internet exposure, native PipeWire portal capture (Wayland uses XWayland)
+- **Cloud Agents:** `/cloud-agents` launches Cursor Cloud Agents. Human cookie launches are not cap- or approval-gated. Bot and MCP launches are. Home Base chat stays on the local SDK.
+- **Does not:** Cursor IDE buffer sync, public internet exposure, native PipeWire portal capture (Wayland uses XWayland)
 
 ## Do not
 

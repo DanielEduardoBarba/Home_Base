@@ -41,6 +41,7 @@ import { RecursiveSettings } from './RecursiveSettings'
 import { ClearBotChatsPanel } from './ClearBotChatsPanel'
 import { ClearChatsPanel } from './ClearChatsPanel'
 import { FormaPanel } from './FormaPanel'
+import { CloudAgentsSettings } from './CloudAgentsTab'
 import { fetchFormaStatus, hubRowCopy, type FormaStatus } from '../lib/formaApi'
 import { WebhookHealthPanel } from './WebhookHealthPanel'
 import type { PresentRequest } from '../lib/chatTypes'
@@ -77,6 +78,7 @@ type SettingsScene =
   | 'clearBotChats'
   | 'forma'
   | 'about'
+  | 'cloudAgents'
 
 type HubRow = {
   id: SettingsScene
@@ -508,6 +510,11 @@ export function SettingsTab({
         label: 'This server',
         rows: [
           { id: 'server', title: 'Server name', hint: identity.displayName },
+          {
+            id: 'cloudAgents',
+            title: 'Cloud Agents',
+            hint: 'Caps, allowlist, protected branches, provider',
+          },
           {
             id: 'cursor',
             title: 'Cursor API key',
@@ -1916,6 +1923,21 @@ export function SettingsTab({
           onBack={goHub}
         >
           <RecursiveSettings />
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
+  if (scene === 'cloudAgents') {
+    return (
+      <>
+        <SceneShell
+          title="Cloud Agents"
+          hint="Bot and MCP launches use the caps and an approval card. Launches from this browser do not."
+          onBack={goHub}
+        >
+          <CloudAgentsSettings />
         </SceneShell>
         {modals}
       </>

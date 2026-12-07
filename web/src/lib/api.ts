@@ -115,6 +115,38 @@ export async function wsUrl(path: string): Promise<string> {
   return `${proto}//${location.host}${path}${sep}ticket=${encodeURIComponent(minted.ticket)}`
 }
 
+export type CloudAgentRow = {
+  id: string
+  name: string
+  status: string
+  statusLabel: string
+  archived: boolean
+  repoUrl: string
+  startingRef: string
+  branch: string
+  model: string
+  prompt: string
+  result: string
+  runtime: string
+  prUrl: string
+  url: string
+  createdAt: number
+  homebase: boolean
+}
+
+export type CloudAgentSettings = {
+  maxConcurrent: number
+  maxPerDay: number
+  repoAllowlist: string[]
+  protectedBranches: string[]
+  protectedExtras: string[]
+  aiProvider: string
+  keyCheck: 'unknown' | 'pass' | 'fail'
+  keyKind: 'user' | 'service' | 'unauthorized' | null
+  active: number
+  spentToday: number
+}
+
 type SessionResponse = {
   ok: boolean
   token?: string
@@ -153,7 +185,47 @@ export const api = {
         iface: string | null
         host: string | null
       }
+      cloudAgents?: {
+        ok: boolean
+        keyCheck: 'unknown' | 'pass' | 'fail'
+        keyKind: 'user' | 'service' | 'unauthorized' | null
+      }
     }>('/api/health'),
+  cloudAgentSettings: () =>
+    request<CloudAgentSettings>('/api/cloud-agents/settings'),
+  cloudAgentSettingsPut: (body: Partial<CloudAgentSettings>) =>
+    request<CloudAgentSettings>('/api/cloud-agents/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  cloudAgents: () => request<{ agents: CloudAgentRow[]; live: boolean }>('/api/cloud-agents'),
+  cloudAgent: (id: string) => request<CloudAgentRow>(`/api/cloud-agents/${encodeURIComponent(id)}`),
+  cloudAgentLog: (id: string) =>
+    request<{ ok: boolean; id: string; result: string; snapshot: string; homebase: boolean }>(
+      `/api/cloud-agents/${encodeURIComponent(id)}/log`,
+    ),
+  cloudAgentLaunch: (body: {
+    repoUrl: string
+    startingRef: string
+    prompt: string
+    model?: string
+    name?: string
+    autoCreatePR?: boolean
+  }) =>
+    request<{ ok: boolean; id: string; runId: string; url: string; status: string }>('/api/cloud-agents', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cloudAgentFollowup: (id: string, prompt: string) =>
+    request<{ ok: boolean; runId: string; status: string }>(
+      `/api/cloud-agents/${encodeURIComponent(id)}/followup`,
+      { method: 'POST', body: JSON.stringify({ prompt: { text: prompt } }) },
+    ),
+  cloudAgentCancel: (id: string) =>
+    request<{ ok: boolean; runId: string }>(`/api/cloud-agents/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   serverIdentity: () =>
     request<{
       displayName: string
