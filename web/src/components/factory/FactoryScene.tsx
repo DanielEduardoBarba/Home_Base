@@ -35,6 +35,7 @@ export function FactoryScene({
   const [createOpen, setCreateOpen] = useState(false)
   const [instanceLocked, setInstanceLocked] = useState(false)
   const [error, setError] = useState('')
+  const [reloadToken, setReloadToken] = useState(0)
 
   const loadList = useCallback(async () => {
     const res = await fetchFloors(showArchived)
@@ -85,7 +86,7 @@ export function FactoryScene({
     return () => {
       cancelled = true
     }
-  }, [floorId, loadDetail, loadList])
+  }, [floorId, loadDetail, loadList, reloadToken])
 
   return (
     <div className="hb-factory-page">
@@ -106,6 +107,8 @@ export function FactoryScene({
       {floorId && detail ? (
         <FloorView
           detail={detail}
+          instanceLocked={instanceLocked}
+          reloadToken={reloadToken}
           onBack={onCloseFloor}
           onArchive={() => {
             void archiveFactoryFloor(floorId).then(() => loadDetail(floorId))
@@ -117,6 +120,7 @@ export function FactoryScene({
             await addFactoryBot(floorId, role, name)
             await loadDetail(floorId)
           }}
+          onReload={() => setReloadToken((n) => n + 1)}
         />
       ) : null}
       {!floorId ? (

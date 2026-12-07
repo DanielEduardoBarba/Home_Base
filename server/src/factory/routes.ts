@@ -23,9 +23,9 @@ import {
   type FloorStage,
 } from "./floors";
 import { isDevcon1Instance } from "./instance";
-import { appendEntry, readEntries, verifyChain } from "./ledger";
+import { appendEntry, readEntries, verifyChain, type EvidenceRef } from "./ledger";
 import { evaluateFloorAction } from "./policy";
-import { getProgress, registerItems } from "./progress";
+import { failItem, getProgress, registerItems, reopenItem, verifyItem } from "./progress";
 import { applySettingsPatch, type SettingsPatch } from "./settings";
 import { recordSignoff } from "./signoffs";
 
@@ -121,14 +121,23 @@ function floorView(floor: Floor) {
     spendCap: floor.spendCap ?? null,
     blocked,
     ledgerIntegrity,
-    progress: {
-      percentVerified: progress.percentVerified,
-      verifiedWeight: progress.verifiedWeight,
-      totalWeight: progress.totalWeight,
-      eta: progress.eta,
-      drops: progress.drops,
-    },
+    progress,
   };
+}
+
+function signoffEvidence(raw: unknown): EvidenceRef[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new HttpError(400, "sign-off requires a QA or Ops report");
+  }
+  const evidence = raw.filter((ev): ev is EvidenceRef => Boolean(ev) && typeof ev === "object");
+  const ok = evidence.some(
+    (ev) =>
+      ev.type === "report" &&
+      (ev.kind === "qa_report" || ev.kind === "ops_report") &&
+      String(ev.ref || "").trim().length > 0,
+  );
+  if (!ok) throw new HttpError(400, "sign-off requires a QA or Ops report");
+  return evidence;
 }
 
 function progressSummary(floor: Floor) {
@@ -366,6 +375,63 @@ export function registerFactoryRoutes(app: Hono): void {
     const human = await mutationActor(c);
     const floor = requireFloor(c.req.param("id"));
     const body = await readBody(c);
+    const verdict = String(body.verdict || "").trim().toLowerCase();
+    const itemId = String(body.itemId || "").trim();
+    if (verdict) {
+      if (verdict !== "pass" && verdict !== "fail" && verdict !== "reopen") {
+        throw new HttpError(400, "verdict must be pass, fail, or reopen");
+      }
+      const role = String(body.role || "").trim();
+      if (role !== "qa" && role !== "ops") {
+        throw new HttpError(400, "role must be qa or ops");
+      }
+      const evidence = signoffEvidence(body.evidence);
+      if (verdict === "fail" || verdict === "reopen") {
+        const reason = String(body.reason || "").trim();
+        if (!reason) throw new HttpError(400, "reason required");
+        if (!itemId) throw new HttpError(400, "itemId required");
+        const item =
+          verdict === "fail"
+            ? failItem({ floorId: floor.id, itemId, actor: human, reason })
+            : reopenItem({ floorId: floor.id, itemId, actor: human, reason });
+        const signed = recordSignoff({
+          floorId: floor.id,
+          role,
+          actor: human,
+          stage: item.stage,
+          evidence,
+          evidenceNote: reason,
+        });
+        return c.json({ ...signed, verdict, item });
+      }
+      if (itemId) {
+        const item = verifyItem({
+          floorId: floor.id,
+          itemId,
+          actor: human,
+          evidence,
+          ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
+        });
+        const signed = recordSignoff({
+          floorId: floor.id,
+          role,
+          actor: human,
+          stage: item.stage,
+          evidence,
+          ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
+        });
+        return c.json({ ...signed, verdict: "pass", item });
+      }
+      const signed = recordSignoff({
+        floorId: floor.id,
+        role,
+        actor: human,
+        ...(body.stage ? { stage: stageOf(body.stage) } : {}),
+        evidence,
+        ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
+      });
+      return c.json({ ...signed, verdict: "pass" });
+    }
     const result = recordSignoff({
       floorId: floor.id,
       role: String(body.role || ""),

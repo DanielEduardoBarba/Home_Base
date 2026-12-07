@@ -303,6 +303,59 @@ describe("factory routes mutations", () => {
     expect(sign?.actor.id).not.toBe("bot-dev");
   });
 
+  test("an item fail without a report does not drop; a report and reason does", async () => {
+    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+    const created = await req("POST", "/api/factory/floors", session.token, {
+      name: "DropHttp",
+      idea: "visible drop",
+      isDevcon1: false,
+    });
+    const floorId = ((await created.json()) as { floor: { id: string } }).floor.id;
+    const registered = await req("POST", `/api/factory/floors/${floorId}/items`, session.token, {
+      stage: "build",
+      items: [{ label: "API", weight: 40 }],
+    });
+    expect(registered.status).toBe(200);
+    const itemId = ((await registered.json()) as { items: Array<{ id: string }> }).items[0]!.id;
+    const verified = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
+      stage: "build",
+      itemId,
+      role: "qa",
+      verdict: "pass",
+      evidence: report,
+    });
+    expect(verified.status).toBe(200);
+    expect(getProgress(floorId).percentVerified).toBe(100);
+
+    const bare = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
+      stage: "build",
+      itemId,
+      role: "qa",
+      verdict: "fail",
+      reason: "regressed",
+    });
+    expect(bare.status).toBe(400);
+    expect(getProgress(floorId).percentVerified).toBe(100);
+    expect(getProgress(floorId).drops).toHaveLength(0);
+
+    const dropped = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
+      stage: "build",
+      itemId,
+      role: "qa",
+      verdict: "fail",
+      reason: "API regression",
+      evidence: report,
+    });
+    expect(dropped.status).toBe(200);
+    const prog = getProgress(floorId);
+    expect(prog.percentVerified).toBe(0);
+    expect(prog.drops[0]?.reason).toBe("API regression");
+    const view = await req("GET", `/api/factory/floors/${floorId}/progress`, session.token);
+    const body = (await view.json()) as { percentVerified: number; drops: Array<{ reason: string }> };
+    expect(body.percentVerified).toBe(0);
+    expect(body.drops[0]?.reason).toBe("API regression");
+  });
+
   test("no PUT or DELETE, archive/restore keeps the manager, spend cap does not block a write", async () => {
     const session = await auth.issueJwt({ kind: "session", subject: "dan" });
     const created = await req("POST", "/api/factory/floors", session.token, {

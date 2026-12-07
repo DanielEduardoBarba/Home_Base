@@ -429,4 +429,49 @@ describe("factory progress + sign-offs", () => {
     // One item still open, so this is a range of days, not a finished date.
     expect(getProgress(f.id).openWeight).toBe(1);
   });
+
+  test("a stage is done only after a human report sign-off, and history matches the stored percent", () => {
+    const f = createFloor({
+      name: "StageDone",
+      idea: "sign-off not claims",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    appendEntry({
+      floorId: f.id,
+      kind: "claim",
+      actor: { type: "bot", id: "bot-dev" },
+      claim: "almost done",
+      evidence: [],
+      evidenceNote: "claim",
+      stage: "build",
+      source: "bot",
+    });
+    const [item] = registerItems({
+      floorId: f.id,
+      stage: "build",
+      actor,
+      items: [{ label: "handler", weight: 35 }],
+    });
+    verifyItem({ floorId: f.id, itemId: item!.id, actor: human, evidence });
+    let prog = getProgress(f.id);
+    expect(prog.percentVerified).toBe(100);
+    const build = prog.stages.find((s) => s.stage === "build");
+    expect(build?.percent).toBe(100);
+    expect(build?.status).not.toBe("done");
+    expect(prog.history.at(-1)?.percent).toBe(prog.percentVerified);
+    expect(JSON.stringify(prog.eta)).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+
+    recordSignoff({
+      floorId: f.id,
+      role: "qa",
+      stage: "build",
+      actor: human,
+      evidence: qaReport,
+    });
+    prog = getProgress(f.id);
+    expect(prog.stages.find((s) => s.stage === "build")?.status).toBe("done");
+    expect(prog.stages.find((s) => s.stage === "qa")?.status).toBe("not_started");
+    expect(prog.percentVerified).toBe(100);
+  });
 });

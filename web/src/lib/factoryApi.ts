@@ -26,13 +26,64 @@ export type FactoryTeamBot = {
   hidden?: boolean
 }
 
+export type FactoryDrop = {
+  entryId: string
+  ts: number
+  stage: string
+  itemId?: string
+  delta: number
+  reason: string
+}
+
+export type FactoryProgressItem = {
+  id: string
+  stage: string
+  label: string
+  weight: number
+  status: 'open' | 'verified' | 'failed'
+}
+
+export type FactoryStageProgress = {
+  stage: string
+  planWeight: number
+  itemWeight: number
+  percent: number
+  status: 'not_started' | 'in_progress' | 'done'
+  signoff: { actorId: string; ts: number; role: string } | null
+}
+
+export type FactoryProgress = {
+  percentVerified: number
+  verifiedWeight?: number
+  totalWeight?: number
+  eta: FactoryEta
+  drops?: FactoryDrop[]
+  items?: FactoryProgressItem[]
+  stages?: FactoryStageProgress[]
+  history?: Array<{ seq: number; ts: number; percent: number }>
+}
+
+export type FactorySettings = Record<string, unknown>
+
+export type FactoryLedgerEntry = {
+  id: string
+  seq: number
+  ts: number
+  kind: string
+  stage?: string
+  actor: { type: string; id: string; role?: string }
+  evidence: Array<{ type: string; ref: string; kind?: string }>
+  evidenceNote?: string
+  claim?: string
+}
+
 export type FactoryFloorDetail = {
-  floor: FactoryFloor
+  floor: FactoryFloor & { settings?: FactorySettings }
   team: FactoryTeamBot[]
   spend: { tokens: number; turns: number }
   spendCap: FactorySpendCap
   blocked: boolean
-  progress: { percentVerified: number; eta: FactoryEta }
+  progress: FactoryProgress
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -94,3 +145,43 @@ export const addFactoryBot = (floorId: string, role: string, name?: string) =>
     `/api/factory/floors/${encodeURIComponent(floorId)}/bots`,
     { role, ...(name ? { name } : {}) },
   )
+
+export const fetchFactorySettings = (id: string) =>
+  call<{
+    floorId: string
+    isDevcon1: boolean
+    isDevcon1Instance: boolean
+    settings: FactorySettings
+    spendCap: FactorySpendCap
+  }>('GET', `/api/factory/floors/${encodeURIComponent(id)}/settings`)
+
+export const patchFactorySettings = (
+  id: string,
+  body: { settings?: Record<string, unknown>; isDevcon1?: boolean; confirmRestricted?: boolean },
+) =>
+  call<{ floor: FactoryFloor }>(
+    'PATCH',
+    `/api/factory/floors/${encodeURIComponent(id)}/settings`,
+    body,
+  )
+
+export const fetchFactoryLedger = (
+  id: string,
+  query: { kind?: string; stage?: string; actor?: string; limit?: number } = {},
+) => {
+  const params = new URLSearchParams()
+  if (query.kind) params.set('kind', query.kind)
+  if (query.stage) params.set('stage', query.stage)
+  if (query.actor) params.set('actor', query.actor)
+  params.set('limit', String(query.limit ?? 200))
+  return call<{ entries: FactoryLedgerEntry[] }>(
+    'GET',
+    `/api/factory/floors/${encodeURIComponent(id)}/ledger?${params.toString()}`,
+  )
+}
+
+export const postFactorySignoff = (id: string, body: Record<string, unknown>) =>
+  call<{ ok: true; entryId: string }>('POST', `/api/factory/floors/${encodeURIComponent(id)}/signoffs`, body)
+
+export const fetchCursorModels = () =>
+  call<{ models?: Array<{ id: string; displayName?: string }> }>('GET', '/api/cursor/models')

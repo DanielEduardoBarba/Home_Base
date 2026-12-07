@@ -362,6 +362,51 @@ export function reopenItem(input: ItemActionInput): ProgressItem {
   return mutateItem(input, "open", "item_reopened");
 }
 
+/** Plan weights (display). Overall percent stays the stored item ratio. */
+export const STAGE_PLAN_WEIGHTS: Record<FloorStage, number> = {
+  feasibility: 5,
+  spec1: 10,
+  spec2: 10,
+  diamond1: 2,
+  plan: 5,
+  build: 35,
+  qa: 13,
+  ui_judge: 5,
+  release: 5,
+  final_proving: 8,
+  diamond2: 2,
+};
+
+export const STAGE_ORDER: FloorStage[] = [
+  "feasibility",
+  "spec1",
+  "spec2",
+  "diamond1",
+  "plan",
+  "build",
+  "qa",
+  "ui_judge",
+  "release",
+  "final_proving",
+  "diamond2",
+];
+
+export type StageStatus = "not_started" | "in_progress" | "done";
+
+/** One stage bar. `done` only after a stored human QA/Ops report sign-off. */
+export type StageProgress = {
+  stage: FloorStage;
+  planWeight: number;
+  itemWeight: number;
+  /** Item ratio for this stage. The header percent is `percentVerified`, not a sum of these. */
+  percent: number;
+  status: StageStatus;
+  signoff: { actorId: string; ts: number; role: string } | null;
+};
+
+/** Replay of stored verify/drop events. Never a calendar date. */
+export type ProgressHistoryPoint = { seq: number; ts: number; percent: number };
+
 export type ProgressSnapshot = {
   floorId: string;
   stage?: FloorStage;
@@ -375,10 +420,93 @@ export type ProgressSnapshot = {
   drops: ProgressDrop[];
   /** Day range with confidence, or unknown. Never a calendar date (F1-AC26). */
   eta: EtaEstimate;
+  stages: StageProgress[];
+  history: ProgressHistoryPoint[];
 };
 
 function roundDays(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+function weightPercent(verified: number, total: number): number {
+  return total > 0 ? Math.round((verified / total) * 1000) / 10 : 0;
+}
+
+function entryHasReport(evidence: EvidenceRef[] | undefined): boolean {
+  return (evidence || []).some(
+    (ev) =>
+      ev.type === "report" &&
+      (ev.kind === "qa_report" || ev.kind === "ops_report") &&
+      String(ev.ref || "").trim().length > 0,
+  );
+}
+
+function buildHistory(
+  totalWeight: number,
+  events: Array<{ ts: number; weight: number }>,
+  drops: Array<{ ts: number; delta: number }>,
+): ProgressHistoryPoint[] {
+  const evs: Array<{ ts: number; delta: number; order: number }> = [];
+  events.forEach((e, i) => evs.push({ ts: e.ts, delta: e.weight, order: i }));
+  drops.forEach((d, i) => evs.push({ ts: d.ts, delta: d.delta, order: 1_000_000 + i }));
+  evs.sort((a, b) => a.ts - b.ts || a.order - b.order);
+  let weight = 0;
+  return evs.map((e, i) => {
+    weight += e.delta;
+    return {
+      seq: i + 1,
+      ts: e.ts,
+      percent: weightPercent(Math.max(0, weight), totalWeight),
+    };
+  });
+}
+
+function buildStages(
+  stages: FloorStage[],
+  items: ProgressItem[],
+  drops: ProgressDrop[],
+  entries: ReturnType<typeof readEntries>,
+): StageProgress[] {
+  return stages.map((stage) => {
+    const stageItems = items.filter((i) => i.stage === stage);
+    let itemWeight = 0;
+    let verified = 0;
+    for (const item of stageItems) {
+      itemWeight += item.weight;
+      if (item.status === "verified") verified += item.weight;
+    }
+    const signed = entries.filter(
+      (e) =>
+        e.kind === "signoff" &&
+        e.stage === stage &&
+        e.actor.type === "human" &&
+        entryHasReport(e.evidence),
+    );
+    const latest = signed[signed.length - 1];
+    const laterDrop = latest
+      ? drops.some((d) => d.stage === stage && d.ts >= latest.ts)
+      : false;
+    const allVerified =
+      stageItems.length > 0 && stageItems.every((i) => i.status === "verified");
+    let status: StageStatus = "not_started";
+    if (stageItems.length > 0) status = "in_progress";
+    if (latest && !laterDrop && (stageItems.length === 0 || allVerified)) {
+      status = "done";
+    }
+    const role = latest
+      ? String((latest.data as { role?: string } | undefined)?.role || "")
+      : "";
+    return {
+      stage,
+      planWeight: STAGE_PLAN_WEIGHTS[stage],
+      itemWeight,
+      percent: weightPercent(verified, itemWeight),
+      status,
+      signoff: latest
+        ? { actorId: latest.actor.id, ts: latest.ts, role }
+        : null,
+    };
+  });
 }
 
 /**
@@ -432,11 +560,10 @@ export function getProgress(
     else openWeight += i.weight;
   }
 
-  // Claims must not affect these numbers — sanity: ignore claim ledger rows.
-  void readEntries(id).filter((e) => e.kind === "claim");
+  // Claims are not an input. Only stored human verify / fail / reopen moves percent.
+  const entries = readEntries(id);
 
-  const percentVerified =
-    totalWeight > 0 ? Math.round((verifiedWeight / totalWeight) * 1000) / 10 : 0;
+  const percentVerified = weightPercent(verifiedWeight, totalWeight);
 
   const drops = store.drops
     .filter((d) => d.floorId === id && (!opts.stage || d.stage === opts.stage))
@@ -452,6 +579,7 @@ export function getProgress(
     (e) => e.floorId === id && (!opts.stage || e.stage === opts.stage),
   );
 
+  const stageList: FloorStage[] = opts.stage ? [opts.stage] : STAGE_ORDER;
   return {
     floorId: id,
     ...(opts.stage ? { stage: opts.stage } : {}),
@@ -463,6 +591,8 @@ export function getProgress(
     items: items.map((i) => ({ ...i })),
     drops,
     eta: computeEta(events, verifiedWeight, totalWeight),
+    stages: buildStages(stageList, items, drops, entries),
+    history: buildHistory(totalWeight, events, drops),
   };
 }
 

@@ -6331,14 +6331,76 @@ html.hb-view-max .hb-topbar {
   flex-direction: column;
   gap: 0.75rem;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
   height: 100%;
   padding: 0.75rem;
+  overflow-x: hidden;
 }
 
 @media (max-width: 420px) {
   .hb-factory-page {
     padding: 0.65rem;
   }
+}
+
+.hb-factory-floor-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (min-width: 1280px) {
+  .hb-factory-floor-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+.hb-factory-ledger {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(24rem, 45vh);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hb-factory-stages {
+  display: flex;
+  gap: 0.4rem;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  max-width: 100%;
+  padding-bottom: 0.25rem;
+}
+
+.hb-factory-stage {
+  flex: 0 0 auto;
+  width: 6.75rem;
+  max-width: 42vw;
+}
+
+.hb-factory-spark {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: 2.5rem;
+}
+
+.hb-factory-settings-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.35rem);
+  z-index: 30;
+  width: min(22rem, calc(100vw - 1.5rem));
+  max-height: min(32rem, 70vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* —— Home Base Bots —— */
