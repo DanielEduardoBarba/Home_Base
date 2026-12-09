@@ -41,6 +41,11 @@ export type ClaimRecord = {
   itemId?: string;
   retryNo?: number;
   escalated?: boolean;
+  /**
+   * Server-validated commit this claim is bound to. The phase 4 gate reads
+   * this field. Tokens inside evidenceRef are not a binding.
+   */
+  commit?: string;
   prevHash: string;
   hash: string;
 };
@@ -59,29 +64,57 @@ export type AppendClaimInput = {
   escalated?: boolean;
   ts?: number;
   /**
-   * Server-supplied commit. Appended as its own word after scrubbing the
-   * Auditor's evidence refs. Not a verdict and not taken from a request role.
+   * Server-supplied commit. Stored on `commit` and appended as the last word
+   * of evidenceRef after bare shas in the Auditor's refs are neutralized.
+   * Not a verdict and not taken from a request role.
    */
-  commitSha?: string;
+  commit?: string;
 };
 
 const CLAIMS_DIR = () => join(RUNTIME_DIR, "factory", "claims");
 const SAFE_FLOOR_ID = /^fl_[a-f0-9]+$/;
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+const BARE_SHA_RE = /^[0-9a-fA-F]{40}$/;
+
+/**
+ * A commit binding is exact 40 lowercase hex with no whitespace and no trim.
+ * A padded or uppercase value is rejected, not stored cleaned.
+ */
+export function exactCommitSha(raw: unknown): string {
+  if (typeof raw !== "string" || !COMMIT_SHA_RE.test(raw)) {
+    throw new HttpError(400, "commit must be 40 lowercase hex characters");
+  }
+  return raw;
+}
+
+/**
+ * Bare 40-hex words in Auditor-supplied evidence cannot act as a commit
+ * binding. They are stored as ref:<sha>. The server commit is appended later.
+ */
+function neutralizeBareShas(evidenceRef: string): string {
+  return evidenceRef
+    .split(/(\s+)/)
+    .map((part) => (BARE_SHA_RE.test(part) ? `ref:${part.toLowerCase()}` : part))
+    .join("");
+}
 
 /**
  * The commit is bound after scrubbing so a secret-shaped auditor ref cannot
- * take the sha with it. The sha stays its own whitespace-separated word.
+ * take the sha with it. The sha stays its own whitespace-separated word and
+ * is also returned for the claim's commit field.
  */
-function withServerCommit(evidenceRef: string, commitSha: string | undefined): string {
-  const sha = String(commitSha || "").trim();
-  if (!sha) return evidenceRef;
-  if (!COMMIT_SHA_RE.test(sha)) {
+function bindServerCommit(
+  evidenceRef: string,
+  commit: string | undefined,
+): { evidenceRef: string; commit?: string } {
+  const neutralized = neutralizeBareShas(evidenceRef);
+  if (commit == null || commit === "") return { evidenceRef: neutralized };
+  if (!COMMIT_SHA_RE.test(commit)) {
     throw new HttpError(400, "commit must be 40 lowercase hex characters");
   }
-  const suffix = evidenceRef ? ` ${sha}` : sha;
+  const suffix = neutralized ? ` ${commit}` : commit;
   const room = Math.max(0, 4096 - suffix.length);
-  return `${evidenceRef.slice(0, room)}${suffix}`;
+  return { evidenceRef: `${neutralized.slice(0, room)}${suffix}`, commit };
 }
 
 function claimsPath(floorId: string): string {
@@ -196,7 +229,8 @@ export function appendClaim(input: AppendClaimInput): ClaimRecord {
     throw new HttpError(400, "verdict must be match, gap, or unverified");
   }
   if (!scrubbedRef && verdict !== "unverified") verdict = "unverified";
-  const evidenceRef = withServerCommit(scrubbedRef, input.commitSha);
+  const bound = bindServerCommit(scrubbedRef, input.commit);
+  const evidenceRef = bound.evidenceRef;
   const evidenceShows = scrubbedRef
     ? capText(scrubText(String(input.evidenceShows || "").trim()))
     : "";
@@ -225,6 +259,7 @@ export function appendClaim(input: AppendClaimInput): ClaimRecord {
       ...(itemId ? { itemId: scrubText(itemId).slice(0, 128) } : {}),
       ...(input.retryNo != null ? { retryNo: input.retryNo } : {}),
       ...(input.escalated ? { escalated: true } : {}),
+      ...(bound.commit ? { commit: bound.commit } : {}),
     };
     const hash = hashClaim(prevHash, withoutHash);
     const row: ClaimRecord = { ...withoutHash, hash };

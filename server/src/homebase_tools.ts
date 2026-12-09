@@ -521,7 +521,15 @@ export function wrapPrompt(
       botBit = `${buildGroupPromptContext(group.id)}\n`;
     } else {
       const bot = findBotByProjectId(projectId);
-      if (bot) botBit = `${buildBotPromptContext(bot.id)}\n`;
+      if (bot) {
+        botBit = `${buildBotPromptContext(bot.id)}\n`;
+        if (bot.factoryRole === "auditor") {
+          const { AUDITOR_CLAIM_PROMPT } = require("./factory/auditor_claim_run") as typeof import(
+            "./factory/auditor_claim_run"
+          );
+          botBit += `${AUDITOR_CLAIM_PROMPT}\n`;
+        }
+      }
     }
   } catch {
     /* bots module optional at boot */

@@ -14,7 +14,7 @@ import { appendEntry } from "./ledger";
 import { getFloor, scrubFloor, _replaceFloorRecord, type Floor, type FloorStage } from "./floors";
 import { getFloorAuditor } from "./bots";
 import { isVerifiedFactoryBot, type VerifiedFactoryBot } from "./bot_actor";
-import { appendClaim, readClaims, type ClaimRecord, type ClaimVerdict } from "./claims";
+import { appendClaim, exactCommitSha, readClaims, type ClaimRecord, type ClaimVerdict } from "./claims";
 import { markItemEscalated, writeRegisteredItems, type ProgressItem } from "./progress";
 import type { FloorSettings } from "./settings";
 import { capText, scrubText } from "./scrub";
@@ -64,7 +64,25 @@ export type AuditClaimInput = {
   commitSha?: string;
 };
 
-const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+const FAILURE_MARKERS = /fail|not shown|missing/i;
+
+/**
+ * A match has to show this commit: one evidence ref of type commit whose ref
+ * is exactly the server-validated commit. Failure words in the evidence text
+ * (fail, not shown, missing) contradict a pass.
+ */
+function evidenceContradicts(evidence: EvidenceRef[] | undefined): boolean {
+  if (!Array.isArray(evidence)) return false;
+  for (const ev of evidence) {
+    if (FAILURE_MARKERS.test(String(ev?.ref ?? ""))) return true;
+  }
+  return false;
+}
+
+function evidenceHasCommit(evidence: EvidenceRef[] | undefined, commit: string): boolean {
+  if (!commit || !Array.isArray(evidence)) return false;
+  return evidence.some((ev) => ev?.type === "commit" && String(ev?.ref ?? "") === commit);
+}
 
 export type AuditResult = {
   skipped: boolean;
@@ -235,6 +253,13 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
   if (!step || !ask || !claim) throw new HttpError(400, "step, ask, and claim are required");
   const evidenceRef = capText(scrubText(rawEvidenceRef(input.evidence)));
   const judged = judge({ ...input, step, ask, claim }, evidenceRef);
+  const commitSha = input.commitSha == null || input.commitSha === "" ? "" : exactCommitSha(input.commitSha);
+  if (judged.verdict === "match") {
+    const commitMissing = Boolean(commitSha) && !evidenceHasCommit(input.evidence, commitSha);
+    if (commitMissing || evidenceContradicts(input.evidence)) {
+      judged.verdict = "unverified";
+    }
+  }
   const itemId = String(input.itemId || "").trim();
   const producerBotId = String(input.producerBotId || "").trim();
 
@@ -252,7 +277,6 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
     }
   }
 
-  const commitSha = String(input.commitSha || "").trim();
   const record = appendClaim({
     floorId: floor.id,
     step,
@@ -261,7 +285,7 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
     evidenceRef,
     evidenceShows: judged.evidenceShows,
     verdict: judged.verdict,
-    ...(commitSha ? { commitSha } : {}),
+    ...(commitSha ? { commit: commitSha } : {}),
     ...(producerBotId ? { producerBotId } : {}),
     ...(itemId ? { itemId } : {}),
     ...(retryNo != null ? { retryNo } : {}),
@@ -325,8 +349,9 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
  * Record one claim for the Floor Auditor.
  * `caller` is the bot the server authenticated. A role, auditorId, or bot id
  * from a request body cannot satisfy this check.
- * The commit is stored as its own word on evidenceRef. The verdict is whatever
- * auditClaim computes from the raw evidence.
+ * The commit is stored on the claim's commit field and as the last word of
+ * evidenceRef. The verdict is whatever auditClaim computes from the raw
+ * evidence, downgraded to unverified when that evidence does not show the commit.
  * When the Auditor setting is off, nothing is written.
  */
 export async function recordAuditorClaim(input: {
@@ -351,10 +376,7 @@ export async function recordAuditorClaim(input: {
   if (!floor || !auditor || !callerId || auditor.id !== callerId) {
     throw new HttpError(403, "only the Floor Auditor can record a claim");
   }
-  const commit = String(input.commit ?? "").trim();
-  if (!COMMIT_SHA_RE.test(commit)) {
-    throw new HttpError(400, "commit must be 40 lowercase hex characters");
-  }
+  const commit = exactCommitSha(input.commit);
   return auditClaim({
     floorId: floor.id,
     step: input.step,

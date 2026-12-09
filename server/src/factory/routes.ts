@@ -9,7 +9,7 @@ import { getBotSpend } from "../bot_spend";
 import { assertSameOrigin, requireAuth } from "../http";
 import { verifyRunHookSecret } from "../internal_secrets";
 import { forbiddenMcpBearerReason } from "../mcp_admin";
-import { assertCsrf, csrfRequired } from "../session_cookie";
+import { assertCsrf, csrfRequired, readSessionCookie } from "../session_cookie";
 import { verifiedHumanFromSession, type VerifiedHumanActor } from "./session_actor";
 import { addFactoryBot, getFloorAuditor, listFloorBots } from "./bots";
 import { verifiedFactoryBotFromCredential } from "./bot_actor";
@@ -184,14 +184,34 @@ const EVIDENCE_TYPES = new Set<EvidenceRef["type"]>([
 
 /**
  * The Floor Auditor's run credential. The bot id is the one stored when the
- * server minted that credential. Role, auditorId, and bot id in the body are
- * not read. A human session cookie is not this credential.
+ * server minted that credential. Role, auditorId, bot id, and secret in the
+ * body are not read. A human session cookie and an MCP token are not this
+ * credential.
+ *
+ * A Bearer run credential is not sent by browsers on their own, so a missing
+ * Origin is not CSRF. A foreign Origin is still rejected. Cookie sessions
+ * keep the Origin and CSRF checks, then are refused.
  */
 function auditorCaller(c: Ctx) {
   const token = bearerFromHeader(c.req.header("authorization"));
   const run = token ? verifyRunHookSecret(token) : null;
-  if (!run?.botId) throw new HttpError(403, "only the Floor Auditor can record a claim");
-  return verifiedFactoryBotFromCredential(run);
+  if (run?.botId) {
+    const origin = (c.req.header("origin") || "").trim();
+    if (origin) assertSameOrigin(c);
+    return verifiedFactoryBotFromCredential(run);
+  }
+  if (token && /^hb_mcp_/i.test(token)) {
+    throw new HttpError(403, "only the Floor Auditor can record a claim");
+  }
+  if (readSessionCookie(c)) {
+    const origin = (c.req.header("origin") || "").trim();
+    if (!origin) {
+      throw new HttpError(403, { code: "csrf_origin", message: "Origin required" });
+    }
+    assertSameOrigin(c);
+    assertCsrf(c);
+  }
+  throw new HttpError(403, "only the Floor Auditor can record a claim");
 }
 
 function claimEvidence(raw: unknown): EvidenceRef[] | undefined {
@@ -406,11 +426,6 @@ export function registerFactoryRoutes(app: Hono): void {
     if (!floor || !auditor || auditor.id !== caller.id) {
       throw new HttpError(403, "only the Floor Auditor can record a claim");
     }
-    // Same-origin rule as other Factory writes. A bearer credential does not
-    // use the cookie double-submit (csrfRequired is false when a bearer is present).
-    const origin = (c.req.header("origin") || "").trim();
-    if (!origin) throw new HttpError(403, { code: "csrf_origin", message: "Origin required" });
-    assertSameOrigin(c);
     const body = await readBody(c);
     const evidence = claimEvidence(body.evidence);
     const result = await recordAuditorClaim({

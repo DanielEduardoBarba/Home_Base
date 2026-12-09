@@ -290,24 +290,17 @@ function assertTarget(floor: Floor, input: Record<string, unknown>): void {
 }
 
 /**
- * A stored Auditor claim ties to a commit when evidenceRef (space-joined
- * evidence refs; the evidence type is not stored) has that full sha as its
- * own token. Floor-ledger commit refs and sign-offs are not Auditor verdicts.
- * The request body's verdict, auditor object, and verdicts field are ignored.
+ * A stored Auditor claim ties to a commit only through its commit field.
+ * Tokens inside evidenceRef are not a binding. Floor-ledger commit refs and
+ * sign-offs are not Auditor verdicts. The request body's verdict, auditor
+ * object, and verdicts field are ignored.
  */
-function evidenceTiesCommit(evidenceRef: string, commit: string): boolean {
-  const target = commit.toLowerCase();
-  if (!COMMIT_RE.test(target)) return false;
-  return String(evidenceRef || "")
-    .toLowerCase()
-    .split(/\s+/)
-    .some((token) => token === target);
-}
-
 function latestStoredAuditorVerdict(floorId: string, commit: string): string | null {
+  const target = String(commit || "");
+  if (!COMMIT_RE.test(target)) return null;
   let verdict: string | null = null;
   for (const row of readClaims(floorId)) {
-    if (!evidenceTiesCommit(row.evidenceRef, commit)) continue;
+    if (row.commit !== target) continue;
     verdict = String(row.verdict || "").trim().toLowerCase();
   }
   return verdict;

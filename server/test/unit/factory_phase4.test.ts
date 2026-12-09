@@ -74,8 +74,9 @@ async function seedAuditor(
   verdict: "match" | "gap" | "unverified",
 ): Promise<void> {
   applySettingsPatch(floorId, { auditorEnabled: true }, { actor });
+  const sha = String(commit || "").trim().toLowerCase();
   const evidence = [
-    { type: "commit" as const, ref: commit },
+    { type: "commit" as const, ref: sha },
     { type: "file" as const, ref: "diff.txt" },
   ];
   const recorded =
@@ -87,6 +88,7 @@ async function seedAuditor(
           claim: "feature-ok",
           evidence,
           dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
+          commitSha: sha,
         })
       : verdict === "gap"
         ? await auditClaim({
@@ -96,6 +98,7 @@ async function seedAuditor(
             claim: "feature-ok",
             evidence,
             dev: { diff: "unrelated", buildOk: false, outOfScope: ["other.ts"], feature: "feature-ok" },
+            commitSha: sha,
           })
         : await auditClaim({
             floorId,
@@ -103,10 +106,12 @@ async function seedAuditor(
             ask: "check the integration head",
             claim: "feature-ok",
             evidence,
+            commitSha: sha,
           });
   expect(recorded.record?.verdict).toBe(verdict);
   const stored = readClaims(floorId).at(-1);
-  expect(stored?.evidenceRef.toLowerCase().split(/\s+/)).toContain(commit.toLowerCase());
+  expect(stored?.commit).toBe(sha);
+  expect(stored?.evidenceRef.toLowerCase().split(/\s+/)).toContain(sha);
 }
 
 function statusOf(fn: () => void): number {

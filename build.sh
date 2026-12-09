@@ -2551,6 +2551,10 @@ cmd_service_linux() {
     echo "==> Installing approval hook → $INSTALL_SHARE/hb-hook-approve"
     run_priv install -m 0755 "$ROOT/scripts/hb-hook-approve" "$INSTALL_SHARE/hb-hook-approve"
   fi
+  if [[ -f "$ROOT/scripts/hb-auditor-claim" ]]; then
+    echo "==> Installing auditor claim helper → $INSTALL_SHARE/hb-auditor-claim"
+    run_priv install -m 0755 "$ROOT/scripts/hb-auditor-claim" "$INSTALL_SHARE/hb-auditor-claim"
+  fi
   if [[ -f "$ROOT/scripts/hb-vpn-access.sh" ]]; then
     echo "==> Installing VPN access helper → $INSTALL_SHARE/hb-vpn-access.sh"
     run_priv install -m 0755 "$ROOT/scripts/hb-vpn-access.sh" "$INSTALL_SHARE/hb-vpn-access.sh"

@@ -2376,6 +2376,12 @@ async function createAgentHandleInner(opts: {
   if (hookCfg.hook?.secretFile) {
     // Removed when the run ends (releaseGitrootHooksFor), so a finished run's secret does not linger.
     const { runSecretIdFromFile } = await import("./internal_secrets");
+    const { installAuditorClaimHelper } = await import("./factory/auditor_claim_run");
+    installAuditorClaimHelper({
+      projectId: opts.projectId,
+      cwd: opts.cwd,
+      secretFile: hookCfg.hook.secretFile,
+    });
     const id = runSecretIdFromFile(hookCfg.hook.secretFile);
     if (id) {
       const k = runGitrootKey(opts.projectId, opts.chatId);

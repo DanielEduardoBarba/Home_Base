@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Floor Auditor → POST a claim with the run Bearer. Never prints the secret."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+# Identity fields are never taken from the JSON body.
+_STRIP_KEYS = (
+    "secret",
+    "botId",
+    "bot_id",
+    "auditorId",
+    "role",
+    "actor",
+    "authorization",
+    "token",
+    "bearer",
+)
+
+
+class SecretUnreadable(Exception):
+    pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _read_secret() -> str:
+    """Same lookup order as scripts/hb-hook-approve. The value is never printed."""
+    env = os.environ.get("HOMEBASE_HOOK_SECRET", "").strip()
+    if env:
+        return env
+    sf = os.environ.get("HOMEBASE_HOOK_SECRET_FILE", "").strip()
+    if sf:
+        try:
+            val = open(sf, encoding="utf-8").read().strip()
+        except OSError as e:
+            raise SecretUnreadable(
+                f"cannot read the run secret file {sf} as uid {os.getuid()} ({e.strerror or e})"
+            )
+        if not val:
+            raise SecretUnreadable(f"the run secret file {sf} is empty")
+        return val
+    home = os.environ.get("HOMEBASE_HOME", "").strip()
+    paths = []
+    if home:
+        paths.append(os.path.join(home, ".runtime", "hook_secret"))
+    paths.extend(
+        [
+            "/var/lib/homebased/.runtime/hook_secret",
+            os.path.expanduser("~/.local/share/homebase/.runtime/hook_secret"),
+            os.path.expanduser(
+                "~/APP_PROJECTS/GENERAL/home_base/.runtime/hook_secret"
+            ),
+        ]
+    )
+    for p in paths:
+        try:
+            if p and os.path.isfile(p):
+                val = open(p, encoding="utf-8").read().strip()
+                if val:
+                    return val
+        except OSError:
+            continue
+    return ""
+
+
+def _claim_url() -> str:
+    url = os.environ.get("HOMEBASE_AUDITOR_CLAIM_URL", "").strip()
+    if url:
+        return url
+    floor = os.environ.get("HOMEBASE_AUDITOR_FLOOR", "").strip()
+    port = os.environ.get("HOMEBASE_PORT", "8080").strip() or "8080"
+    if not floor:
+        return ""
+    return f"http://127.0.0.1:{port}/api/factory/floors/{floor}/claims"
+
+
+def main() -> int:
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else None
+    except json.JSONDecodeError:
+        sys.stderr.write("claim payload could not be read\n")
+        return 1
+    if not isinstance(payload, dict):
+        sys.stderr.write("claim payload must be a JSON object\n")
+        return 1
+    for key in _STRIP_KEYS:
+        payload.pop(key, None)
+
+    try:
+        secret = _read_secret()
+    except SecretUnreadable:
+        sys.stderr.write("cannot read the run secret\n")
+        return 1
+    if not secret:
+        sys.stderr.write("run secret is missing\n")
+        return 1
+
+    url = _claim_url()
+    if not url:
+        sys.stderr.write("claim url is not configured\n")
+        return 1
+
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {secret}",
+        },
+        method="POST",
+    )
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=60) as resp:
+            body = resp.read().decode("utf-8")
+            sys.stdout.write(body)
+            code = getattr(resp, "status", 200) or 200
+            return 0 if 200 <= int(code) < 300 else 1
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", "replace")
+        if err_body:
+            sys.stdout.write(err_body)
+        else:
+            sys.stderr.write(f"claim request failed ({e.code})\n")
+        return 1
+    except Exception:
+        sys.stderr.write("claim request failed\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
