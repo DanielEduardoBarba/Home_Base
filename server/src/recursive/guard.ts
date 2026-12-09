@@ -44,9 +44,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { RUNTIME_DIR } from "../config";
 import { runOperatorCmd } from "../operator_git_env";
 import { resolveProjectOwner } from "../project_owner";
 import { redactSecrets } from "../redact";
@@ -698,6 +699,294 @@ export function buildSandboxArgv(opts: {
   concealHostPaths(args, hidden, [opts.root, opts.tree, opts.shimDir]);
   args.push("--chdir", opts.tree, "--", join(opts.shimDir, "hb-run"), ...opts.argv);
   return args;
+}
+
+// ---------------------------------------------------------------------------
+// Worker commands and hidden holdout scenarios.
+// The whole runtime directory (and the holdout store) is covered by a tmpfs
+// so a same-uid shell cannot read it. Holdout commands also get a scrubbed
+// environment and may write only the project and a per-run scratch dir.
+// If bwrap cannot be confirmed, callers must not run the command.
+// ---------------------------------------------------------------------------
+
+const SANDBOX_MARKER = "HB_SANDBOX_OK";
+
+const SECRET_ENV_NAME =
+  /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH)(?:_|$)|API_KEY|ACCESS_KEY|SECRET_KEY/i;
+
+/** True for API keys, tokens, secrets, and every HOMEBASE_* variable. */
+export function isSecretEnvName(name: string): boolean {
+  const n = String(name || "");
+  if (!n || n.startsWith("HOMEBASE_")) return true;
+  return SECRET_ENV_NAME.test(n);
+}
+
+/**
+ * Environment a sandboxed command may see: PATH, HOME, LANG, TMPDIR, plus
+ * names the caller explicitly allows. Secret-shaped names are never copied.
+ */
+export function scrubSandboxEnv(scratch: string, allow: readonly string[] = []): Record<string, string> {
+  const home = join(scratch, "home");
+  mkdirSync(home, { recursive: true });
+  const env: Record<string, string> = {
+    PATH: "/usr/bin:/bin",
+    HOME: home,
+    LANG: "C.UTF-8",
+    TMPDIR: scratch,
+  };
+  for (const name of allow) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+    if (name in env || isSecretEnvName(name)) continue;
+    const value = process.env[name];
+    if (typeof value !== "string" || !value || value.includes("\0") || value.length > 4_000) continue;
+    env[name] = value;
+  }
+  return env;
+}
+
+/** Directories the sandbox must cover with a tmpfs. Nested paths collapse to the outermost. */
+export function runtimeHidePaths(extra: string[] = []): string[] {
+  const raw = [RUNTIME_DIR, holdoutStoreDir(), ...extra];
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  for (const r of raw) {
+    if (!r) continue;
+    let p = resolve(r);
+    try {
+      if (!lstatSync(p).isDirectory()) p = dirname(p);
+      if (!lstatSync(p).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    if (p === "/" || seen.has(p)) continue;
+    seen.add(p);
+    dirs.push(p);
+  }
+  return dirs.filter((p) => !dirs.some((o) => o !== p && (p === o || p.startsWith(`${o}/`))));
+}
+
+function bashBin(): string {
+  if (existsSync("/bin/bash")) return "/bin/bash";
+  if (existsSync("/usr/bin/bash")) return "/usr/bin/bash";
+  return "bash";
+}
+
+/**
+ * bwrap argv for one command. `/` is read-only, the project and scratch are
+ * writable, and runtime / holdout paths are an empty tmpfs.
+ */
+export function buildIsolatedCommandArgv(opts: {
+  bwrap: string;
+  cwd: string;
+  scratch: string;
+  hiddenPaths?: string[];
+  env: Record<string, string>;
+  argv: string[];
+}): string[] {
+  const cwd = resolve(opts.cwd);
+  const scratch = resolve(opts.scratch);
+  const args: string[] = [
+    opts.bwrap,
+    "--ro-bind", "/", "/",
+    "--dev", "/dev",
+    "--proc", "/proc",
+    "--unshare-pid",
+    "--die-with-parent",
+    "--new-session",
+    "--cap-drop", "ALL",
+    "--bind", cwd, cwd,
+    "--bind", scratch, scratch,
+    "--clearenv",
+  ];
+  for (const [key, value] of Object.entries(opts.env)) {
+    if (!key || key.includes("=") || value.includes("\0")) continue;
+    args.push("--setenv", key, value);
+  }
+  for (const hidden of runtimeHidePaths(opts.hiddenPaths || [])) {
+    if (hidden === cwd || hidden === scratch) continue;
+    if (pathCovers(hidden, cwd) || pathCovers(hidden, scratch)) continue;
+    args.push("--tmpfs", hidden);
+  }
+  args.push("--chdir", cwd, "--", ...opts.argv);
+  return args;
+}
+
+/**
+ * Prefix a long-lived worker process (the SDK child) so its shell and tools
+ * share the host filesystem except the runtime directory and holdout store.
+ */
+export function wrapWorkerProcess(bwrap: string, cmd: string[], extraHidden: string[] = []): string[] {
+  const args: string[] = [bwrap, "--bind", "/", "/", "--die-with-parent", "--cap-drop", "ALL"];
+  for (const hidden of runtimeHidePaths(extraHidden)) args.push("--tmpfs", hidden);
+  args.push("--", ...cmd);
+  return args;
+}
+
+function makeScratchDir(): string {
+  const runtime = resolve(RUNTIME_DIR);
+  const base = resolve(tmpdir());
+  const dir = mkdtempSync(join(base === runtime ? "/var/tmp" : base, "hb-iso-"));
+  if (dir === runtime || dir.startsWith(`${runtime}/`)) {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    return mkdtempSync(join("/var/tmp", "hb-iso-"));
+  }
+  return dir;
+}
+
+async function collectPipe(stream: NodeJS.ReadableStream | null, cap: number): Promise<string> {
+  return await new Promise((done) => {
+    if (!stream) return done("");
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      done(Buffer.concat(chunks).toString("utf8"));
+    };
+    stream.on("data", (b: Buffer) => {
+      if (size >= cap) return;
+      const buf = Buffer.from(b);
+      const room = cap - size;
+      chunks.push(buf.subarray(0, room));
+      size += Math.min(buf.length, room);
+    });
+    stream.on("end", finish);
+    stream.on("close", finish);
+    stream.on("error", finish);
+  });
+}
+
+function killSpawnGroup(pid: number | undefined): void {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+export type IsolatedRun = {
+  code: number | null;
+  output: string;
+  timedOut: boolean;
+  /** Set when the command was not run because the sandbox could not be confirmed. */
+  sandboxUnavailable?: string;
+};
+
+const SANDBOX_UNAVAILABLE = "sandbox unavailable";
+
+/**
+ * Run one shell command inside the holdout sandbox. Never falls back to an
+ * unsandboxed spawn. A missing marker means bwrap did not run the command.
+ */
+export async function runIsolatedBash(opts: {
+  command: string;
+  cwd: string;
+  timeoutMs: number;
+  bwrapPath?: string;
+  hiddenPaths?: string[];
+  allowEnv?: string[];
+  maxCapture?: number;
+}): Promise<IsolatedRun> {
+  const probe = probeSandbox(opts.bwrapPath);
+  if (!probe.ok || !probe.bwrap) {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  }
+  const scratch = makeScratchDir();
+  const cap = opts.maxCapture ?? 32_000;
+  try {
+    const env = scrubSandboxEnv(scratch, opts.allowEnv);
+    const bash = bashBin();
+    const argv = buildIsolatedCommandArgv({
+      bwrap: probe.bwrap,
+      cwd: opts.cwd,
+      scratch,
+      hiddenPaths: opts.hiddenPaths,
+      env,
+      argv: [bash, "-c", `printf '%s\\n' ${SANDBOX_MARKER}; exec "$0" "$@"`, bash, "-c", opts.command],
+    });
+    const child = spawn(argv[0]!, argv.slice(1), {
+      cwd: opts.cwd,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env,
+    });
+    const outputP = Promise.all([collectPipe(child.stdout, cap), collectPipe(child.stderr, cap)]).then(
+      ([out, err]) => `${out}\n${err}`,
+    );
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      killSpawnGroup(child.pid);
+    }, opts.timeoutMs);
+    const closed = await new Promise<{ code: number | null }>((done) => {
+      let finished = false;
+      const finish = (code: number | null) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        done({ code });
+      };
+      child.on("close", (code) => finish(code));
+      child.on("error", () => finish(null));
+    });
+    const output = await outputP;
+    if (killed) return { code: closed.code, output, timedOut: true };
+    if (!output.includes(SANDBOX_MARKER)) {
+      return { code: closed.code, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+    }
+    return { code: closed.code, output, timedOut: false };
+  } catch {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  } finally {
+    try { rmSync(scratch, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/** Run a worker shell/tool argv inside the same isolation. Does not run it unsandboxed. */
+export function runWorkerCommandSync(
+  argv: string[],
+  opts: { cwd: string; hiddenPaths?: string[]; bwrapPath?: string; timeoutMs?: number },
+): IsolatedRun {
+  const probe = probeSandbox(opts.bwrapPath);
+  if (!probe.ok || !probe.bwrap) {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  }
+  const scratch = makeScratchDir();
+  try {
+    const env = scrubSandboxEnv(scratch);
+    const full = buildIsolatedCommandArgv({
+      bwrap: probe.bwrap,
+      cwd: opts.cwd,
+      scratch,
+      hiddenPaths: opts.hiddenPaths,
+      env,
+      argv,
+    });
+    const r = spawnSync(full[0]!, full.slice(1), {
+      cwd: opts.cwd,
+      encoding: "utf8",
+      timeout: opts.timeoutMs ?? 15_000,
+      env,
+      killSignal: "SIGKILL",
+    });
+    const output = `${r.stdout || ""}\n${r.stderr || ""}`;
+    if (r.error && !output.trim()) {
+      return { code: r.status, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+    }
+    return { code: r.status, output, timedOut: false };
+  } catch {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  } finally {
+    try { rmSync(scratch, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
 }
 
 function realGitPath(): string {

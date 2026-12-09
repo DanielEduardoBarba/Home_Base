@@ -2311,6 +2311,8 @@ async function createAgentHandleInner(opts: {
   modelParams?: ModelParamValue[];
   mode: string;
   agentId?: string | null;
+  /** Recursive worker: run the SDK child inside bwrap with the runtime dir hidden. */
+  runtimeSandbox?: boolean;
 }): Promise<{
   agent: {
     agentId?: string;
@@ -2400,7 +2402,7 @@ async function createAgentHandleInner(opts: {
     }
   }
 
-  if (shouldRunSdkAsOwner(opts.cwd)) {
+  if (opts.runtimeSandbox || shouldRunSdkAsOwner(opts.cwd)) {
     const owner = resolveProjectOwner(opts.cwd);
     const { agent, childUid } = await createOwnerSdkAgentHandle({
       cwd: opts.cwd,
@@ -2416,6 +2418,7 @@ async function createAgentHandleInner(opts: {
       extraEnv: botMcp.injectedEnv,
       hook: botHook || undefined,
       botRun,
+      isolateRuntime: Boolean(opts.runtimeSandbox),
     });
     appendTrace(
       "info",
@@ -3887,6 +3890,8 @@ export async function startCursorRun(
     skipUserMessage?: boolean;
     /** Recursive follow-up after reviewer fail — highlight as cross-check. */
     recursivePhase?: "cross_check";
+    /** Recursive worker: sandbox the SDK child so it cannot read the runtime dir. */
+    runtimeSandbox?: boolean;
     /** Fired once the user message is posted and the chat is marked running. */
     onStarted?: () => void;
     /**
@@ -3970,6 +3975,7 @@ async function startRun(
     keepTabMode?: boolean;
     skipUserMessage?: boolean;
     recursivePhase?: "cross_check";
+    runtimeSandbox?: boolean;
     onStarted?: () => void;
     interject?: boolean;
     userMeta?: ChatUserMeta;
@@ -4294,6 +4300,7 @@ async function startRun(
         modelParams: opts.modelParams,
         mode: opts.mode,
         agentId,
+        runtimeSandbox: opts.runtimeSandbox,
       });
 
     // 1.26: all connectors removed since the last turn → the SDK can't resume

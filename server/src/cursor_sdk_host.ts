@@ -203,12 +203,18 @@ export function buildSdkWorkerEnv(
 
 async function spawnSdkWorkerSession(
   seat: SeatUser,
-  opts: { probe?: boolean; extraEnv?: Record<string, string>; guardCwd?: string } = {},
+  opts: { probe?: boolean; extraEnv?: Record<string, string>; guardCwd?: string; isolateRuntime?: boolean } = {},
 ): Promise<WorkerSession> {
   const inner = resolveSdkWorkerCmd();
   if (opts.probe) inner.push("--probe");
 
   let cmd = inner;
+  if (opts.isolateRuntime) {
+    const { probeSandbox, wrapWorkerProcess } = await import("./recursive/guard");
+    const probe = probeSandbox();
+    if (!probe.ok || !probe.bwrap) throw new Error("sandbox unavailable");
+    cmd = wrapWorkerProcess(probe.bwrap, cmd);
+  }
   const prefix = setprivPrefix(seat);
   if (prefix) {
     cmd = [...prefix, ...inner];
@@ -356,6 +362,8 @@ export async function createOwnerSdkAgentHandle(opts: {
   /** 1.27: approval hook for bot runs (written into the workspace by the worker). */
   hook?: BotHookConfig;
   botRun?: boolean;
+  /** Recursive worker: hide HOMEBASE runtime (and the holdout store) from shell and tools. */
+  isolateRuntime?: boolean;
 }): Promise<{ agent: AgentHandleLike; childUid: number; childGid: number }> {
   const seat =
     opts.owner && opts.owner.uid > 0
@@ -365,12 +373,15 @@ export async function createOwnerSdkAgentHandle(opts: {
     probe: false,
     extraEnv: opts.extraEnv,
     guardCwd: opts.botRun || opts.hook ? opts.cwd : undefined,
+    isolateRuntime: opts.isolateRuntime,
   });
 
-  if (session.ready.uid !== seat.uid) {
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : -1;
+  const expectUid = opts.isolateRuntime && currentUid !== 0 ? currentUid : seat.uid;
+  if (session.ready.uid !== expectUid) {
     await session.kill();
     throw new Error(
-      `sdk-worker uid mismatch: got ${session.ready.uid}, expected owner ${seat.uid}`,
+      `sdk-worker uid mismatch: got ${session.ready.uid}, expected ${expectUid}`,
     );
   }
 

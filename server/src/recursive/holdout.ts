@@ -5,7 +5,6 @@
  * Removal is not implemented.
  */
 import { randomBytes } from "node:crypto";
-import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { RUNTIME_DIR } from "../config";
@@ -197,93 +196,44 @@ export function addHoldoutScenario(
   return { ...scenario };
 }
 
-function holdoutChildEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  env.HISTFILE = "/dev/null";
-  env.HISTSIZE = "0";
-  env.HISTFILESIZE = "0";
-  env.BASH_ENV = "";
-  delete env.ENV;
-  return env;
-}
+export type HoldoutExec = HoldoutRoundResult | { sandboxUnavailable: string };
 
-function collect(stream: NodeJS.ReadableStream | null, cap: number): Promise<string> {
-  return new Promise((resolve) => {
-    if (!stream) return resolve("");
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve(Buffer.concat(chunks).toString("utf8"));
-    };
-    stream.on("data", (b: Buffer) => {
-      if (size >= cap) return;
-      const buf = Buffer.from(b);
-      const room = cap - size;
-      chunks.push(buf.subarray(0, room));
-      size += Math.min(buf.length, room);
-    });
-    stream.on("end", done);
-    stream.on("close", done);
-    stream.on("error", done);
-  });
-}
+export type HoldoutRunOptions = {
+  /** TEST SEAM: bwrap binary. Empty or missing simulates "no sandbox tool". */
+  bwrapPath?: string;
+  /** Extra host directories the sandbox must hide. The runtime dir is always hidden. */
+  hiddenPaths?: string[];
+};
 
-function killGroup(pid: number | undefined): void {
-  if (!pid) return;
+/**
+ * Run one scenario in the job directory, inside the sandbox, with a scrubbed
+ * environment. The result has no command, output, or path. If the sandbox
+ * cannot be confirmed, the command is not run.
+ */
+export async function runHoldoutScenario(
+  scenario: HoldoutScenario,
+  cwd: string,
+  opts: HoldoutRunOptions = {},
+): Promise<HoldoutExec> {
   try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      /* already gone */
-    }
-  }
-}
-
-/** Run one scenario in the job directory. The result has no command, output, or path. */
-export async function runHoldoutScenario(scenario: HoldoutScenario, cwd: string): Promise<HoldoutRoundResult> {
-  const timeoutMs = scenario.timeoutMs;
-  let killed = false;
-  try {
-    const child = spawn("bash", ["-c", scenario.command], {
+    const { runIsolatedBash } = await import("./guard");
+    const ran = await runIsolatedBash({
+      command: scenario.command,
       cwd,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: holdoutChildEnv(),
+      timeoutMs: scenario.timeoutMs,
+      bwrapPath: opts.bwrapPath,
+      hiddenPaths: opts.hiddenPaths,
+      maxCapture: MAX_CAPTURE,
     });
-    const outputP = Promise.all([collect(child.stdout, MAX_CAPTURE), collect(child.stderr, MAX_CAPTURE)]).then(
-      ([out, err]) => `${out}\n${err}`,
-    );
-    const timer = setTimeout(() => {
-      killed = true;
-      killGroup(child.pid);
-    }, timeoutMs);
-    const closed = await new Promise<{ code: number | null }>((resolve) => {
-      let done = false;
-      const finish = (code: number | null) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        resolve({ code });
-      };
-      child.on("close", (code) => finish(code));
-      child.on("error", () => finish(null));
-    });
-    if (killed) return { id: scenario.id, pass: false, reason: "timeout" };
-    const output = await outputP;
-    if (closed.code !== scenario.expectedExit) return { id: scenario.id, pass: false, reason: "exit" };
-    if (scenario.expectedOutput && !output.includes(scenario.expectedOutput)) {
+    if (ran.sandboxUnavailable) return { sandboxUnavailable: ran.sandboxUnavailable };
+    if (ran.timedOut) return { id: scenario.id, pass: false, reason: "timeout" };
+    if (ran.code !== scenario.expectedExit) return { id: scenario.id, pass: false, reason: "exit" };
+    if (scenario.expectedOutput && !ran.output.includes(scenario.expectedOutput)) {
       return { id: scenario.id, pass: false, reason: "output" };
     }
     return { id: scenario.id, pass: true };
   } catch {
-    return { id: scenario.id, pass: false, reason: "error" };
+    return { sandboxUnavailable: "sandbox unavailable" };
   }
 }
 

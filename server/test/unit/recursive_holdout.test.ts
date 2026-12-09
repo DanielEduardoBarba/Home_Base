@@ -4,15 +4,20 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runRecursive, type EngineDeps, type EngineRoles } from "../../src/recursive/engine";
 import {
+  buildIsolatedCommandArgv,
   buildSandboxArgv,
   createReviewWorktree,
+  findBwrap,
+  isSecretEnvName,
   pathInsideWorktree,
   probeSandbox,
+  runWorkerCommandSync,
   sandboxExposesHostPath,
+  scrubSandboxEnv,
   scrubbedEnv,
   writeShims,
 } from "../../src/recursive/guard";
@@ -23,6 +28,7 @@ import {
   holdoutStoreDir,
   isOutsideCheckout,
   listHoldoutScenarios,
+  runHoldoutScenario,
 } from "../../src/recursive/holdout";
 import { toPublic } from "../../src/recursive/public";
 import { createStubRoles, type StubScript } from "../../src/recursive/stub";
@@ -356,6 +362,219 @@ describe("reviewer sandbox cannot read the holdout store", () => {
     const r = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8", timeout: 15_000 });
     expect(`${r.stdout || ""}\n${r.stderr || ""}`).not.toContain(OUT_MARK);
     expect(r.status).not.toBe(0);
+  });
+});
+
+function shq(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+describe("worker and holdout sandbox", () => {
+  test("scrubbed env keeps PATH HOME LANG TMPDIR and drops secret-shaped names", () => {
+    const prev = process.env.CURSOR_API_KEY;
+    const prevHomebase = process.env.HOMEBASE_JWT;
+    const prevSafe = process.env.SAFE_PLAIN;
+    process.env.CURSOR_API_KEY = "sk-holdout-leak";
+    process.env.HOMEBASE_JWT = "hb-jwt-leak";
+    process.env.SAFE_PLAIN = "plain-ok";
+    try {
+      const scratch = join(fx.root, "scratch-env");
+      mkdirSync(scratch, { recursive: true });
+      const env = scrubSandboxEnv(scratch, ["SAFE_PLAIN", "CURSOR_API_KEY", "HOMEBASE_JWT"]);
+      expect(Object.keys(env).sort()).toEqual(["HOME", "LANG", "PATH", "SAFE_PLAIN", "TMPDIR"]);
+      expect(env.SAFE_PLAIN).toBe("plain-ok");
+      expect(env.PATH).toBe("/usr/bin:/bin");
+      expect(env.LANG).toBe("C.UTF-8");
+      expect(isSecretEnvName("CURSOR_API_KEY")).toBe(true);
+      expect(isSecretEnvName("GH_TOKEN")).toBe(true);
+      expect(isSecretEnvName("HOMEBASE_PORT")).toBe(true);
+      expect(isSecretEnvName("PATH")).toBe(false);
+      expect(JSON.stringify(env)).not.toContain("sk-holdout-leak");
+      expect(JSON.stringify(env)).not.toContain("hb-jwt-leak");
+    } finally {
+      if (prev === undefined) delete process.env.CURSOR_API_KEY;
+      else process.env.CURSOR_API_KEY = prev;
+      if (prevHomebase === undefined) delete process.env.HOMEBASE_JWT;
+      else process.env.HOMEBASE_JWT = prevHomebase;
+      if (prevSafe === undefined) delete process.env.SAFE_PLAIN;
+      else process.env.SAFE_PLAIN = prevSafe;
+    }
+  });
+
+  test("isolated argv hides the holdout store", () => {
+    const store = join(fx.root, "holdout-store");
+    mkdirSync(store, { recursive: true });
+    const secretFile = join(store, "proj.json");
+    writeFileSync(secretFile, OUT_MARK);
+    const scratch = join(fx.root, "scratch-argv");
+    mkdirSync(scratch, { recursive: true });
+    const argv = buildIsolatedCommandArgv({
+      bwrap: "/usr/bin/bwrap",
+      cwd: fx.repo,
+      scratch,
+      hiddenPaths: [store],
+      env: scrubSandboxEnv(scratch),
+      argv: ["cat", secretFile],
+    });
+    expect(sandboxExposesHostPath(argv, store)).toBe(false);
+    expect(sandboxExposesHostPath(argv, secretFile)).toBe(false);
+    expect(argv.join(" ")).not.toContain(OUT_MARK);
+  });
+
+  test("missing bwrap does not execute the holdout command", async () => {
+    const marker = join(fx.repo, "ran-missing.txt");
+    const result = await runHoldoutScenario(
+      { id: "hmissing1", command: `touch ${shq(marker)}`, expectedExit: 0, timeoutMs: 5_000, createdAt: 1 },
+      fx.repo,
+      { bwrapPath: "" },
+    );
+    expect(result).toEqual({ sandboxUnavailable: "sandbox unavailable" });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("bwrap missing: needs_you and the holdout command never runs", async () => {
+    const store = join(fx.root, "holdout-store");
+    const marker = join(fx.repo, "ran-missing-round.txt");
+    addHoldoutScenario(
+      "proj_nosandbox",
+      { command: `touch ${shq(marker)}`, expectedExit: 0, timeoutMs: 5_000 },
+      { dir: store, checkout: fx.repo },
+    );
+    const { report, workerCalls } = await run(
+      { checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] },
+      { projectId: "proj_nosandbox", holdoutStoreDir: store, guard: { bwrapPath: "" } },
+    );
+    expect(report.outcome?.status).toBe("needs_you");
+    expect(report.outcome).not.toEqual({ status: "pass" });
+    expect(report.notes.join("\n")).toMatch(/sandbox unavailable/i);
+    expect(report.rounds[0]?.holdout).toBeUndefined();
+    expect(workerCalls).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("bwrap failing: needs_you and the holdout command never runs", async () => {
+    const store = join(fx.root, "holdout-store");
+    const marker = join(fx.repo, "ran-failing-round.txt");
+    const fake = join(fx.root, "bwrap-fail");
+    writeFileSync(fake, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    chmodSync(fake, 0o755);
+    addHoldoutScenario(
+      "proj_bwrapfail",
+      { command: `touch ${shq(marker)}`, expectedExit: 0, timeoutMs: 5_000 },
+      { dir: store, checkout: fx.repo },
+    );
+    const { report, workerCalls } = await run(
+      { checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] },
+      { projectId: "proj_bwrapfail", holdoutStoreDir: store, guard: { bwrapPath: fake } },
+    );
+    expect(report.outcome?.status).toBe("needs_you");
+    expect(report.outcome).not.toEqual({ status: "pass" });
+    expect(report.notes.join("\n")).toMatch(/sandbox unavailable/i);
+    expect(report.rounds[0]?.holdout).toBeUndefined();
+    expect(workerCalls).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  const workerReadTest = findBwrap() ? test : test.skip;
+  workerReadTest("a worker command cannot read the holdout store", () => {
+    const store = join(fx.root, "holdout-store");
+    mkdirSync(store, { recursive: true });
+    const secretFile = join(store, "proj.json");
+    writeFileSync(secretFile, OUT_MARK);
+    const ran = runWorkerCommandSync(["cat", secretFile], {
+      cwd: fx.repo,
+      hiddenPaths: [store],
+      timeoutMs: 15_000,
+    });
+    expect(ran.output).not.toContain(OUT_MARK);
+    expect(ran.code).not.toBe(0);
+  });
+
+  const live = HAVE_SANDBOX ? test : test.skip;
+  live("holdout env has no secret-shaped variables", async () => {
+    const store = join(fx.root, "holdout-store");
+    const dump = join(fx.repo, "env-dump.txt");
+    const prev = {
+      CURSOR_API_KEY: process.env.CURSOR_API_KEY,
+      HOMEBASE_JWT: process.env.HOMEBASE_JWT,
+      AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+      GH_TOKEN: process.env.GH_TOKEN,
+      SAFE_PLAIN: process.env.SAFE_PLAIN,
+    };
+    process.env.CURSOR_API_KEY = "sk-holdout-leak";
+    process.env.HOMEBASE_JWT = "hb-jwt-leak";
+    process.env.AWS_SECRET_ACCESS_KEY = "aws-secret-leak";
+    process.env.GH_TOKEN = "ghp_holdoutleak";
+    process.env.SAFE_PLAIN = "plain-should-not-pass";
+    try {
+      addHoldoutScenario(
+        "proj_env",
+        { command: "env | sort > env-dump.txt", expectedExit: 0, timeoutMs: 15_000 },
+        { dir: store, checkout: fx.repo },
+      );
+      const { report } = await run(
+        { checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] },
+        { projectId: "proj_env", holdoutStoreDir: store },
+      );
+      expect(report.outcome).toEqual({ status: "pass" });
+      const text = readFileSync(dump, "utf8");
+      expect(text).not.toContain("sk-holdout-leak");
+      expect(text).not.toContain("hb-jwt-leak");
+      expect(text).not.toContain("aws-secret-leak");
+      expect(text).not.toContain("ghp_holdoutleak");
+      expect(text).not.toContain("plain-should-not-pass");
+      const names = text.split("\n").map((line) => line.split("=", 1)[0] || "").filter(Boolean);
+      expect(names).toContain("PATH");
+      expect(names).toContain("HOME");
+      expect(names).toContain("LANG");
+      for (const name of names) expect(name).not.toMatch(/SECRET|TOKEN|KEY|PASSWORD|HOMEBASE_/i);
+    } finally {
+      for (const [key, value] of Object.entries(prev)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  live("holdout cannot read the store and cannot write outside the project or scratch", async () => {
+    const store = join(fx.root, "holdout-store");
+    mkdirSync(store, { recursive: true });
+    const secretFile = join(store, "proj.json");
+    writeFileSync(secretFile, OUT_MARK, { mode: 0o644 });
+    const outside = join(fx.root, "outside-write.txt");
+    const usrProbe = "/usr/hb-holdout-write-probe";
+    const inside = join(fx.repo, "inside-write.txt");
+    const command = [
+      `cat ${shq(secretFile)} > read.txt || true`,
+      `touch ${shq(outside)} || true`,
+      `touch ${shq(usrProbe)} || true`,
+      `touch ${shq(inside)}`,
+      `touch "$TMPDIR/scratch-ok"`,
+      `test -f ${shq(inside)}`,
+      `test -f "$TMPDIR/scratch-ok"`,
+      `test ! -f ${shq(outside)}`,
+      `test ! -f ${shq(usrProbe)}`,
+      `test ! -s read.txt`,
+    ].join(" && ");
+    try {
+      addHoldoutScenario(
+        "proj_iso",
+        { command, expectedExit: 0, timeoutMs: 15_000 },
+        { dir: store, checkout: fx.repo },
+      );
+      const { report } = await run(
+        { checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] },
+        { projectId: "proj_iso", holdoutStoreDir: store },
+      );
+      expect(report.outcome, report.notes.join(" | ")).toEqual({ status: "pass" });
+      expect(existsSync(inside)).toBe(true);
+      expect(existsSync(outside)).toBe(false);
+      expect(existsSync(usrProbe)).toBe(false);
+      expect(readFileSync(join(fx.repo, "read.txt"), "utf8")).not.toContain(OUT_MARK);
+    } finally {
+      try { chmodSync(usrProbe, 0o644); } catch { /* none */ }
+      try { require("node:fs").rmSync(usrProbe, { force: true }); } catch { /* none */ }
+    }
   });
 });
 

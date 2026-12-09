@@ -18,8 +18,8 @@ import {
   parseReviewerVerdicts,
   stampItemResult,
 } from "./checklist";
-import { runGuardedReview, type GuardOptions, type ReviewerAgent } from "./guard";
-import { holdoutStoreDir, readHoldoutsForJob, runHoldoutScenario, type HoldoutLoad } from "./holdout";
+import { probeSandbox, runGuardedReview, type GuardOptions, type ReviewerAgent } from "./guard";
+import { holdoutStoreDir, readHoldoutsForJob, runHoldoutScenario, type HoldoutExec, type HoldoutLoad } from "./holdout";
 import { changedSince, derivePromptPaths, effectiveBaseHead, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
 import { runOperatorCmd } from "../operator_git_env";
 import {
@@ -121,6 +121,17 @@ const REASON_TEXT: Record<ExitReason, string> = {
 
 export function plainReason(r: ExitReason): string {
   return REASON_TEXT[r];
+}
+
+/** User-facing note when holdouts must not run. No scenario text and no store path. */
+export function sandboxUnavailableNote(reason?: string): string {
+  const raw = String(reason || "").replace(/\s+/g, " ").trim();
+  const brief = /not installed/i.test(raw)
+    ? "bubblewrap (bwrap) is not installed"
+    : /cannot start|probe failed|not permitted|namespace/i.test(raw)
+      ? "bubblewrap could not start a sandbox"
+      : "the sandbox could not be confirmed working";
+  return `sandbox unavailable: ${brief}. Hidden end-to-end checks were not run, and they will not run next to an unsandboxed worker.`;
 }
 
 export function clampMaxRounds(n: unknown): number {
@@ -396,6 +407,23 @@ export async function runRecursive(input: {
     if (!resume) budget.roundsUsed = round;
     touch();
 
+    // Holdouts must not run next to an unsandboxed worker. Probe before the
+    // worker so a missing or broken sandbox never starts one.
+    if (!resume && deps.projectId) {
+      let pre: HoldoutLoad;
+      try {
+        pre = readHoldoutsForJob(deps.projectId, deps.holdoutStoreDir, deps.repoCwd);
+      } catch {
+        pre = { scenarios: [], blocked: "Hidden end-to-end checks could not be read, so this round cannot pass." };
+      }
+      if (!pre.blocked && pre.scenarios.length) {
+        const probe = probeSandbox(deps.guard?.bwrapPath);
+        if (!probe.ok || !probe.bwrap) {
+          return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(probe.reason));
+        }
+      }
+    }
+
     // worker (skipped on a recheck: the same locked checklist is re-checked against what is in the repo now)
     if (resume) {
       rec.workerOk = true;
@@ -506,11 +534,22 @@ export async function runRecursive(input: {
         return finish({ status: "needs_you", reason: "evidence_unavailable" }, loaded.blocked);
       }
       if (loaded.scenarios.length) {
+        const probe = probeSandbox(deps.guard?.bwrapPath);
+        if (!probe.ok || !probe.bwrap) {
+          return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(probe.reason));
+        }
         const h0 = now();
         const holdResults: HoldoutRoundResult[] = [];
         for (const scenario of loaded.scenarios) {
           if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
-          holdResults.push(await runHoldoutScenario(scenario, deps.repoCwd));
+          const exec: HoldoutExec = await runHoldoutScenario(scenario, deps.repoCwd, {
+            bwrapPath: deps.guard?.bwrapPath,
+            hiddenPaths: [holdoutStoreDir(deps.holdoutStoreDir)],
+          });
+          if ("sandboxUnavailable" in exec) {
+            return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(exec.sandboxUnavailable));
+          }
+          holdResults.push(exec);
         }
         budget.msUsed += Math.max(0, now() - h0);
         const passed = holdResults.filter((r) => r.pass).length;
