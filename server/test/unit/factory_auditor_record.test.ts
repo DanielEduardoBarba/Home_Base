@@ -12,7 +12,12 @@ import * as auth from "../../src/auth";
 import { HttpError } from "../../src/auth";
 import { botChatSend, _resetBotsStoreForTests } from "../../src/bots";
 import { _setForceProductionBuildForTests } from "../../src/bot_runtime";
-import { _setAuditorRepoForTests } from "../../src/factory/auditor";
+import {
+  _qaRunsPathForTests,
+  _resetQaRunsForTests,
+  _setAuditorRepoForTests,
+  recordStoredQaRun,
+} from "../../src/factory/auditor";
 import { resolveAuditorClaimScript } from "../../src/factory/auditor_claim_run";
 import { addFactoryBot, getFloorAuditor } from "../../src/factory/bots";
 import { _resetClaimsForTests, readClaims } from "../../src/factory/claims";
@@ -40,6 +45,7 @@ beforeEach(() => {
   _resetPhase4ForTests();
   _setFactoryInstanceForTests(false);
   _setAuditorRepoForTests(null, null);
+  _resetQaRunsForTests();
   if (!auth.passwordIsSet()) auth.bootstrapPassword("Factory-auditor-record-ok-1!");
 });
 
@@ -511,6 +517,152 @@ describe("auditor claim route", () => {
     }), {}, { origin: null });
     expect(tied.status).toBe(200);
     expect(((await tied.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+  });
+
+  test("a realistic plan criterion matches different wording and rejects an unrelated feature", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const criterion = "A signed-in user can reset a forgotten password from the login screen";
+    const feature = "Reset a Forgotten Password";
+    const sha = repoWithFeature(created.id, feature);
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const matched = await postClaim(created.id, run.secret, claimBody({
+      commit: sha,
+      claim: criterion,
+      ask: criterion,
+      dev: { diff: `${feature} landed`, buildOk: true, outOfScope: [], feature },
+    }), {}, { origin: null });
+    expect(matched.status).toBe(200);
+    expect(((await matched.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+
+    const unrelated = "Export quarterly invoices";
+    const otherSha = repoWithFeature(created.id, `${feature}\n${unrelated}`);
+    const drifted = await postClaim(created.id, run.secret, claimBody({
+      commit: otherSha,
+      claim: criterion,
+      ask: criterion,
+      dev: { diff: `${unrelated} landed`, buildOk: true, outOfScope: [], feature: unrelated },
+    }), {}, { origin: null });
+    expect(drifted.status).toBe(200);
+    expect(((await drifted.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+
+    const tiny = await postClaim(created.id, run.secret, claimBody({
+      commit: otherSha,
+      claim: criterion,
+      ask: criterion,
+      dev: { diff: "x landed", buildOk: true, outOfScope: [], feature: "x" },
+    }), {}, { origin: null });
+    expect(tiny.status).toBe(200);
+    expect(((await tiny.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+  });
+
+  test("caller qa that the stored run does not back is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "unrelated qa output");
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    recordStoredQaRun(created.id, { test: "ping.test.ts", raw: "1 failed", commit: sha });
+    const res = await postClaim(created.id, run.secret, {
+      commit: sha,
+      step: "qa",
+      ask: "ping returns ok",
+      claim: "ping returns ok",
+      evidence: [{ type: "commit", ref: sha }, { type: "log", ref: "qa.log" }],
+      qa: {
+        criteria: [{
+          criterion: "ping returns ok",
+          test: "ping.test.ts",
+          ran: true,
+          reported: "1 passed",
+          raw: "1 passed",
+        }],
+      },
+    }, {}, { origin: null });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+  });
+
+  test("a stored qa run that backs the criterion is a match", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "unrelated qa output");
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    recordStoredQaRun(created.id, { test: "ping.test.ts", raw: "1 passed", commit: sha });
+    const backed = await postClaim(created.id, run.secret, {
+      commit: sha,
+      step: "qa",
+      ask: "ping returns ok",
+      claim: "ping returns ok",
+      evidence: [{ type: "commit", ref: sha }, { type: "log", ref: "qa.log" }],
+      qa: {
+        criteria: [{
+          criterion: "ping returns ok",
+          test: "ping.test.ts",
+          ran: true,
+          reported: "1 passed",
+          raw: "1 passed",
+        }],
+      },
+    }, {}, { origin: null });
+    expect(backed.status).toBe(200);
+    expect(((await backed.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+
+    const other = floor();
+    enable(other.id, { auditorEnabled: true });
+    const raw = "qa-raw-result-9f3a";
+    const commitSha = repoWithFeature(other.id, `ping returns ok\nping.test.ts\n${raw}`);
+    const otherRun = mintRunHookSecret({ cwd: getFloorAuditor(other.id)!.workspacePath, botId: getFloorAuditor(other.id)!.id });
+    const fromCommit = await postClaim(other.id, otherRun.secret, {
+      commit: commitSha,
+      step: "qa",
+      ask: "ping returns ok",
+      claim: "ping returns ok",
+      evidence: [{ type: "commit", ref: commitSha }],
+      qa: {
+        criteria: [{
+          criterion: "ping returns ok",
+          test: "ping.test.ts",
+          ran: true,
+          reported: raw,
+          raw,
+        }],
+      },
+    }, {}, { origin: null });
+    expect(fromCommit.status).toBe(200);
+    expect(((await fromCommit.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+  });
+
+  test("an unreadable qa store and commit is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = "e".repeat(40);
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    recordStoredQaRun(created.id, { test: "ping.test.ts", raw: "1 passed", commit: sha });
+    const path = _qaRunsPathForTests(created.id);
+    expect(path).toBeTruthy();
+    writeFileSync(path!, "NOT JSON\n");
+    const res = await postClaim(created.id, run.secret, {
+      commit: sha,
+      step: "qa",
+      ask: "ping returns ok",
+      claim: "ping returns ok",
+      evidence: [{ type: "commit", ref: sha }, { type: "log", ref: "qa.log" }],
+      qa: {
+        criteria: [{
+          criterion: "ping returns ok",
+          test: "ping.test.ts",
+          ran: true,
+          reported: "1 passed",
+          raw: "1 passed",
+        }],
+      },
+    }, {}, { origin: null });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
   });
 });
 

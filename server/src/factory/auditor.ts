@@ -9,8 +9,10 @@
  * an escalation, and the mailer may deliver it when it is configured.
  */
 import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeSync, closeSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { HttpError } from "../auth";
-import { loadProjects } from "../config";
+import { RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "../config";
 import type { EvidenceRef } from "./ledger";
 import { appendEntry } from "./ledger";
 import { getFloor, scrubFloor, _replaceFloorRecord, type Floor, type FloorStage } from "./floors";
@@ -29,6 +31,35 @@ const QA_STEPS = new Set(["qa"]);
 
 /** A one-character token such as "x" is not a feature. */
 export const MIN_FEATURE_LENGTH = 8;
+
+/** Words too common to tie a feature description to a plan criterion. */
+const TIE_STOP = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "user", "must", "shall",
+  "when", "then", "than", "each", "only", "have", "does", "will", "your", "their",
+  "they", "them", "are", "was", "were", "been", "being", "can", "not", "screen",
+]);
+
+function normalizeLoose(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function tieWords(text: string): string[] {
+  return normalizeLoose(text)
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length >= 4 && !TIE_STOP.has(word));
+}
+
+/**
+ * A feature is tied to a plan criterion when they share a content word.
+ * Case and whitespace do not matter, and the wording does not have to be identical.
+ * A 1-character token and a description with no shared content word are not tied.
+ */
+export function featureTiedToCriterion(feature: string, criterion: string): boolean {
+  const left = tieWords(feature);
+  const right = new Set(tieWords(criterion));
+  if (normalizeLoose(feature).length < MIN_FEATURE_LENGTH || left.length === 0 || right.size === 0) return false;
+  return left.some((word) => right.has(word));
+}
 
 const repoForTests = new Map<string, string>();
 
@@ -209,20 +240,22 @@ function readCommitWork(repo: string, sha: string): { patch: string; paths: stri
 
 /**
  * A match on a stored commit has to be in that commit's real diff.
- * The feature must be the claim (the criterion) and long enough to mean something.
- * buildOk requires those real paths to exist in the commit. An out-of-scope
- * path that the commit actually changed is not a match. Unreadable commits
- * are unverified.
+ * The feature must be tied to the claim (the plan criterion) by a shared
+ * content word. Case, whitespace, and surrounding wording may differ.
+ * The feature text itself, after case and whitespace folding, must appear
+ * in the patch. buildOk requires those real paths to exist in the commit.
+ * An out-of-scope path that the commit actually changed is not a match.
+ * Unreadable commits are unverified.
  */
 function realCommitSupportsMatch(floor: Floor, commitSha: string, input: AuditClaimInput): boolean {
   const claim = String(input.claim || "").trim();
   const feature = String(input.dev?.feature || claim).trim();
-  if (feature.length < MIN_FEATURE_LENGTH || feature !== claim) return false;
+  if (!featureTiedToCriterion(feature, claim)) return false;
   const repo = floorRepo(floor);
   if (!repo) return false;
   const work = readCommitWork(repo, commitSha);
   if (!work) return false;
-  if (!work.patch.includes(feature)) return false;
+  if (!normalizeLoose(work.patch).includes(normalizeLoose(feature))) return false;
   if (work.paths.length === 0) return false;
   const outside = (input.dev?.outOfScope || []).map((p) => String(p || "").trim()).filter(Boolean);
   if (work.paths.some((path) => outside.some((banned) => path === banned || path.startsWith(`${banned}/`)))) {
@@ -231,6 +264,103 @@ function realCommitSupportsMatch(floor: Floor, commitSha: string, input: AuditCl
   if (input.dev?.buildOk !== true) return false;
   for (const path of work.paths) {
     if (gitRead(repo, ["cat-file", "-e", `${commitSha}:${path}`]) == null) return false;
+  }
+  return true;
+}
+
+export type StoredQaRun = { test: string; raw: string; commit?: string };
+
+const QA_RUNS_DIR = () => join(RUNTIME_DIR, "factory", "qa_runs");
+
+function qaRunsPath(floorId: string): string | null {
+  const id = String(floorId || "").trim();
+  if (!/^fl_[a-f0-9]+$/.test(id)) return null;
+  return join(QA_RUNS_DIR(), `${id}.jsonl`);
+}
+
+/** Append one server-owned QA result. The claim body cannot write this. */
+export function recordStoredQaRun(floorId: string, result: StoredQaRun): void {
+  const path = qaRunsPath(floorId);
+  const test = String(result.test || "").trim();
+  const raw = String(result.raw ?? "");
+  if (!path || !test || !raw) throw new HttpError(400, "qa run test and raw are required");
+  ensureRuntimeDirs();
+  const dir = QA_RUNS_DIR();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    /* ignore */
+  }
+  const commit = String(result.commit || "").trim();
+  const line = JSON.stringify({ test, raw, ...(commit ? { commit } : {}) });
+  const fd = openSync(path, "a", 0o600);
+  try {
+    writeSync(fd, `${line}\n`);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Server QA results for a Floor. [] when no file exists.
+ * null when the file is present but cannot be read.
+ */
+export function readStoredQaRuns(floorId: string): StoredQaRun[] | null {
+  const path = qaRunsPath(floorId);
+  if (!path || !existsSync(path)) return [];
+  try {
+    const text = readFileSync(path, "utf8");
+    const out: StoredQaRun[] = [];
+    for (const line of text.split("\n")) {
+      if (!line) continue;
+      const row = JSON.parse(line) as StoredQaRun;
+      if (!row || typeof row.test !== "string" || typeof row.raw !== "string") return null;
+      out.push({ test: row.test, raw: row.raw, ...(row.commit ? { commit: row.commit } : {}) });
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export function _qaRunsPathForTests(floorId: string): string | null {
+  return qaRunsPath(floorId);
+}
+
+export function _resetQaRunsForTests(): void {
+  const dir = QA_RUNS_DIR();
+  if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+}
+
+/**
+ * A QA match counts only when a stored run or the commit itself contains
+ * the criterion's test and raw result. The caller's qa object is not proof.
+ */
+function storedQaBacks(floor: Floor, commitSha: string, input: AuditClaimInput): boolean {
+  const criteria = input.qa?.criteria;
+  if (!Array.isArray(criteria) || criteria.length === 0) return false;
+  const runs = readStoredQaRuns(floor.id);
+  const repo = floorRepo(floor);
+  const work = repo ? readCommitWork(repo, commitSha) : null;
+  if (runs === null && !work) return false;
+  if ((runs == null || runs.length === 0) && !work) return false;
+  for (const row of criteria) {
+    const name = String(row?.criterion || "").trim();
+    const test = String(row?.test || "").trim();
+    const raw = row?.raw == null ? "" : String(row.raw);
+    const reported = row?.reported == null ? "" : String(row.reported);
+    if (name.length < MIN_FEATURE_LENGTH || !test || row?.ran !== true || !raw || reported !== raw) return false;
+    const fromStore = (runs || []).some(
+      (saved) => saved.test === test && saved.raw === raw && (!saved.commit || saved.commit === commitSha),
+    );
+    const fromCommit = Boolean(work && work.patch.includes(name) && work.patch.includes(test) && work.patch.includes(raw));
+    if (!fromStore && !fromCommit) return false;
   }
   return true;
 }
@@ -348,7 +478,8 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
     const commitMissing = Boolean(commitSha) && !evidenceHasCommit(input.evidence, commitSha);
     const diffMissing =
       Boolean(commitSha) && DEV_STEPS.has(step) && !realCommitSupportsMatch(floor, commitSha, { ...input, claim });
-    if (commitMissing || evidenceContradicts(input.evidence) || diffMissing) {
+    const qaMissing = Boolean(commitSha) && QA_STEPS.has(step) && !storedQaBacks(floor, commitSha, { ...input, claim });
+    if (commitMissing || evidenceContradicts(input.evidence) || diffMissing || qaMissing) {
       judged.verdict = "unverified";
     }
   }
