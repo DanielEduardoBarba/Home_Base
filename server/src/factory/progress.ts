@@ -220,6 +220,9 @@ export function writeRegisteredItems(input: RegisterItemsInput): ProgressItem[] 
 
   const store = readStore();
   const now = Date.now();
+  const taken = new Set(
+    store.items.filter((row) => row.floorId === floor.id).map((row) => row.id),
+  );
   const created: ProgressItem[] = [];
   for (const raw of input.items) {
     const label = scrubText(String(raw.label || "").trim());
@@ -233,8 +236,16 @@ export function writeRegisteredItems(input: RegisterItemsInput): ProgressItem[] 
     if (idRaw && (isSecretShaped(idRaw) || /[\/\\\u0000]|\.\./.test(idRaw))) {
       throw new HttpError(400, "item id looks like a secret or is unsafe");
     }
+    if (idRaw && taken.has(idRaw)) {
+      throw new HttpError(409, "progress item id already registered");
+    }
+    const id = idRaw || newItemId();
+    if (taken.has(id)) {
+      throw new HttpError(409, "progress item id already registered");
+    }
+    taken.add(id);
     const item: ProgressItem = {
-      id: idRaw || newItemId(),
+      id,
       floorId: floor.id,
       stage: input.stage,
       label,

@@ -207,6 +207,11 @@ export function appendClaim(input: AppendClaimInput): ClaimRecord {
     const hash = hashClaim(prevHash, withoutHash);
     const row: ClaimRecord = { ...withoutHash, hash };
     const path = claimsPath(floorId);
+    // Mode 0600, opened O_APPEND. The Linux append-only inode flag
+    // (FS_APPEND_FL, chattr +a) is not set: FS_IOC_SETFLAGS needs
+    // CAP_LINUX_IMMUTABLE in the permitted set, and a non-root process
+    // does not have it. Leaving the flag unset keeps later appends and
+    // unlinks working across restarts.
     const fd = openSync(path, "a", 0o600);
     try {
       writeSync(fd, `${JSON.stringify(row)}\n`);
