@@ -22,7 +22,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { runOperatorCmd } from "../operator_git_env";
 import type { EngineRoles } from "./engine";
-import { probeSandbox, runProjectCommandSync, type ReviewerContext } from "./guard";
+import type { ReviewerContext } from "./guard";
+import { probeSandbox, runProjectCommandSync } from "./worker_sandbox";
 
 function shq(s: string): string {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
