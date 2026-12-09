@@ -82,12 +82,15 @@ function gitQuiet(repo: string, args: string[]): string {
   });
 }
 
-/** A real commit whose diff contains the criterion text the Auditor must see. */
-function repoWithFeature(feature: string): { repo: string; sha: string } {
+/** A real commit whose code, not a comment, contains the feature words. */
+function repoWithFeature(_feature: string): { repo: string; sha: string } {
   const repo = mkdtempSync(join(tmpdir(), "hb-auditor-repo-"));
   gitQuiet(repo, ["init", "-b", "integration"]);
-  writeFileSync(join(repo, "feature.txt"), `${feature}\n`);
-  gitQuiet(repo, ["add", "feature.txt"]);
+  writeFileSync(
+    join(repo, "featureMarker.ts"),
+    "export function featureMarkerLanded() {\n  return true;\n}\n",
+  );
+  gitQuiet(repo, ["add", "featureMarker.ts"]);
   gitQuiet(repo, ["commit", "-m", "show the feature"]);
   const sha = gitQuiet(repo, ["rev-parse", "HEAD"]).trim();
   return { repo, sha };
@@ -114,9 +117,9 @@ async function seedAuditor(
           floorId,
           step: "dev",
           ask: "check the integration head",
-          claim: "feature-ok",
+          claim: "feature marker landed",
           evidence,
-          dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
+          dev: { diff: "feature marker landed", buildOk: true, outOfScope: [], feature: "feature marker landed" },
           commitSha: sha,
         })
       : verdict === "gap"
@@ -124,16 +127,16 @@ async function seedAuditor(
             floorId,
             step: "dev",
             ask: "check the integration head",
-            claim: "feature-ok",
+            claim: "feature marker landed",
             evidence,
-            dev: { diff: "unrelated", buildOk: false, outOfScope: ["other.ts"], feature: "feature-ok" },
+            dev: { diff: "unrelated", buildOk: false, outOfScope: ["other.ts"], feature: "feature marker landed" },
             commitSha: sha,
           })
         : await auditClaim({
             floorId,
             step: "release",
             ask: "check the integration head",
-            claim: "feature-ok",
+            claim: "feature marker landed",
             evidence,
             commitSha: sha,
           });

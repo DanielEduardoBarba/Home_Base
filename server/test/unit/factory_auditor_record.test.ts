@@ -63,14 +63,18 @@ function gitQuiet(repo: string, args: string[]): string {
   });
 }
 
-function repoWithFeature(floorId: string, feature: string): string {
+function repoWithFile(floorId: string, name: string, body: string): string {
   const repo = mkdtempSync(join(tmpdir(), "hb-claim-repo-"));
   gitQuiet(repo, ["init", "-b", "integration"]);
-  writeFileSync(join(repo, "feature.txt"), `${feature}\n`);
-  gitQuiet(repo, ["add", "feature.txt"]);
+  writeFileSync(join(repo, name), body.endsWith("\n") ? body : `${body}\n`);
+  gitQuiet(repo, ["add", name]);
   gitQuiet(repo, ["commit", "-m", "show the feature"]);
   _setAuditorRepoForTests(floorId, repo);
   return gitQuiet(repo, ["rev-parse", "HEAD"]).trim();
+}
+
+function repoWithFeature(floorId: string, feature: string): string {
+  return repoWithFile(floorId, "featureMarker.ts", `export function featureMarkerLanded() {\n  return ${JSON.stringify(feature)};\n}\n`);
 }
 
 function floor() {
@@ -92,13 +96,13 @@ function claimBody(over: Record<string, unknown> = {}) {
     commit,
     step: "dev",
     ask: "check the integration head",
-    claim: "feature-ok",
+    claim: "feature marker landed",
     evidence: [
       { type: "commit", ref: commit },
       { type: "file", ref: `${commit}aa` },
       { type: "file", ref: "diff.txt" },
     ],
-    dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
+    dev: { diff: "feature marker landed", buildOk: true, outOfScope: [], feature: "feature marker landed" },
     verdict: "gap",
     role: "developer",
     auditorId: "not-the-auditor",
@@ -466,13 +470,11 @@ describe("auditor claim route", () => {
   test("a caller diff that is not in the real commit is unverified", async () => {
     const created = floor();
     enable(created.id, { auditorEnabled: true });
-    const sha = repoWithFeature(created.id, "unrelated words only");
+    const sha = repoWithFile(created.id, "other.ts", "export function unrelatedOnly() {\n  return 0;\n}\n");
     const auditor = getFloorAuditor(created.id)!;
     const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
     const res = await postClaim(created.id, run.secret, claimBody({
       commit: sha,
-      claim: "feature-ok",
-      dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
     }), {}, { origin: null });
     expect(res.status).toBe(200);
     expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
@@ -519,12 +521,16 @@ describe("auditor claim route", () => {
     expect(((await tied.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
   });
 
-  test("a realistic plan criterion matches different wording and rejects an unrelated feature", async () => {
+  test("a realistic plan criterion matches code and rejects a comment, one shared word, and a 1-char feature", async () => {
     const created = floor();
     enable(created.id, { auditorEnabled: true });
     const criterion = "A signed-in user can reset a forgotten password from the login screen";
     const feature = "Reset a Forgotten Password";
-    const sha = repoWithFeature(created.id, feature);
+    const sha = repoWithFile(
+      created.id,
+      "passwordReset.ts",
+      "export function resetForgottenPassword(login: string) {\n  return login.length > 0;\n}\n",
+    );
     const auditor = getFloorAuditor(created.id)!;
     const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
     const matched = await postClaim(created.id, run.secret, claimBody({
@@ -536,22 +542,53 @@ describe("auditor claim route", () => {
     expect(matched.status).toBe(200);
     expect(((await matched.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
 
-    const unrelated = "Export quarterly invoices";
-    const otherSha = repoWithFeature(created.id, `${feature}\n${unrelated}`);
-    const drifted = await postClaim(created.id, run.secret, claimBody({
-      commit: otherSha,
+    const commentSha = repoWithFile(
+      created.id,
+      "note.ts",
+      `// ${criterion}\nexport function noop() {\n  return 1;\n}\n`,
+    );
+    const commented = await postClaim(created.id, run.secret, claimBody({
+      commit: commentSha,
       claim: criterion,
       ask: criterion,
-      dev: { diff: `${unrelated} landed`, buildOk: true, outOfScope: [], feature: unrelated },
+      dev: { diff: `${feature} landed`, buildOk: true, outOfScope: [], feature },
+    }), {}, { origin: null });
+    expect(commented.status).toBe(200);
+    expect(((await commented.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+
+    const weakSha = repoWithFile(
+      created.id,
+      "logs.ts",
+      "export function resetLogsNightly() {\n  return true;\n}\n",
+    );
+    const oneWord = await postClaim(created.id, run.secret, claimBody({
+      commit: weakSha,
+      claim: criterion,
+      ask: criterion,
+      dev: { diff: "Reset logs nightly landed", buildOk: true, outOfScope: [], feature: "Reset logs nightly" },
+    }), {}, { origin: null });
+    expect(oneWord.status).toBe(200);
+    expect(((await oneWord.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+
+    const unrelatedSha = repoWithFile(
+      created.id,
+      "invoices.ts",
+      "export function exportQuarterlyInvoices() {\n  return [];\n}\n",
+    );
+    const drifted = await postClaim(created.id, run.secret, claimBody({
+      commit: unrelatedSha,
+      claim: criterion,
+      ask: criterion,
+      dev: { diff: "Export quarterly invoices landed", buildOk: true, outOfScope: [], feature: "Export quarterly invoices" },
     }), {}, { origin: null });
     expect(drifted.status).toBe(200);
     expect(((await drifted.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
 
     const tiny = await postClaim(created.id, run.secret, claimBody({
-      commit: otherSha,
+      commit: sha,
       claim: criterion,
       ask: criterion,
-      dev: { diff: "x landed", buildOk: true, outOfScope: [], feature: "x" },
+      dev: { diff: "x", buildOk: true, outOfScope: [], feature: "x" },
     }), {}, { origin: null });
     expect(tiny.status).toBe(200);
     expect(((await tiny.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
@@ -609,18 +646,25 @@ describe("auditor claim route", () => {
     }, {}, { origin: null });
     expect(backed.status).toBe(200);
     expect(((await backed.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+  });
 
-    const other = floor();
-    enable(other.id, { auditorEnabled: true });
+  test("QA strings planted in the dev commit stay unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
     const raw = "qa-raw-result-9f3a";
-    const commitSha = repoWithFeature(other.id, `ping returns ok\nping.test.ts\n${raw}`);
-    const otherRun = mintRunHookSecret({ cwd: getFloorAuditor(other.id)!.workspacePath, botId: getFloorAuditor(other.id)!.id });
-    const fromCommit = await postClaim(other.id, otherRun.secret, {
-      commit: commitSha,
+    const sha = repoWithFile(
+      created.id,
+      "qaNote.ts",
+      `export const note = ${JSON.stringify(`ping returns ok\nping.test.ts\n${raw}`)};\n`,
+    );
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const planted = await postClaim(created.id, run.secret, {
+      commit: sha,
       step: "qa",
       ask: "ping returns ok",
       claim: "ping returns ok",
-      evidence: [{ type: "commit", ref: commitSha }],
+      evidence: [{ type: "commit", ref: sha }],
       qa: {
         criteria: [{
           criterion: "ping returns ok",
@@ -631,8 +675,8 @@ describe("auditor claim route", () => {
         }],
       },
     }, {}, { origin: null });
-    expect(fromCommit.status).toBe(200);
-    expect(((await fromCommit.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+    expect(planted.status).toBe(200);
+    expect(((await planted.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
   });
 
   test("an unreadable qa store and commit is unverified", async () => {

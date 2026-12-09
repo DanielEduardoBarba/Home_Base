@@ -44,21 +44,35 @@ function normalizeLoose(text: string): string {
 }
 
 function tieWords(text: string): string[] {
-  return normalizeLoose(text)
+  const split = text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+  return normalizeLoose(split)
     .split(/[^a-z0-9]+/)
     .filter((word) => word.length >= 4 && !TIE_STOP.has(word));
 }
 
 /**
- * A feature is tied to a plan criterion when they share a content word.
- * Case and whitespace do not matter, and the wording does not have to be identical.
- * A 1-character token and a description with no shared content word are not tied.
+ * How many of the criterion's content words the feature must contain.
+ * At least half, and never fewer than 2. One shared word is not a tie.
+ */
+export function requiredCriterionWords(criterionWordCount: number): number {
+  return Math.max(2, Math.ceil(criterionWordCount / 2));
+}
+
+/**
+ * A feature is tied to a plan criterion when at least half of the criterion's
+ * content words (minimum 2) appear in the feature. Case and whitespace do not
+ * matter, and the rest of the wording may differ. A 1-character token, or a
+ * feature that shares only one word, is not tied.
  */
 export function featureTiedToCriterion(feature: string, criterion: string): boolean {
-  const left = tieWords(feature);
-  const right = new Set(tieWords(criterion));
-  if (normalizeLoose(feature).length < MIN_FEATURE_LENGTH || left.length === 0 || right.size === 0) return false;
-  return left.some((word) => right.has(word));
+  const criterionWords = tieWords(criterion);
+  const required = requiredCriterionWords(criterionWords.length);
+  if (normalizeLoose(feature).length < MIN_FEATURE_LENGTH || criterionWords.length < required) return false;
+  const have = new Set(tieWords(feature));
+  const shared = criterionWords.filter((word) => have.has(word)).length;
+  return shared >= required;
 }
 
 const repoForTests = new Map<string, string>();
@@ -77,7 +91,7 @@ export type DevCheck = {
   diff: string;
   buildOk: boolean;
   outOfScope: string[];
-  /** Text that must appear in the diff. Defaults to the claim. */
+  /** Feature description compared with the claim. Defaults to the claim. */
   feature?: string;
 };
 
@@ -239,23 +253,50 @@ function readCommitWork(repo: string, sha: string): { patch: string; paths: stri
 }
 
 /**
+ * Added lines from `git show`, with comment text removed.
+ * A full-line comment (slash-slash, hash, or a block-comment marker) is dropped.
+ * A trailing slash-slash comment on a code line is dropped. An inline block
+ * comment on one line is removed. Words that survive are code. Comment-only
+ * prose is not evidence.
+ */
+function addedCodeLines(patch: string): string {
+  const kept: string[] = [];
+  for (const line of patch.split("\n")) {
+    if (!line.startsWith("+") || line.startsWith("+++")) continue;
+    let body = line.slice(1).replace(/\/\*[\s\S]*?\*\//g, " ");
+    const slash = body.indexOf("//");
+    if (slash >= 0) body = body.slice(0, slash);
+    const trimmed = body.trim();
+    if (!trimmed) continue;
+    if (/^(#|\/\*|\*|\*\/)/.test(trimmed)) continue;
+    kept.push(trimmed);
+  }
+  return kept.join("\n");
+}
+
+/**
  * A match on a stored commit has to be in that commit's real diff.
- * The feature must be tied to the claim (the plan criterion) by a shared
- * content word. Case, whitespace, and surrounding wording may differ.
- * The feature text itself, after case and whitespace folding, must appear
- * in the patch. buildOk requires those real paths to exist in the commit.
- * An out-of-scope path that the commit actually changed is not a match.
+ * The feature must contain at least half of the claim's content words
+ * (minimum 2). Those same criterion words must show up in the commit's
+ * changed paths or in non-comment added lines. The feature string does not
+ * have to appear verbatim. buildOk requires the changed paths to exist in
+ * the commit. An out-of-scope path that the commit changed is not a match.
  * Unreadable commits are unverified.
  */
 function realCommitSupportsMatch(floor: Floor, commitSha: string, input: AuditClaimInput): boolean {
   const claim = String(input.claim || "").trim();
   const feature = String(input.dev?.feature || claim).trim();
+  const criterionWords = tieWords(claim);
+  const required = requiredCriterionWords(criterionWords.length);
   if (!featureTiedToCriterion(feature, claim)) return false;
   const repo = floorRepo(floor);
   if (!repo) return false;
   const work = readCommitWork(repo, commitSha);
   if (!work) return false;
-  if (!normalizeLoose(work.patch).includes(normalizeLoose(feature))) return false;
+  const evidenceText = `${work.paths.join("\n")}\n${addedCodeLines(work.patch)}`;
+  const present = new Set(tieWords(evidenceText));
+  const covered = criterionWords.filter((word) => present.has(word)).length;
+  if (covered < required) return false;
   if (work.paths.length === 0) return false;
   const outside = (input.dev?.outOfScope || []).map((p) => String(p || "").trim()).filter(Boolean);
   if (work.paths.some((path) => outside.some((banned) => path === banned || path.startsWith(`${banned}/`)))) {
@@ -270,6 +311,16 @@ function realCommitSupportsMatch(floor: Floor, commitSha: string, input: AuditCl
 
 export type StoredQaRun = { test: string; raw: string; commit?: string };
 
+/**
+ * QA run store: `<HOMEBASE_HOME>/.runtime/factory/qa_runs/<floorId>.jsonl`
+ * (production: `/var/lib/homebased/.runtime/factory/qa_runs/`), files mode 0600,
+ * directory 0700. The only writer is `recordStoredQaRun` in this homebased
+ * process. There is no HTTP route and no homebase_* tool that appends a row.
+ * A worker commit is not read as a QA result. homebased runs as root in
+ * production and `.runtime` is 0700, so a seat-user worker cannot create
+ * these files. In a single-user checkout the same uid can write `.runtime`
+ * from a shell; the reader trusts the file bytes and does not record the uid.
+ */
 const QA_RUNS_DIR = () => join(RUNTIME_DIR, "factory", "qa_runs");
 
 function qaRunsPath(floorId: string): string | null {
@@ -339,28 +390,25 @@ export function _resetQaRunsForTests(): void {
 }
 
 /**
- * A QA match counts only when a stored run or the commit itself contains
- * the criterion's test and raw result. The caller's qa object is not proof.
+ * A QA match counts only when this process's QA run store has the test and
+ * the raw result. Commit contents never back a QA match. A missing or
+ * unreadable store is not a match.
  */
 function storedQaBacks(floor: Floor, commitSha: string, input: AuditClaimInput): boolean {
   const criteria = input.qa?.criteria;
   if (!Array.isArray(criteria) || criteria.length === 0) return false;
   const runs = readStoredQaRuns(floor.id);
-  const repo = floorRepo(floor);
-  const work = repo ? readCommitWork(repo, commitSha) : null;
-  if (runs === null && !work) return false;
-  if ((runs == null || runs.length === 0) && !work) return false;
+  if (!runs || runs.length === 0) return false;
   for (const row of criteria) {
     const name = String(row?.criterion || "").trim();
     const test = String(row?.test || "").trim();
     const raw = row?.raw == null ? "" : String(row.raw);
     const reported = row?.reported == null ? "" : String(row.reported);
     if (name.length < MIN_FEATURE_LENGTH || !test || row?.ran !== true || !raw || reported !== raw) return false;
-    const fromStore = (runs || []).some(
+    const fromStore = runs.some(
       (saved) => saved.test === test && saved.raw === raw && (!saved.commit || saved.commit === commitSha),
     );
-    const fromCommit = Boolean(work && work.patch.includes(name) && work.patch.includes(test) && work.patch.includes(raw));
-    if (!fromStore && !fromCommit) return false;
+    if (!fromStore) return false;
   }
   return true;
 }
