@@ -427,6 +427,8 @@ export function registerFactoryRoutes(app: Hono): void {
       throw new HttpError(403, "only the Floor Auditor can record a claim");
     }
     const body = await readBody(c);
+    // auditor, role, actor, auditorId, and auditorBotId in the body are not
+    // the caller. recordAuditorClaim stores the verified run credential's bot id.
     const evidence = claimEvidence(body.evidence);
     const result = await recordAuditorClaim({
       floorId: floor.id,

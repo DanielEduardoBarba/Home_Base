@@ -549,8 +549,9 @@ describe("rotate, usage, and injection", () => {
     const before = readFileSync(paths().values, "utf8");
     const copy = copyFactorySecretExternal({
       target: "eas",
-      ...({ value: plain, hint: plain } as { target: string }),
-    });
+      value: plain,
+      hint: plain,
+    } as { target?: unknown });
     expect(copy.implemented).toBe(false);
     expect(copy.copied).toBe(false);
     expect(copy.target).toBe("eas");

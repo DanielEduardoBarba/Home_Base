@@ -48,6 +48,8 @@ export type AuditClaimInput = {
   claim: string;
   evidence?: EvidenceRef[];
   producerBotId?: string;
+  /** Verified Auditor. recordAuditorClaim sets this from the run credential. */
+  auditorBotId?: string;
   itemId?: string;
   dev?: DevCheck;
   qa?: { criteria?: QaCriterion[] };
@@ -262,6 +264,7 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
   }
   const itemId = String(input.itemId || "").trim();
   const producerBotId = String(input.producerBotId || "").trim();
+  const auditorBotId = String(input.auditorBotId || "").trim();
 
   let escalated = false;
   let retryNo: number | undefined;
@@ -287,6 +290,7 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
     verdict: judged.verdict,
     ...(commitSha ? { commit: commitSha } : {}),
     ...(producerBotId ? { producerBotId } : {}),
+    ...(auditorBotId ? { auditorBotId } : {}),
     ...(itemId ? { itemId } : {}),
     ...(retryNo != null ? { retryNo } : {}),
     ...(escalated ? { escalated: true } : {}),
@@ -347,8 +351,9 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
 
 /**
  * Record one claim for the Floor Auditor.
- * `caller` is the bot the server authenticated. A role, auditorId, or bot id
- * from a request body cannot satisfy this check.
+ * `caller` is the bot the server authenticated. A role, auditorId, actor, or
+ * bot id from a request body cannot satisfy this check and is not stored as
+ * the Auditor. The stored auditorBotId is caller.id.
  * The commit is stored on the claim's commit field and as the last word of
  * evidenceRef. The verdict is whatever auditClaim computes from the raw
  * evidence, downgraded to unverified when that evidence does not show the commit.
@@ -384,6 +389,7 @@ export async function recordAuditorClaim(input: {
     claim: input.claim,
     evidence: input.evidence,
     ...(input.producerBotId ? { producerBotId: input.producerBotId } : {}),
+    auditorBotId: callerId,
     ...(input.itemId ? { itemId: input.itemId } : {}),
     ...(input.dev && typeof input.dev === "object" ? { dev: input.dev as DevCheck } : {}),
     ...(input.qa && typeof input.qa === "object" ? { qa: input.qa as { criteria?: QaCriterion[] } } : {}),

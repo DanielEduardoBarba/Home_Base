@@ -264,6 +264,34 @@ describe("auditor claim route", () => {
     expect(evil.status).toBe(403);
     expect(((await evil.json()) as { detail?: { code?: string } }).detail?.code).toBe("csrf_origin");
     expect(readClaims(created.id)).toHaveLength(before);
+    expect(readClaims(created.id)[0]?.auditorBotId).toBe(auditor.id);
+  });
+
+  test("the stored claim carries the verified Auditor id, not a body actor", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const auditor = getFloorAuditor(created.id)!;
+    const developer = await addFactoryBot(created, "developer", { name: "NotTheAuditor" });
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const res = await postClaim(
+      created.id,
+      run.secret,
+      claimBody({
+        auditorId: developer.id,
+        role: "auditor",
+        actor: { type: "bot", id: developer.id, role: "auditor" },
+        auditorBotId: developer.id,
+        producerBotId: developer.id,
+      }),
+      {},
+      { origin: null },
+    );
+    expect(res.status).toBe(200);
+    const stored = readClaims(created.id);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.auditorBotId).toBe(auditor.id);
+    expect(stored[0]?.auditorBotId).not.toBe(developer.id);
+    expect(stored[0]?.producerBotId).toBe(developer.id);
   });
 
   test("a cookie session without Origin still fails the CSRF origin check", async () => {

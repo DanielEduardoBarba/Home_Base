@@ -16,9 +16,30 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { logError } from "./console_log";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 
 const KEY_PATH = join(RUNTIME_DIR, "secrets_vault.key");
+const VAULT_KEY_BYTES = 32;
+
+/** A vault key file that exists but is not exactly 32 bytes. The file is left as it was. */
+export class VaultKeyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VaultKeyError";
+  }
+}
+
+let keyPathForTests: string | null = null;
+
+/** Tests point the vault key at a temp file. Production uses secrets_vault.key. */
+export function _setVaultKeyPathForTests(path: string | null): void {
+  keyPathForTests = path;
+}
+
+function vaultKeyPath(): string {
+  return keyPathForTests || KEY_PATH;
+}
 const CURSOR_KEY_PATH = join(RUNTIME_DIR, "cursor_api_key.enc");
 /** Non-secret display placeholder only (first/last 4). Never store the full key here. */
 const CURSOR_HINT_PATH = join(RUNTIME_DIR, "cursor_api_key.hint");
@@ -76,21 +97,54 @@ function clearHintFile(path: string): void {
   }
 }
 
-function vaultKey(): Buffer {
+function refuseVaultKey(message: string): never {
+  logError(message, "boot");
+  throw new VaultKeyError(message);
+}
+
+/**
+ * Load the AES-256 vault key. A missing file is created (mode 0600).
+ * An existing file is used only when it is exactly 32 bytes. Any other
+ * length is logged and refused, and the file is not replaced.
+ */
+export function ensureVaultKey(): Buffer {
   ensureRuntimeDirs();
   mkdirSync(RUNTIME_DIR, { recursive: true });
-  if (existsSync(KEY_PATH)) {
-    const raw = readFileSync(KEY_PATH);
-    if (raw.length >= 32) return raw.subarray(0, 32);
+  const path = vaultKeyPath();
+  if (existsSync(path)) {
+    let raw: Buffer;
+    try {
+      raw = readFileSync(path);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      return refuseVaultKey(
+        `secrets vault key at ${path} could not be read (${why}); refusing to replace it`,
+      );
+    }
+    if (raw.length !== VAULT_KEY_BYTES) {
+      return refuseVaultKey(
+        `secrets vault key at ${path} is ${raw.length} bytes, not ${VAULT_KEY_BYTES}; refusing to start and leaving the file unchanged`,
+      );
+    }
+    return Buffer.from(raw);
   }
-  const key = randomBytes(32);
-  writeFileSync(KEY_PATH, key, { mode: 0o600 });
+  const key = randomBytes(VAULT_KEY_BYTES);
+  writeFileSync(path, key, { mode: 0o600 });
   try {
-    chmodSync(KEY_PATH, 0o600);
+    chmodSync(path, 0o600);
   } catch {
     /* ignore */
   }
   return key;
+}
+
+/** Boot check. A bad key throws VaultKeyError after a logged error. */
+export function bootSecretsVault(): void {
+  ensureVaultKey();
+}
+
+function vaultKey(): Buffer {
+  return ensureVaultKey();
 }
 
 export function encryptSecret(plain: string): string {

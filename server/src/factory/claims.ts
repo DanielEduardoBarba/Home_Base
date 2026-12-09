@@ -38,6 +38,11 @@ export type ClaimRecord = {
   evidenceShows: string;
   verdict: ClaimVerdict;
   producerBotId?: string;
+  /**
+   * Bot id from the verified run credential that recorded the claim.
+   * Never taken from the request body.
+   */
+  auditorBotId?: string;
   itemId?: string;
   retryNo?: number;
   escalated?: boolean;
@@ -59,6 +64,8 @@ export type AppendClaimInput = {
   evidenceShows?: string;
   verdict: ClaimVerdict;
   producerBotId?: string;
+  /** Verified Auditor id. The route sets this from the run credential. */
+  auditorBotId?: string;
   itemId?: string;
   retryNo?: number;
   escalated?: boolean;
@@ -206,6 +213,7 @@ function scrubRow(row: ClaimRecord): ClaimRecord {
     evidenceRef: scrubText(row.evidenceRef || ""),
     evidenceShows: scrubText(row.evidenceShows || ""),
     ...(row.producerBotId ? { producerBotId: scrubText(row.producerBotId) } : {}),
+    ...(row.auditorBotId ? { auditorBotId: scrubText(row.auditorBotId) } : {}),
     ...(row.itemId ? { itemId: scrubText(row.itemId) } : {}),
   };
 }
@@ -242,6 +250,7 @@ export function appendClaim(input: AppendClaimInput): ClaimRecord {
     const { seq: lastSeq, hash: prevHash } = tailMeta(floorId);
     const seq = lastSeq + 1;
     const producer = String(input.producerBotId || "").trim();
+    const auditorBotId = String(input.auditorBotId || "").trim();
     const itemId = String(input.itemId || "").trim();
     const withoutHash: Omit<ClaimRecord, "hash"> = {
       id: newClaimId(ts),
@@ -256,6 +265,7 @@ export function appendClaim(input: AppendClaimInput): ClaimRecord {
       verdict,
       prevHash,
       ...(producer ? { producerBotId: scrubText(producer).slice(0, 128) } : {}),
+      ...(auditorBotId ? { auditorBotId: scrubText(auditorBotId).slice(0, 128) } : {}),
       ...(itemId ? { itemId: scrubText(itemId).slice(0, 128) } : {}),
       ...(input.retryNo != null ? { retryNo: input.retryNo } : {}),
       ...(input.escalated ? { escalated: true } : {}),
