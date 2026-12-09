@@ -132,16 +132,12 @@ export type BuiltOperatorCmd = {
  * When `cwd` is set, drop privileges to that checkout's owner (HB-OWN-01).
  * Exported for unit tests.
  *
- * Home Base git must not wait on a global commit.gpgsign or core.fsmonitor.
- * These keys are appended last so they win over ~/.gitconfig and over a
- * GIT_CONFIG_GLOBAL file. Child git (a pre-push hook) inherits them.
- * Commits made by homebased are unsigned.
+ * Home Base git keeps the user's commit.gpgsign setting. core.fsmonitor is
+ * forced off so a host fsmonitor program cannot stall status, commit, or push.
+ * A signing program that does not finish is killed after about 10s.
  */
 export function pinHomebaseGitEnv(env: NodeJS.ProcessEnv): void {
-  const pins: Array<[string, string]> = [
-    ["commit.gpgsign", "false"],
-    ["core.fsmonitor", "false"],
-  ];
+  const pins: Array<[string, string]> = [["core.fsmonitor", "false"]];
   let n = Number(env.GIT_CONFIG_COUNT || "0");
   if (!Number.isFinite(n) || n < 0) n = 0;
   for (const [key, value] of pins) {
@@ -163,7 +159,7 @@ export function pinHomebaseGitEnv(env: NodeJS.ProcessEnv): void {
 export function buildOperatorCmd(
   cmd: string,
   args: string[],
-  opts: { forceLoginEnv?: boolean; cwd?: string } = {},
+  opts: { forceLoginEnv?: boolean; cwd?: string; extraEnv?: NodeJS.ProcessEnv } = {},
 ): BuiltOperatorCmd | { error: string } {
   if (!ALLOWED_BINS.has(cmd)) {
     return { error: `binary not allow-listed: ${cmd}` };
@@ -218,6 +214,7 @@ export function buildOperatorCmd(
     env[`GIT_CONFIG_VALUE_${n}`] = "*";
   }
   if (cmd === "git") pinHomebaseGitEnv(env);
+  if (opts.extraEnv) Object.assign(env, opts.extraEnv);
 
   const bin = resolveBin(cmd, env.PATH || process.env.PATH || "") || cmd;
   let argv = [bin, ...args];
@@ -244,34 +241,79 @@ export function buildOperatorCmd(
 export type OperatorCmdRunner = (
   cmd: string,
   args: string[],
-  opts?: { cwd?: string; timeoutMs?: number; forceLoginEnv?: boolean },
+  opts?: { cwd?: string; timeoutMs?: number; forceLoginEnv?: boolean; extraEnv?: NodeJS.ProcessEnv },
 ) => OperatorCmdResult;
+
+const SIGNING_TIMEOUT_MS = 10_000;
+
+function gitPrimarySubcommand(args: string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    if (a === "--") break;
+    if (a === "-c" || a === "-C" || a === "--git-dir" || a === "--work-tree" || a === "--namespace") {
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("-")) continue;
+    return a;
+  }
+  return "";
+}
+
+function prePushHookExists(cwd: string | undefined): boolean {
+  if (!cwd) return false;
+  if (existsSync(join(cwd, ".git", "hooks", "pre-push"))) return true;
+  const listed = spawnSync(
+    "git",
+    ["-C", cwd, "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "config", "--get", "core.hooksPath"],
+    { encoding: "utf8", timeout: 2_000 },
+  );
+  const dir = String(listed.stdout || "").trim();
+  if (!dir) return false;
+  const abs = dir.startsWith("/") ? dir : join(cwd, dir);
+  return existsSync(join(abs, "pre-push"));
+}
+
+function commandMaySign(cmd: string, args: string[], cwd: string | undefined): boolean {
+  if (cmd !== "git") return false;
+  const sub = gitPrimarySubcommand(args);
+  if (sub === "commit") return true;
+  return sub === "push" && prePushHookExists(cwd);
+}
 
 function defaultOperatorRunner(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; timeoutMs?: number; forceLoginEnv?: boolean } = {},
+  opts: { cwd?: string; timeoutMs?: number; forceLoginEnv?: boolean; extraEnv?: NodeJS.ProcessEnv } = {},
 ): OperatorCmdResult {
   const built = buildOperatorCmd(cmd, args, {
     forceLoginEnv: opts.forceLoginEnv,
     cwd: opts.cwd,
+    extraEnv: opts.extraEnv,
   });
   if ("error" in built) {
     return { code: 1, stdout: "", stderr: built.error, argv: [cmd, ...args] };
   }
+  const signing = commandMaySign(cmd, args, opts.cwd);
+  const timeout = signing
+    ? Math.min(opts.timeoutMs ?? SIGNING_TIMEOUT_MS, SIGNING_TIMEOUT_MS)
+    : (opts.timeoutMs ?? 180_000);
   const r = spawnSync(built.file, built.args, {
     cwd: opts.cwd,
     encoding: "utf8",
-    timeout: opts.timeoutMs ?? 180_000,
+    timeout,
+    killSignal: "SIGKILL",
     maxBuffer: 8 * 1024 * 1024,
     env: built.env,
   });
+  const timedOut = (r.error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT";
+  let stderr = (r.stderr || "").toString();
+  if (!stderr && r.error) stderr = String(r.error.message);
+  if (signing && timedOut) stderr = `commit signing timed out\n${stderr}`.trim();
   return {
     code: r.status,
     stdout: (r.stdout || "").toString(),
-    stderr:
-      (r.stderr || "").toString() ||
-      (r.error ? String(r.error.message) : ""),
+    stderr,
     argv: built.argv,
   };
 }
@@ -286,7 +328,7 @@ export function _setOperatorCmdRunnerForTests(next: OperatorCmdRunner | null): v
 export function runOperatorCmd(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; timeoutMs?: number; forceLoginEnv?: boolean } = {},
+  opts: { cwd?: string; timeoutMs?: number; forceLoginEnv?: boolean; extraEnv?: NodeJS.ProcessEnv } = {},
 ): OperatorCmdResult {
   return runner(cmd, args, opts);
 }

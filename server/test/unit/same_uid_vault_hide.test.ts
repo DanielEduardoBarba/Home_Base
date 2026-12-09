@@ -78,4 +78,33 @@ describe("same-uid children cannot read the vault key", () => {
     });
     expectEnoent(held.status, held.stdout || "", held.stderr || "");
   });
+
+  test("same-uid chat SDK child (no runtime isolate) gets ENOENT on the vault key and cannot read the parent", () => {
+    ensureVaultKey();
+    const keyPath = vaultKeyFilePath();
+    const marker = `HB_PARENT_MARKER_${process.pid}`;
+    const prev = process.env.HB_CHAT_PARENT_MARKER;
+    process.env.HB_CHAT_PARENT_MARKER = marker;
+    const script = [
+      `msg=$(cat ${JSON.stringify(keyPath)} 2>&1 1>/dev/null || true)`,
+      `case "$msg" in *"No such file"*) echo VAULT:enoent ;; "") echo VAULT:readable ;; *) echo VAULT:other ;; esac`,
+      `if cat /proc/${process.pid}/environ >/dev/null 2>&1; then echo ENV:readable; else echo ENV:hidden; fi`,
+      `if head -c 1 /proc/${process.pid}/mem >/dev/null 2>&1; then echo MEM:readable; else echo MEM:hidden; fi`,
+    ].join("; ");
+    try {
+      const argv = vaultHidingArgv(["/bin/sh", "-c", script]);
+      expect(argv.slice(0, 8).join(" ")).toContain("--unshare-pid");
+      const started = Date.now();
+      const ran = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8", env: process.env, timeout: 15_000 });
+      expect(Date.now() - started).toBeLessThan(15_000);
+      const out = `${ran.stdout || ""}\n${ran.stderr || ""}`;
+      expect(out).toContain("VAULT:enoent");
+      expect(out).toContain("ENV:hidden");
+      expect(out).toContain("MEM:hidden");
+      expect(out).not.toContain(marker);
+    } finally {
+      if (prev === undefined) delete process.env.HB_CHAT_PARENT_MARKER;
+      else process.env.HB_CHAT_PARENT_MARKER = prev;
+    }
+  });
 });

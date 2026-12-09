@@ -138,17 +138,19 @@ export function createStubRoles(script: StubScript, ctx: { repoCwd: string }): S
       await sleep(step.delayMs || 0);
       if (step.ok === false) return { ok: false, error: step.error || "scripted worker failure" };
       if (Object.keys(step.writes || {}).length || step.commitMessage) {
+        // Writes and git commit stay inside the project. They do not fetch,
+        // push, or call the network, so the sandbox drops the net namespace.
         if (!probeSandbox().ok) return { ok: false, error: "sandbox unavailable" };
         for (const [rel, content] of Object.entries(step.writes || {})) {
           const b64 = Buffer.from(content).toString("base64");
           const dir = dirname(rel);
           const cmd = `mkdir -p -- ${shq(dir)} && printf %s ${shq(b64)} | base64 -d > ${shq(rel)}`;
-          const ran = runProjectCommandSync({ cwd: ctx.repoCwd, command: cmd, network: true, readOnlyGit: false });
+          const ran = runProjectCommandSync({ cwd: ctx.repoCwd, command: cmd, network: false, readOnlyGit: false });
           if (ran.sandboxUnavailable || ran.code !== 0) return { ok: false, error: "sandbox unavailable" };
         }
         if (step.commitMessage) {
           const cmd = `git add -A && git -c user.name=stub -c user.email=stub@example.invalid commit -m ${shq(step.commitMessage)} --allow-empty`;
-          const ran = runProjectCommandSync({ cwd: ctx.repoCwd, command: cmd, network: true, readOnlyGit: false });
+          const ran = runProjectCommandSync({ cwd: ctx.repoCwd, command: cmd, network: false, readOnlyGit: false });
           if (ran.sandboxUnavailable || ran.code !== 0) return { ok: false, error: "sandbox unavailable" };
         }
       }

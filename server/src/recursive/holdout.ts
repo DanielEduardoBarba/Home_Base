@@ -5,6 +5,7 @@
  * Removal is not implemented.
  */
 import { spawnSync } from "node:child_process";
+import { safeGitArgv, safeGitEnv } from "./safe_git";
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -270,7 +271,8 @@ export function gitCheckoutSeal(cwd: string): GitSeal {
 }
 
 function spawnSyncGit(args: string[], cwd: string): string {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  const argv = safeGitArgv(["git", ...args], cwd);
+  const r = spawnSync(argv[0]!, argv.slice(1), { cwd, encoding: "utf8", env: safeGitEnv(process.env) });
   return r.stdout || "";
 }
 

@@ -49,6 +49,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { RUNTIME_DIR } from "../config";
 import { runOperatorCmd } from "../operator_git_env";
+import { safeGitArgv, safeGitEnv } from "./safe_git";
 import { resolveProjectOwner } from "../project_owner";
 import { redactSecrets } from "../redact";
 import { holdoutStoreDir } from "./holdout";
@@ -866,6 +867,8 @@ export function buildIsolatedCommandArgv(opts: {
 /**
  * SDK worker argv. bwrap is always the outer process. On uid 0, setpriv is
  * inside bwrap (`bwrap ... -- setpriv ... -- worker`), never instead of it.
+ * network is true, so this process is not passed --unshare-net: it can open
+ * a connection to any host, not only the Cursor API. There is no egress allow-list.
  */
 export function buildWorkerHostArgv(opts: {
   bwrap: string;
@@ -1293,7 +1296,7 @@ function makeTools(
     try {
       const proc = Bun.spawn(full, {
         cwd: ctx.worktree,
-        env,
+        env: full === argv ? safeGitEnv(env) : env,
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
@@ -1370,7 +1373,8 @@ function makeTools(
           hiddenPaths: opts.hiddenPaths,
         });
       }
-      const r = await exec(d.argv, sandboxed ?? d.argv);
+      const launched = sandboxed ? d.argv : safeGitArgv(d.argv, ctx.worktree);
+      const r = await exec(launched, sandboxed ?? launched);
       const entry: CommandLogEntry = {
         ...base,
         allowed: true,
@@ -1418,7 +1422,8 @@ function makeTools(
 // ---------------------------------------------------------------------------
 
 function git(cwd: string, args: string[], timeoutMs = 30_000): { code: number | null; stdout: string; stderr: string } {
-  const r = runOperatorCmd("git", args, { cwd, timeoutMs });
+  const argv = safeGitArgv(["git", ...args], cwd);
+  const r = runOperatorCmd("git", argv.slice(1), { cwd, timeoutMs, extraEnv: safeGitEnv() });
   return { code: r.code, stdout: r.stdout, stderr: r.stderr };
 }
 

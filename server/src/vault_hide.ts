@@ -1,8 +1,9 @@
 /**
  * Hide the Home Base runtime (vault key, QA run store) from a same-uid child.
- * An empty tmpfs is mounted on the runtime directory. The parent process is
- * unchanged and can still read the key. No bwrap on this host means the argv
- * is unchanged.
+ * An empty tmpfs is mounted on the runtime directory, and the child gets its
+ * own PID namespace so it cannot read the parent's /proc environ or mem.
+ * The parent process is unchanged and can still read the key. No bwrap on
+ * this host means the argv is unchanged.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
@@ -19,6 +20,7 @@ export function vaultHidingArgv(cmd: string[]): string[] {
   }
   return [
     bwrap,
+    "--unshare-pid",
     "--bind", "/", "/",
     "--dev", "/dev",
     "--proc", "/proc",
