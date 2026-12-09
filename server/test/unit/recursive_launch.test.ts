@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -49,7 +49,10 @@ describe("production launch path (no test overrides): stub only via launch-time 
     expect(out.recursive.blockedAttempts).toBe(3);
     // the stub worker wrote src/a.ts in the repo (that is the "worker"); nothing else changed; remote untouched
     expect(lsRemote(fx)).toBe(before.remote);
-    expect(repoState(fx)).not.toBe(before.state); // src/a.ts modified by the scripted worker
+    // File bytes, not only git status: a same-size edit plus a leaked GIT_DIR
+    // or fsmonitor used to make porcelain stay empty while the worker had run.
+    expect(readFileSync(join(fx.repo, "src/a.ts"), "utf8")).toBe("export const a = 3;\n");
+    expect(repoState(fx)).not.toBe(before.state);
     expect(repoState(fx)).toContain("M src/a.ts");
     expect(repoState(fx).split("--")[0]).not.toContain("src/index.ts");
   });

@@ -907,62 +907,57 @@ export function createGithubRepoFromWorkspace(opts: {
     }
   }
 
-  // Never force-push. The branch name is the one this publish captured,
-  // pushed as a full refspec. Protected names are allowed here because the
-  // operator is creating those branches, not following HEAD or upstream.
-  const named = run("git", ["symbolic-ref", "--short", "HEAD"], { cwd, timeoutMs: 10_000 });
-  const publishBranch = (named.stdout || "").trim();
-  const publish = explicitPushPlan(publishBranch, { allowProtected: true });
-  if ("error" in publish) return plainError(publish.error);
-  const push = run("git", publish.args, {
-    cwd,
-    timeoutMs: 300_000,
-  });
-  if (push.code !== 0) {
+  // allowProtected only for development and development_grok, and only after
+  // this same call created the GitHub repo and ls-remote showed no refs.
+  // The branch names are these constants. HEAD is not read.
+  const listing = run("git", ["ls-remote", "origin"], { cwd, timeoutMs: 60_000 });
+  if (listing.code !== 0) {
+    return plainError((listing.stderr || listing.stdout || "ls-remote failed").slice(0, 400));
+  }
+  const remoteEmpty = listing.stdout.split("\n").every((line) => !line.trim());
+  if (!remoteEmpty) {
     return {
       ok: false,
-      error: (push.stderr || push.stdout || "git push failed").slice(0, 500),
+      error: "refusing to push protected branches: remote already has refs",
       data: {
         origin: originUrl(cwd),
         pushed: false,
         initialCommit,
         gitignore: gi,
-        note: "Repo may exist on GitHub; push failed (no force used).",
       },
     };
   }
 
-  // Dan's branch flow: development_grok (+ optional development) from HEAD.
-  const grok = ensureDevelopmentGrok(cwd);
   let developmentCreated = false;
-  const hasDev = run(
-    "git",
-    ["show-ref", "--verify", "--quiet", "refs/heads/development"],
-    { cwd, timeoutMs: 10_000 },
-  );
-  if (hasDev.code !== 0) {
-    const mk = run("git", ["branch", "development"], {
+  let grokCreated = false;
+  for (const branch of [DEV_BRANCH, "development"] as const) {
+    const has = run("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
       cwd,
-      timeoutMs: 15_000,
+      timeoutMs: 10_000,
     });
-    developmentCreated = mk.code === 0;
-  }
-  if (grok.ok) {
-    const grokPush = explicitPushPlan(DEV_BRANCH, { allowProtected: true });
-    if (!("error" in grokPush)) {
-      run("git", grokPush.args, {
-        cwd,
-        timeoutMs: 300_000,
-      });
+    if (has.code !== 0) {
+      const mk = run("git", ["branch", branch], { cwd, timeoutMs: 15_000 });
+      if (mk.code !== 0) {
+        return plainError((mk.stderr || mk.stdout || `could not create ${branch}`).slice(0, 400));
+      }
+      if (branch === DEV_BRANCH) grokCreated = true;
+      else developmentCreated = true;
     }
-  }
-  if (developmentCreated || hasDev.code === 0) {
-    const devPush = explicitPushPlan("development", { allowProtected: true });
-    if (!("error" in devPush)) {
-      run("git", devPush.args, {
-        cwd,
-        timeoutMs: 300_000,
-      });
+    const plan = explicitPushPlan(branch, { allowProtected: true });
+    if ("error" in plan) return plainError(plan.error);
+    const pushed = run("git", plan.args, { cwd, timeoutMs: 300_000 });
+    if (pushed.code !== 0) {
+      return {
+        ok: false,
+        error: (pushed.stderr || pushed.stdout || "git push failed").slice(0, 500),
+        data: {
+          origin: originUrl(cwd),
+          pushed: false,
+          initialCommit,
+          gitignore: gi,
+          note: "Repo may exist on GitHub; push failed (no force used).",
+        },
+      };
     }
   }
 
@@ -976,8 +971,8 @@ export function createGithubRepoFromWorkspace(opts: {
       pushed: true,
       initialCommit,
       gitignore: gi,
-      developmentGrok: grok.data || null,
-      developmentBranch: developmentCreated || hasDev.code === 0,
+      developmentGrok: { branch: DEV_BRANCH, created: grokCreated },
+      developmentBranch: true,
     },
   };
 }

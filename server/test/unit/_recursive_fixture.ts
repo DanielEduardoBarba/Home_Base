@@ -6,14 +6,21 @@ import { spawnSync } from "node:child_process";
 
 process.env.HOMEBASE_OPERATOR_GIT_ENV = "0";
 
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of GIT_DISCOVERY) delete env[key];
+  return env;
+}
+
 /** Host global gitconfig must not sign or attach fsmonitor to a temp repo. */
 function pinLocalGit(cwd: string): void {
-  const probe = spawnSync("git", ["rev-parse", "--git-dir"], { cwd, encoding: "utf8" });
+  const env = gitEnv();
+  const probe = spawnSync("git", ["rev-parse", "--git-dir"], { cwd, encoding: "utf8", env });
   if (probe.status !== 0 || !String(probe.stdout || "").trim()) return;
   for (const key of ["commit.gpgsign", "core.fsmonitor"] as const) {
-    const cur = spawnSync("git", ["config", "--local", "--get", key], { cwd, encoding: "utf8" });
+    const cur = spawnSync("git", ["config", "--local", "--get", key], { cwd, encoding: "utf8", env });
     if (cur.status === 0 && String(cur.stdout || "").trim() === "false") continue;
-    spawnSync("git", ["config", "--local", key, "false"], { cwd, encoding: "utf8" });
+    spawnSync("git", ["config", "--local", key, "false"], { cwd, encoding: "utf8", env });
   }
 }
 
@@ -25,12 +32,31 @@ function gitSubcommand(args: string[]): string {
   return "";
 }
 
+const GIT_DISCOVERY = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CEILING_DIRECTORIES",
+];
+
 export function sh(cwd: string, cmd: string, args: string[]): string {
   if (cmd === "git") pinLocalGit(cwd);
-  const r = spawnSync(cmd, args, {
+  const env = gitEnv();
+  env.GIT_AUTHOR_NAME = "t";
+  env.GIT_AUTHOR_EMAIL = "t@example.invalid";
+  env.GIT_COMMITTER_NAME = "t";
+  env.GIT_COMMITTER_EMAIL = "t@example.invalid";
+  const argv = cmd === "git"
+    ? ["-c", "core.fsmonitor=", "-c", "core.untrackedCache=false", ...args]
+    : args;
+  const r = spawnSync(cmd, argv, {
     cwd,
     encoding: "utf8",
-    env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" },
+    env,
   });
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed: ${r.stderr}`);
   if (cmd === "git" && (gitSubcommand(args) === "init" || gitSubcommand(args) === "clone")) pinLocalGit(cwd);

@@ -72,7 +72,21 @@ function sdkLookupReplica(cwd: string, workerEnv: Record<string, string>): { kin
 }
 
 describe("SDK worker env strips the same discovery vars as our check", () => {
+  const leaked = ["GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_COMMON_DIR"] as const;
+  const saved: Record<string, string | undefined> = {};
+  const remember = () => {
+    for (const key of leaked) saved[key] = process.env[key];
+  };
+  const restore = () => {
+    for (const key of leaked) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  };
+
   test("GIT_DIR in Home Base's env pointing at a planted repo: worker has no GIT_DIR; our check and the SDK replica agree; planted hooks never load", () => {
+    remember();
+    try {
     const planted = join(tmp, "planted");
     git(planted);
     mkdirSync(join(planted, ".cursor"), { recursive: true });
@@ -114,9 +128,14 @@ describe("SDK worker env strips the same discovery vars as our check", () => {
     expect(existsSync(join(ws, ".cursor", "hooks.json"))).toBe(true);
     expect(readFileSync(join(ws, ".cursor", "hooks.json"), "utf8")).not.toContain("planted-hook");
     expect(readFileSync(join(planted, ".cursor", "hooks.json"), "utf8")).toContain("planted-hook");
+    } finally {
+      restore();
+    }
   });
 
   test("injected env cannot put GIT_DIR back; every spawn path uses the stripped builder", () => {
+    remember();
+    try {
     process.env.GIT_DIR = "/from-homebase";
     process.env.GIT_CEILING_DIRECTORIES = "/";
     const seat = detectSeatUser();
@@ -152,14 +171,22 @@ describe("SDK worker env strips the same discovery vars as our check", () => {
     expect(gitroot.GIT_DISCOVERY_VARS).toContain("GIT_CEILING_DIRECTORIES");
     expect(gitroot.GIT_DISCOVERY_VARS).toContain("GIT_COMMON_DIR");
     expect(host).toMatch(/import \{[^}]*stripGitDiscoveryVars[^}]*\} from "\.\/bot_hook_gitroot"/);
+    } finally {
+      restore();
+    }
   });
 
   test("stripGitDiscoveryFromProcessEnv clears this process before Agent.create would inherit it", () => {
+    remember();
+    try {
     process.env.GIT_DIR = "/should-not-leak";
     process.env.GIT_WORK_TREE = "/neither";
     const removed = gitroot.stripGitDiscoveryFromProcessEnv();
     expect(removed).toEqual(expect.arrayContaining(["GIT_DIR", "GIT_WORK_TREE"]));
     expect(process.env.GIT_DIR).toBeUndefined();
     expect(process.env.GIT_WORK_TREE).toBeUndefined();
+    } finally {
+      restore();
+    }
   });
 });

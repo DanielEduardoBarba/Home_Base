@@ -73,8 +73,12 @@ test("explicit push plan names full refs and refuses protected destinations and 
     expect("error" in refused).toBe(true);
     if ("error" in refused) expect(refused.error).toContain("protected");
   }
-  const allowed = explicitPushPlan("main", { allowProtected: true });
-  expect("error" in allowed).toBe(false);
+  const mainAllowed = explicitPushPlan("main", { allowProtected: true });
+  expect("error" in mainAllowed).toBe(true);
+  const dev = explicitPushPlan("development", { allowProtected: true });
+  const grok = explicitPushPlan("development_grok", { allowProtected: true });
+  expect("error" in dev).toBe(false);
+  expect("error" in grok).toBe(false);
   expect(isArgvAllowed(["push", "-u", "origin", "refs/heads/feature:refs/heads/feature"])).toBe(true);
 });
 

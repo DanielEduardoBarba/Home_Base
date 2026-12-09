@@ -563,12 +563,23 @@ function objectHasSignature(cwd: string, oid: string, env: NodeJS.ProcessEnv): b
 }
 
 /**
+ * Local branch and tag refs only. refs/remotes/* are not touched, and this
+ * never runs push, push --delete, or update-ref on a remote URL.
+ * A pre-existing local ref is moved back to its old object. A ref this
+ * command created is deleted. Upstream config (branch.*.remote / merge) is
+ * not a ref and is left alone.
+ */
+function isLocalHeadOrTag(ref: string): boolean {
+  return ref.startsWith("refs/heads/") || ref.startsWith("refs/tags/");
+}
+
+/**
  * git 2.43 `sign_buffer_ssh` returns the signer's positive exit code.
  * `build_tag_object` only aborts when `do_sign() < 0`, so an ssh tag
  * failure still writes an unsigned annotated tag and git exits 0.
  * openpgp/x509 return -1, which is why a hanging openpgp `-m` test
- * saw no tag. Drop any ref this command created without a signature,
- * and put a pre-existing ref back. Never delete a ref that was already there.
+ * saw no tag. Drop any local ref this command created without a signature,
+ * and put a pre-existing local ref back.
  */
 function rollbackUnsignedObjects(
   cwd: string,
@@ -578,6 +589,7 @@ function rollbackUnsignedObjects(
   const after = snapshotRefs(cwd, env);
   let removed = false;
   for (const [ref, oid] of after) {
+    if (!isLocalHeadOrTag(ref)) continue;
     if (before.get(ref) === oid) continue;
     const signed = objectHasSignature(cwd, oid, env);
     if (signed !== false) continue;

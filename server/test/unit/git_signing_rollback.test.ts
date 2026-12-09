@@ -331,3 +331,121 @@ for (const format of ["openpgp", "x509", "ssh"] as const) {
     }
   });
 }
+
+function lsRemoteText(remote: string): string {
+  const r = spawnSync("git", ["ls-remote", remote], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(r.stderr || "ls-remote");
+  return r.stdout;
+}
+
+test("failing signed commit restores the local branch and leaves upstream and the remote alone", () => {
+  const prev = captureEnv();
+  const root = mkdtempSync(join(tmpdir(), "hb-up-cmt-"));
+  const signer = join(root, "sign");
+  writeSigner(
+    signer,
+    "#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED D 1 1 00 0000000000000000' >&2\nexit 0\n",
+  );
+  const repo = join(root, "repo");
+  const remote = join(root, "remote.git");
+  const cfg = join(root, "gitconfig");
+  writeFileSync(cfg, configText("openpgp", signer, "commit", join(root, "missing-key")));
+  signingEnv(cfg);
+  try {
+    initRepo(repo);
+    spawnSync("git", ["init", "--bare", "-b", "main", remote], { encoding: "utf8" });
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "remote", "add", "origin", remote]);
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "push", "origin", "refs/heads/main:refs/heads/main"]);
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "branch", "feature"]);
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "checkout", "feature"]);
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "config", "branch.feature.remote", "origin"]);
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "config", "branch.feature.merge", "refs/heads/other"]);
+    const headBefore = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    const before = lsRemoteText(remote);
+    const committed = runOperatorCmd(
+      "git",
+      ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "--allow-empty", "-m", "unsigned"],
+      { cwd: repo, timeoutMs: 20_000 },
+    );
+    expect(committed.code).not.toBe(0);
+    const headAfter = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    expect(headAfter).toBe(headBefore);
+    const merge = spawnSync("git", ["-C", repo, "config", "--get", "branch.feature.merge"], { encoding: "utf8" });
+    const upstream = spawnSync("git", ["-C", repo, "config", "--get", "branch.feature.remote"], { encoding: "utf8" });
+    expect(merge.stdout.trim()).toBe("refs/heads/other");
+    expect(upstream.stdout.trim()).toBe("origin");
+    expect(lsRemoteText(remote)).toBe(before);
+  } finally {
+    restoreEnv(prev);
+  }
+});
+
+test("failing signed tag leaves the branch, its upstream, and the remote untouched", () => {
+  const prev = captureEnv();
+  const root = mkdtempSync(join(tmpdir(), "hb-up-tag-"));
+  const signer = join(root, "sign");
+  writeSigner(signer, "#!/bin/sh\necho 'commit signing timed out' >&2\nexit 1\n");
+  const repo = join(root, "repo");
+  const remote = join(root, "remote.git");
+  const cfg = join(root, "gitconfig");
+  writeFileSync(cfg, configText("ssh", signer, "tag", join(root, "missing-key")));
+  signingEnv(cfg);
+  try {
+    initRepo(repo);
+    spawnSync("git", ["init", "--bare", "-b", "main", remote], { encoding: "utf8" });
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "remote", "add", "origin", remote]);
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "push", "origin", "refs/heads/main:refs/heads/main"]);
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "config", "branch.main.remote", "origin"]);
+    spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "config", "branch.main.merge", "refs/heads/other"]);
+    const headBefore = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    const before = lsRemoteText(remote);
+    const tagged = runOperatorCmd(
+      "git",
+      ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "tag", "-s", "-m", "signed", "qa-tag"],
+      { cwd: repo, timeoutMs: 20_000 },
+    );
+    expect(tagged.code).not.toBe(0);
+    expect(refExists(repo, "refs/tags/qa-tag")).toBe(false);
+    expect(spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim()).toBe(headBefore);
+    expect(spawnSync("git", ["-C", repo, "config", "--get", "branch.main.merge"], { encoding: "utf8" }).stdout.trim()).toBe("refs/heads/other");
+    expect(spawnSync("git", ["-C", repo, "config", "--get", "branch.main.remote"], { encoding: "utf8" }).stdout.trim()).toBe("origin");
+    expect(lsRemoteText(remote)).toBe(before);
+  } finally {
+    restoreEnv(prev);
+  }
+});
+
+test("hanging signer push leaves ls-remote byte-identical and deletes nothing", () => {
+  const prev = captureEnv();
+  const root = mkdtempSync(join(tmpdir(), "hb-push-bytes-"));
+  const signer = join(root, "sign");
+  writeSigner(signer, "#!/bin/sh\nsleep 30\nexit 1\n");
+  const key = join(root, "id_ed25519");
+  spawnSync("ssh-keygen", ["-t", "ed25519", "-N", "", "-q", "-f", key]);
+  const cfg = join(root, "gitconfig");
+  writeFileSync(cfg, configText("ssh", signer, "push", key));
+  const repo = join(root, "repo");
+  const remote = join(root, "remote.git");
+  signingEnv(cfg);
+  try {
+    initRepo(repo);
+    spawnSync("git", ["init", "--bare", "-b", "main", remote], { encoding: "utf8" });
+    spawnSync("git", ["-C", remote, "config", "receive.certNonceSeed", "homebase-test-nonce"]);
+    spawnSync("git", ["-C", repo, "-c", "push.gpgSign=false", "remote", "add", "origin", remote]);
+    spawnSync("git", ["-C", repo, "-c", "push.gpgSign=false", "push", "origin", "refs/heads/main:refs/heads/kept"]);
+    const before = lsRemoteText(remote);
+    expect(before).toContain("refs/heads/kept");
+    const started = Date.now();
+    const pushed = runOperatorCmd(
+      "git",
+      ["push", "origin", "refs/heads/main:refs/heads/main"],
+      { cwd: repo, timeoutMs: 60_000 },
+    );
+    expect(Date.now() - started).toBeGreaterThan(8_000);
+    expect(pushed.code).not.toBe(0);
+    expect(lsRemoteText(remote)).toBe(before);
+    expect(lsRemoteText(remote)).toContain("refs/heads/kept");
+  } finally {
+    restoreEnv(prev);
+  }
+}, 20_000);

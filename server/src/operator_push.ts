@@ -12,6 +12,9 @@ import { RUNTIME_DIR } from "./config";
 
 const BASE_PROTECTED = ["development", "development_grok", "main", "master"];
 
+/** allowProtected never covers main or master. Only these two names. */
+const FRESH_PUBLISH_BRANCHES = new Set(["development", "development_grok"]);
+
 export function protectedPushBranches(): Set<string> {
   const out = new Set(BASE_PROTECTED);
   try {
@@ -59,8 +62,12 @@ export function explicitPushPlan(
   });
   if (checked.status !== 0) return { error: "invalid push branch" };
   const dest = branch;
-  if (!opts.allowProtected && protectedPushBranches().has(dest.toLowerCase())) {
-    return { error: `refusing to push protected branch ${dest}` };
+  const destKey = dest.toLowerCase();
+  if (protectedPushBranches().has(destKey)) {
+    // main and master stay refused even when the caller passes allowProtected.
+    if (!(opts.allowProtected && FRESH_PUBLISH_BRANCHES.has(destKey))) {
+      return { error: `refusing to push protected branch ${dest}` };
+    }
   }
   const remote = opts.remote || "origin";
   const refspec = `refs/heads/${dest}:refs/heads/${dest}`;
