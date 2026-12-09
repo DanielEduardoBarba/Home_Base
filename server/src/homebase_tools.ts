@@ -370,6 +370,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_factory_floor_list: "factory",
   homebase_factory_floor_get: "factory",
   homebase_factory_ledger_read: "factory",
+  homebase_factory_claims_read: "factory",
 };
 
 export function normalizeMcpFeatures(
@@ -4559,6 +4560,32 @@ export function buildHomebaseTools(
         );
       },
     };
+    tools.homebase_factory_claims_read = {
+      description:
+        "Read a Factory Floor claims ledger page. Read-only. Optional afterSeq, limit, step, verdict.",
+      parameters: {
+        type: "object",
+        properties: {
+          floorId: { type: "string" },
+          afterSeq: { type: "number" },
+          limit: { type: "number" },
+          step: { type: "string" },
+          verdict: { type: "string" },
+        },
+        required: ["floorId"],
+      },
+      execute: async (args) => {
+        const { factoryClaimsReadPayload } = await import("./factory/tools");
+        return json(
+          factoryClaimsReadPayload(String(args.floorId || ""), {
+            afterSeq: Number(args.afterSeq || 0) || 0,
+            limit: Number(args.limit || 50) || 50,
+            step: args.step != null ? String(args.step) : "",
+            verdict: args.verdict != null ? String(args.verdict) : "",
+          }),
+        );
+      },
+    };
   }
 
   return tools;
@@ -4618,6 +4645,7 @@ const ADMIN_MCP_ONLY = new Set([
   "homebase_factory_floor_list",
   "homebase_factory_floor_get",
   "homebase_factory_ledger_read",
+  "homebase_factory_claims_read",
 ]);
 
 export function buildMcpTools(

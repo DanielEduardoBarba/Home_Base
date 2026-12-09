@@ -5,6 +5,7 @@
 import { HttpError } from "../auth";
 import { listFloorBots } from "./bots";
 import { getFloor, listFloors } from "./floors";
+import { readClaims } from "./claims";
 import { readEntries, verifyChain } from "./ledger";
 import { getProgress } from "./progress";
 
@@ -66,4 +67,20 @@ export function factoryLedgerReadPayload(
   if (stage) entries = entries.filter((e) => e.stage === stage);
   if (actor) entries = entries.filter((e) => e.actor.id === actor || e.actor.type === actor);
   return { floorId: floor.id, entries: entries.slice(0, limit), ledgerIntegrity: verifyChain(floor.id) };
+}
+
+export function factoryClaimsReadPayload(
+  idOrSlug: string,
+  opts?: { afterSeq?: number; limit?: number; step?: string; verdict?: string },
+) {
+  const floor = getFloor(idOrSlug);
+  if (!floor) throw new HttpError(404, "floor not found");
+  const afterSeq = Number(opts?.afterSeq || 0) || 0;
+  const limit = Math.min(Math.max(Number(opts?.limit || 50) || 50, 1), 200);
+  const step = String(opts?.step || "").trim();
+  const verdict = String(opts?.verdict || "").trim();
+  let claims = readClaims(floor.id).filter((row) => row.seq > afterSeq);
+  if (step) claims = claims.filter((row) => row.step === step);
+  if (verdict) claims = claims.filter((row) => row.verdict === verdict);
+  return { floorId: floor.id, claims: claims.slice(0, limit) };
 }

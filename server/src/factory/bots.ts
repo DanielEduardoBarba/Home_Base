@@ -22,6 +22,7 @@ import { evaluateStageGate } from "./signoffs";
 import { isSecretShaped, REDACTED, scrubText } from "./scrub";
 
 export const FLOOR_MANAGER_ROLE = "floor_manager" as const;
+export const AUDITOR_ROLE = "auditor" as const;
 
 /** These roles may appear more than once on a Floor. Every other role is unique. */
 const REPEATABLE_FACTORY_ROLES = new Set(["developer", "qa_tester"]);
@@ -51,14 +52,24 @@ function withFloorBotCreateLock<T>(floorId: string, fn: () => T): Promise<T> {
   return run;
 }
 
-/** List Factory bots attached to a Floor (includes hidden). Not the Bots roster. */
+/**
+ * Factory seats on a Floor (includes the hidden Floor Manager).
+ * The Auditor is not a seat: it stays off this list and off the cap of 12.
+ */
 export function listFloorBots(floorId: string): BotProfile[] {
-  return listFactoryBotsForFloor(floorId);
+  return listFactoryBotsForFloor(floorId).filter((b) => b.factoryRole !== AUDITOR_ROLE);
 }
 
 export function getFloorManager(floorId: string): BotProfile | null {
   return (
     listFloorBots(floorId).find((b) => b.factoryRole === FLOOR_MANAGER_ROLE) ||
+    null
+  );
+}
+
+export function getFloorAuditor(floorId: string): BotProfile | null {
+  return (
+    listFactoryBotsForFloor(floorId).find((b) => b.factoryRole === AUDITOR_ROLE) ||
     null
   );
 }
@@ -110,6 +121,54 @@ export function ensureFloorManager(floor: Floor): BotProfile {
 }
 
 /**
+ * One hidden read-only Auditor per Floor. Not a Factory Bot seat.
+ * Idempotent: returns the existing Auditor when present.
+ */
+export function ensureFloorAuditor(floor: Floor): BotProfile {
+  const existing = getFloorAuditor(floor.id);
+  if (existing) return existing;
+
+  const slugBase = `fa-${floor.slug}`.toLowerCase().slice(0, 48);
+  const name = `Auditor · ${scrubText(floor.name).slice(0, 40)}`;
+  const bot = createHiddenFactoryBot({
+    name,
+    slug: slugBase,
+    label: "Auditor",
+    instructions:
+      "You are the Floor Auditor. You may read the ask, the artifacts, and the raw evidence. You do not edit code or artifacts. A producer summary is not evidence.",
+    factoryFloorId: floor.id,
+    factoryRole: AUDITOR_ROLE,
+    avatar: "AU",
+    chatMode: "ask",
+    side: floorBotSide(floor),
+  });
+
+  const entry = appendEntry({
+    floorId: floor.id,
+    kind: "bot_added",
+    actor: { type: "system", id: "factory" },
+    evidence: [],
+    evidenceNote: "Auditor created",
+    data: {
+      botId: bot.id,
+      role: AUDITOR_ROLE,
+      hidden: true,
+      readOnly: true,
+    },
+    source: "human",
+  });
+  _replaceFloorRecord(
+    scrubFloor({
+      ...(getFloor(floor.id) || floor),
+      ledgerHead: { seq: entry.seq, hash: entry.hash },
+      updatedAt: Date.now(),
+    }),
+  );
+
+  return bot;
+}
+
+/**
  * Add a Factory bot on this Floor. The hidden Floor Manager counts toward the
  * cap of 12. A 13th add is refused. Creates for one Floor are serialized.
  */
@@ -131,6 +190,9 @@ export function addFactoryBot(
   if (!cleanRole) throw new HttpError(400, "role required");
   if (cleanRole === FLOOR_MANAGER_ROLE) {
     throw new HttpError(409, "Floor Manager is created with the Floor");
+  }
+  if (cleanRole === AUDITOR_ROLE) {
+    throw new HttpError(409, "Auditor is created with the Floor");
   }
   const roleSlug = cleanRole.replace(/[^a-z0-9._-]/g, "").slice(0, 24);
   if (!roleSlug || isSecretShaped(roleSlug)) throw new HttpError(400, "role looks like a secret");

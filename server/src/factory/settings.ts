@@ -36,6 +36,8 @@ export const DEFAULT_STAGE_WEIGHTS: Record<FloorStage, number> = {
 export type FloorSettings = {
   defaultModel: string;
   auditorRetries: number;
+  /** Per-Floor Auditor. Off until a human turns it on. */
+  auditorEnabled: boolean;
   recursiveMaxRounds: number;
   autoCreateBots: boolean;
   createSecrets: boolean;
@@ -64,6 +66,7 @@ export type FloorSettings = {
 
 /** Known boolean autonomy / gate toggles. */
 export const TOGGLE_KEYS = [
+  "auditorEnabled",
   "autoCreateBots",
   "createSecrets",
   "vaultAccountLookup",
@@ -153,6 +156,7 @@ function productDefaults(): FloorSettings {
   return {
     defaultModel: "auto",
     auditorRetries: 2,
+    auditorEnabled: false,
     recursiveMaxRounds: 3,
     autoCreateBots: true,
     createSecrets: true,
@@ -179,6 +183,7 @@ function devcon1Defaults(): FloorSettings {
   return {
     defaultModel: "auto",
     auditorRetries: 2,
+    auditorEnabled: false,
     recursiveMaxRounds: 3,
     autoCreateBots: true,
     createSecrets: true, // test/staging only (environmentScope)

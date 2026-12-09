@@ -24,6 +24,7 @@ import {
   slugId,
 } from "../config";
 import { validateWorkspaceName } from "../workspace";
+import { dropFloorClaimsFile } from "./claims";
 import { appendEntry, dropFloorLedgerFile, GENESIS_PREV_HASH } from "./ledger";
 import { REDACTED, isSecretShaped, scrubData, scrubText } from "./scrub";
 import {
@@ -463,11 +464,15 @@ export function createFloor(input: CreateFloorInput): Floor {
 
   // F1-AC28: Floor Manager is present on the new Floor immediately (hidden).
   // If that create fails, the Floor is not left saved.
-  const { ensureFloorManager } = require("./bots") as typeof import("./bots");
+  const { ensureFloorManager, ensureFloorAuditor } = require("./bots") as typeof import("./bots");
   const { discardFloorBots } = require("../bots") as typeof import("../bots");
   try {
+    const saved = scrubFloor(getFloor(floor.id) || floor);
     const createManager = floorManagerCreateForTests || ensureFloorManager;
-    createManager(scrubFloor(getFloor(floor.id) || floor));
+    createManager(saved);
+    if (!floorManagerCreateForTests) {
+      ensureFloorAuditor(scrubFloor(getFloor(floor.id) || floor));
+    }
   } catch (err) {
     try {
       discardFloorBots(floor.id);
@@ -478,6 +483,7 @@ export function createFloor(input: CreateFloorInput): Floor {
     storeNow.floors = storeNow.floors.filter((f) => f.id !== floor.id);
     writeStore(storeNow);
     dropFloorLedgerFile(floor.id);
+    dropFloorClaimsFile(floor.id);
     if (err instanceof HttpError) throw err;
     throw new HttpError(500, "Floor was not saved because the Floor Manager could not be created");
   }

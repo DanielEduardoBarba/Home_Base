@@ -49,10 +49,11 @@ beforeEach(() => {
 });
 
 describe("factory MCP reads", () => {
-  test("only the three read tools are registered", () => {
+  test("only the read tools are registered", () => {
     const tools = buildMcpTools(features);
     const factoryNames = Object.keys(tools).filter((n) => n.startsWith("homebase_factory_") || n.startsWith("homebase_floor_"));
     expect(factoryNames.sort()).toEqual([
+      "homebase_factory_claims_read",
       "homebase_factory_floor_get",
       "homebase_factory_floor_list",
       "homebase_factory_ledger_read",
@@ -140,6 +141,7 @@ describe("factory MCP reads", () => {
       "homebase_factory_floor_list",
       "homebase_factory_floor_get",
       "homebase_factory_ledger_read",
+      "homebase_factory_claims_read",
     ] as const) {
       let err: unknown;
       try {

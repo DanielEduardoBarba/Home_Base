@@ -25,6 +25,8 @@ import {
 import { isDevcon1Instance } from "./instance";
 import { appendEntry, readEntries, verifyChain, type EvidenceRef } from "./ledger";
 import { evaluateFloorAction } from "./policy";
+import { registerItemsFromAuditor } from "./auditor";
+import { readClaims } from "./claims";
 import { failItem, getProgress, registerItems, reopenItem, verifyItem } from "./progress";
 import { applySettingsPatch, type SettingsPatch } from "./settings";
 import { recordSignoff } from "./signoffs";
@@ -334,6 +336,19 @@ export function registerFactoryRoutes(app: Hono): void {
     return c.json(result);
   });
 
+  app.get("/api/factory/floors/:id/claims", async (c) => {
+    await humanActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const afterSeq = Number(c.req.query("afterSeq") || 0) || 0;
+    const limit = Math.min(Math.max(Number(c.req.query("limit") || 50) || 50, 1), 200);
+    const step = String(c.req.query("step") || "").trim();
+    const verdict = String(c.req.query("verdict") || "").trim();
+    let rows = readClaims(floor.id).filter((row) => row.seq > afterSeq);
+    if (step) rows = rows.filter((row) => row.step === step);
+    if (verdict) rows = rows.filter((row) => row.verdict === verdict);
+    return c.json({ floorId: floor.id, claims: rows.slice(0, limit) });
+  });
+
   app.get("/api/factory/floors/:id/ledger", async (c) => {
     await humanActor(c);
     const floor = requireFloor(c.req.param("id"));
@@ -385,19 +400,36 @@ export function registerFactoryRoutes(app: Hono): void {
       }));
     }
     if (!Array.isArray(raw)) throw new HttpError(400, "items required");
+    const itemsIn = raw.map((row) => {
+      const item = row as { label?: unknown; weight?: unknown; id?: unknown; producerBotId?: unknown };
+      return {
+        label: String(item.label || ""),
+        weight: Number(item.weight),
+        ...(item.id ? { id: String(item.id) } : {}),
+        ...(item.producerBotId ? { producerBotId: String(item.producerBotId) } : {}),
+      };
+    });
+    const posted = body.actor;
+    if (posted && typeof posted === "object" && !Array.isArray(posted)) {
+      const kind = String((posted as { type?: unknown }).type || "");
+      if (kind === "bot") {
+        const items = registerItemsFromAuditor({
+          floorId: floor.id,
+          stage,
+          auditorId: String((posted as { id?: unknown }).id || ""),
+          items: itemsIn,
+        });
+        return c.json({ items, registrar: "auditor" });
+      }
+      if (kind && kind !== "human") {
+        throw new HttpError(403, "only a human or the Auditor can register items");
+      }
+    }
     const items = registerItems({
       floorId: floor.id,
       stage,
       actor: plainHuman(human),
-      items: raw.map((row) => {
-        const item = row as { label?: unknown; weight?: unknown; id?: unknown; producerBotId?: unknown };
-        return {
-          label: String(item.label || ""),
-          weight: Number(item.weight),
-          ...(item.id ? { id: String(item.id) } : {}),
-          ...(item.producerBotId ? { producerBotId: String(item.producerBotId) } : {}),
-        };
-      }),
+      items: itemsIn,
     });
     return c.json({ items });
   });

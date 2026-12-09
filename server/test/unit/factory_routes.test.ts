@@ -65,6 +65,7 @@ const reads = [
   "GET /api/factory/floors/missing/policy?action=spend",
   "GET /api/factory/floors/missing/bots",
   "GET /api/factory/floors/missing/ledger",
+  "GET /api/factory/floors/missing/claims",
   "GET /api/factory/floors/missing/progress",
 ];
 

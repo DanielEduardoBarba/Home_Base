@@ -123,13 +123,18 @@ test('factory scene, team, layout, and scrolling ledger', async ({ page }) => {
 
   const floorId = new URL(page.url()).pathname.split('/').filter(Boolean)[1]
   expect(floorId).toBeTruthy()
-  for (let i = 0; i < 20; i++) {
+  // Floor created, Floor Manager created, and Auditor created.
+  await expect(page.getByTestId('floor-ledger-row')).toHaveCount(3, { timeout: 15_000 })
+  await expect(page.getByText('Auditor created')).toBeVisible()
+  const noteCount = 20
+  for (let i = 0; i < noteCount; i++) {
     await postJson(page, `/api/factory/floors/${floorId}/ledger/notes`, {
       text: `Scroll fixture row ${i} — long enough to wrap inside the ledger`,
     })
   }
   await page.reload()
-  await expect(page.getByTestId('floor-ledger-row')).toHaveCount(22, { timeout: 15_000 })
+  await expect(page.getByTestId('floor-ledger-row')).toHaveCount(3 + noteCount, { timeout: 15_000 })
+  expect(page.viewportSize()).toEqual({ width: 1280, height: 800 })
   const ledger = page.getByTestId('floor-ledger')
   const metrics = await ledger.evaluate((el) => ({
     scrollHeight: el.scrollHeight,
