@@ -95,7 +95,7 @@ describe("ask policy, no Chat listener", () => {
       const card = listPending().find((p) => p.detail === "echo hi")!;
       expect(card).toBeDefined();
       expect(getUnattendedCard(card.id)).toBeFalsy();
-      expect(resolveApproval(card.id, true)).toBe(true);
+      expect(resolveApproval(card.id, true)).toEqual({ ok: true });
       expect((await pending).permission).toBe("allow");
     } finally {
       unsub();
@@ -127,7 +127,7 @@ describe("ask policy, no Chat listener", () => {
 
     // once the card is declined, a new ask creates a new card (and a new notification)
     const id = same[0]!.id;
-    expect(resolveApproval(id, false)).toBe(true);
+    expect(resolveApproval(id, false)).toEqual({ ok: true });
     waiting(await requestApproval({ kind: "shell", tool: "Shell", command: cmd, detail: cmd, botId: "bot-a" }));
     const again = listPendingUnattendedCards().filter((c) => c.botId === "bot-a" && (c.command || "").includes("hb-dedupe-unique-xyz"));
     expect(again).toHaveLength(1);

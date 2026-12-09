@@ -32,7 +32,7 @@ describe("ask gate fails closed for bots", () => {
     expect(d.permission).toBe("deny");
     expect(d.agent_message).toContain("final");
     const id = listPending().find((p) => p.detail === "deploy now")!.id;
-    expect(resolveApproval(id, false)).toBe(true);
+    expect(resolveApproval(id, false)).toEqual({ ok: true });
     const { getUnattendedCard } = await import("../../src/unattended_approvals");
     expect(getUnattendedCard(id)?.status).toBe("declined");
     const titles = listNotifications({ limit: 50 }).items.map((n) => n.title);
