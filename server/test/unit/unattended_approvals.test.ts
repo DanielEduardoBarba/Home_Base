@@ -137,13 +137,13 @@ describe("24h unattended card survives a restart and runs the action once", () =
     _reloadUnattendedApprovalsForTests();
     expect(listPending().some((p) => p.id === id)).toBe(true);
     expect(getUnattendedCard(id)?.status).toBe("pending");
-    expect(resolveApproval(id, true)).toBe(true);
+    expect(resolveApproval(id, true)).toEqual({ ok: true });
     await _awaitLastUnattendedRunForTests();
     expect(runs).toEqual([`${id}:deploy now`]);
     expect(getUnattendedCard(id)?.status).toBe("ran");
     expect(listPending().some((p) => p.id === id)).toBe(false);
     // a second approve is a no-op
-    expect(resolveApproval(id, true)).toBe(false);
+    expect(resolveApproval(id, true)).toEqual({ ok: false });
     expect(runs).toEqual([`${id}:deploy now`]);
   });
 
@@ -158,11 +158,11 @@ describe("24h unattended card survives a restart and runs the action once", () =
     const declinedId = listPending().find((p) => p.command === "wire money")!.id;
     _clearUnattendedActionMemoryForTests();
     _reloadUnattendedApprovalsForTests();
-    expect(resolveApproval(declinedId, false)).toBe(true);
+    expect(resolveApproval(declinedId, false)).toEqual({ ok: true });
     await new Promise((r) => setTimeout(r, 20));
     expect(getUnattendedCard(declinedId)?.status).toBe("declined");
     expect(runs).toEqual([]);
-    expect(resolveApproval(declinedId, true)).toBe(false);
+    expect(resolveApproval(declinedId, true)).toEqual({ ok: false });
     expect(runs).toEqual([]);
 
     _setUnattendedHoldForTests(40);
@@ -179,7 +179,7 @@ describe("24h unattended card survives a restart and runs the action once", () =
     await new Promise((r) => setTimeout(r, 80));
     expect(getUnattendedCard(expId)?.status).toBe("expired");
     expect(listPending().some((p) => p.id === expId)).toBe(false);
-    expect(resolveApproval(expId, true)).toBe(false);
+    expect(resolveApproval(expId, true)).toEqual({ ok: false });
     expect(runs).toEqual([]);
   });
 });
@@ -238,7 +238,7 @@ describe("a parked worker does not hold a slot and can be resumed after a restar
     _clearUnattendedActionMemoryForTests();
     _reloadUnattendedApprovalsForTests();
     const id = listPending().find((p) => p.command === "ls /secrets")!.id;
-    expect(resolveApproval(id, true)).toBe(true);
+    expect(resolveApproval(id, true)).toEqual({ ok: true });
     await _awaitLastUnattendedRunForTests();
     expect(getBotWorker(w.id)!.status).toBe("running");
     const last = f.started[f.started.length - 1]!;
@@ -249,7 +249,7 @@ describe("a parked worker does not hold a slot and can be resumed after a restar
     expect(getUnattendedCard(id)?.status).toBe("replaying");
     // approve again does not start a second resume
     const started = f.started.length;
-    expect(resolveApproval(id, true)).toBe(false);
+    expect(resolveApproval(id, true)).toEqual({ ok: false });
     await new Promise((res) => setTimeout(res, 20));
     expect(f.started.length).toBe(started);
   });
