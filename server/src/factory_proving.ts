@@ -239,6 +239,8 @@ function lockedScreensOf(kit: FrozenKit | null): Array<{ screenId: string; mocku
  * (or ask, when the claim has no item) stays open until a later match.
  * An unverified row is not verified, so it blocks proving the same way a
  * gap does. Escalated gaps stay open.
+ * A missing ledger is an empty ledger. A ledger file that exists but is
+ * empty or only whitespace is not missing: proving fails closed.
  */
 function gapKey(row: Pick<ClaimRecord, "step" | "itemId" | "ask">): string {
   const itemId = String(row.itemId || "").trim();
@@ -262,6 +264,8 @@ function openBugIdsFromClaims(floorId: string): string[] {
   }
   const read = readExistingText(path, CLAIMS_UNREADABLE);
   if (read.missing) return [];
+  // Same rule as the design lock: "" , "\n" , and whitespace-only are present files.
+  if (read.text.trim().length === 0) throw new ProvingSourceError(CLAIMS_UNREADABLE);
   const chain = verifyClaimsChain(floorId);
   if (!chain.ok || (nonEmptyLines(read.text) && chain.checked === 0)) {
     throw new ProvingSourceError(CLAIMS_UNREADABLE);

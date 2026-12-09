@@ -523,13 +523,13 @@ function storeKit(floorId: string, shots: unknown[], specVersion = 2) {
 }
 
 describe("fail closed reads", () => {
-  test("a missing lock file and an empty claims file still pass", () => {
+  test("a missing lock file and a missing claims ledger still pass", () => {
     const created = floor();
-    writeTextFile(claimsLedgerPath(created.id), "\n");
     expect(currentDesignSpecVersion(created.id)).toBe(1);
     const run = startFinalProving({ floorId: created.id, actor, ...passing() });
     expect(run.pass).toBe(true);
     expect(run.openBugs).toEqual([]);
+    expect(run.gaps.some((gap) => gap.includes("claims ledger could not be read"))).toBe(false);
     expect(run.screens.map((screen) => screen.screenId).sort()).toEqual(["home", "pay"]);
   });
 
@@ -544,13 +544,14 @@ describe("fail closed reads", () => {
     }
   });
 
-  test("a zero-byte claims file stays an empty ledger", () => {
-    const created = floor();
-    writeTextFile(claimsLedgerPath(created.id), "");
-    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
-    expect(run.pass).toBe(true);
-    expect(run.openBugs).toEqual([]);
-    expect(run.gaps.some((gap) => gap.includes("claims ledger could not be read"))).toBe(false);
+  test("a claims file that exists but is blank is not an empty ledger", () => {
+    for (const body of ["", "\n", " \n\t\n"]) {
+      const created = floor();
+      writeTextFile(claimsLedgerPath(created.id), body);
+      const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+      expectNeedsPerson(run, "claims ledger could not be read");
+      expect(run.openBugs).toEqual([]);
+    }
   });
 
   test("an unreadable, corrupt, or broken design lock does not pass", () => {
