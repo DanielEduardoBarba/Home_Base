@@ -370,6 +370,8 @@ export interface RecursiveItemInfo {
   kind: 'RUNNABLE' | 'MANUAL' | string
   verdict: RecursiveVerdict | string
   evidence: string
+  /** Acceptance-criterion id (e.g. AC12) when the checklist item has one. */
+  criterionId?: string
   scopeGuard?: boolean
   /** Latest human overlay; does not replace `verdict`. */
   verification?: ChecklistItemVerification
@@ -383,7 +385,7 @@ export interface RecursiveRoundInfo {
   reviewerModel?: string
   reviewerMs?: number
   reviewerError?: string
-  items: Array<{ id: string; verdict: string; evidence: string }>
+  items: Array<{ id: string; verdict: string; evidence: string; criterionId?: string }>
   blockedAttempts: number
   scope: { ok: boolean; offending: string[]; note?: string }
   commandLog: Array<{ command: string; allowed: boolean; reason?: string; exitCode?: number | null }>

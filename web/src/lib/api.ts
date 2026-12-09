@@ -1638,7 +1638,7 @@ export const api = {
   approveRecursiveChecklist: (
     id: string,
     jobId: string,
-    edits?: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+    edits?: { items: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>; allowedPaths?: string[] },
   ) =>
     request<{ ok: boolean }>(
       `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/checklist/approve`,
@@ -1657,7 +1657,7 @@ export const api = {
   editRecursiveChecklist: (
     id: string,
     jobId: string,
-    edits: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+    edits: { items: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>; allowedPaths?: string[] },
   ) =>
     request<{ ok: boolean }>(`/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/checklist/edit`, {
       method: 'POST',

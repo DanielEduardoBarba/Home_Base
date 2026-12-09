@@ -16,6 +16,7 @@ import {
   lockChecklist,
   mergeSeedItemsIntoChecklist,
   parseReviewerVerdicts,
+  stampItemResult,
 } from "./checklist";
 import { runGuardedReview, type GuardOptions, type ReviewerAgent } from "./guard";
 import { changedSince, derivePromptPaths, effectiveBaseHead, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
@@ -422,12 +423,15 @@ export async function runRecursive(input: {
             report.checklist = checklist;
             for (const it of checklist.items) {
               if (!before.has(it.id) && !results.has(it.id)) {
-                results.set(it.id, {
-                  id: it.id,
-                  verdict: "unverified",
-                  evidence: "Added from plan; pending review.",
-                  round,
-                });
+                results.set(
+                  it.id,
+                  stampItemResult(it, {
+                    id: it.id,
+                    verdict: "unverified",
+                    evidence: "Added from plan; pending review.",
+                    round,
+                  }),
+                );
               }
             }
             syncResults();
@@ -485,7 +489,7 @@ export async function runRecursive(input: {
       return resume ? true : results.get(i.id)?.verdict !== "pass";
     });
     for (const i of checklist.items.filter((x) => x.kind === "MANUAL")) {
-      results.set(i.id, { id: i.id, verdict: "unverified", evidence: "Needs a person to verify.", round });
+      results.set(i.id, stampItemResult(i, { id: i.id, verdict: "unverified", evidence: "Needs a person to verify.", round }));
     }
     if (openRunnable.length) {
       if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
@@ -582,9 +586,12 @@ export async function runRecursive(input: {
         const v = parsed.results.get(i.id);
         results.set(
           i.id,
-          v
-            ? { id: i.id, verdict: v.verdict, evidence: v.evidence, blockedNeededWrite: v.blockedNeededWrite, round }
-            : { id: i.id, verdict: "unverifiable", evidence: parsed.parseError || "reviewer returned no verdict for this item", round },
+          stampItemResult(
+            i,
+            v
+              ? { id: i.id, verdict: v.verdict, evidence: v.evidence, blockedNeededWrite: v.blockedNeededWrite, round }
+              : { id: i.id, verdict: "unverifiable", evidence: parsed.parseError || "reviewer returned no verdict for this item", round },
+          ),
         );
       }
       syncResults();

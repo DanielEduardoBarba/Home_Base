@@ -34,6 +34,43 @@ function cleanText(t: unknown): string {
   return String(t ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
 }
 
+/** Short criterion id, e.g. AC12. Empty, too long, or otherwise invalid → undefined (dropped, not fatal). */
+export function normalizeCriterionId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const s = raw.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,39}$/.test(s)) return undefined;
+  return s;
+}
+
+type ItemDraft = { id?: string; text: string; kind?: string; criterionId?: string };
+
+/** Keep a previous item's criterion id when an edit omits one. An explicit invalid id is dropped. */
+function carryCriterion(prev: Checklist, item: ItemDraft): string | undefined {
+  const raw = item.criterionId as unknown;
+  // Blank means "not sent". Any other present value is explicit: keep it if valid, else drop it.
+  if (raw != null && !(typeof raw === "string" && raw.trim() === "")) {
+    return normalizeCriterionId(raw);
+  }
+  const id = typeof item.id === "string" ? item.id.trim() : "";
+  if (id) {
+    const byId = prev.items.find((i) => i.id === id && !i.scopeGuard && i.id !== SCOPE_ITEM_ID);
+    if (byId) return byId.criterionId;
+  }
+  const text = cleanText(item.text).toLowerCase();
+  if (!text) return undefined;
+  const byText = prev.items.find((i) => !i.scopeGuard && i.id !== SCOPE_ITEM_ID && i.text.toLowerCase() === text);
+  return byText?.criterionId;
+}
+
+function itemDraftsForEdit(prev: Checklist, items: ItemDraft[]): ItemDraft[] {
+  return items.map((item) => {
+    const criterionId = carryCriterion(prev, item);
+    const next: ItemDraft = { id: item.id, text: item.text, kind: item.kind };
+    if (criterionId) next.criterionId = criterionId;
+    return next;
+  });
+}
+
 /**
  * Build a checklist from writer output. ALWAYS contains exactly one
  * engine-owned scope-guard item (a writer-supplied lookalike is dropped).
@@ -47,16 +84,19 @@ export function buildChecklist(
   const notes: string[] = [...(out.notes || [])];
   const items: ChecklistItem[] = [];
   const seen = new Set<string>();
-  const push = (text: string, kind: ItemKind, source: ChecklistItem["source"]) => {
+  const push = (text: string, kind: ItemKind, source: ChecklistItem["source"], criterionRaw?: unknown) => {
     const t = cleanText(text);
     if (!t) return;
     const key = t.toLowerCase();
     if (seen.has(key)) return;
     if (/no files changed outside/i.test(t) || /scope[- ]guard/i.test(t)) return;
     seen.add(key);
-    items.push({ id: `c${items.length + 1}`, text: t, kind, source });
+    const criterionId = normalizeCriterionId(criterionRaw);
+    const item: ChecklistItem = { id: `c${items.length + 1}`, text: t, kind, source };
+    if (criterionId) item.criterionId = criterionId;
+    items.push(item);
   };
-  for (const raw of out.items || []) push(raw.text, normKind(raw.kind), "writer");
+  for (const raw of out.items || []) push(raw.text, normKind(raw.kind), "writer", raw.criterionId);
   for (const p of opts.profileChecks || []) push(p, "RUNNABLE", "profile");
   if (items.length > MAX_ITEMS) {
     notes.push(`Checklist cut from ${items.length} to ${MAX_ITEMS} items.`);
@@ -96,11 +136,11 @@ export function lockChecklist(c: Checklist): Checklist {
 /** User edit before lock. Throws after lock. Scope-guard item is always preserved. */
 export function editChecklist(
   c: Checklist,
-  next: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+  next: { items: ItemDraft[]; allowedPaths?: string[] },
 ): Checklist {
   if (c.locked) throw new Error("checklist is locked");
   const built = buildChecklist(
-    { items: next.items, allowedPaths: next.allowedPaths ?? c.allowedPaths },
+    { items: itemDraftsForEdit(c, next.items), allowedPaths: next.allowedPaths ?? c.allowedPaths },
     { writerModel: c.writerModel },
   );
   return { ...built, notes: [...(c.notes || []), "Edited by user before lock."] };
@@ -112,10 +152,10 @@ export function editChecklist(
  */
 export function editLockedChecklist(
   c: Checklist,
-  next: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+  next: { items: ItemDraft[]; allowedPaths?: string[] },
 ): Checklist {
   const built = buildChecklist(
-    { items: next.items, allowedPaths: next.allowedPaths ?? c.allowedPaths },
+    { items: itemDraftsForEdit(c, next.items), allowedPaths: next.allowedPaths ?? c.allowedPaths },
     { writerModel: c.writerModel },
   );
   return lockChecklist({ ...built, notes: [...(c.notes || []), "Edited by user after the run; re-locked."] });
@@ -132,9 +172,10 @@ export function buildChecklistWriterPrompt(opts: {
     `You write an acceptance checklist for a coding job. Do NOT do the job and do NOT edit anything.\n\n` +
     `JOB PROMPT:\n<<<\n${opts.prompt}\n>>>\n${profile}\n` +
     `Return ONLY a JSON object, no prose:\n` +
-    `{"items":[{"text":"...","kind":"RUNNABLE"|"MANUAL"}],"allowedPaths":["path/or/dir/or/glob"],"notes":["..."]}\n` +
+    `{"items":[{"text":"...","kind":"RUNNABLE"|"MANUAL","criterionId":"AC12"}],"allowedPaths":["path/or/dir/or/glob"],"notes":["..."]}\n` +
     `Rules: 3 to 8 items. RUNNABLE = a reviewer can verify by running tests/build/lint/type-check or reading git diff and files. ` +
     `MANUAL = needs a human or a device (looks right on a phone, etc.). ` +
+    `criterionId is optional: a short id the job prompt already uses (for example AC12, at most 40 characters). Omit it when the prompt does not name one; do not invent ids. ` +
     `"allowedPaths" = the files or directories the job prompt clearly asks to change; use [] if the prompt does not make that clear. ` +
     `Do not include a scope item; Home Base adds it.`
   );
@@ -180,7 +221,7 @@ export function mergeSeedItemsIntoChecklist(
   if (!seeds.length) return c;
   const existing = c.items
     .filter((i) => !i.scopeGuard && i.id !== SCOPE_ITEM_ID)
-    .map((i) => ({ text: i.text, kind: i.kind }));
+    .map((i) => ({ text: i.text, kind: i.kind, ...(i.criterionId ? { criterionId: i.criterionId } : {}) }));
   const built = buildChecklist(
     { items: [...existing, ...seeds.map((text) => ({ text, kind: "RUNNABLE" as const }))], allowedPaths: c.allowedPaths },
     { writerModel: c.writerModel },
@@ -217,7 +258,15 @@ export function parseChecklistWriterText(text: string): ChecklistWriterOutput | 
   const items = (j.items as unknown[])
     .map((x) => (typeof x === "string" ? { text: x } : (x as Record<string, unknown>)))
     .filter((x) => x && typeof x === "object" && cleanText((x as { text?: unknown }).text))
-    .map((x) => ({ text: String((x as { text: unknown }).text), kind: String((x as { kind?: unknown }).kind || "RUNNABLE") }));
+    .map((x) => {
+      const rec = x as { text: unknown; kind?: unknown; criterionId?: unknown };
+      const item: { text: string; kind: string; criterionId?: string } = {
+        text: String(rec.text),
+        kind: String(rec.kind || "RUNNABLE"),
+      };
+      if (typeof rec.criterionId === "string") item.criterionId = rec.criterionId;
+      return item;
+    });
   if (!items.length) return null;
   return {
     items,
@@ -330,11 +379,21 @@ export function parseReviewerVerdicts(
   return out;
 }
 
+/** Copy criterionId onto a verdict. Items without one stay without the field. */
+export function stampItemResult(item: { criterionId?: string }, result: ItemResult): ItemResult {
+  if (item.criterionId) return { ...result, criterionId: item.criterionId };
+  if (!("criterionId" in result)) return result;
+  const { criterionId: _drop, ...rest } = result;
+  return rest;
+}
+
 export function initialResults(c: Checklist): ItemResult[] {
-  return c.items.map((i) => ({
-    id: i.id,
-    verdict: i.kind === "MANUAL" ? "unverified" : "unverifiable",
-    evidence: "",
-    round: 0,
-  }));
+  return c.items.map((i) =>
+    stampItemResult(i, {
+      id: i.id,
+      verdict: i.kind === "MANUAL" ? "unverified" : "unverifiable",
+      evidence: "",
+      round: 0,
+    }),
+  );
 }

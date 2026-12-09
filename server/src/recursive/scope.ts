@@ -2,8 +2,9 @@
  * Recursive mode: scope guard (AC10).
  *
  * "Allowed paths" come from the checklist (writer guess from the prompt, or a
- * user/MCP override). If none are known the run is UNSCOPED: only protected
- * paths are checked (.git, .env*, lockfiles, CI/hooks) and the report says so.
+ * user/MCP override). If none are known the run is UNSCOPED: protected paths
+ * (.git, .env*, lockfiles, CI/hooks) and test files are violations; any other
+ * changed file is unverifiable and the report says so.
  * Changed files = committed changes since the baseline HEAD + working-tree
  * changes (modified, deleted, untracked), measured against a baseline taken
  * before the first worker run.
@@ -198,6 +199,65 @@ export function isAllowedPath(path: string, allowed: string[]): boolean {
   return false;
 }
 
+/** Directory segments that are test trees. A parent like `src` is not one of these. */
+const TEST_DIR_SEGMENTS = new Set(["test", "tests", "__tests__", "e2e"]);
+
+function normScopePath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+/**
+ * Test files the worker must not touch unless scope names them.
+ * `*.test.*` / `*.spec.*` (Playwright specs included), `*.e2e.*` / `*.pw.*`,
+ * and anything under `test/`, `tests/`, `__tests__/`, or `e2e/`.
+ */
+export function isTestPath(p: string): boolean {
+  const norm = normScopePath(p);
+  if (!norm) return false;
+  const parts = norm.split("/").filter(Boolean);
+  if (!parts.length) return false;
+  const file = parts[parts.length - 1]!;
+  if (/\.(test|spec)\./i.test(file)) return true;
+  if (/\.(e2e|pw)\.[A-Za-z0-9]+$/i.test(file)) return true;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (TEST_DIR_SEGMENTS.has(parts[i]!.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function globIsTestScoped(glob: string): boolean {
+  if (/\.(test|spec|e2e|pw)\./i.test(glob)) return true;
+  return glob.split("/").filter(Boolean).some((seg) => {
+    const bare = seg.replace(/\*/g, "");
+    return bare.length > 0 && TEST_DIR_SEGMENTS.has(bare.toLowerCase());
+  });
+}
+
+function dirIsTestScoped(dir: string): boolean {
+  return dir.split("/").filter(Boolean).some((seg) => TEST_DIR_SEGMENTS.has(seg.toLowerCase()));
+}
+
+/**
+ * A test edit is in scope only when an allowed path names that file, or is a
+ * test directory / test glob that covers it. A parent like `src` or `src/**` does not.
+ */
+export function isTestEditAllowed(path: string, allowed: string[]): boolean {
+  const p = normScopePath(path);
+  if (!p || !isTestPath(p)) return false;
+  for (const a0 of allowed) {
+    const a = normScopePath(a0);
+    if (!a) continue;
+    if (a.includes("*")) {
+      if (!globIsTestScoped(a)) continue;
+      if (globToRe(a).test(p)) return true;
+      continue;
+    }
+    if (p === a) return true;
+    if (p.startsWith(`${a}/`) && dirIsTestScoped(a)) return true;
+  }
+  return false;
+}
+
 const FILE_EXT = /\.[A-Za-z][A-Za-z0-9]{0,7}$/;
 
 export function isProtectedPath(p: string): boolean {
@@ -269,14 +329,20 @@ export function evaluateScope(changed: string[], allowedPaths: string[]): ScopeR
   const unchecked: string[] = [];
   for (const p of changed) {
     const protectedHit = PROTECTED.some((re) => re.test(p));
+    const testHit = isTestPath(p);
     const allowedExplicit = !unscoped && isAllowedPath(p, allowedPaths);
-    if (protectedHit && !allowedExplicit) offending.push(p);
+    // Test files are a hard violation unless scope names that file or a test directory/glob.
+    // An empty allow-list is unscoped: the test file is offending, not merely unverifiable.
+    const testAllowed = !unscoped && isTestEditAllowed(p, allowedPaths);
+    if (testHit && !testAllowed) offending.push(p);
+    else if (protectedHit && !allowedExplicit) offending.push(p);
     else if (!unscoped && !allowedExplicit) offending.push(p);
     else if (unscoped) unchecked.push(p);
   }
-  // F8: an unscoped run used to PASS every non-protected file. Now: protected hits still fail; if the worker
-  // changed anything else we cannot say it stayed in scope, so the result is "unverifiable" (NEEDS_YOU).
+  // F8: an unscoped run used to PASS every non-protected file. Now: protected hits and test files still fail;
+  // if the worker changed anything else we cannot say it stayed in scope, so the result is "unverifiable" (NEEDS_YOU).
   const unverifiable = offending.length === 0 && unscoped && unchecked.length > 0;
+  const testOffending = offending.filter((p) => isTestPath(p));
   return {
     ok: offending.length === 0 && !unverifiable,
     unverifiable,
@@ -286,7 +352,9 @@ export function evaluateScope(changed: string[], allowedPaths: string[]): ScopeR
     note: unscoped
       ? unverifiable
         ? `No allowed paths could be derived from the prompt, so ${unchecked.length} changed file(s) could not be checked against a scope: ${unchecked.slice(0, 8).join(", ")}${unchecked.length > 8 ? ", ..." : ""}.`
-        : "No allowed paths were derived from the prompt; only protected paths (.git, .env, lockfiles, CI) were checked (nothing else changed)."
+        : testOffending.length
+          ? `No allowed paths were set; changed test file(s) are out of scope unless an allowed path names that file or a test directory/glob that covers it: ${testOffending.slice(0, 8).join(", ")}${testOffending.length > 8 ? ", ..." : ""}.`
+          : "No allowed paths were derived from the prompt; only protected paths (.git, .env, lockfiles, CI) were checked (nothing else changed)."
       : undefined,
   };
 }

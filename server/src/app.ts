@@ -1639,7 +1639,7 @@ app.post("/api/projects/:projectId/cursor-jobs/:jobId/checklist/approve", async 
   const view = getRecursiveChecklistView(jobId, p.id);
   if (!view.ok) throw new HttpError(404, view.error);
   const body = (await c.req.json().catch(() => ({}))) as {
-    items?: Array<{ id?: string; text: string; kind?: string }>;
+    items?: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>;
     allowedPaths?: string[];
   };
   const res = approveRecursiveChecklist(
@@ -1678,7 +1678,7 @@ app.post("/api/projects/:projectId/cursor-jobs/:jobId/force-done", async (c) => 
 app.post("/api/projects/:projectId/cursor-jobs/:jobId/checklist/edit", async (c) => {
   const p = await recursiveJobRoute(c);
   const body = (await c.req.json().catch(() => ({}))) as {
-    items?: Array<{ id?: string; text: string; kind?: string }>;
+    items?: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>;
     allowedPaths?: string[];
   };
   if (!Array.isArray(body.items)) throw new HttpError(400, "items is required");

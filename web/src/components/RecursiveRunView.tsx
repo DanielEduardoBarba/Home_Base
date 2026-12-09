@@ -150,7 +150,25 @@ export function RecursiveStatusStrip({
   )
 }
 
-type Draft = { id?: string; text: string; kind: 'RUNNABLE' | 'MANUAL' }
+type Draft = { id?: string; text: string; kind: 'RUNNABLE' | 'MANUAL'; criterionId?: string }
+
+function draftFromItem(i: { id: string; text: string; kind: string; criterionId?: string }): Draft {
+  return {
+    id: i.id,
+    text: i.text,
+    kind: i.kind === 'MANUAL' ? 'MANUAL' : 'RUNNABLE',
+    ...(i.criterionId ? { criterionId: i.criterionId } : {}),
+  }
+}
+
+function draftPayload(items: Draft[]) {
+  return items.map((i) => ({
+    id: i.id,
+    text: i.text.trim(),
+    kind: i.kind,
+    ...(i.criterionId ? { criterionId: i.criterionId } : {}),
+  }))
+}
 
 /** Approval control: edit (text, kind, add, remove, allowed paths), then Approve & lock. Scope item is fixed. */
 function ApprovalControl({
@@ -164,10 +182,10 @@ function ApprovalControl({
 }) {
   const info = job.recursive!
   const proposed = useMemo(
-    () => info.items.filter((i) => !i.scopeGuard).map((i): Draft => ({ id: i.id, text: i.text, kind: i.kind === 'MANUAL' ? 'MANUAL' : 'RUNNABLE' })),
+    () => info.items.filter((i) => !i.scopeGuard).map((i) => draftFromItem(i)),
     // Only re-seed when the proposed list itself changes (not on every poll).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [JSON.stringify(info.items.map((i) => [i.id, i.text, i.kind]))],
+    [JSON.stringify(info.items.map((i) => [i.id, i.text, i.kind, i.criterionId]))],
   )
   const [items, setItems] = useState<Draft[]>(proposed)
   const [paths, setPaths] = useState(info.allowedPaths.join('\n'))
@@ -197,7 +215,7 @@ function ApprovalControl({
         job.id,
         edited
           ? {
-              items: nonEmpty.map((i) => ({ id: i.id, text: i.text.trim(), kind: i.kind })),
+              items: draftPayload(nonEmpty),
               allowedPaths: paths
                 .split(/[\n,]/)
                 .map((p) => p.trim())
@@ -325,7 +343,7 @@ function EditFinishedChecklist({
 }) {
   const info = job.recursive!
   const [items, setItems] = useState<Draft[]>(() =>
-    info.items.filter((i) => !i.scopeGuard).map((i): Draft => ({ id: i.id, text: i.text, kind: i.kind === 'MANUAL' ? 'MANUAL' : 'RUNNABLE' })),
+    info.items.filter((i) => !i.scopeGuard).map((i) => draftFromItem(i)),
   )
   const [paths, setPaths] = useState(info.allowedPaths.join('\n'))
   const [busy, setBusy] = useState(false)
@@ -337,7 +355,7 @@ function EditFinishedChecklist({
     setErr('')
     try {
       await api.editRecursiveChecklist(projectId, job.id, {
-        items: nonEmpty.map((i) => ({ id: i.id, text: i.text.trim(), kind: i.kind })),
+        items: draftPayload(nonEmpty),
         allowedPaths: paths
           .split(/[\n,]/)
           .map((p) => p.trim())

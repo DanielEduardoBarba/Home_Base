@@ -29,6 +29,8 @@ export type RecursivePublic = {
     kind: string;
     verdict: string;
     evidence: string;
+    /** Set when the checklist item carries an acceptance-criterion id. */
+    criterionId?: string;
     scopeGuard?: boolean;
     verification?: {
       itemId: string;
@@ -102,6 +104,7 @@ export function toPublic(
         kind: i.kind,
         verdict: r?.verdict || "unverified",
         evidence: redactSecrets(r?.evidence || ""),
+        ...(i.criterionId ? { criterionId: i.criterionId } : {}),
         ...(i.scopeGuard ? { scopeGuard: true } : {}),
       };
     }),

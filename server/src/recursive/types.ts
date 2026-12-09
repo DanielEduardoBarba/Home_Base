@@ -17,11 +17,13 @@ export type ChecklistItem = {
   scopeGuard?: boolean;
   /** Where the item came from (writer, profile, user edit). */
   source?: "writer" | "profile" | "user" | "system";
+  /** Short acceptance-criterion id (e.g. AC12). Absent when the writer did not name one. */
+  criterionId?: string;
 };
 
 export type Checklist = {
   items: ChecklistItem[];
-  /** Paths/dirs/globs the worker may change. Empty = unscoped (protected paths only). */
+  /** Paths/dirs/globs the worker may change. Empty = unscoped (protected paths and test files are violations). */
   allowedPaths: string[];
   locked: boolean;
   /** Model that wrote it (as reported), for the log. */
@@ -33,6 +35,8 @@ export type ItemVerdict = "pass" | "fail" | "unverifiable" | "unverified";
 
 export type ItemResult = {
   id: string;
+  /** Copied from the matching checklist item when that item has a criterionId. */
+  criterionId?: string;
   verdict: ItemVerdict;
   evidence: string;
   /** Reviewer says it needed a write to verify and the guard refused. */
@@ -189,7 +193,7 @@ export type ChecklistWriterInput = {
   model: string;
 };
 export type ChecklistWriterOutput = {
-  items: Array<{ id?: string; text: string; kind?: string }>;
+  items: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>;
   allowedPaths?: string[];
   notes?: string[];
 };
