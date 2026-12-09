@@ -301,10 +301,14 @@ export function _resetClaimsForTests(floorId?: string): void {
   const dir = CLAIMS_DIR();
   if (!existsSync(dir)) return;
   for (const name of readdirSync(dir)) {
-    rmSync(join(dir, name), { force: true });
+    rmSync(join(dir, name), { recursive: true, force: true });
   }
 }
 
-export function _claimsPathForTests(floorId: string): string {
+export function claimsLedgerPath(floorId: string): string {
   return claimsPath(floorId);
+}
+
+export function _claimsPathForTests(floorId: string): string {
+  return claimsLedgerPath(floorId);
 }

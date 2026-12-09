@@ -2,19 +2,22 @@
  * Final proving gate: evidence, screen bar, open bugs, and a human-only Diamond 2.
  */
 import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { app } from "../../src/app";
+import { HttpError } from "../../src/auth";
 import * as auth from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
 import { auditClaim } from "../../src/factory/auditor";
-import { _resetClaimsForTests } from "../../src/factory/claims";
+import { claimsLedgerPath, _resetClaimsForTests } from "../../src/factory/claims";
 import { createFloor, getFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
 import { proposeDesignPack, saveDesignPack } from "../../src/factory/phase3_design";
-import { approveDesignLock } from "../../src/factory/phase3_lock";
-import { _resetPhase3ForTests } from "../../src/factory/phase3_log";
-import { judgeMatrix } from "../../src/factory/phase3_playground";
+import { approveDesignLock, designLockPath, type FrozenKit } from "../../src/factory/phase3_lock";
+import { appendVersion, readVersions, _resetPhase3ForTests } from "../../src/factory/phase3_log";
+import { judgeMatrix, shotId } from "../../src/factory/phase3_playground";
 import { patchPhase3Settings } from "../../src/factory/phase3_settings";
 import { saveSpecPart1, type SpecPart1 } from "../../src/factory/phase3_specs";
 import { verifiedHumanFromSession } from "../../src/factory/session_actor";
@@ -32,6 +35,7 @@ import {
   evaluateProvingGate,
   listProvingRuns,
   startFinalProving,
+  type FinalProvingRun,
 } from "../../src/factory_proving";
 
 const actor = { type: "human" as const, id: "owner" };
@@ -485,5 +489,388 @@ describe("proving route", () => {
     expect(res.status).toBe(403);
     const body = (await res.json()) as { detail?: string };
     expect(body.detail).toMatch(/final proving is off/);
+  });
+});
+
+function expectNeedsPerson(run: FinalProvingRun, reason: string) {
+  expect(run.pass).toBe(false);
+  expect(run.status).toBe("gaps");
+  expect(run.report).toBeNull();
+  expect(run.managerNotice?.to).toBe("floor_manager");
+  expect(run.gaps.some((gap) => gap.includes(reason))).toBe(true);
+  expect(run.journeys.every((journey) => journey.status === "rerun")).toBe(true);
+}
+
+function writeTextFile(path: string, body: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, body);
+}
+
+function unreadableFile(path: string) {
+  writeTextFile(path, "present\n");
+  chmodSync(path, 0o000);
+}
+
+function storeKit(floorId: string, shots: unknown[], specVersion = 2) {
+  appendVersion("design_lock", floorId, {
+    lockId: "lk_test",
+    specVersion,
+    designVersion: 1,
+    optionId: "plain",
+    referenceScreenshots: shots,
+  } as FrozenKit);
+}
+
+describe("fail closed reads", () => {
+  test("a missing or empty lock and claims file still passes", () => {
+    const created = floor();
+    writeTextFile(designLockPath(created.id), "");
+    writeTextFile(claimsLedgerPath(created.id), "\n");
+    expect(currentDesignSpecVersion(created.id)).toBe(1);
+    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(run.pass).toBe(true);
+    expect(run.openBugs).toEqual([]);
+    expect(run.screens.map((screen) => screen.screenId).sort()).toEqual(["home", "pay"]);
+  });
+
+  test("an unreadable, corrupt, or broken design lock does not pass", () => {
+    const unreadable = floor();
+    unreadableFile(designLockPath(unreadable.id));
+    expect(() => currentDesignSpecVersion(unreadable.id)).toThrow(/design lock could not be read/);
+    expectNeedsPerson(
+      startFinalProving({ floorId: unreadable.id, actor, ...passing() }),
+      "design lock could not be read",
+    );
+
+    const corrupt = floor();
+    writeTextFile(designLockPath(corrupt.id), "{not-a-lock\n");
+    expect(() => currentDesignSpecVersion(corrupt.id)).toThrow(/design lock could not be read/);
+    expectNeedsPerson(
+      startFinalProving({ floorId: corrupt.id, actor, ...passing() }),
+      "design lock could not be read",
+    );
+
+    const broken = floor();
+    writeTextFile(
+      designLockPath(broken.id),
+      `${JSON.stringify({
+        version: 1,
+        ts: 1,
+        prevHash: "0".repeat(64),
+        hash: "ab".repeat(32),
+        record: { lockId: "lk_bad", specVersion: 9, referenceScreenshots: [] },
+      })}\n`,
+    );
+    expect(() => currentDesignSpecVersion(broken.id)).toThrow(/design lock could not be read/);
+    const run = startFinalProving({ floorId: broken.id, actor, ...passing() });
+    expectNeedsPerson(run, "design lock could not be read");
+    expect(run.gaps.some((gap) => gap.includes("spec version"))).toBe(false);
+  });
+
+  test("an injected design lock port still overrides an unreadable lock", () => {
+    const created = floor();
+    unreadableFile(designLockPath(created.id));
+    _setDesignLockPortForTests({
+      lockedScreens: () => [{ screenId: "home", mockupRef: "mockups/home.png" }],
+      specVersion: () => 4,
+    });
+    expect(currentDesignSpecVersion(created.id)).toBe(4);
+    const run = startFinalProving({
+      floorId: created.id,
+      actor,
+      ...passing({ screens: [{ screenId: "pay", similarity: 1, differences: [] }] }),
+    });
+    expect(run.gaps.some((gap) => gap.includes("design lock could not be read"))).toBe(false);
+    expect(run.screens.some((screen) => screen.screenId === "home")).toBe(true);
+    expect(run.pass).toBe(false);
+  });
+
+  test("a corrupt, broken, or unreadable claims ledger does not pass", () => {
+    const corrupt = floor();
+    writeTextFile(claimsLedgerPath(corrupt.id), "not-json\n");
+    const corruptRun = startFinalProving({ floorId: corrupt.id, actor, ...passing() });
+    expectNeedsPerson(corruptRun, "claims ledger could not be read");
+    expect(corruptRun.openBugs).toEqual([]);
+
+    const broken = floor();
+    writeTextFile(
+      claimsLedgerPath(broken.id),
+      `${JSON.stringify({
+        id: "cl_bad",
+        seq: 1,
+        floorId: broken.id,
+        ts: 1,
+        step: "dev",
+        ask: "add a route",
+        claim: "done",
+        evidenceRef: "diff.txt",
+        evidenceShows: "missing",
+        verdict: "gap",
+        itemId: "bug-chain",
+        prevHash: "0".repeat(64),
+        hash: "cd".repeat(32),
+      })}\n`,
+    );
+    const brokenRun = startFinalProving({ floorId: broken.id, actor, ...passing() });
+    expectNeedsPerson(brokenRun, "claims ledger could not be read");
+    expect(brokenRun.openBugs).not.toContain("bug-chain");
+
+    const unreadable = floor();
+    unreadableFile(claimsLedgerPath(unreadable.id));
+    expectNeedsPerson(
+      startFinalProving({ floorId: unreadable.id, actor, ...passing() }),
+      "claims ledger could not be read",
+    );
+  });
+
+  test("corrupt design-lock history is a 409 and proving does not pass", () => {
+    const created = floor();
+    writeTextFile(
+      designLockPath(created.id),
+      `${JSON.stringify({
+        version: 1,
+        ts: 1,
+        prevHash: "0".repeat(64),
+        hash: "ff".repeat(32),
+        record: {
+          lockId: "lk_hist",
+          specVersion: 4,
+          referenceScreenshots: [
+            {
+              viewport: "small",
+              theme: "light",
+              state: "empty",
+              sha256: "a".repeat(64),
+              ref: "shots/locked.png",
+            },
+          ],
+        },
+      })}\n`,
+    );
+    let thrown: unknown;
+    try {
+      readVersions("design_lock", created.id);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(HttpError);
+    expect((thrown as HttpError).status).toBe(409);
+    expect(() => currentDesignSpecVersion(created.id)).toThrow(/design lock could not be read/);
+    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expectNeedsPerson(run, "design lock could not be read");
+    expect(run.pass).toBe(false);
+    expect(run.report).toBeNull();
+  });
+
+  test("an injected auditor port still overrides an unreadable claims ledger", () => {
+    const created = floor();
+    unreadableFile(claimsLedgerPath(created.id));
+    _setAuditorPortForTests({ openBugIds: () => ["B9"] });
+    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(run.pass).toBe(false);
+    expect(run.openBugs).toEqual(["B9"]);
+    expect(run.gaps.some((gap) => gap.includes("claims ledger could not be read"))).toBe(false);
+  });
+});
+
+describe("locked screen ids", () => {
+  test("phase 3 shot ids and dotted proving ids score the same locked shot", () => {
+    const created = floor();
+    patchPhase3Settings(created.id, { specStage: true, designPack: true }, verified());
+    saveSpecPart1(created.id, readySpec(), verified());
+    lockSpecVersion(created.id, 1);
+    const shots = referenceShots();
+    const run = startFinalProving({
+      floorId: created.id,
+      actor,
+      ...passing({
+        screens: [
+          ...shots.map((shot, index) => ({
+            screenId: index % 2 === 0 ? shotId(shot) : `${shot.viewport}.${shot.theme}.${shot.state}`,
+            similarity: 1,
+            differences: [] as string[],
+          })),
+          { screenId: "home", similarity: 1, differences: [] as string[] },
+          { screenId: "pay", similarity: 1, differences: [] as string[] },
+        ],
+      }),
+    });
+    expect(run.pass).toBe(true);
+    for (const shot of shots) {
+      const screen = run.screens.find(
+        (item) => item.screenId === `${shot.viewport}.${shot.theme}.${shot.state}`,
+      );
+      expect(screen?.similarity).toBe(1);
+      expect(screen?.mockupRef).toBe(shot.ref);
+      expect(screen?.differences ?? []).not.toContain("no capture recorded");
+    }
+  });
+
+  test("a phase 3 shot id on a journey re-runs that journey when the capture is missing", () => {
+    const created = floor();
+    storeKit(created.id, [
+      {
+        viewport: "small",
+        theme: "light",
+        state: "empty",
+        sha256: "a".repeat(64),
+        ref: "shots/a.png",
+      },
+    ]);
+    const run = startFinalProving({
+      floorId: created.id,
+      actor,
+      ...passing({
+        journeys: [
+          { id: "j1", name: "Sign up", criterionIds: ["c1"], screenIds: ["home", "small/light/empty"] },
+          { id: "j2", name: "Pay", criterionIds: ["c2"], screenIds: ["pay"] },
+        ],
+      }),
+    });
+    expect(run.pass).toBe(false);
+    expect(run.journeys.find((journey) => journey.id === "j1")?.status).toBe("rerun");
+    expect(run.journeys.find((journey) => journey.id === "j1")?.screenIds).toContain("small.light.empty");
+    expect(run.journeys.find((journey) => journey.id === "j2")?.status).toBe("pending");
+    const locked = run.screens.find((screen) => screen.screenId === "small.light.empty");
+    expect(locked?.mockupRef).toBe("shots/a.png");
+    expect(locked?.differences).toContain("no capture recorded");
+  });
+
+  test("two locked shots that share viewport, theme, and state are both kept", () => {
+    const created = floor();
+    storeKit(created.id, [
+      {
+        viewport: "small",
+        theme: "light",
+        state: "empty",
+        sha256: "a".repeat(64),
+        ref: "shots/a.png",
+      },
+      {
+        viewport: "small",
+        theme: "light",
+        state: "empty",
+        sha256: "b".repeat(64),
+        ref: "shots/b.png",
+      },
+    ]);
+    const run = startFinalProving({
+      floorId: created.id,
+      actor,
+      ...passing({
+        screens: [
+          { screenId: "home", similarity: 1, differences: [] },
+          { screenId: "pay", similarity: 1, differences: [] },
+          { screenId: "small/light/empty", similarity: 1, differences: [] },
+          { screenId: "small.light.empty.bbbbbbbb", similarity: 1, differences: [] },
+        ],
+      }),
+    });
+    expect(currentDesignSpecVersion(created.id)).toBe(2);
+    expectNeedsPerson(run, "two locked screens share an id");
+    const ids = run.screens.map((screen) => screen.screenId);
+    expect(ids).toContain("small.light.empty");
+    expect(ids).toContain("small.light.empty.bbbbbbbb");
+    expect(run.screens.map((screen) => screen.mockupRef).filter(Boolean).sort()).toEqual([
+      "shots/a.png",
+      "shots/b.png",
+    ]);
+  });
+
+  test("a locked shot that cannot be named is not dropped", () => {
+    const created = floor();
+    storeKit(created.id, [
+      { viewport: "small", theme: "light", sha256: "c".repeat(64), ref: "shots/nameless.png" },
+    ]);
+    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expectNeedsPerson(run, "design lock has a screen that could not be named");
+    const named = run.screens.find((screen) => screen.screenId === "lock-shot-1");
+    expect(named?.mockupRef).toBe("shots/nameless.png");
+    expect(named?.differences).toContain("no capture recorded");
+  });
+});
+
+describe("unverified auditor rows", () => {
+  test("an unverified claim blocks proving until a later match for that item", async () => {
+    const created = floor();
+    applySettingsPatch(created.id, { auditorEnabled: true }, { actor });
+    const quiet = await auditClaim({
+      floorId: created.id,
+      step: "dev",
+      ask: "add the quiet route",
+      claim: "added",
+      itemId: "bug-quiet",
+    });
+    expect(quiet.record?.verdict).toBe("unverified");
+    const blocked = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(blocked.pass).toBe(false);
+    expect(blocked.status).toBe("gaps");
+    expect(blocked.report).toBeNull();
+    expect(blocked.openBugs).toEqual(["bug-quiet"]);
+    expect(blocked.gaps.some((gap) => gap.includes("bug-quiet"))).toBe(true);
+    expect(blocked.managerNotice?.to).toBe("floor_manager");
+
+    const matched = await auditClaim({
+      floorId: created.id,
+      step: "dev",
+      ask: "add the quiet route",
+      claim: "add the quiet route",
+      itemId: "bug-quiet",
+      evidence: [{ type: "file", ref: "quiet.txt" }],
+      dev: {
+        diff: "add the quiet route",
+        buildOk: true,
+        outOfScope: [],
+        feature: "add the quiet route",
+      },
+    });
+    expect(matched.record?.verdict).toBe("match");
+    const closed = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(closed.openBugs).toEqual([]);
+    expect(closed.pass).toBe(true);
+  });
+
+  test("an unverified row does not close a gap, and a match closes only that item", async () => {
+    const created = floor();
+    applySettingsPatch(created.id, { auditorEnabled: true }, { actor });
+    await recordGap(created.id, "bug-export", "add the export route");
+    const later = await auditClaim({
+      floorId: created.id,
+      step: "dev",
+      ask: "add the export route",
+      claim: "added",
+      itemId: "bug-export",
+    });
+    expect(later.record?.verdict).toBe("unverified");
+    const other = await auditClaim({
+      floorId: created.id,
+      step: "dev",
+      ask: "add the quiet route",
+      claim: "added",
+      itemId: "bug-quiet",
+    });
+    expect(other.record?.verdict).toBe("unverified");
+    const open = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(open.pass).toBe(false);
+    expect(open.openBugs.sort()).toEqual(["bug-export", "bug-quiet"]);
+
+    const matched = await auditClaim({
+      floorId: created.id,
+      step: "dev",
+      ask: "add the export route",
+      claim: "add the export route",
+      itemId: "bug-export",
+      evidence: [{ type: "file", ref: "export.txt" }],
+      dev: {
+        diff: "add the export route",
+        buildOk: true,
+        outOfScope: [],
+        feature: "add the export route",
+      },
+    });
+    expect(matched.record?.verdict).toBe("match");
+    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(run.openBugs).toEqual(["bug-quiet"]);
+    expect(run.pass).toBe(false);
   });
 });
