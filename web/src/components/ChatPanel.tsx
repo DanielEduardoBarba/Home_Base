@@ -23,6 +23,7 @@ import {
   historyBackfillTimedOut,
   type BotHistoryBackfillState,
 } from '../lib/botHistoryBackfill'
+import { applyApprovalResolved } from '../lib/approvalResolved'
 import { api, wsUrl } from '../lib/api'
 import { BrowserDock } from './BrowserDock'
 import { ChatMarkdown, copyText } from './ChatMarkdown'
@@ -1158,6 +1159,8 @@ export function ChatPanel({
   const [error, setError] = useState('')
   const [models, setModels] = useState<CursorModel[]>([])
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
+  /** Cards taken off the list on click, so a refused resolve can put them back. */
+  const removedApprovalsRef = useRef(new Map<string, PendingApproval>())
   const [mode, setMode] = useState<ChatMode>(() => {
     try {
       return normalizeUiMode(localStorage.getItem(MODE_STORAGE_KEY) || 'agent')
@@ -2069,7 +2072,13 @@ export function ChatPanel({
             }
           } else if (msg.type === 'approval-resolved' || msg.type === 'approval-ack') {
             const id = String(msg.id || '')
-            if (id) setPendingApprovals((prev) => prev.filter((p) => p.id !== id))
+            setPendingApprovals((prev) => {
+              const removed = id ? removedApprovalsRef.current.get(id) : undefined
+              const applied = applyApprovalResolved(prev, msg, removed)
+              if (applied.notice) setError(applied.notice)
+              else if (id) removedApprovalsRef.current.delete(id)
+              return applied.pending
+            })
           } else if (msg.type === 'approval-policy') {
             if (msg.policy === 'auto' || msg.policy === 'ask') setApprovalPolicy(msg.policy)
           } else if (msg.type === 'run') {
@@ -2920,16 +2929,30 @@ export function ChatPanel({
   }
 
   function decideApproval(id: string, decision: 'allow' | 'deny') {
-    wsRef.current?.send(
-      JSON.stringify({
-        type: 'approve',
-        id,
-        decision,
-        allow: decision === 'allow',
-        denied: decision === 'deny',
-      }),
-    )
-    setPendingApprovals((prev) => prev.filter((p) => p.id !== id))
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setError('Not connected — the approval was not sent. Try again.')
+      return
+    }
+    try {
+      ws.send(
+        JSON.stringify({
+          type: 'approve',
+          id,
+          decision,
+          allow: decision === 'allow',
+          denied: decision === 'deny',
+        }),
+      )
+    } catch {
+      setError('Not connected — the approval was not sent. Try again.')
+      return
+    }
+    setPendingApprovals((prev) => {
+      const card = prev.find((p) => p.id === id)
+      if (card) removedApprovalsRef.current.set(id, card)
+      return prev.filter((p) => p.id !== id)
+    })
   }
 
   function planAction(messageId: string, action: 'build' | 'cancel') {
@@ -4341,6 +4364,11 @@ export function ChatPanel({
                   ? ap.detail || 'Please complete this in Isolated Chrome, then tap Done.'
                   : formatToolDetail(ap.tool, ap.command || ap.detail || ap.tool)}
             </pre>
+            {ap.resolveError ? (
+              <p className="text-sm text-danger m-0" role="alert">
+                {ap.resolveError}
+              </p>
+            ) : null}
             {browserAssist && (
               <p className="text-[10px] text-mute m-0">
                 Take control in the Browser dock below if you need to type a login. Passwords stay in
@@ -4547,7 +4575,11 @@ export function ChatPanel({
           </div>
         </form>
       )}
-      {error && <p className="text-sm text-danger hb-chat-enter">{error}</p>}
+      {error && (
+        <p className="text-sm text-danger hb-chat-enter" role="alert">
+          {error}
+        </p>
+      )}
       <BrowserDock />
       <div ref={bottomRef} />
     </div>
@@ -5416,7 +5448,9 @@ export function ChatPanel({
       {messages}
       {statusBar}
       {isAgent && error ? (
-        <p className="px-3 py-1 text-[0.7rem] text-danger shrink-0">{error}</p>
+        <p className="px-3 py-1 text-[0.7rem] text-danger shrink-0" role="alert">
+          {error}
+        </p>
       ) : null}
       {composer}
     </div>
