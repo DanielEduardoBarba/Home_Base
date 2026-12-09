@@ -242,7 +242,7 @@ describe("MCP/job path: mode:recursive", () => {
       const file = join(reportDir, `${j.id}.json`);
       if (existsSync(file)) {
         report = JSON.parse(readFileSync(file, "utf8"));
-        if (report.public?.reason === "cancelled") break;
+        if (report?.public?.reason === "cancelled") break;
       }
       await Bun.sleep(50);
     }

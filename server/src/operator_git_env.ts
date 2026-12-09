@@ -131,7 +131,35 @@ export type BuiltOperatorCmd = {
  * Build spawn argv + env for git/gh. Never joins into a shell string.
  * When `cwd` is set, drop privileges to that checkout's owner (HB-OWN-01).
  * Exported for unit tests.
+ *
+ * Home Base git must not wait on a global commit.gpgsign or core.fsmonitor.
+ * These keys are appended last so they win over ~/.gitconfig and over a
+ * GIT_CONFIG_GLOBAL file. Child git (a pre-push hook) inherits them.
+ * Commits made by homebased are unsigned.
  */
+export function pinHomebaseGitEnv(env: NodeJS.ProcessEnv): void {
+  const pins: Array<[string, string]> = [
+    ["commit.gpgsign", "false"],
+    ["core.fsmonitor", "false"],
+  ];
+  let n = Number(env.GIT_CONFIG_COUNT || "0");
+  if (!Number.isFinite(n) || n < 0) n = 0;
+  for (const [key, value] of pins) {
+    let slot = -1;
+    for (let i = 0; i < n; i++) {
+      if (env[`GIT_CONFIG_KEY_${i}`] === key) slot = i;
+    }
+    if (slot >= 0) {
+      env[`GIT_CONFIG_VALUE_${slot}`] = value;
+      continue;
+    }
+    env[`GIT_CONFIG_KEY_${n}`] = key;
+    env[`GIT_CONFIG_VALUE_${n}`] = value;
+    n += 1;
+  }
+  env.GIT_CONFIG_COUNT = String(n);
+}
+
 export function buildOperatorCmd(
   cmd: string,
   args: string[],
@@ -189,6 +217,7 @@ export function buildOperatorCmd(
     env[`GIT_CONFIG_KEY_${n}`] = "safe.directory";
     env[`GIT_CONFIG_VALUE_${n}`] = "*";
   }
+  if (cmd === "git") pinHomebaseGitEnv(env);
 
   const bin = resolveBin(cmd, env.PATH || process.env.PATH || "") || cmd;
   let argv = [bin, ...args];

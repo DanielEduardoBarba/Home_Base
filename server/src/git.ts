@@ -8,7 +8,7 @@ import { RUNTIME_DIR, type Project } from "./config";
 import { projectHasActiveCursorJob } from "./cursor_jobs";
 import { pushNotification } from "./notifications";
 import { appendTrace } from "./trace";
-import { runOperatorCmd } from "./operator_git_env";
+import { pinHomebaseGitEnv, runOperatorCmd } from "./operator_git_env";
 import {
   ensureProjectOwnership,
   ownershipQaAfterGitOp,
@@ -201,6 +201,7 @@ export function gitSpawnEnv(
     env[`GIT_CONFIG_KEY_${n}`] = "safe.directory";
     env[`GIT_CONFIG_VALUE_${n}`] = "*";
   }
+  pinHomebaseGitEnv(env);
   return env;
 }
 

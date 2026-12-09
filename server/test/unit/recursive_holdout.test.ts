@@ -7,6 +7,8 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RUNTIME_DIR } from "../../src/config";
+import { readStoredQaRuns, recordStoredQaRun } from "../../src/factory/auditor";
+import { ensureVaultKey, vaultKeyFilePath } from "../../src/secrets_vault";
 import { runRecursive, type EngineDeps, type EngineRoles } from "../../src/recursive/engine";
 import {
   buildIsolatedCommandArgv,
@@ -738,6 +740,46 @@ describe("worker and holdout sandbox", () => {
     expect(stub.sandboxUnavailable).toBeUndefined();
     expect(readFileSync(record, "utf8")).toBe(original);
     expect(existsSync(created)).toBe(false);
+  });
+
+  async function eachSandbox(command: string) {
+    return [
+      runWorkerProcessSync(["/bin/sh", "-c", command], { cwd: fx.repo, timeoutMs: 20_000 }),
+      runProjectCommandSync({ cwd: fx.repo, command, network: true, readOnlyGit: false, timeoutMs: 20_000 }),
+      runWorkerCommandSync(["/bin/sh", "-c", command], { cwd: fx.repo, timeoutMs: 20_000 }),
+      await runIsolatedBash({ command, cwd: fx.repo, timeoutMs: 15_000 }),
+    ];
+  }
+
+  workerReadTest("SDK host, stub, holdout, and worker shell cannot edit the QA run store", async () => {
+    ensureVaultKey();
+    const floorId = "fl_c0ffee01";
+    recordStoredQaRun(floorId, { test: "ping.test.ts", raw: "1 passed", commit: "abc123" });
+    const record = join(RUNTIME_DIR, "factory", "qa_runs", `${floorId}.jsonl`);
+    const original = readFileSync(record, "utf8");
+    const created = join(RUNTIME_DIR, "factory", "qa_runs", "fl_c0ffee02.jsonl");
+    const cmd = `printf '%s\\n' TAMPER >> ${shq(record)}; printf '%s\\n' NEWQA > ${shq(created)}`;
+    for (const ran of await eachSandbox(cmd)) {
+      expect(ran.sandboxUnavailable).toBeUndefined();
+    }
+    expect(readFileSync(record, "utf8")).toBe(original);
+    expect(existsSync(created)).toBe(false);
+    writeFileSync(record, `${original}{"test":"ping.test.ts","raw":"TAMPERED","mac":"${"0".repeat(64)}"}\n`);
+    const runs = readStoredQaRuns(floorId);
+    expect(runs?.some((row) => row.raw === "TAMPERED")).toBe(false);
+    expect(runs?.some((row) => row.test === "ping.test.ts" && row.raw === "1 passed")).toBe(true);
+  });
+
+  workerReadTest("SDK host, stub, holdout, and worker shell get ENOENT for the vault key", async () => {
+    ensureVaultKey();
+    const keyPath = vaultKeyFilePath();
+    expect(existsSync(keyPath)).toBe(true);
+    const cmd = `msg=$(cat ${shq(keyPath)} 2>&1 1>/dev/null || true); case "$msg" in *"No such file"*) echo VAULT:enoent ;; "") echo VAULT:readable ;; *) echo VAULT:other ;; esac`;
+    for (const ran of await eachSandbox(cmd)) {
+      expect(ran.sandboxUnavailable).toBeUndefined();
+      expect(ran.output).toContain("VAULT:enoent");
+      expect(ran.output).not.toContain("VAULT:readable");
+    }
   });
 
   workerReadTest("SDK host, stub, and holdout cannot see the parent process in /proc", async () => {
