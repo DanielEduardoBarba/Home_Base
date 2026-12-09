@@ -121,6 +121,21 @@ export function meetsContrast(ratio: number, size: "normal" | "large"): boolean 
   return ratio + 1e-9 >= min;
 }
 
+/**
+ * Two decimal places. A failing ratio is never rounded up onto its threshold,
+ * so 2.995 against 3 prints 2.99 rather than 3.00.
+ */
+export function formatContrastRatio(ratio: number, minimum: number): string {
+  const places = 2;
+  const factor = 10 ** places;
+  const rounded = Math.round((ratio + Number.EPSILON) * factor) / factor;
+  if (rounded + 1e-9 >= minimum && ratio + 1e-9 < minimum) {
+    const down = Math.floor((ratio + Number.EPSILON) * factor) / factor;
+    return down.toFixed(places);
+  }
+  return rounded.toFixed(places);
+}
+
 export function checkTextContrast(tokens: ColorTokens, theme: "light" | "dark"): string[] {
   const problems: string[] = [];
   for (const key of COLOR_TOKEN_KEYS) {
@@ -132,13 +147,13 @@ export function checkTextContrast(tokens: ColorTokens, theme: "light" | "dark"):
   for (const [fg, bg, label] of NORMAL_PAIRS) {
     const ratio = contrastRatio(tokens[fg], tokens[bg]);
     if (!meetsContrast(ratio, "normal")) {
-      problems.push(`${theme} ${label} is ${ratio.toFixed(2)}:1, below ${NORMAL_TEXT_MIN}:1`);
+      problems.push(`${theme} ${label} is ${formatContrastRatio(ratio, NORMAL_TEXT_MIN)}:1, below ${NORMAL_TEXT_MIN}:1`);
     }
   }
   for (const [fg, bg, label] of LARGE_PAIRS) {
     const ratio = contrastRatio(tokens[fg], tokens[bg]);
     if (!meetsContrast(ratio, "large")) {
-      problems.push(`${theme} ${label} is ${ratio.toFixed(2)}:1, below ${LARGE_TEXT_MIN}:1`);
+      problems.push(`${theme} ${label} is ${formatContrastRatio(ratio, LARGE_TEXT_MIN)}:1, below ${LARGE_TEXT_MIN}:1`);
     }
   }
   return problems;

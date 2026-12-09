@@ -7,6 +7,7 @@ import { isVerifiedHumanActor } from "./actor";
 import { getFloor } from "./floors";
 import { appendVersion, readVersions, type VersionRow } from "./phase3_log";
 import type { JudgeState, JudgeTheme, JudgeViewport } from "./phase3_playground";
+import { assertPhase3Flag } from "./phase3_settings";
 import { scrubText } from "./scrub";
 
 export type DanCheckScope = {
@@ -69,6 +70,7 @@ export function addDanUiCheck(floorId: string, text: string, actor: unknown): Ve
   if (!isVerifiedHumanActor(actor)) throw new HttpError(403, "verified human session required");
   const floor = getFloor(floorId);
   if (!floor) throw new HttpError(404, "floor not found");
+  assertPhase3Flag(floor.id, "screenshotJudge");
   const cleaned = scrubText(String(text || "")).trim();
   if (!cleaned) throw new HttpError(400, "correction text is required");
   if (cleaned.length > 500) throw new HttpError(400, "correction text is too long");

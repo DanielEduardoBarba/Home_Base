@@ -13,12 +13,13 @@ import { verifiedHumanFromSession } from "../../src/factory/session_actor";
 import { createFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
-import { enforceDanChecks, addDanUiCheck, parseDanCorrection } from "../../src/factory/phase3_checks";
+import { enforceDanChecks, addDanUiCheck, listDanChecks, parseDanCorrection } from "../../src/factory/phase3_checks";
 import {
   checkDesignPack,
   checkIconSizes,
   checkTextContrast,
   contrastRatio,
+  formatContrastRatio,
   meetsContrast,
   passingPalette,
   proposeDesignPack,
@@ -196,6 +197,16 @@ describe("contrast and icon sizes", () => {
     expect(checkTextContrast(palette.dark, "dark")).toEqual([]);
     const weak = { ...palette.light, text: "#ffffff" };
     expect(checkTextContrast(weak, "light").join(" ")).toMatch(/text on background/);
+  });
+
+  test("a failing ratio is not printed as if it met the threshold", () => {
+    expect(formatContrastRatio(2.995, LARGE_TEXT_MIN)).toBe("2.99");
+    expect(formatContrastRatio(4.499, NORMAL_TEXT_MIN)).toBe("4.49");
+    expect(Number(formatContrastRatio(2.995, LARGE_TEXT_MIN))).toBeLessThan(LARGE_TEXT_MIN);
+    expect(formatContrastRatio(LARGE_TEXT_MIN, LARGE_TEXT_MIN)).toBe("3.00");
+    const weakHeading = { ...passingPalette().light, heading: "#959595" };
+    const heading = checkTextContrast(weakHeading, "light").find((line) => line.includes("heading on background"));
+    expect(heading).toBe("light heading on background is 2.99:1, below 3:1");
   });
 
   test("the 1024 source and the generated sizes must match", () => {
@@ -526,6 +537,31 @@ describe("phase 3 routes", () => {
     const payload = (await saved.json()) as { validation: { ok: boolean }; version: number };
     expect(payload.validation.ok).toBe(true);
     expect(payload.version).toBe(1);
+  });
+
+  test("a UI correction is refused while every phase 3 flag is off", async () => {
+    const created = floor("Dan Check Floor");
+    expect(() => addDanUiCheck(created.id, 'Show "Retry" on the error state', human())).toThrow(/screenshotJudge is off/);
+    const session = await auth.issueJwt({ kind: "session", subject: "operator" });
+    for (const path of ["spec", "feasibility", "design", "dan-checks"] as const) {
+      const read = await req("GET", `/api/factory/floors/${created.id}/${path}`, session.token);
+      expect(read.status).toBe(200);
+    }
+    const denied = await req("POST", `/api/factory/floors/${created.id}/dan-checks`, session.token, {
+      text: 'Show "Retry" on the error state',
+    });
+    expect(denied.status).toBe(403);
+    expect(listDanChecks(created.id)).toEqual([]);
+    const turned = await req("POST", `/api/factory/floors/${created.id}/phase3-settings`, session.token, {
+      screenshotJudge: true,
+    });
+    expect(turned.status).toBe(200);
+    const saved = await req("POST", `/api/factory/floors/${created.id}/dan-checks`, session.token, {
+      text: 'Show "Retry" on the error state',
+    });
+    expect(saved.status).toBe(200);
+    const body = (await saved.json()) as { check: { text: string } };
+    expect(body.check.text).toMatch(/Retry/);
   });
 });
 
