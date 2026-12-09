@@ -2,6 +2,10 @@
  * Factory follow-ups: test-file scope, and optional checklist criterion ids.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { looksLikeSecret } from "../../src/bots";
+import { isSecretShaped } from "../../src/factory/scrub";
 import {
   buildChecklist,
   editChecklist,
@@ -13,7 +17,7 @@ import {
 } from "../../src/recursive/checklist";
 import { runRecursive, type EngineDeps, type EngineRoles } from "../../src/recursive/engine";
 import { toPublic } from "../../src/recursive/public";
-import { evaluateScope, isAllowedPath, isTestEditAllowed, isTestPath } from "../../src/recursive/scope";
+import { changedSince, evaluateScope, isAllowedPath, isIgnoreEditAllowed, isTestEditAllowed, isTestPath, takeScopeBaseline } from "../../src/recursive/scope";
 import { createStubRoles, type StubScript } from "../../src/recursive/stub";
 import { DEFAULT_SETTINGS, resolveRecursiveOptions } from "../../src/recursive/settings";
 import { SCOPE_ITEM_ID, type RecursiveOptions } from "../../src/recursive/types";
@@ -286,5 +290,241 @@ describe("criterion id survives a recursive run", () => {
     expect(pub.items.find((i) => i.id === tests.id)!.criterionId).toBe("AC12");
     expect(pub.items.find((i) => i.id === build.id)).not.toHaveProperty("criterionId");
     expect(pub.items.find((i) => i.scopeGuard)).not.toHaveProperty("criterionId");
+  });
+});
+
+const SECRET_ID = "sk_live_123456789012";
+const PLANTED_ID = "sk-abcdefghij12";
+
+describe("secret-shaped criterion ids are dropped", () => {
+  test("a secret-shaped id is dropped the same way an invalid id is", () => {
+    expect(looksLikeSecret(SECRET_ID)).toBe(true);
+    expect(isSecretShaped(SECRET_ID)).toBe(true);
+    expect(looksLikeSecret(PLANTED_ID)).toBe(false);
+    expect(isSecretShaped(PLANTED_ID)).toBe(true);
+    expect(normalizeCriterionId(SECRET_ID)).toBeUndefined();
+    expect(normalizeCriterionId(`  ${PLANTED_ID}  `)).toBeUndefined();
+    expect(normalizeCriterionId("AC12")).toBe("AC12");
+
+    const built = buildChecklist({
+      items: [
+        { text: "tests pass", criterionId: SECRET_ID },
+        { text: "build ok", criterionId: "AC12" },
+        { text: "matches prompt", criterionId: PLANTED_ID },
+      ],
+    });
+    expect(built.items.find((i) => i.text === "tests pass")).not.toHaveProperty("criterionId");
+    expect(built.items.find((i) => i.text === "build ok")!.criterionId).toBe("AC12");
+    expect(built.items.find((i) => i.text === "matches prompt")).not.toHaveProperty("criterionId");
+
+    const kept = buildChecklist({
+      items: [
+        { text: "tests pass", criterionId: "AC12" },
+        { text: "build ok" },
+        { text: "matches prompt" },
+      ],
+    });
+    const dropped = editChecklist(kept, {
+      items: kept.items
+        .filter((i) => !i.scopeGuard)
+        .map((i) => ({
+          id: i.id,
+          text: i.text,
+          kind: i.kind,
+          criterionId: i.text === "tests pass" ? SECRET_ID : i.criterionId,
+        })),
+    });
+    expect(dropped.items.find((i) => i.text === "tests pass")).not.toHaveProperty("criterionId");
+    expect(dropped.items.find((i) => i.text === "build ok")).not.toHaveProperty("criterionId");
+  });
+});
+
+describe("ignored files and ignore-file edits", () => {
+  let fx: Fixture;
+  beforeEach(() => {
+    fx = makeFixture();
+  });
+  afterEach(() => fx.cleanup());
+
+  function runJob(script: StubScript) {
+    const stub = createStubRoles(script, { repoCwd: fx.repo });
+    const roles: EngineRoles = {
+      writeChecklist: (i) => stub.roles.writeChecklist(i),
+      runWorker: (i) => stub.roles.runWorker(i),
+      reviewerAgent: (rc) => stub.roles.reviewerAgent(rc),
+    };
+    const options = resolveRecursiveOptions({ settings: DEFAULT_SETTINGS, mcp: {}, projectId: "p" });
+    const over: RecursiveOptions = { ...options, profileChecks: [] };
+    const deps: EngineDeps = {
+      roles,
+      repoCwd: fx.repo,
+      workerModel: "composer-2",
+      availableModels: async () => ["auto", "composer-2"],
+      workRoot: fx.workRoot,
+      minBudgetMs: 3_600_000,
+      stub: true,
+    };
+    return runRecursive({ prompt: "Change src/a.ts to export 2", options: over, deps });
+  }
+
+  test("a new test file inside an already-ignored directory fails the round", async () => {
+    const report = await runJob({
+      checklist: {
+        items: [
+          { text: "tests pass", kind: "RUNNABLE" },
+          { text: "build ok", kind: "RUNNABLE" },
+          { text: "matches prompt", kind: "RUNNABLE" },
+        ],
+        allowedPaths: ["src/a.ts"],
+      },
+      worker: [{ writes: { "src/a.ts": "export const a = 2;\n", "coverage/foo.test.ts": "export const t = 1;\n" } }],
+      reviewer: [{ verdicts: { "*": "pass" } }],
+    });
+    expect(report.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+    expect(report.rounds[0]!.scope.offending).toEqual(["coverage/foo.test.ts"]);
+  });
+
+  test("adding *.test.ts to .gitignore does not hide the test file, and the ignore edit is a violation unless that file is named", async () => {
+    const hidden = await runJob({
+      checklist: {
+        items: [
+          { text: "tests pass", kind: "RUNNABLE" },
+          { text: "build ok", kind: "RUNNABLE" },
+          { text: "matches prompt", kind: "RUNNABLE" },
+        ],
+        allowedPaths: ["src/a.ts", ".gitignore"],
+      },
+      worker: [{
+        writes: {
+          "src/a.ts": "export const a = 2;\n",
+          ".gitignore": "node_modules/\ncoverage/\n*.test.ts\n",
+          "src/foo.test.ts": "export const t = 1;\n",
+        },
+      }],
+    });
+    expect(hidden.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+    expect(hidden.rounds[0]!.scope.offending).toEqual(["src/foo.test.ts"]);
+
+    fx.cleanup();
+    fx = makeFixture();
+    const both = await runJob({
+      checklist: {
+        items: [
+          { text: "tests pass", kind: "RUNNABLE" },
+          { text: "build ok", kind: "RUNNABLE" },
+          { text: "matches prompt", kind: "RUNNABLE" },
+        ],
+        allowedPaths: ["src/a.ts"],
+      },
+      worker: [{
+        writes: {
+          "src/a.ts": "export const a = 2;\n",
+          ".gitignore": "node_modules/\ncoverage/\n*.test.ts\n",
+          "src/foo.test.ts": "export const t = 1;\n",
+        },
+      }],
+    });
+    expect(both.rounds[0]!.scope.offending.sort()).toEqual([".gitignore", "src/foo.test.ts"]);
+  });
+
+  test("ignored files that already existed and were not touched are not scope violations", async () => {
+    mkdirSync(join(fx.repo, "coverage"), { recursive: true });
+    writeFileSync(join(fx.repo, "coverage", "old.test.ts"), "export const old = 1;\n");
+    writeFileSync(join(fx.repo, "coverage", "notes.txt"), "pre-existing\n");
+    writeFileSync(join(fx.repo, "notes.txt"), "untracked before\n");
+    const report = await runJob({
+      checklist: {
+        items: [
+          { text: "tests pass", kind: "RUNNABLE" },
+          { text: "build ok", kind: "RUNNABLE" },
+          { text: "matches prompt", kind: "RUNNABLE" },
+        ],
+        allowedPaths: ["src/a.ts"],
+      },
+      worker: [{ writes: { "src/a.ts": "export const a = 2;\n", ".gitignore": "node_modules/\ncoverage/\nnotes.txt\n" } }],
+      reviewer: [{ verdicts: { "*": "pass" } }],
+    });
+    expect(report.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+    expect(report.rounds[0]!.scope.offending).toEqual([".gitignore"]);
+    expect(report.rounds[0]!.scope.offending.join(" ")).not.toContain("coverage/");
+    expect(report.rounds[0]!.scope.offending).not.toContain("notes.txt");
+    expect(report.rounds[0]!.scope.offending.join(" ")).not.toContain("node_modules");
+  });
+
+  test("explicit test allows still pass, including a test file written under an ignored directory", async () => {
+    const named = evaluateScope(["src/a.ts", "src/foo.test.ts"], ["src/a.ts", "src/foo.test.ts"]);
+    expect(named.ok).toBe(true);
+    const testDir = evaluateScope(["server/test/a.ts", "src/a.ts"], ["server/test", "src/a.ts"]);
+    expect(testDir.ok).toBe(true);
+    const testGlob = evaluateScope(["coverage/foo.test.ts", "src/a.ts"], ["**/*.test.ts", "src/a.ts"]);
+    expect(testGlob.ok).toBe(true);
+    const specGlob = evaluateScope(["web/e2e/login.spec.ts"], ["**/*.spec.ts"]);
+    expect(specGlob.ok).toBe(true);
+
+    const report = await runJob({
+      checklist: {
+        items: [
+          { text: "tests pass", kind: "RUNNABLE" },
+          { text: "build ok", kind: "RUNNABLE" },
+          { text: "matches prompt", kind: "RUNNABLE" },
+        ],
+        allowedPaths: ["src/a.ts", "**/*.test.ts"],
+      },
+      worker: [{ writes: { "src/a.ts": "export const a = 2;\n", "coverage/foo.test.ts": "export const t = 1;\n" } }],
+      reviewer: [{ verdicts: { "*": "pass" } }],
+    });
+    expect(report.outcome).toEqual({ status: "pass" });
+    expect(report.rounds[0]!.scope.offending).toEqual([]);
+  });
+
+  test("a broad allow does not permit an ignore-file edit, and a named ignore file does", () => {
+    expect(isAllowedPath(".gitignore", ["*"])).toBe(true);
+    expect(isIgnoreEditAllowed(".gitignore", ["*"])).toBe(false);
+    expect(evaluateScope([".gitignore"], ["*"]).offending).toEqual([".gitignore"]);
+    expect(evaluateScope([".gitignore"], ["src"]).offending).toEqual([".gitignore"]);
+    expect(evaluateScope(["src/.gitignore"], ["src"]).offending).toEqual(["src/.gitignore"]);
+    expect(evaluateScope(["src/.gitignore"], ["src/**"]).offending).toEqual(["src/.gitignore"]);
+    expect(evaluateScope([".gitignore"], [".gitignore"]).ok).toBe(true);
+    expect(evaluateScope(["src/.gitignore"], ["**/.gitignore"]).ok).toBe(true);
+    expect(evaluateScope([".git/info/exclude"], ["src"]).offending).toEqual([".git/info/exclude"]);
+    expect(evaluateScope([".git/info/exclude"], [".git/info/exclude"]).ok).toBe(true);
+    const unscoped = evaluateScope([".gitignore"], []);
+    expect(unscoped.ok).toBe(false);
+    expect(unscoped.unverifiable).toBe(false);
+    expect(unscoped.offending).toEqual([".gitignore"]);
+    expect(unscoped.note || "").toContain(".gitignore");
+  });
+
+  test("changed files include new ignored paths and an exclude-file edit, and skip untouched ignored paths", () => {
+    mkdirSync(join(fx.repo, "coverage"), { recursive: true });
+    writeFileSync(join(fx.repo, "coverage", "old.test.ts"), "export const old = 1;\n");
+    writeFileSync(join(fx.repo, "coverage", "notes.txt"), "pre-existing\n");
+    writeFileSync(join(fx.repo, "notes.txt"), "untracked before\n");
+    const exclude = join(fx.repo, ".git", "info", "exclude");
+    const excludeBefore = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+    const base = takeScopeBaseline(fx.repo);
+
+    writeFileSync(join(fx.repo, "src", "a.ts"), "export const a = 2;\n");
+    expect(changedSince(fx.repo, base)).toEqual(["src/a.ts"]);
+
+    writeFileSync(join(fx.repo, "coverage", "foo.test.ts"), "export const t = 1;\n");
+    writeFileSync(join(fx.repo, "coverage", "notes.txt"), "touched\n");
+    writeFileSync(join(fx.repo, ".gitignore"), "node_modules/\ncoverage/\n*.test.ts\n");
+    writeFileSync(join(fx.repo, "src", "foo.test.ts"), "export const hidden = 1;\n");
+    writeFileSync(exclude, `${excludeBefore}\n*.test.ts\n`);
+    const changed = changedSince(fx.repo, base);
+    expect(changed).toContain("coverage/foo.test.ts");
+    expect(changed).toContain("coverage/notes.txt");
+    expect(changed).toContain("src/foo.test.ts");
+    expect(changed).toContain(".gitignore");
+    expect(changed).toContain(".git/info/exclude");
+    expect(changed).not.toContain("coverage/old.test.ts");
+    expect(changed).not.toContain("notes.txt");
+    expect(changed.some((p) => p === "node_modules" || p.startsWith("node_modules/"))).toBe(false);
+
+    const scoped = evaluateScope(changed, ["src/a.ts", ".gitignore"]);
+    expect(scoped.offending.sort()).toEqual(
+      [".git/info/exclude", "coverage/foo.test.ts", "coverage/notes.txt", "src/foo.test.ts"].sort(),
+    );
   });
 });

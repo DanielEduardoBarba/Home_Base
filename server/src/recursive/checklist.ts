@@ -2,6 +2,7 @@
  * Recursive mode: checklist normalization, prompt builders, verdict parsing.
  * Pure functions (no I/O) so they are easy to unit test.
  */
+import { isSecretShaped } from "../factory/scrub";
 import {
   SCOPE_ITEM_ID,
   SCOPE_ITEM_TEXT,
@@ -34,11 +35,16 @@ function cleanText(t: unknown): string {
   return String(t ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
 }
 
-/** Short criterion id, e.g. AC12. Empty, too long, or otherwise invalid → undefined (dropped, not fatal). */
+/**
+ * Short criterion id, e.g. AC12. Empty, too long, secret-shaped, or otherwise
+ * invalid → undefined (dropped, not fatal). Same drop as an id that fails the
+ * shape check: a secret is not stored on the checklist or copied onto verdicts.
+ */
 export function normalizeCriterionId(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const s = raw.trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,39}$/.test(s)) return undefined;
+  if (isSecretShaped(s)) return undefined;
   return s;
 }
 

@@ -61,6 +61,16 @@ export function StateBadge({ state }: { state: ItemUiState }) {
   )
 }
 
+/** Acceptance-criterion id kept on the checklist, round, and evidence rows. */
+export function CriterionMark({ id }: { id?: string }) {
+  if (!id) return null
+  return (
+    <span className="shrink-0 font-mono text-[10px] tracking-wide text-mute" data-testid="criterion-id">
+      {id}
+    </span>
+  )
+}
+
 export function isRecursiveActive(job: CursorJobRow | undefined | null): boolean {
   if (!job?.recursive) return false
   return job.status === 'queued' || job.status === 'running'
@@ -243,6 +253,7 @@ function ApprovalControl({
       <ul className="space-y-1.5">
         {items.map((it, idx) => (
           <li key={it.id ?? `new-${idx}`} className="flex flex-wrap items-start gap-1.5">
+            <CriterionMark id={it.criterionId} />
             <textarea
               className="basis-full sm:basis-0 sm:flex-1 min-w-0 rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs resize-y"
               rows={2}
@@ -378,6 +389,7 @@ function EditFinishedChecklist({
       <ul className="space-y-1.5">
         {items.map((it, idx) => (
           <li key={it.id ?? `new-${idx}`} className="flex flex-wrap items-start gap-1.5">
+            <CriterionMark id={it.criterionId} />
             <textarea
               className="basis-full sm:basis-0 sm:flex-1 min-w-0 rounded-[var(--radius-control)] bg-panel-2 border border-line px-2 py-1.5 text-xs resize-y"
               rows={2}
@@ -643,9 +655,22 @@ function RoundBlocks({ projectId, job }: { projectId: string; job: CursorJobRow 
               </summary>
               <ul className="mt-1.5 space-y-1">
                 {r.items.map((i) => (
-                  <li key={i.id} className="leading-snug">
-                    <span className="font-semibold">{i.verdict}</span> — {textOf(i.id)}
-                    {i.evidence ? <div className="text-mute whitespace-pre-wrap break-words">{i.evidence}</div> : null}
+                  <li key={i.id} className="leading-snug" data-testid="round-item">
+                    <span className="font-semibold">{i.verdict}</span>
+                    {i.criterionId ? (
+                      <>
+                        {' '}
+                        <CriterionMark id={i.criterionId} />
+                      </>
+                    ) : null}{' '}
+                    — {textOf(i.id)}
+                    {i.evidence ? (
+                      <div className="text-mute whitespace-pre-wrap break-words" data-testid="round-evidence">
+                        <CriterionMark id={i.criterionId} />
+                        {i.criterionId ? ' ' : null}
+                        {i.evidence}
+                      </div>
+                    ) : null}
                   </li>
                 ))}
                 {r.scope.offending.length > 0 && (
@@ -812,15 +837,20 @@ export function RecursiveChecklistPanel({
               <li key={it.id} className="rounded-[var(--radius-control)] border border-line/60 px-2 py-1.5">
                 <div className="flex items-start gap-2">
                   <StateBadge state={st} />
+                  <CriterionMark id={it.criterionId} />
                   <span className="text-xs text-fg break-words min-w-0">
                     {it.text}
                     {it.kind === 'MANUAL' ? <span className="text-mute"> · manual</span> : null}
                   </span>
                 </div>
                 {it.evidence && st !== 'pending' && st !== 'proposed' && (
-                  <details className="mt-1 text-[11px] text-mute">
+                  <details className="mt-1 text-[11px] text-mute" data-testid="checklist-evidence">
                     <summary className="cursor-pointer select-none">Evidence</summary>
-                    <p className="whitespace-pre-wrap break-words mt-0.5">{it.evidence}</p>
+                    <p className="whitespace-pre-wrap break-words mt-0.5">
+                      <CriterionMark id={it.criterionId} />
+                      {it.criterionId ? ' ' : null}
+                      {it.evidence}
+                    </p>
                   </details>
                 )}
                 {finished && st !== 'pass' && (
