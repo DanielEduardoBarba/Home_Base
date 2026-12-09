@@ -8,7 +8,9 @@
  * The next gap escalates: the item is marked, the Floor ledger records
  * an escalation, and the mailer may deliver it when it is configured.
  */
+import { spawnSync } from "node:child_process";
 import { HttpError } from "../auth";
+import { loadProjects } from "../config";
 import type { EvidenceRef } from "./ledger";
 import { appendEntry } from "./ledger";
 import { getFloor, scrubFloor, _replaceFloorRecord, type Floor, type FloorStage } from "./floors";
@@ -24,6 +26,21 @@ export const GAP_RETRY_LIMIT = 2;
 
 const DEV_STEPS = new Set(["dev", "build"]);
 const QA_STEPS = new Set(["qa"]);
+
+/** A one-character token such as "x" is not a feature. */
+export const MIN_FEATURE_LENGTH = 8;
+
+const repoForTests = new Map<string, string>();
+
+/** Point one Floor at a git checkout for claim checks. Pass null to clear. */
+export function _setAuditorRepoForTests(floorId: string | null, repo: string | null): void {
+  if (!floorId) {
+    repoForTests.clear();
+    return;
+  }
+  if (!repo) repoForTests.delete(floorId);
+  else repoForTests.set(floorId, repo);
+}
 
 export type DevCheck = {
   diff: string;
@@ -147,6 +164,77 @@ function judgeDev(input: AuditClaimInput, _evidenceRef: string): { verdict: Clai
   return { verdict: "gap", evidenceShows };
 }
 
+function floorRepo(floor: Floor): string | null {
+  const hooked = repoForTests.get(floor.id);
+  if (hooked) return hooked;
+  const projectId = String(floor.workspaceProjectId || "").trim();
+  if (!projectId) return null;
+  try {
+    const project = loadProjects().get(projectId);
+    const path = String(project?.path || "").trim();
+    return path || null;
+  } catch {
+    return null;
+  }
+}
+
+function gitRead(repo: string, args: string[]): string | null {
+  const result = spawnSync(
+    "git",
+    ["-C", repo, "-c", "core.fsmonitor=", "-c", "commit.gpgsign=false", ...args],
+    {
+      encoding: "utf8",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    },
+  );
+  if (result.status !== 0) return null;
+  return result.stdout ?? "";
+}
+
+/**
+ * Read-only view of one commit. Null when the repo or the commit cannot be read.
+ * The patch text and the paths git actually changed. Caller diff text is not used.
+ */
+function readCommitWork(repo: string, sha: string): { patch: string; paths: string[] } | null {
+  if (gitRead(repo, ["cat-file", "-t", sha])?.trim() !== "commit") return null;
+  const names = gitRead(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha]);
+  const patch = gitRead(repo, ["show", "--format=", "--unified=3", sha]);
+  if (names == null || patch == null) return null;
+  const paths = names
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return { patch, paths };
+}
+
+/**
+ * A match on a stored commit has to be in that commit's real diff.
+ * The feature must be the claim (the criterion) and long enough to mean something.
+ * buildOk requires those real paths to exist in the commit. An out-of-scope
+ * path that the commit actually changed is not a match. Unreadable commits
+ * are unverified.
+ */
+function realCommitSupportsMatch(floor: Floor, commitSha: string, input: AuditClaimInput): boolean {
+  const claim = String(input.claim || "").trim();
+  const feature = String(input.dev?.feature || claim).trim();
+  if (feature.length < MIN_FEATURE_LENGTH || feature !== claim) return false;
+  const repo = floorRepo(floor);
+  if (!repo) return false;
+  const work = readCommitWork(repo, commitSha);
+  if (!work) return false;
+  if (!work.patch.includes(feature)) return false;
+  if (work.paths.length === 0) return false;
+  const outside = (input.dev?.outOfScope || []).map((p) => String(p || "").trim()).filter(Boolean);
+  if (work.paths.some((path) => outside.some((banned) => path === banned || path.startsWith(`${banned}/`)))) {
+    return false;
+  }
+  if (input.dev?.buildOk !== true) return false;
+  for (const path of work.paths) {
+    if (gitRead(repo, ["cat-file", "-e", `${commitSha}:${path}`]) == null) return false;
+  }
+  return true;
+}
+
 function judgeQa(input: AuditClaimInput): { verdict: ClaimVerdict; evidenceShows: string } {
   const criteria = input.qa?.criteria;
   if (!Array.isArray(criteria) || criteria.length === 0) {
@@ -258,7 +346,9 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
   const commitSha = input.commitSha == null || input.commitSha === "" ? "" : exactCommitSha(input.commitSha);
   if (judged.verdict === "match") {
     const commitMissing = Boolean(commitSha) && !evidenceHasCommit(input.evidence, commitSha);
-    if (commitMissing || evidenceContradicts(input.evidence)) {
+    const diffMissing =
+      Boolean(commitSha) && DEV_STEPS.has(step) && !realCommitSupportsMatch(floor, commitSha, { ...input, claim });
+    if (commitMissing || evidenceContradicts(input.evidence) || diffMissing) {
       judged.verdict = "unverified";
     }
   }

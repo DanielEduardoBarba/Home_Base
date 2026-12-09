@@ -2,8 +2,9 @@
  * The running server records an Auditor claim.
  * The caller is the bot on the run credential, never a body role or id.
  */
-import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { app } from "../../src/app";
@@ -11,6 +12,7 @@ import * as auth from "../../src/auth";
 import { HttpError } from "../../src/auth";
 import { botChatSend, _resetBotsStoreForTests } from "../../src/bots";
 import { _setForceProductionBuildForTests } from "../../src/bot_runtime";
+import { _setAuditorRepoForTests } from "../../src/factory/auditor";
 import { resolveAuditorClaimScript } from "../../src/factory/auditor_claim_run";
 import { addFactoryBot, getFloorAuditor } from "../../src/factory/bots";
 import { _resetClaimsForTests, readClaims } from "../../src/factory/claims";
@@ -37,8 +39,33 @@ beforeEach(() => {
   _resetBotsStoreForTests();
   _resetPhase4ForTests();
   _setFactoryInstanceForTests(false);
+  _setAuditorRepoForTests(null, null);
   if (!auth.passwordIsSet()) auth.bootstrapPassword("Factory-auditor-record-ok-1!");
 });
+
+function gitQuiet(repo: string, args: string[]): string {
+  return execFileSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=", ...args], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "auditor",
+      GIT_AUTHOR_EMAIL: "auditor@example.com",
+      GIT_COMMITTER_NAME: "auditor",
+      GIT_COMMITTER_EMAIL: "auditor@example.com",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+  });
+}
+
+function repoWithFeature(floorId: string, feature: string): string {
+  const repo = mkdtempSync(join(tmpdir(), "hb-claim-repo-"));
+  gitQuiet(repo, ["init", "-b", "integration"]);
+  writeFileSync(join(repo, "feature.txt"), `${feature}\n`);
+  gitQuiet(repo, ["add", "feature.txt"]);
+  gitQuiet(repo, ["commit", "-m", "show the feature"]);
+  _setAuditorRepoForTests(floorId, repo);
+  return gitQuiet(repo, ["rev-parse", "HEAD"]).trim();
+}
 
 function floor() {
   return createFloor({
@@ -54,14 +81,15 @@ function enable(floorId: string, patch: { auditorEnabled?: boolean; phase4Enable
 }
 
 function claimBody(over: Record<string, unknown> = {}) {
+  const commit = typeof over.commit === "string" ? over.commit : COMMIT;
   return {
-    commit: COMMIT,
+    commit,
     step: "dev",
     ask: "check the integration head",
     claim: "feature-ok",
     evidence: [
-      { type: "commit", ref: COMMIT },
-      { type: "file", ref: `${COMMIT}aa` },
+      { type: "commit", ref: commit },
+      { type: "file", ref: `${commit}aa` },
       { type: "file", ref: "diff.txt" },
     ],
     dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
@@ -109,9 +137,10 @@ describe("auditor claim route", () => {
   test("the auditor records a match and that commit can be planned", async () => {
     const created = floor();
     enable(created.id, { auditorEnabled: true, phase4Enabled: true });
+    const sha = repoWithFeature(created.id, "feature-ok");
     const auditor = getFloorAuditor(created.id)!;
     const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
-    const res = await postClaim(created.id, run.secret, claimBody());
+    const res = await postClaim(created.id, run.secret, claimBody({ commit: sha }));
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       recorded?: boolean;
@@ -119,19 +148,19 @@ describe("auditor claim route", () => {
     };
     expect(body.recorded).toBe(true);
     expect(body.record?.verdict).toBe("match");
-    expect(body.record?.commit).toBe(COMMIT);
+    expect(body.record?.commit).toBe(sha);
     const tokens = String(body.record?.evidenceRef || "").split(/\s+/).filter(Boolean);
-    expect(tokens.at(-1)).toBe(COMMIT);
+    expect(tokens.at(-1)).toBe(sha);
     expect(tokens).toContain("diff.txt");
-    expect(tokens).toContain(`${COMMIT}aa`);
-    expect(tokens.filter((token) => token === COMMIT)).toEqual([COMMIT]);
+    expect(tokens).toContain(`${sha}aa`);
+    expect(tokens.filter((token) => token === sha)).toEqual([sha]);
 
     const stored = readClaims(created.id);
     expect(stored).toHaveLength(1);
     const storedTokens = stored[0]!.evidenceRef.split(/\s+/).filter(Boolean);
-    expect(storedTokens.at(-1)).toBe(COMMIT);
+    expect(storedTokens.at(-1)).toBe(sha);
     expect(stored[0]!.verdict).toBe("match");
-    expect(stored[0]!.commit).toBe(COMMIT);
+    expect(stored[0]!.commit).toBe(sha);
 
     const planned = planRelease({
       floorId: created.id,
@@ -139,12 +168,12 @@ describe("auditor claim route", () => {
       specId: "spec_1",
       integrationBranch: "integration",
       targetBranch: PHASE4_TARGET_BRANCH,
-      commit: COMMIT,
+      commit: sha,
       fingerprint: { previous: FP, current: FP },
     });
     expect(planned.dryRun).toBe(true);
     expect(planned.executed).toBe(false);
-    expect(planned.plan.commit).toBe(COMMIT);
+    expect(planned.plan.commit).toBe(sha);
     expect(planned.plan.auditorVerdict).toBe("pass");
     expect(planned.git).toEqual({ push: false, merge: false, tag: false, deploy: false });
   });
@@ -341,7 +370,7 @@ describe("auditor claim route", () => {
     const auditor = getFloorAuditor(created.id)!;
     const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
     const named = "b".repeat(40);
-    const bodyCommit = "c".repeat(40);
+    const bodyCommit = repoWithFeature(created.id, "feature-ok");
     const injected = "d".repeat(40);
     const res = await postClaim(created.id, run.secret, claimBody({
       commit: bodyCommit,
@@ -427,6 +456,62 @@ describe("auditor claim route", () => {
       fingerprint: { previous: FP, current: FP },
     }))).toBe(403);
   });
+
+  test("a caller diff that is not in the real commit is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "unrelated words only");
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const res = await postClaim(created.id, run.secret, claimBody({
+      commit: sha,
+      claim: "feature-ok",
+      dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
+    }), {}, { origin: null });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+  });
+
+  test("a real matching commit is a match and an unreadable commit is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "feature-ok");
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const matched = await postClaim(created.id, run.secret, claimBody({ commit: sha }), {}, { origin: null });
+    expect(matched.status).toBe(200);
+    expect(((await matched.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+
+    const missing = "e".repeat(40);
+    const unread = await postClaim(created.id, run.secret, claimBody({ commit: missing }), {}, { origin: null });
+    expect(unread.status).toBe(200);
+    expect(((await unread.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+  });
+
+  test("a one-character feature is unverified and a criterion-tied feature matches", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const shortSha = repoWithFeature(created.id, "x");
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const tiny = await postClaim(created.id, run.secret, claimBody({
+      commit: shortSha,
+      claim: "x",
+      dev: { diff: "x", buildOk: true, outOfScope: [], feature: "x" },
+    }), {}, { origin: null });
+    expect(tiny.status).toBe(200);
+    expect(((await tiny.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+
+    const criterion = "feature-ok shows the criterion";
+    const sha = repoWithFeature(created.id, criterion);
+    const tied = await postClaim(created.id, run.secret, claimBody({
+      commit: sha,
+      claim: criterion,
+      dev: { diff: `${criterion} landed`, buildOk: true, outOfScope: [], feature: criterion },
+    }), {}, { origin: null });
+    expect(tied.status).toBe(200);
+    expect(((await tied.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+  });
 });
 
 function runHelper(
@@ -491,9 +576,10 @@ describe("auditor claim helper", () => {
     const devRun = mintRunHookSecret({ cwd: developer.workspacePath, botId: developer.id });
     const script = resolveAuditorClaimScript();
     expect(script).toBeTruthy();
+    const sha = repoWithFeature(created.id, "feature-ok");
     const url = `${claimUrl}/api/factory/floors/${created.id}/claims`;
     const ok = await runHelper(script!, audRun.file, url, {
-      ...claimBody(),
+      ...claimBody({ commit: sha }),
       secret: audRun.secret,
       botId: developer.id,
     });
@@ -505,7 +591,7 @@ describe("auditor claim helper", () => {
     const recorded = JSON.parse(ok.stdout) as { recorded?: boolean; record?: { commit?: string; verdict?: string } };
     expect(recorded.recorded).toBe(true);
     expect(recorded.record?.verdict).toBe("match");
-    expect(recorded.record?.commit).toBe(COMMIT);
+    expect(recorded.record?.commit).toBe(sha);
     expect(readClaims(created.id)).toHaveLength(1);
 
     const denied = await runHelper(script!, devRun.file, url, claimBody());
@@ -523,12 +609,13 @@ describe("auditor claim helper", () => {
     const created = floor();
     enable(created.id, { auditorEnabled: true });
     const auditor = getFloorAuditor(created.id)!;
+    const sha = repoWithFeature(created.id, "feature-ok");
     const url = `${claimUrl}/api/factory/floors/${created.id}/claims`;
     process.env.HOMEBASE_AUDITOR_CLAIM_URL = url;
     try {
       const send = await botChatSend({
         botId: auditor.id,
-        prompt: JSON.stringify(claimBody()),
+        prompt: JSON.stringify(claimBody({ commit: sha })),
         sourceLabel: "auditor-stub",
         factoryInternal: true,
       });
@@ -537,7 +624,7 @@ describe("auditor claim helper", () => {
       const stored = readClaims(created.id);
       expect(stored).toHaveLength(1);
       expect(stored[0]?.verdict).toBe("match");
-      expect(stored[0]?.commit).toBe(COMMIT);
+      expect(stored[0]?.commit).toBe(sha);
       const wrapper = readFileSync(join(auditor.workspacePath, ".cursor", "hb-auditor-claim"), "utf8");
       expect(wrapper).toContain("unset HOMEBASE_HOOK_SECRET");
       expect(wrapper).toContain(url);

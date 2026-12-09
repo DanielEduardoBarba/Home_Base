@@ -3,7 +3,6 @@ import { isAppPinLocked } from "./app_pin";
 import {
   bindHost,
   bindPort,
-  ensureRuntimeDirs,
   loadProjects,
   readVersion,
 } from "./config";
@@ -19,7 +18,7 @@ import {
   writeInput,
 } from "./pty";
 import { startSecurityMonitor } from "./security";
-import { ensureAskpass, sudoAskpassEnv } from "./sudo";
+import { bootControlPlane } from "./boot_order";
 import { readCursorSdkVersion } from "./cursor_sdk_version";
 import { appendTrace } from "./trace";
 import { viewHub } from "./view";
@@ -52,22 +51,16 @@ if (process.argv.includes("--view-worker")) {
   process.exit(await runViewWorker());
 }
 
-ensureRuntimeDirs();
-ensureAskpass();
-Object.assign(process.env, sudoAskpassEnv());
+const { VaultKeyError, hydrateCursorApiKeyFromVault, importCallbackAuthFromEnvIfNeeded } = await import(
+  "./secrets_vault"
+);
 try {
-  const {
-    VaultKeyError,
-    bootSecretsVault,
-    hydrateCursorApiKeyFromVault,
-    importCallbackAuthFromEnvIfNeeded,
-  } = await import("./secrets_vault");
-  try {
-    bootSecretsVault();
-  } catch (err) {
-    if (err instanceof VaultKeyError) process.exit(1);
-    throw err;
-  }
+  bootControlPlane();
+} catch (err) {
+  if (err instanceof VaultKeyError) process.exit(1);
+  throw err;
+}
+try {
   hydrateCursorApiKeyFromVault();
   const imported = importCallbackAuthFromEnvIfNeeded();
   if (imported.envSet) {

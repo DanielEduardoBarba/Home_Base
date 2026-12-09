@@ -1,6 +1,8 @@
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bootControlPlane } from "../../src/boot_order";
+import { RUNTIME_DIR } from "../../src/config";
 import { describe, expect, test } from "bun:test";
 import {
   _setVaultKeyPathForTests,
@@ -181,6 +183,30 @@ describe("secrets_vault", () => {
       bootSecretsVault();
       expect(Buffer.compare(readFileSync(path), created)).toBe(0);
       expect(decryptSecret(blob)).toBe("kept-across-restart");
+    } finally {
+      _setVaultKeyPathForTests(null);
+    }
+  });
+
+  test("a bad vault key is refused before hook_secret or sudo-askpass are created", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-vault-boot-"));
+    const path = join(dir, "secrets_vault.key");
+    writeFileSync(path, Buffer.from("12345678"), { mode: 0o600 });
+    const secretPath = join(RUNTIME_DIR, "hook_secret");
+    const askpassPath = join(RUNTIME_DIR, "sudo-askpass");
+    const secretBefore = existsSync(secretPath) ? readFileSync(secretPath) : null;
+    const askpassBefore = existsSync(askpassPath) ? readFileSync(askpassPath) : null;
+    _setVaultKeyPathForTests(path);
+    try {
+      expect(() => bootControlPlane()).toThrow(/8 bytes, not 32/);
+      const secretAfter = existsSync(secretPath) ? readFileSync(secretPath) : null;
+      const askpassAfter = existsSync(askpassPath) ? readFileSync(askpassPath) : null;
+      expect(secretAfter === null ? secretBefore === null : secretBefore !== null && secretAfter.equals(secretBefore)).toBe(
+        true,
+      );
+      expect(askpassAfter === null ? askpassBefore === null : askpassBefore !== null && askpassAfter.equals(askpassBefore)).toBe(
+        true,
+      );
     } finally {
       _setVaultKeyPathForTests(null);
     }
