@@ -109,10 +109,11 @@ function nonEmptyLines(text: string): boolean {
 
 /**
  * The active design lock is the latest phase 3 row. Its specVersion is the
- * frozen spec, not the append-only row index. A missing lock stays at
- * version 1 and contributes no screens. A lock file that cannot be read,
- * or a history check that throws 409 (corrupt JSON or a broken hash
- * chain), is not an empty lock.
+ * frozen spec, not the append-only row index. A missing lock file stays at
+ * version 1 and contributes no screens. A lock file that exists but is
+ * empty or only whitespace is not a missing lock. A lock file that cannot
+ * be read, or a history check that throws 409 (corrupt JSON or a broken
+ * hash chain), is not an empty lock.
  */
 function readActiveFrozenKit(floorId: string): FrozenKit | null {
   let path: string;
@@ -123,6 +124,8 @@ function readActiveFrozenKit(floorId: string): FrozenKit | null {
   }
   const read = readExistingText(path, DESIGN_LOCK_UNREADABLE);
   if (read.missing) return null;
+  // 0 bytes and whitespace are present files. They must not pass as "no lock".
+  if (read.text.trim().length === 0) throw new ProvingSourceError(DESIGN_LOCK_UNREADABLE);
   const hadRows = nonEmptyLines(read.text);
   try {
     const current = activeKit(floorId);
