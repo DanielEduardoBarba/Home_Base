@@ -22,6 +22,7 @@ import {
   _seedCloudAgentForTests,
   _setCloudAgentFetchForTests,
   _setCloudAgentKeyForTests,
+  _setCloudAgentLsRemoteForTests,
   _setCloudAgentNowForTests,
   cancelCloudAgent,
   followUpCloudAgent,
@@ -174,6 +175,10 @@ beforeEach(() => {
   calls = [];
   _setCloudAgentKeyForTests(KEY);
   _setCloudAgentNowForTests(null);
+  _setCloudAgentLsRemoteForTests(async () => ({
+    heads: ["feature", "feature/login", "qa-feature"],
+    tags: ["v1.0"],
+  }));
   _setCloudAgentFetchForTests(async () => {
     throw new Error("unstubbed cursor fetch");
   });
@@ -841,7 +846,7 @@ describe("cloud agents", () => {
     for (const startingRef of illegal) {
       await expect(
         launchCloudAgent({ repoUrl: REPO, startingRef, prompt: "no" }, "bot"),
-      ).rejects.toMatchObject({ code: "protected_branch" });
+      ).rejects.toMatchObject({ code: "not_a_branch" });
       expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
     }
     expect(createPosts().length).toBe(0);
@@ -882,5 +887,78 @@ describe("cloud agents", () => {
       expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
     }
     expect(createPosts().length).toBe(0);
+  });
+
+  test("startingRef is an existing remote branch on mcp and human POST", async () => {
+    await passKey();
+    openCaps();
+    calls = [];
+    const launch = buildMcpTools().homebase_cloud_agent_launch!.execute!;
+    const refused = ["v1.0", "a1b2c3d", "no-such-branch"];
+    for (const startingRef of refused) {
+      const mcp = JSON.parse(String(await launch({ repoUrl: REPO, startingRef, prompt: "no" }))) as {
+        ok?: boolean;
+        error?: string;
+        pending?: boolean;
+      };
+      expect(mcp).toMatchObject({ ok: false, error: "not_a_branch" });
+      expect(mcp.pending).toBeUndefined();
+      const res = await human("POST", "/api/cloud-agents", { repoUrl: REPO, startingRef, prompt: "no" });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ detail: { code: "not_a_branch" } });
+      expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
+      expect(createPosts().length).toBe(0);
+    }
+
+    _setCloudAgentLsRemoteForTests(async () => {
+      throw new Error("ls-remote unavailable");
+    });
+    const failed = JSON.parse(String(await launch({ repoUrl: REPO, startingRef: "feature", prompt: "no" }))) as {
+      error?: string;
+    };
+    expect(failed).toMatchObject({ ok: false, error: "not_a_branch" });
+    const humanFail = await human("POST", "/api/cloud-agents", {
+      repoUrl: REPO,
+      startingRef: "qa-feature",
+      prompt: "no",
+    });
+    expect(humanFail.status).toBe(403);
+    expect(await humanFail.json()).toMatchObject({ detail: { code: "not_a_branch" } });
+    expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
+    expect(createPosts().length).toBe(0);
+
+    _setCloudAgentLsRemoteForTests(async () => ({
+      heads: ["feature", "feature/login", "qa-feature", "cafe123"],
+      tags: ["v1.0"],
+    }));
+    const hex = JSON.parse(String(await launch({ repoUrl: REPO, startingRef: "cafe123", prompt: "hex name" }))) as {
+      error?: string;
+      pending?: boolean;
+    };
+    expect(hex).toMatchObject({ ok: false, error: "approval_denied", pending: true });
+    expect(listPending().filter((p) => p.kind === "cloud_agent")).toHaveLength(1);
+    const humanHex = await human("POST", "/api/cloud-agents", {
+      repoUrl: REPO,
+      startingRef: "cafe123",
+      prompt: "hex name",
+    });
+    expect(humanHex.status).toBe(201);
+    expect(createPosts().length).toBe(1);
+
+    for (const startingRef of ["feature/login", "qa-feature"]) {
+      const parked = JSON.parse(String(await launch({ repoUrl: REPO, startingRef, prompt: "still a branch" }))) as {
+        error?: string;
+        pending?: boolean;
+      };
+      expect(parked).toMatchObject({ ok: false, error: "approval_denied", pending: true });
+      const humanOk = await human("POST", "/api/cloud-agents", {
+        repoUrl: REPO,
+        startingRef,
+        prompt: "still a branch",
+      });
+      expect(humanOk.status).toBe(201);
+    }
+    expect(listPending().filter((p) => p.kind === "cloud_agent")).toHaveLength(3);
+    expect(createPosts().length).toBe(3);
   });
 });
