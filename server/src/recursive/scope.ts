@@ -6,11 +6,12 @@
  * (.git, .env*, lockfiles, CI/hooks), test files, and git ignore files are
  * violations; any other changed file is unverifiable and the report says so.
  * Changed files = committed changes since the baseline HEAD + working-tree
- * changes (modified, deleted, untracked, and ignored), measured against a
- * baseline taken before the first worker run. Ignored files that were already
- * there and were not edited match that baseline and are not changes. A file
- * that only becomes ignored (same bytes) is not a change either, so editing
- * .gitignore cannot hide it.
+ * changes (modified, deleted, untracked), plus ignored files that are
+ * test-shaped (`.test.*`, `.spec.*`, or under `__tests__`), measured against
+ * a baseline taken before the first worker run. Other ignored paths
+ * (`dist/`, `build/`, `node_modules/`, coverage output that is not a test)
+ * are not scope changes. A test file that only becomes ignored is still
+ * hashed, so editing `.gitignore` cannot hide it.
  */
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
@@ -104,12 +105,26 @@ function statusZ(cwd: string, ignored: boolean) {
 }
 
 /**
+ * Ignored paths worth hashing. Build output and dependency trees are not.
+ * `.test.*` / `.spec.*` and anything under `__tests__` are, including when
+ * they sit under `coverage/` or `dist/`.
+ */
+function isIgnoredTestShaped(p: string): boolean {
+  const norm = normScopePath(p);
+  const parts = norm.split("/").filter(Boolean);
+  if (!parts.length) return false;
+  const file = parts[parts.length - 1]!;
+  if (/\.(test|spec)\./i.test(file)) return true;
+  return parts.slice(0, -1).some((seg) => seg.toLowerCase() === "__tests__");
+}
+
+/**
  * Working tree snapshot for the scope baseline and the post-round diff.
- * `--ignored` is required: a normal porcelain listing hides ignored files, so a
- * new `coverage/foo.test.ts` (or a test file hidden by a `.gitignore` edit made
- * in the same round) would not be checked. The same content hash is used for
- * ignored and untracked paths, so a pre-existing ignored file the worker did
- * not touch, and a file that only became ignored, stay off the changed list.
+ * `--ignored` lists test-shaped ignored files that a normal porcelain status
+ * hides (`coverage/foo.test.ts`, `dist/__tests__/a.ts`). Other ignored files
+ * are omitted. The same content hash is used for ignored and untracked test
+ * paths, so a pre-existing test file the worker did not touch, and a file
+ * that only became ignored, stay off the changed list.
  */
 function dirtyMap(cwd: string): Record<string, string> {
   let st = statusZ(cwd, true);
@@ -117,6 +132,7 @@ function dirtyMap(cwd: string): Record<string, string> {
   const m: Record<string, string> = {};
   for (const e of parseStatusZ(st.stdout)) {
     if (!e.path) continue;
+    if (e.xy === "!!" && !isIgnoredTestShaped(e.path) && !isIgnorePath(e.path)) continue;
     m[e.path] = hashPath(join(cwd, e.path));
     if (e.orig) m[e.orig] = "renamed-from";
   }
@@ -235,7 +251,11 @@ export function changedSince(cwd: string, base: ScopeBaseline): string[] {
     if (base.dirty[p] !== h) changed.add(p);
   }
   for (const p of Object.keys(base.dirty)) {
-    if (!(p in now) && base.dirty[p] !== "renamed-from") changed.add(p);
+    if (p in now || base.dirty[p] === "renamed-from") continue;
+    // Same bytes, no longer listed: it only became ignored (and is not test-shaped,
+    // so this snapshot omits it). That is not an edit.
+    if (hashPath(join(cwd, p)) === base.dirty[p]) continue;
+    changed.add(p);
   }
   return [...changed].sort();
 }

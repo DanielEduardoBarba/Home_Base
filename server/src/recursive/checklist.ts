@@ -2,7 +2,6 @@
  * Recursive mode: checklist normalization, prompt builders, verdict parsing.
  * Pure functions (no I/O) so they are easy to unit test.
  */
-import { isSecretShaped } from "../factory/scrub";
 import {
   SCOPE_ITEM_ID,
   SCOPE_ITEM_TEXT,
@@ -36,15 +35,16 @@ function cleanText(t: unknown): string {
 }
 
 /**
- * Short criterion id, e.g. AC12. Empty, too long, secret-shaped, or otherwise
- * invalid → undefined (dropped, not fatal). Same drop as an id that fails the
- * shape check: a secret is not stored on the checklist or copied onto verdicts.
+ * Acceptance-criterion id allowlist: AC12, or a short prefix plus that form (F1-AC12).
+ * Anything else is dropped before it is stored, including secret-shaped strings
+ * (`token-…`, `key-…`, `password-…`, `key:`, `sk-`, `ghp_`). Dropped, not fatal.
  */
+const CRITERION_ID_RE = /^(?:[A-Z][A-Z0-9]{0,8}-)?AC[1-9][0-9]{0,5}$/;
+
 export function normalizeCriterionId(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const s = raw.trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,39}$/.test(s)) return undefined;
-  if (isSecretShaped(s)) return undefined;
+  if (!CRITERION_ID_RE.test(s)) return undefined;
   return s;
 }
 
@@ -181,7 +181,7 @@ export function buildChecklistWriterPrompt(opts: {
     `{"items":[{"text":"...","kind":"RUNNABLE"|"MANUAL","criterionId":"AC12"}],"allowedPaths":["path/or/dir/or/glob"],"notes":["..."]}\n` +
     `Rules: 3 to 8 items. RUNNABLE = a reviewer can verify by running tests/build/lint/type-check or reading git diff and files. ` +
     `MANUAL = needs a human or a device (looks right on a phone, etc.). ` +
-    `criterionId is optional: a short id the job prompt already uses (for example AC12, at most 40 characters). Omit it when the prompt does not name one; do not invent ids. ` +
+    `criterionId is optional: only an id the job prompt already uses, in the form AC12 or F1-AC12. Omit it otherwise; do not invent ids. ` +
     `"allowedPaths" = the files or directories the job prompt clearly asks to change; use [] if the prompt does not make that clear. ` +
     `Do not include a scope item; Home Base adds it.`
   );

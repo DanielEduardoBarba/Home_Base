@@ -2,10 +2,21 @@
  * Factory follow-ups: test-file scope, and optional checklist criterion ids.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { looksLikeSecret } from "../../src/bots";
-import { isSecretShaped } from "../../src/factory/scrub";
+import { CURSOR_JOBS_STATE_PATH } from "../../src/cursor_callbacks";
+import {
+  _resetCursorJobsForTests,
+  _setCursorJobDepsForTests,
+  _setProfileSettingsPathForTests,
+  _setRecursiveMinBudgetForTests,
+  _setRecursiveReportDirForTests,
+  _setRecursiveRolesForTests,
+  _setRecursiveSettingsForTests,
+  _setRecursiveWorkRootForTests,
+  startCursorJob,
+} from "../../src/cursor_jobs";
 import {
   buildChecklist,
   editChecklist,
@@ -21,7 +32,7 @@ import { changedSince, evaluateScope, isAllowedPath, isIgnoreEditAllowed, isTest
 import { createStubRoles, type StubScript } from "../../src/recursive/stub";
 import { DEFAULT_SETTINGS, resolveRecursiveOptions } from "../../src/recursive/settings";
 import { SCOPE_ITEM_ID, type RecursiveOptions } from "../../src/recursive/types";
-import { makeFixture, type Fixture } from "./_recursive_fixture";
+import { makeFixture, sh, type Fixture } from "./_recursive_fixture";
 
 describe("test-path scope", () => {
   test("classifies test files, playwright specs, and leaves ordinary source alone", () => {
@@ -135,7 +146,9 @@ describe("checklist criterion ids", () => {
   test("valid ids are kept, invalid ids are dropped, items without one stay unchanged", () => {
     expect(normalizeCriterionId("  AC12  ")).toBe("AC12");
     expect(normalizeCriterionId("F1-AC12")).toBe("F1-AC12");
-    expect(normalizeCriterionId("A" + "1".repeat(39))).toHaveLength(40);
+    expect(normalizeCriterionId("AC3")).toBe("AC3");
+    expect(normalizeCriterionId("AC99")).toBe("AC99");
+    expect(normalizeCriterionId("A" + "1".repeat(39))).toBeUndefined();
     expect(normalizeCriterionId("A" + "1".repeat(40))).toBeUndefined();
     expect(normalizeCriterionId("not an id")).toBeUndefined();
     expect(normalizeCriterionId("")).toBeUndefined();
@@ -293,24 +306,26 @@ describe("criterion id survives a recursive run", () => {
   });
 });
 
-const SECRET_ID = "sk_live_123456789012";
-const PLANTED_ID = "sk-abcdefghij12";
+const DROPPED_IDS = [
+  "token-abc123xyz",
+  "key-abc123xyz",
+  "password-hunter2x",
+  "key:abcd1234",
+  "sk-abcdefghij12",
+  "ghp_abcdefghijklmnopqrst",
+];
 
-describe("secret-shaped criterion ids are dropped", () => {
-  test("a secret-shaped id is dropped the same way an invalid id is", () => {
-    expect(looksLikeSecret(SECRET_ID)).toBe(true);
-    expect(isSecretShaped(SECRET_ID)).toBe(true);
-    expect(looksLikeSecret(PLANTED_ID)).toBe(false);
-    expect(isSecretShaped(PLANTED_ID)).toBe(true);
-    expect(normalizeCriterionId(SECRET_ID)).toBeUndefined();
-    expect(normalizeCriterionId(`  ${PLANTED_ID}  `)).toBeUndefined();
-    expect(normalizeCriterionId("AC12")).toBe("AC12");
+describe("criterion ids are an allowlist", () => {
+  test("only AC12-style ids are kept; secret-shaped and other strings are dropped", () => {
+    for (const id of DROPPED_IDS) expect(normalizeCriterionId(id)).toBeUndefined();
+    expect(normalizeCriterionId("  AC12  ")).toBe("AC12");
+    expect(normalizeCriterionId("F1-AC12")).toBe("F1-AC12");
 
     const built = buildChecklist({
       items: [
-        { text: "tests pass", criterionId: SECRET_ID },
+        { text: "tests pass", criterionId: DROPPED_IDS[0] },
         { text: "build ok", criterionId: "AC12" },
-        { text: "matches prompt", criterionId: PLANTED_ID },
+        { text: "matches prompt", criterionId: DROPPED_IDS[4] },
       ],
     });
     expect(built.items.find((i) => i.text === "tests pass")).not.toHaveProperty("criterionId");
@@ -331,7 +346,7 @@ describe("secret-shaped criterion ids are dropped", () => {
           id: i.id,
           text: i.text,
           kind: i.kind,
-          criterionId: i.text === "tests pass" ? SECRET_ID : i.criterionId,
+          criterionId: i.text === "tests pass" ? DROPPED_IDS[1] : i.criterionId,
         })),
     });
     expect(dropped.items.find((i) => i.text === "tests pass")).not.toHaveProperty("criterionId");
@@ -514,7 +529,7 @@ describe("ignored files and ignore-file edits", () => {
     writeFileSync(exclude, `${excludeBefore}\n*.test.ts\n`);
     const changed = changedSince(fx.repo, base);
     expect(changed).toContain("coverage/foo.test.ts");
-    expect(changed).toContain("coverage/notes.txt");
+    expect(changed).not.toContain("coverage/notes.txt");
     expect(changed).toContain("src/foo.test.ts");
     expect(changed).toContain(".gitignore");
     expect(changed).toContain(".git/info/exclude");
@@ -524,7 +539,227 @@ describe("ignored files and ignore-file edits", () => {
 
     const scoped = evaluateScope(changed, ["src/a.ts", ".gitignore"]);
     expect(scoped.offending.sort()).toEqual(
-      [".git/info/exclude", "coverage/foo.test.ts", "coverage/notes.txt", "src/foo.test.ts"].sort(),
+      [".git/info/exclude", "coverage/foo.test.ts", "src/foo.test.ts"].sort(),
     );
+  });
+
+  test("a new ignored dist, build, or node_modules file that is not test-shaped is not a scope change", () => {
+    writeFileSync(join(fx.repo, ".gitignore"), "node_modules/\ncoverage/\ndist/\nbuild/\n");
+    sh(fx.repo, "git", ["add", ".gitignore"]);
+    sh(fx.repo, "git", ["commit", "-m", "ignore build output"]);
+    const base = takeScopeBaseline(fx.repo);
+    mkdirSync(join(fx.repo, "dist"), { recursive: true });
+    mkdirSync(join(fx.repo, "build"), { recursive: true });
+    mkdirSync(join(fx.repo, "coverage"), { recursive: true });
+    writeFileSync(join(fx.repo, "dist", "app.js"), "console.log(1)\n");
+    writeFileSync(join(fx.repo, "build", "out.js"), "console.log(2)\n");
+    writeFileSync(join(fx.repo, "node_modules", "dep", "extra.js"), "module.exports=2\n");
+    writeFileSync(join(fx.repo, "node_modules", "dep", "index.js"), "module.exports=9\n");
+    writeFileSync(join(fx.repo, "coverage", "plain.js"), "console.log(3)\n");
+    const changed = changedSince(fx.repo, base);
+    expect(changed).toEqual([]);
+    expect(evaluateScope(changed, ["*"]).ok).toBe(true);
+    expect(evaluateScope(changed, ["*"]).offending).toEqual([]);
+  });
+
+  test("new or changed ignored test-shaped files still fail, including under coverage and dist", () => {
+    writeFileSync(join(fx.repo, ".gitignore"), "node_modules/\ncoverage/\ndist/\nbuild/\n");
+    sh(fx.repo, "git", ["add", ".gitignore"]);
+    sh(fx.repo, "git", ["commit", "-m", "ignore build output"]);
+    mkdirSync(join(fx.repo, "coverage"), { recursive: true });
+    writeFileSync(join(fx.repo, "coverage", "old.test.ts"), "export const old = 1;\n");
+    const base = takeScopeBaseline(fx.repo);
+    writeFileSync(join(fx.repo, "coverage", "old.test.ts"), "export const old = 2;\n");
+    mkdirSync(join(fx.repo, "dist", "__tests__"), { recursive: true });
+    writeFileSync(join(fx.repo, "dist", "foo.test.ts"), "export const t = 1;\n");
+    writeFileSync(join(fx.repo, "coverage", "foo.spec.ts"), "export const s = 1;\n");
+    writeFileSync(join(fx.repo, "dist", "__tests__", "a.ts"), "export const a = 1;\n");
+    const changed = changedSince(fx.repo, base);
+    expect(changed.sort()).toEqual(
+      ["coverage/foo.spec.ts", "coverage/old.test.ts", "dist/__tests__/a.ts", "dist/foo.test.ts"].sort(),
+    );
+    const scoped = evaluateScope(changed, ["*"]);
+    expect(scoped.ok).toBe(false);
+    expect(scoped.offending.sort()).toEqual(changed.sort());
+  });
+
+  test("an engine round with allowed path * passes ignored build output and still rejects an ignore-file edit and an ignored test", async () => {
+    writeFileSync(join(fx.repo, ".gitignore"), "node_modules/\ncoverage/\ndist/\nbuild/\n");
+    sh(fx.repo, "git", ["add", ".gitignore"]);
+    sh(fx.repo, "git", ["commit", "-m", "ignore build output"]);
+    const passed = await runJob({
+      checklist: {
+        items: [
+          { text: "tests pass", kind: "RUNNABLE" },
+          { text: "build ok", kind: "RUNNABLE" },
+          { text: "matches prompt", kind: "RUNNABLE" },
+        ],
+        allowedPaths: ["*"],
+      },
+      worker: [{
+        writes: {
+          "NOTES.txt": "a root file the * allow covers\n",
+          "dist/app.js": "console.log(1)\n",
+          "build/out.js": "console.log(2)\n",
+          "node_modules/dep/extra.js": "module.exports=2\n",
+          "node_modules/dep/index.js": "module.exports=9\n",
+          "coverage/plain.js": "console.log(3)\n",
+        },
+      }],
+      reviewer: [{ verdicts: { "*": "pass" } }],
+    });
+    expect(passed.outcome).toEqual({ status: "pass" });
+    expect(passed.rounds[0]!.scope.offending).toEqual([]);
+
+    fx.cleanup();
+    fx = makeFixture();
+    writeFileSync(join(fx.repo, ".gitignore"), "node_modules/\ncoverage/\ndist/\nbuild/\n");
+    sh(fx.repo, "git", ["add", ".gitignore"]);
+    sh(fx.repo, "git", ["commit", "-m", "ignore build output"]);
+    const hidden = await runJob({
+      checklist: {
+        items: [
+          { text: "tests pass", kind: "RUNNABLE" },
+          { text: "build ok", kind: "RUNNABLE" },
+          { text: "matches prompt", kind: "RUNNABLE" },
+        ],
+        allowedPaths: ["*"],
+      },
+      worker: [{
+        writes: {
+          "NOTES.txt": "still allowed\n",
+          "dist/foo.test.ts": "export const t = 1;\n",
+          "coverage/foo.spec.ts": "export const s = 1;\n",
+          "dist/__tests__/a.ts": "export const a = 1;\n",
+          ".gitignore": "node_modules/\ncoverage/\ndist/\nbuild/\n*.test.ts\n",
+        },
+      }],
+    });
+    expect(hidden.outcome).toEqual({ status: "needs_you", reason: "scope_violation" });
+    expect(hidden.rounds[0]!.scope.offending.sort()).toEqual(
+      [".gitignore", "coverage/foo.spec.ts", "dist/__tests__/a.ts", "dist/foo.test.ts"].sort(),
+    );
+  });
+});
+
+function collectCriterionIds(value: unknown, out: string[] = []): string[] {
+  if (!value || typeof value !== "object") return out;
+  if (Array.isArray(value)) {
+    for (const v of value) collectCriterionIds(v, out);
+    return out;
+  }
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.criterionId === "string") out.push(rec.criterionId);
+  for (const v of Object.values(rec)) collectCriterionIds(v, out);
+  return out;
+}
+
+describe("criterion id allowlist survives a job", () => {
+  let fx: Fixture;
+  let reportDir: string;
+  beforeEach(() => {
+    fx = makeFixture();
+    reportDir = mkdtempSync(join(tmpdir(), "hb-rec-reports-"));
+    const profilePath = join(mkdtempSync(join(tmpdir(), "hb-rec-profile-")), "recursive_settings.json");
+    _setCursorJobDepsForTests({
+      configured: () => true,
+      getProject: (id) => (id === "demo" ? { path: fx.repo } : undefined),
+      createChat: ((_p: string, o: { title?: string; cwd?: string }) => ({
+        id: "chat-1",
+        running: false,
+        messages: [],
+        title: o.title || "",
+        cwd: o.cwd || "",
+      })) as never,
+      workspace: (() => ({ tabs: [] })) as never,
+      runner: async () => undefined,
+      validateModel: async () => undefined,
+      lastRunError: () => undefined,
+      modelIds: async () => ["auto", "composer-2"],
+    });
+    _setRecursiveWorkRootForTests(fx.workRoot);
+    _setRecursiveMinBudgetForTests(3_600_000);
+    _setRecursiveReportDirForTests(reportDir);
+    _setRecursiveSettingsForTests(() => ({
+      ...structuredClone(DEFAULT_SETTINGS),
+      profile: { default: [], projects: {} },
+    }));
+    _setProfileSettingsPathForTests(profilePath);
+    _resetCursorJobsForTests();
+  });
+  afterEach(() => {
+    _setCursorJobDepsForTests(null);
+    _setRecursiveRolesForTests(null);
+    _setRecursiveWorkRootForTests(undefined);
+    _setRecursiveMinBudgetForTests(undefined);
+    _setRecursiveReportDirForTests(null);
+    _setRecursiveSettingsForTests(null);
+    _setProfileSettingsPathForTests(undefined);
+    _resetCursorJobsForTests();
+    fx.cleanup();
+  });
+
+  test("dropped ids never reach the job API, callback, report file, or state file", async () => {
+    const labels = [
+      "tests pass",
+      "build ok",
+      "matches prompt",
+      "lint is clean",
+      "types check",
+      "docs match",
+      "no planted sk id",
+      "no planted ghp id",
+    ];
+    const ids = ["AC12", "F1-AC12", ...DROPPED_IDS];
+    _setRecursiveRolesForTests((ctx) => {
+      const stub = createStubRoles(
+        {
+          checklist: {
+            items: labels.map((text, i) => ({ text, kind: "RUNNABLE", criterionId: ids[i] })),
+            allowedPaths: ["src/a.ts"],
+          },
+          worker: [{ writes: { "src/a.ts": "export const a = 2;\n" } }],
+          reviewer: [{ verdicts: { "*": "pass" } }],
+        },
+        { repoCwd: ctx.cwd },
+      ).roles;
+      return stub;
+    });
+    const hits: string[] = [];
+    const srv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        hits.push(await req.text());
+        return new Response("ok");
+      },
+    });
+    try {
+      const job = await startCursorJob({
+        projectId: "demo",
+        prompt: "Change src/a.ts to export 2",
+        mode: "recursive",
+        model: "composer-2",
+        waitMs: 20_000,
+        source: "web",
+        callbackUrl: `http://127.0.0.1:${srv.port}/hook`,
+      });
+      expect(job.status).toBe("done");
+      const reportName = readdirSync(reportDir).find((n) => n.endsWith(".json"));
+      expect(reportName).toBeTruthy();
+      const reportText = readFileSync(join(reportDir, reportName!), "utf8");
+      const stateText = readFileSync(CURSOR_JOBS_STATE_PATH, "utf8");
+      expect(hits.length).toBeGreaterThan(0);
+      const blobs = [JSON.stringify(job), reportText, stateText, hits.join("\n")];
+      for (const bad of DROPPED_IDS) {
+        for (const blob of blobs) expect(blob).not.toContain(bad);
+      }
+      const kept = ["AC12", "F1-AC12"];
+      for (const blob of [job, JSON.parse(reportText), JSON.parse(stateText), JSON.parse(hits[0]!)]) {
+        expect([...new Set(collectCriterionIds(blob))].sort()).toEqual(kept);
+      }
+    } finally {
+      srv.stop(true);
+    }
   });
 });
