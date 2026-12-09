@@ -14,6 +14,7 @@ const VALID_AREAS: AppArea[] = [
   'vision',
   'usage',
   'contingency',
+  'cloud-agents',
   'settings',
   'factory',
 ]

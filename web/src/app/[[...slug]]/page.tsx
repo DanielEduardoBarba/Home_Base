@@ -10,6 +10,7 @@ const KNOWN_SLUGS: string[][] = [
   ['vision'],
   ['usage'],
   ['contingency'],
+  ['cloud-agents'],
   ['settings'],
   ['view'],
   ['logs'],

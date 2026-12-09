@@ -14,6 +14,7 @@ describe('parseAppPath / serializeAppPath', () => {
     ['/factory', { area: 'factory', tab: 'work', workItem: 'apps' }],
     ['/factory/fl_abc', { area: 'factory', tab: 'work', workItem: 'apps', floorId: 'fl_abc' }],
     ['/settings', { area: 'settings', tab: 'work', workItem: 'apps' }],
+    ['/cloud-agents', { area: 'cloud-agents', tab: 'work', workItem: 'apps' }],
     ['/work', { area: 'homework', tab: 'work', workItem: 'apps' }],
     ['/homework', { area: 'homework', tab: 'work', workItem: 'apps' }],
     ['/work/apps', { area: 'homework', tab: 'work', workItem: 'apps' }],
@@ -50,6 +51,7 @@ describe('parseAppPath / serializeAppPath', () => {
       { area: 'homework', tab: 'view', workItem: 'apps' },
       { area: 'homework', tab: 'logs', workItem: 'shell' },
       { area: 'settings', tab: 'work', workItem: 'apps' },
+      { area: 'cloud-agents', tab: 'work', workItem: 'apps' },
       { area: 'usage', tab: 'work', workItem: 'apps' },
     ]
     for (const loc of locs) {

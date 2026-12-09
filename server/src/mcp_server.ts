@@ -564,6 +564,7 @@ function grokHookupGuide(url: string | null): string {
     "- Feature toggles: Developer pilot = Projects + Notifications + Status + Presence + Bots On; Vision + Home Access + Isolated Chrome Off.",
     "- Full toggles: Projects/Notifications/Status/Home Access/Presence/Bots default On; Vision + Isolated Chrome default Off.",
     "- Home Base Bots (seatmates under ~/BOT_WORKSPACES): homebase_bot_list / _create / _update / _memory_* / _chat_send / _group_*.",
+    "- Cloud Agents (homebase_cloud_agent_*): list and status only cover agents Home Base launched; launch and follow-up park an approval card.",
     "",
     "## 3. Mint a token",
     "- MCP Server → Mint (label e.g. \"grok-developer\" — dedicated, not shared).",

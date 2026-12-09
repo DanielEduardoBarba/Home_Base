@@ -705,5 +705,18 @@ appendTrace(
     (httpsServer ? ` (+ HTTPS :${httpsServer.port})` : ""),
   "boot",
 );
+
+// Cloud Agents key check runs only when a key is already readable on this host.
+// It is a GET /v1/agents?limit=1. It never launches an agent.
+void (async () => {
+  try {
+    const { loadCursorApiKey } = await import("./secrets_vault");
+    if (!loadCursorApiKey()) return;
+    const { runCloudAgentKeyCheck } = await import("./cloud_agents");
+    await runCloudAgentKeyCheck();
+  } catch {
+    /* a failed check must not take down boot */
+  }
+})();
 void server;
 void httpsServer;

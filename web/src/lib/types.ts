@@ -8,6 +8,7 @@ export type AppArea =
   | 'vision'
   | 'usage'
   | 'contingency'
+  | 'cloud-agents'
   | 'settings'
   | 'factory'
 
@@ -99,6 +100,8 @@ export type BotsSettings = {
   reasoningDepth: number
   /** 1.27 — double-check pass from depth 3 up (default off). */
   verifyFromDepth3?: boolean
+  /** Cloud Agents provider. Default cursor. */
+  aiProvider?: string
   levels?: { collab: BotLevelMeta[]; depth: BotLevelMeta[]; max: number }
 }
 

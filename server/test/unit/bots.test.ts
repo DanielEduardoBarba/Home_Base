@@ -199,6 +199,7 @@ describe("Home Base Bots", () => {
       collabLevel: 3,
       reasoningDepth: 3,
       verifyFromDepth3: false,
+      aiProvider: "cursor",
     });
     expect(setBotsSettings({ collabLevel: 2 })).toMatchObject({
       collabLevel: 2,
@@ -244,6 +245,7 @@ describe("Home Base Bots", () => {
       collabLevel: 3,
       reasoningDepth: 3,
       verifyFromDepth3: false,
+      aiProvider: "cursor",
     });
     expect(existsSync(path)).toBe(true);
     const after = JSON.parse(readFileSync(path, "utf8")) as {
@@ -276,6 +278,7 @@ describe("Home Base Bots", () => {
       collabLevel: 5,
       reasoningDepth: 5,
       verifyFromDepth3: false,
+      aiProvider: "cursor",
     });
   });
 

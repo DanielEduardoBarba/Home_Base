@@ -166,6 +166,7 @@ import {
   updateBotGroup,
   upsertBotSection,
 } from "./bots";
+import { cloudAgentsHealth, registerCloudAgentRoutes } from "./cloud_agents";
 import {
   authorizeContingency,
   contingencyStatus,
@@ -376,6 +377,7 @@ app.get("/api/health", (c) => {
     callbackAuthEnvSet: callbackAuthEnvSet(),
     /** 1.27: read-only; is the approval hook registered in the options bot runs get? */
     botApprovalHook: getBotHookPublicStatus(),
+    cloudAgents: cloudAgentsHealth(),
     /** @cursor/sdk package version this process actually loaded (null if unreadable). */
     cursorSdk: readCursorSdkVersion(),
     ...access,
@@ -3970,6 +3972,7 @@ app.post("/api/contingency/execute", async (c) => {
   return c.json(result);
 });
 
+registerCloudAgentRoutes(app);
 registerFactoryRoutes(app);
 registerFactoryPhase3Routes(app);
 

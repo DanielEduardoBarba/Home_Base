@@ -868,18 +868,11 @@ setup_homevisitor_app() {
     hb_warn "bun missing — cannot install homevisitor deps"
     return 0
   fi
-  echo "    bun install (homevisitor)"
-  # Frozen when a lockfile exists. homevisitor currently has none, so a plain install is the only option.
-  if [[ -f "$ROOT/homevisitor/bun.lock" || -f "$ROOT/homevisitor/bun.lockb" ]]; then
-    (cd "$ROOT/homevisitor" && bun install --frozen-lockfile) || {
-      hb_warn "homevisitor bun install --frozen-lockfile failed — Chromium fallback still works"
-      return 0
-    }
-  else
-    (cd "$ROOT/homevisitor" && bun install) || {
-      hb_warn "homevisitor bun install failed — Chromium fallback still works"
-      return 0
-    }
+  echo "    bun install --frozen-lockfile (homevisitor)"
+  # No unfrozen fallback. A missing lockfile or a drifted tree fails the install.
+  if ! (cd "$ROOT/homevisitor" && bun install --frozen-lockfile); then
+    echo "Error: homevisitor bun install --frozen-lockfile failed — refusing an unfrozen install" >&2
+    return 1
   fi
   hb_ok "homevisitor JS deps ready"
 
@@ -919,7 +912,7 @@ maybe_setup_homevisitor_app() {
     else
       hb_dim "Presence binary missing — rebuilding"
     fi
-    setup_homevisitor_app || true
+    setup_homevisitor_app
   else
     hb_step "Presence mini-app (Tauri)"
     hb_ok "unchanged v${src} — skip rebuild (use --presenceapp to force)"

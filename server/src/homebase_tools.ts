@@ -133,6 +133,7 @@ export const HUMAN_ONLY_CAPABILITIES = [
   "Vision Arm / Disarm",
   "System soft / hard reset",
   "Bots roster / prefs writes (create/customize in Web GUI; seatmates cannot change own settings — except bot routines via homebase_bot_routine_*)",
+  "Cloud Agents caps, repo allowlist, protected branches, and AI provider",
   "Factory: create / archive / restore Floors, change toggles, sign off stages",
 ] as const;
 
@@ -146,6 +147,7 @@ export type McpFeatureId =
   | "browser"
   | "presence"
   | "bots"
+  | "cloudAgents"
   | "factory";
 
 export type McpFeatures = Record<McpFeatureId, boolean>;
@@ -159,6 +161,7 @@ export const MCP_FEATURE_DEFAULTS: McpFeatures = {
   browser: false,
   presence: true,
   bots: true,
+  cloudAgents: true,
   factory: true,
 };
 
@@ -216,6 +219,12 @@ export const MCP_FEATURE_META: {
     label: "Home Base Bots",
     hint:
       "List / create / update seatmate bots, memory, sections, groups, and dispatch chat into a bot workspace",
+    defaultOn: true,
+  },
+  {
+    id: "cloudAgents",
+    label: "Cloud Agents",
+    hint: "Launch and manage Cursor Cloud Agents this Home Base started (approval and caps for bots)",
     defaultOn: true,
   },
   {
@@ -367,6 +376,11 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_models_list: "bots",
   homebase_room_post: "bots",
   homebase_bot_approvals_list: "bots",
+  homebase_cloud_agent_launch: "cloudAgents",
+  homebase_cloud_agent_list: "cloudAgents",
+  homebase_cloud_agent_status: "cloudAgents",
+  homebase_cloud_agent_followup: "cloudAgents",
+  homebase_cloud_agent_cancel: "cloudAgents",
   homebase_factory_floor_list: "factory",
   homebase_factory_floor_get: "factory",
   homebase_factory_ledger_read: "factory",
@@ -4501,6 +4515,79 @@ export function buildHomebaseTools(
     } catch {
       /* bots module optional at boot */
     }
+  }
+
+  try {
+    const cloud = require("./cloud_agents") as typeof import("./cloud_agents");
+    if (cloud.cloudAgentsEnabled()) {
+      const actor = surface === "mcp" ? "mcp" : "bot";
+      const run = (p: Promise<unknown>) =>
+        p.then((v) => json(v)).catch((e: unknown) =>
+          json({
+            ok: false,
+            error: e instanceof cloud.CloudAgentError ? e.code : "error",
+          }),
+        );
+      tools.homebase_cloud_agent_launch = {
+        description:
+          "Launch a Cursor Cloud Agent on an allowlisted repo. Bot and MCP calls park a 24h approval card and count toward the caps. workOnCurrentBranch is always false and autoCreatePR is always false.",
+        parameters: {
+          type: "object",
+          properties: {
+            repoUrl: { type: "string" },
+            startingRef: { type: "string", description: "Base ref the agent starts from" },
+            prompt: { type: "string" },
+            model: { type: "string" },
+            name: { type: "string" },
+          },
+          required: ["repoUrl", "startingRef", "prompt"],
+        },
+        execute: (args) => run(cloud.launchCloudAgent(args, actor)),
+      };
+      tools.homebase_cloud_agent_list = {
+        description: "List Cursor Cloud Agents this Home Base launched.",
+        parameters: { type: "object", properties: { limit: { type: "number" } } },
+        execute: (args) =>
+          run(
+            cloud.listCloudAgents(actor).then((r) => {
+              const limit = Number(args.limit);
+              const agents = Number.isFinite(limit) && limit > 0 ? r.agents.slice(0, limit) : r.agents;
+              return { ...r, agents };
+            }),
+          ),
+      };
+      tools.homebase_cloud_agent_status = {
+        description:
+          "Status for a Cloud Agent this Home Base launched, including the scrubbed prompt and result.",
+        parameters: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+        execute: (args) => run(cloud.statusCloudAgent(String(args.id || ""), actor)),
+      };
+      tools.homebase_cloud_agent_followup = {
+        description:
+          "Follow up a Cloud Agent this Home Base launched. Only a prompt is sent. mcpServers, mode, and delivery are refused.",
+        parameters: {
+          type: "object",
+          properties: { id: { type: "string" }, prompt: { type: "string" } },
+          required: ["id", "prompt"],
+        },
+        execute: (args) => run(cloud.followUpCloudAgent(String(args.id || ""), args, actor)),
+      };
+      tools.homebase_cloud_agent_cancel = {
+        description: "Cancel the latest run of a Cloud Agent this Home Base launched.",
+        parameters: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+        execute: (args) => run(cloud.cancelCloudAgent(String(args.id || ""), actor)),
+      };
+    }
+  } catch {
+    /* provider gate unavailable — omit the tools */
   }
 
   // Operator MCP only. Read tools call the Factory store. No create/archive/sign-off tool.

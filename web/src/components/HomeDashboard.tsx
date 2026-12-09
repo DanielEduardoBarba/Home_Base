@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { BrandTitle } from './BrandTitle'
 import { useServerIdentity } from '../lib/serverIdentity'
 import { readShowAccess } from '../lib/uiPrefs'
+import { api } from '../lib/api'
 
 type Props = {
   version?: string
@@ -18,6 +19,7 @@ type Props = {
   onOpenVision: () => void
   onOpenUsage: () => void
   onOpenContingency: () => void
+  onOpenCloudAgents: () => void
   onOpenSettings: () => void
 }
 
@@ -30,7 +32,7 @@ function HomeCard({
   onClick,
   testId,
 }: {
-  tone: 'work' | 'agent' | 'bots' | 'vision' | 'usage' | 'settings' | 'access' | 'contingency' | 'factory'
+  tone: 'work' | 'agent' | 'bots' | 'vision' | 'usage' | 'settings' | 'access' | 'contingency' | 'cloud' | 'factory'
   label: string
   desc: string
   badge?: string
@@ -79,12 +81,28 @@ export function HomeDashboard({
   onOpenVision,
   onOpenUsage,
   onOpenContingency,
+  onOpenCloudAgents,
   onOpenSettings,
 }: Props) {
   const { displayName } = useServerIdentity()
   const [showAccess, setShowAccess] = useState(false)
+  const [showCloudAgents, setShowCloudAgents] = useState(false)
   useEffect(() => {
     setShowAccess(readShowAccess())
+  }, [])
+  useEffect(() => {
+    let cancel = false
+    api
+      .cloudAgentSettings()
+      .then((s) => {
+        if (!cancel) setShowCloudAgents((s.aiProvider || 'cursor') === 'cursor')
+      })
+      .catch(() => {
+        if (!cancel) setShowCloudAgents(false)
+      })
+    return () => {
+      cancel = true
+    }
   }, [])
   const linkLabel =
     hostLink === 'live' ? 'Live' : hostLink === 'reconnecting' ? 'Reconnecting' : 'Unreachable'
@@ -191,6 +209,20 @@ export function HomeDashboard({
               </>
             }
           />
+          {showCloudAgents ? (
+            <HomeCard
+              tone="cloud"
+              label="Cloud Agents"
+              desc="Cursor cloud agents on allowlisted repos. Your launches are not capped."
+              onClick={onOpenCloudAgents}
+              icon={
+                <>
+                  <path d="M7 16.5h10a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.6-1.5A3.5 3.5 0 0 0 7 16.5z" />
+                  <path d="M12 11.5v4M10.2 13.3 12 11.5l1.8 1.8" />
+                </>
+              }
+            />
+          ) : null}
           <HomeCard
             tone="settings"
             label="Settings"

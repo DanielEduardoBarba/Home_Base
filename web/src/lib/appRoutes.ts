@@ -46,6 +46,7 @@ export function parseAppPath(pathname: string): ParseResult {
       head === 'vision' ||
       head === 'usage' ||
       head === 'contingency' ||
+      head === 'cloud-agents' ||
       head === 'settings')
   ) {
     return { kind: 'ok', loc: { area: head, tab: 'work', workItem: 'apps' } }
@@ -97,6 +98,7 @@ export function serializeAppPath(loc: AppLocation): string {
   if (loc.area === 'vision') return '/vision'
   if (loc.area === 'usage') return '/usage'
   if (loc.area === 'contingency') return '/contingency'
+  if (loc.area === 'cloud-agents') return '/cloud-agents'
   if (loc.area === 'settings') return '/settings'
   if (loc.tab === 'view') return '/view'
   if (loc.tab === 'logs') return '/logs'
