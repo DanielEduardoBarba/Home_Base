@@ -53,6 +53,76 @@ afterEach(() => {
 });
 
 describe("factory progress + sign-offs", () => {
+  test("re-registering the same item id is rejected and does not add a row", () => {
+    const f = createFloor({
+      name: "DupFloor",
+      idea: "same id",
+      createdBy: actor,
+      isDevcon1: false,
+    });
+    const [first] = registerItems({
+      floorId: f.id,
+      stage: "build",
+      actor,
+      items: [{ id: "pi_same", label: "API", weight: 2 }],
+    });
+    expect(first!.id).toBe("pi_same");
+    const registeredBefore = readEntries(f.id).filter((e) => e.kind === "items_registered").length;
+
+    let err: unknown;
+    try {
+      registerItems({
+        floorId: f.id,
+        stage: "qa",
+        actor,
+        items: [{ id: "pi_same", label: "API again", weight: 9 }],
+      });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(HttpError);
+    expect((err as HttpError).status).toBe(409);
+    expect((err as HttpError).message).toMatch(/already registered/);
+    expect(getProgress(f.id).items).toEqual([
+      expect.objectContaining({
+        id: "pi_same",
+        label: "API",
+        weight: 2,
+        stage: "build",
+      }),
+    ]);
+    expect(readEntries(f.id).filter((e) => e.kind === "items_registered")).toHaveLength(
+      registeredBefore,
+    );
+
+    err = undefined;
+    try {
+      registerItems({
+        floorId: f.id,
+        stage: "build",
+        actor,
+        items: [
+          { id: "pi_new", label: "One", weight: 1 },
+          { id: "pi_new", label: "Two", weight: 1 },
+        ],
+      });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(HttpError);
+    expect((err as HttpError).status).toBe(409);
+    expect(getProgress(f.id).items.map((item) => item.id)).toEqual(["pi_same"]);
+
+    const added = registerItems({
+      floorId: f.id,
+      stage: "build",
+      actor,
+      items: [{ id: "pi_other", label: "Other", weight: 1 }],
+    });
+    expect(added.map((item) => item.id)).toEqual(["pi_other"]);
+    expect(getProgress(f.id).items.map((item) => item.id).sort()).toEqual(["pi_other", "pi_same"]);
+  });
+
   test("register / verify items; claims do not change progress", () => {
     const f = createFloor({
       name: "ProgFloor",
