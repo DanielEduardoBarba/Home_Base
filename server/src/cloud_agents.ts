@@ -745,12 +745,72 @@ function assertAllowedRepo(repoUrl: string, actor: Actor): string {
   return normalized!;
 }
 
-function requestedHeads(input: Record<string, unknown>): string[] {
+function hasRevisionSyntax(text: string): boolean {
+  return text.includes("..") || text.includes("~") || text.includes("^") || text.includes("@{");
+}
+
+/** Peel refs/heads/, refs/remotes/<remote>/, heads/, and <remote>/ (case-insensitive). */
+function peelHeadPrefixes(raw: string): string {
+  let text = raw.trim();
+  for (let i = 0; i < 6; i++) {
+    const lower = text.toLowerCase();
+    if (lower.startsWith("refs/tags/")) return text.trim();
+    if (lower.startsWith("refs/heads/")) {
+      text = text.slice("refs/heads/".length).trim();
+      continue;
+    }
+    if (lower.startsWith("refs/remotes/")) {
+      const rest = text.slice("refs/remotes/".length);
+      const slash = rest.indexOf("/");
+      if (slash <= 0) return text.trim();
+      text = rest.slice(slash + 1).trim();
+      continue;
+    }
+    if (lower.startsWith("heads/")) {
+      text = text.slice("heads/".length).trim();
+      continue;
+    }
+    const slash = text.indexOf("/");
+    if (slash > 0) {
+      const remote = text.slice(0, slash);
+      const rest = text.slice(slash + 1).trim();
+      if (rest && !rest.includes("/") && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(remote)) {
+        text = rest;
+        continue;
+      }
+    }
+    break;
+  }
+  return text.trim();
+}
+
+/**
+ * Prefixes are stripped before the protected-branch check. The result is
+ * trimmed and lowercased. Tags, SHAs, HEAD, and revision syntax are not
+ * branch names.
+ */
+function normalizeHeadRef(raw: string): { ok: true; name: string } | { ok: false } {
+  const trimmed = String(raw).trim();
+  if (!trimmed || hasRevisionSyntax(trimmed)) return { ok: false };
+  if (trimmed.toLowerCase().startsWith("refs/tags/")) return { ok: false };
+  const peeled = peelHeadPrefixes(trimmed);
+  if (!peeled || hasRevisionSyntax(peeled) || peeled.toLowerCase().startsWith("refs/tags/")) return { ok: false };
+  const name = peeled.trim().toLowerCase();
+  if (!name || name === "head") return { ok: false };
+  if (/^[0-9a-f]{40}$/.test(name) || /^[0-9a-f]{64}$/.test(name)) return { ok: false };
+  if (name.startsWith("refs/") || name.startsWith("-") || name.endsWith("/") || name.endsWith(".") || name.endsWith(".lock")) {
+    return { ok: false };
+  }
+  if (name.includes("//") || !/^[a-z0-9][a-z0-9._/-]*$/.test(name)) return { ok: false };
+  return { ok: true, name };
+}
+
+function requestedHeadRefs(input: Record<string, unknown>): string[] {
   const heads: string[] = [];
   for (const key of HEAD_KEYS) {
     const raw = input[key];
     if (raw === undefined || raw === null) continue;
-    const text = String(raw).trim().toLowerCase();
+    const text = String(raw).trim();
     if (text) heads.push(text);
   }
   return heads;
@@ -760,15 +820,20 @@ function assertBranchAllowed(input: Record<string, unknown>, actor: Actor): void
   const store = readStore();
   const blocked = protectedSet(store.settings.protectedExtras);
   const workOn = input.workOnCurrentBranch === true || String(input.workOnCurrentBranch || "").toLowerCase() === "true";
-  if (workOn || requestedHeads(input).some((head) => blocked.has(head))) {
-    deny("protected_branch", 403, actor, "Refused to use a protected branch as the head");
+  if (workOn) deny("protected_branch", 403, actor, "Refused to use a protected branch as the head");
+  for (const raw of requestedHeadRefs(input)) {
+    const norm = normalizeHeadRef(raw);
+    if (!norm.ok || blocked.has(norm.name)) {
+      deny("protected_branch", 403, actor, "Refused to use a protected branch as the head");
+    }
   }
 }
 
 function humanAutoCreatePR(input: Record<string, unknown>, startingRef: string): boolean {
   if (input.autoCreatePR !== true && String(input.autoCreatePR) !== "true") return false;
   const blocked = protectedSet(readStore().settings.protectedExtras);
-  if (blocked.has(startingRef.trim().toLowerCase())) return false;
+  const norm = normalizeHeadRef(startingRef);
+  if (!norm.ok || blocked.has(norm.name)) return false;
   return true;
 }
 

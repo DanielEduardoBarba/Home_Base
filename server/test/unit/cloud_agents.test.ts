@@ -802,4 +802,63 @@ describe("cloud agents", () => {
     expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(true);
     expect(createPosts().length).toBe(0);
   });
+
+  test("prefixed and non-branch startingRefs are refused and never parked", async () => {
+    await passKey();
+    openCaps();
+    calls = [];
+    const branches = ["main", "development", "development_grok", "master"] as const;
+    const cased = (name: string) => [name, name.toUpperCase(), name[0]!.toUpperCase() + name.slice(1)];
+    const prefixes = ["refs/heads/", "refs/remotes/origin/", "heads/", "origin/", "Refs/Heads/", "REFS/REMOTES/UPSTREAM/", "Heads/", "Origin/"];
+    for (const branch of branches) {
+      for (const form of cased(branch)) {
+        for (const prefix of prefixes) {
+          const startingRef = `${prefix}${form}`;
+          await expect(
+            launchCloudAgent({ repoUrl: REPO, startingRef, prompt: "no" }, "bot"),
+          ).rejects.toMatchObject({ code: "protected_branch" });
+          expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
+        }
+      }
+    }
+    const sha = "a".repeat(40);
+    const illegal = [
+      "refs/tags/v1",
+      "refs/tags/main",
+      "Refs/Tags/v1",
+      sha,
+      sha.toUpperCase(),
+      "HEAD",
+      "head",
+      "refs/heads/HEAD",
+      "feature..other",
+      "feature~1",
+      "feature^2",
+      "feature@{1}",
+      "refs/heads/feature..other",
+      "origin/feature~1",
+    ];
+    for (const startingRef of illegal) {
+      await expect(
+        launchCloudAgent({ repoUrl: REPO, startingRef, prompt: "no" }, "bot"),
+      ).rejects.toMatchObject({ code: "protected_branch" });
+      expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
+    }
+    expect(createPosts().length).toBe(0);
+
+    const parked = await launchCloudAgent(
+      { repoUrl: REPO, startingRef: "feature", prompt: "needs a yes" },
+      "bot",
+    );
+    expect(parked).toMatchObject({ ok: false, error: "approval_denied", pending: true });
+    expect(listPending().filter((p) => p.kind === "cloud_agent")).toHaveLength(1);
+    expect(createPosts().length).toBe(0);
+
+    const nested = await launchCloudAgent(
+      { repoUrl: REPO, startingRef: "feature/login", prompt: "still a branch" },
+      "bot",
+    );
+    expect(nested).toMatchObject({ ok: false, error: "approval_denied", pending: true });
+    expect(listPending().filter((p) => p.kind === "cloud_agent")).toHaveLength(2);
+  });
 });
