@@ -37,7 +37,7 @@ describe("approvals", () => {
       expect(listPending().length).toBe(1);
       const id = listPending()[0]!.id;
       expect(seen.some((m) => (m as { type?: string }).type === "approval")).toBe(true);
-      expect(resolveApproval(id, true)).toBe(true);
+      expect(resolveApproval(id, true)).toEqual({ ok: true });
       const r = await pending;
       expect(r.permission).toBe("allow");
       expect(listPending().length).toBe(0);

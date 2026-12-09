@@ -223,7 +223,7 @@ describe("bot connectors (1.26)", () => {
     expect((await handler({ serverName: "linear" })).kind).toBe("rejected");
     expect(listPending().filter((p) => p.kind === "mcp_auth")).toHaveLength(1);
 
-    expect(resolveApproval(cards[0]!.id, true)).toBe(true);
+    expect(resolveApproval(cards[0]!.id, true)).toEqual({ ok: true });
     expect(listBotConnectors(bot.id)[0]!.authApprovedAt).toBeGreaterThan(0);
     expect((await handler({ serverName: "linear" })).kind).toBe("approved");
 
