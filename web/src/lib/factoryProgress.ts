@@ -122,6 +122,12 @@ export const SETTING_ROWS: SettingRow[] = [
     risk: 'On: store submit may proceed without a new ask. Restricted on a DevCon1 Floor.',
   },
   {
+    key: 'auditorEnabled',
+    group: 'Approvals',
+    label: 'Auditor',
+    risk: 'On: the Floor Auditor checks claims against raw evidence. Off: claims are not audited.',
+  },
+  {
     key: 'diamond1Required',
     group: 'Approvals',
     label: 'Diamond 1 required',

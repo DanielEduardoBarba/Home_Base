@@ -121,6 +121,7 @@ function mapActionToToggle(action: string): ToggleKey | null {
     mergeDevelopmentGrok: "autoMergeDevelopmentGrok",
     autoStoreSubmit: "autoStoreSubmit",
     storeSubmit: "autoStoreSubmit",
+    auditorEnabled: "auditorEnabled",
     autoCreateBots: "autoCreateBots",
     autoRollback: "autoRollback",
     assetsViaChatGpt: "assetsViaChatGpt",

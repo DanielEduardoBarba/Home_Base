@@ -596,7 +596,10 @@ function isFactoryBot(b: BotProfile): boolean {
 }
 
 function isFloorManagerBot(b: BotProfile): boolean {
-  return b.factoryRole === "floor_manager";
+  // The Auditor is sealed the same way as the Floor Manager: hidden from
+  // getBot, lists, unhide, delete, generic chat, and cursor jobs.
+  const role = String(b.factoryRole || "");
+  return role === "floor_manager" || role === "auditor";
 }
 
 function findBotRecord(botId: string): BotProfile | null {
@@ -842,6 +845,7 @@ export function createHiddenFactoryBot(input: {
   factoryRole: string;
   avatar?: string;
   color?: string;
+  chatMode?: BotChatMode | string;
   /**
    * DevCon1 Floors share the devcon1 Chrome profile. Any other Floor stays
    * unassigned so it gets an isolated profile (F1-AC6).
@@ -863,8 +867,11 @@ export function createHiddenFactoryBot(input: {
   }
 
   const store = readStore();
-  const onFloor = store.bots.filter((b) => b.factoryFloorId === factoryFloorId).length;
-  if (onFloor >= FACTORY_BOTS_PER_FLOOR) {
+  // The Auditor is not one of the 12 Factory Bot seats.
+  const onFloor = store.bots.filter(
+    (b) => b.factoryFloorId === factoryFloorId && b.factoryRole !== "auditor",
+  ).length;
+  if (factoryRole !== "auditor" && onFloor >= FACTORY_BOTS_PER_FLOOR) {
     throw new HttpError(400, "at most 12 Factory Bots per Floor");
   }
 
@@ -902,7 +909,7 @@ export function createHiddenFactoryBot(input: {
     projectId: project.id,
     workspacePath,
     primaryChatId: chat.id,
-    chatMode: "agent",
+    chatMode: input.chatMode ? normalizeBotChatMode(input.chatMode) : "agent",
     skills: normalizeBotSkills({ browser: false, vision: false }),
     side: input.side === "devcon1" ? "devcon1" : "unassigned",
     factoryFloorId,
@@ -1859,9 +1866,11 @@ export async function botChatSend(input: {
     oneshotModel && oneshotModel.toLowerCase() !== "auto"
       ? oneshotModel
       : resolveBotModel(bot);
-  const mode = input.mode
+  let mode = input.mode
     ? normalizeBotChatMode(input.mode)
     : resolveBotChatMode(bot);
+  // The Auditor reads. It does not take an agent turn that can edit.
+  if (bot.factoryRole === "auditor") mode = "ask";
 
   // Ensure primary chat still exists.
   let chatId = bot.primaryChatId;

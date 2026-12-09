@@ -43,8 +43,8 @@ describe("factory ledger", () => {
     const path = _ledgerPathForTests(floor.id);
     const before = readFileSync(path, "utf8");
     const linesBefore = before.split("\n").filter(Boolean);
-    // floor_created + Floor Manager bot_added
-    expect(linesBefore.length).toBe(2);
+    // floor_created + Floor Manager bot_added + Auditor bot_added
+    expect(linesBefore.length).toBe(3);
     const row1Before = linesBefore[0]!;
 
     appendEntry({
@@ -58,7 +58,7 @@ describe("factory ledger", () => {
 
     const after = readFileSync(path, "utf8");
     const linesAfter = after.split("\n").filter(Boolean);
-    expect(linesAfter.length).toBe(3);
+    expect(linesAfter.length).toBe(4);
     expect(linesAfter[0]).toBe(row1Before);
 
     const parsed = JSON.parse(row1Before);
@@ -91,9 +91,10 @@ describe("factory ledger", () => {
 
     // Simulate reload: read fresh from disk (no in-memory entry cache).
     const rows = readEntries(floor.id);
-    expect(rows.map((r) => r.seq)).toEqual([1, 2, 3, 4]);
+    expect(rows.map((r) => r.seq)).toEqual([1, 2, 3, 4, 5]);
     expect(rows.map((r) => r.kind)).toEqual([
       "floor_created",
+      "bot_added",
       "bot_added",
       "note",
       "claim",
@@ -102,6 +103,7 @@ describe("factory ledger", () => {
     expect(rows[1]!.prevHash).toBe(rows[0]!.hash);
     expect(rows[2]!.prevHash).toBe(rows[1]!.hash);
     expect(rows[3]!.prevHash).toBe(rows[2]!.hash);
+    expect(rows[4]!.prevHash).toBe(rows[3]!.hash);
     expect(verifyChain(floor.id).ok).toBe(true);
   });
 

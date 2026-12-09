@@ -1,0 +1,334 @@
+/**
+ * Floor Auditor. Reads the ask, the claim, and raw evidence.
+ * A producer summary is never evidence. A claim with no raw evidence
+ * is unverified, never a match.
+ *
+ * Dev and QA steps are checked. Other steps are recorded only.
+ * A gap asks the producing bot to fix and retry, at most twice.
+ * The next gap escalates: the item is marked, the Floor ledger records
+ * an escalation, and the mailer may deliver it when it is configured.
+ */
+import { HttpError } from "../auth";
+import type { EvidenceRef } from "./ledger";
+import { appendEntry } from "./ledger";
+import { getFloor, scrubFloor, _replaceFloorRecord, type Floor, type FloorStage } from "./floors";
+import { getFloorAuditor } from "./bots";
+import { appendClaim, readClaims, type ClaimRecord, type ClaimVerdict } from "./claims";
+import { markItemEscalated, writeRegisteredItems, type ProgressItem } from "./progress";
+import type { FloorSettings } from "./settings";
+import { capText, scrubText } from "./scrub";
+
+/** Fix-and-retry notices after a gap. The next gap escalates. */
+export const GAP_RETRY_LIMIT = 2;
+
+const DEV_STEPS = new Set(["dev", "build"]);
+const QA_STEPS = new Set(["qa"]);
+
+export type DevCheck = {
+  diff: string;
+  buildOk: boolean;
+  outOfScope: string[];
+  /** Text that must appear in the diff. Defaults to the claim. */
+  feature?: string;
+};
+
+export type QaCriterion = {
+  criterion: string;
+  test?: string;
+  ran?: boolean;
+  reported?: string;
+  raw?: string;
+};
+
+export type AuditClaimInput = {
+  floorId: string;
+  step: string;
+  ask: string;
+  claim: string;
+  evidence?: EvidenceRef[];
+  producerBotId?: string;
+  itemId?: string;
+  dev?: DevCheck;
+  qa?: { criteria?: QaCriterion[] };
+  /**
+   * Accepted and ignored. The producer's own summary is not evidence.
+   */
+  summary?: string;
+  producerSummary?: string;
+};
+
+export type AuditResult = {
+  skipped: boolean;
+  reason?: string;
+  record?: ClaimRecord;
+  escalated: boolean;
+  notice?: string;
+};
+
+type GapSender = (input: { botId: string; prompt: string }) => Promise<void> | void;
+
+let gapSenderForTests: GapSender | null = null;
+
+/** Test hook. Production sends through the producing bot's floor chat. */
+export function _setGapSenderForTests(fn: GapSender | null): void {
+  gapSenderForTests = fn;
+}
+
+function rawEvidenceRef(evidence: EvidenceRef[] | undefined): string {
+  if (!Array.isArray(evidence)) return "";
+  const parts: string[] = [];
+  for (const ev of evidence) {
+    const ref = String(ev?.ref || "").trim();
+    if (!ref) continue;
+    parts.push(ref);
+  }
+  return parts.join(" ");
+}
+
+function judge(input: AuditClaimInput, evidenceRef: string): { verdict: ClaimVerdict; evidenceShows: string } {
+  if (!evidenceRef) return { verdict: "unverified", evidenceShows: "" };
+  const step = String(input.step || "").trim().toLowerCase();
+  if (DEV_STEPS.has(step)) return judgeDev(input, evidenceRef);
+  if (QA_STEPS.has(step)) return judgeQa(input);
+  return { verdict: "unverified", evidenceShows: "" };
+}
+
+function judgeDev(input: AuditClaimInput, _evidenceRef: string): { verdict: ClaimVerdict; evidenceShows: string } {
+  const dev = input.dev;
+  if (
+    !dev ||
+    typeof dev.diff !== "string" ||
+    typeof dev.buildOk !== "boolean" ||
+    !Array.isArray(dev.outOfScope)
+  ) {
+    return { verdict: "unverified", evidenceShows: "" };
+  }
+  const feature = String(dev.feature || input.claim || "").trim();
+  if (!feature) return { verdict: "unverified", evidenceShows: "" };
+  const inDiff = dev.diff.includes(feature);
+  const builds = dev.buildOk === true;
+  const outside = dev.outOfScope.map((p) => String(p || "").trim()).filter(Boolean);
+  const scoped = outside.length === 0;
+  const evidenceShows = [
+    inDiff ? "feature is in the diff" : "feature is not in the diff",
+    builds ? "build succeeded" : "build did not succeed",
+    scoped ? "no out-of-scope changes" : `out of scope: ${outside.join(", ")}`,
+  ].join("; ");
+  if (inDiff && builds && scoped) return { verdict: "match", evidenceShows };
+  return { verdict: "gap", evidenceShows };
+}
+
+function judgeQa(input: AuditClaimInput): { verdict: ClaimVerdict; evidenceShows: string } {
+  const criteria = input.qa?.criteria;
+  if (!Array.isArray(criteria) || criteria.length === 0) {
+    return { verdict: "unverified", evidenceShows: "" };
+  }
+  const lines: string[] = [];
+  let ok = true;
+  for (const row of criteria) {
+    const name = String(row?.criterion || "").trim() || "(criterion)";
+    const test = String(row?.test || "").trim();
+    const ran = row?.ran === true;
+    const reported = row?.reported == null ? "" : String(row.reported);
+    const raw = row?.raw == null ? "" : String(row.raw);
+    const covered = Boolean(test) && ran && reported.length > 0 && raw.length > 0 && reported === raw;
+    if (!covered) ok = false;
+    if (!test) lines.push(`${name}: no test`);
+    else if (!ran) lines.push(`${name}: test ${test} did not run`);
+    else if (reported !== raw || !reported) lines.push(`${name}: reported result does not match raw output`);
+    else lines.push(`${name}: test ${test} ran and matches raw output`);
+  }
+  const evidenceShows = lines.join("; ");
+  return ok ? { verdict: "match", evidenceShows } : { verdict: "gap", evidenceShows };
+}
+
+function gapIdentity(step: string, itemId: string, ask: string): string {
+  return `${step}\n${itemId || ask}`;
+}
+
+function priorGapNotices(floorId: string, step: string, itemId: string, ask: string): number {
+  const key = gapIdentity(step, itemId, ask);
+  return readClaims(floorId).filter((row) => {
+    if (row.verdict !== "gap" || row.escalated) return false;
+    return gapIdentity(row.step, row.itemId || "", row.ask) === key;
+  }).length;
+}
+
+function gapPrompt(ask: string, claim: string, evidenceShows: string, retryNo: number): string {
+  return [
+    "Gap to fix and retry.",
+    `Asked: ${ask}`,
+    `Claimed: ${claim}`,
+    `Evidence shows: ${evidenceShows || "(no raw evidence)"}`,
+    `Retry ${retryNo} of ${GAP_RETRY_LIMIT}.`,
+  ].join("\n");
+}
+
+async function sendGap(botId: string, prompt: string): Promise<void> {
+  if (!botId) return;
+  if (gapSenderForTests) {
+    await gapSenderForTests({ botId, prompt });
+    return;
+  }
+  const { botChatSend } = await import("../bots");
+  await botChatSend({
+    botId,
+    prompt,
+    sourceLabel: "Auditor",
+    factoryInternal: true,
+    waitMs: 0,
+  });
+}
+
+async function offerEscalationMail(
+  floor: Floor,
+  fields: { step: string; ask: string; claim: string; evidenceShows: string },
+): Promise<void> {
+  const settings = floor.settings as FloorSettings;
+  if (settings.mailerEscalations === false) return;
+  try {
+    const { deliverEmailAlert } = await import("../email_alerts");
+    await deliverEmailAlert({
+      subject: "Home Base · Floor escalation",
+      eyebrow: "Factory",
+      title: "A Floor item was escalated",
+      lead: "The Auditor found a gap after the retry limit. The mailer delivers this when email alerts are configured.",
+      tone: "warn",
+      fields: [
+        { label: "Floor", value: floor.name || floor.id },
+        { label: "Step", value: fields.step },
+        { label: "Asked", value: fields.ask },
+        { label: "Claimed", value: fields.claim },
+        { label: "Evidence", value: fields.evidenceShows || "(none)" },
+      ],
+    });
+  } catch {
+    /* the ledger entry remains even when mail is not configured */
+  }
+}
+
+/**
+ * Check one claim. Does nothing when the Floor Auditor setting is off.
+ */
+export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
+  void input.summary;
+  void input.producerSummary;
+  const floor = getFloor(input.floorId);
+  if (!floor) throw new HttpError(404, "floor not found");
+  const settings = floor.settings as FloorSettings;
+  if (settings.auditorEnabled !== true) {
+    return { skipped: true, reason: "auditor is off", escalated: false };
+  }
+
+  const step = capText(scrubText(String(input.step || "").trim().toLowerCase()), 512);
+  const ask = capText(scrubText(String(input.ask || "").trim()));
+  const claim = capText(scrubText(String(input.claim || "").trim()));
+  if (!step || !ask || !claim) throw new HttpError(400, "step, ask, and claim are required");
+  const evidenceRef = capText(scrubText(rawEvidenceRef(input.evidence)));
+  const judged = judge({ ...input, step, ask, claim }, evidenceRef);
+  const itemId = String(input.itemId || "").trim();
+  const producerBotId = String(input.producerBotId || "").trim();
+
+  let escalated = false;
+  let retryNo: number | undefined;
+  let notice: string | undefined;
+  if (judged.verdict === "gap") {
+    const prior = priorGapNotices(floor.id, step, itemId, ask);
+    if (prior >= GAP_RETRY_LIMIT) {
+      escalated = true;
+      retryNo = GAP_RETRY_LIMIT;
+    } else {
+      retryNo = prior + 1;
+      notice = gapPrompt(ask, claim, judged.evidenceShows, retryNo);
+    }
+  }
+
+  const record = appendClaim({
+    floorId: floor.id,
+    step,
+    ask,
+    claim,
+    evidenceRef,
+    evidenceShows: judged.evidenceShows,
+    verdict: judged.verdict,
+    ...(producerBotId ? { producerBotId } : {}),
+    ...(itemId ? { itemId } : {}),
+    ...(retryNo != null ? { retryNo } : {}),
+    ...(escalated ? { escalated: true } : {}),
+  });
+
+  if (notice && producerBotId) {
+    try {
+      await sendGap(producerBotId, notice);
+    } catch {
+      /* the claim is already recorded */
+    }
+  }
+
+  if (escalated) {
+    const auditor = getFloorAuditor(floor.id);
+    const entry = appendEntry({
+      floorId: floor.id,
+      kind: "escalation",
+      actor: auditor
+        ? { type: "bot", id: auditor.id, role: "auditor" }
+        : { type: "system", id: "factory" },
+      evidence: evidenceRef ? [{ type: "file", ref: evidenceRef }] : [],
+      evidenceNote: judged.evidenceShows || "escalated after gap retries",
+      ask,
+      claim,
+      step,
+      data: {
+        asked: ask,
+        claimed: claim,
+        evidenceShows: judged.evidenceShows,
+        step,
+        claimId: record.id,
+        ...(itemId ? { itemId } : {}),
+      },
+      source: "bot",
+    });
+    const current = getFloor(floor.id);
+    if (current) {
+      _replaceFloorRecord(
+        scrubFloor({
+          ...current,
+          ledgerHead: { seq: entry.seq, hash: entry.hash },
+          updatedAt: Date.now(),
+        }),
+      );
+    }
+    if (itemId) markItemEscalated(floor.id, itemId);
+    await offerEscalationMail(getFloor(floor.id) || floor, {
+      step,
+      ask,
+      claim,
+      evidenceShows: judged.evidenceShows,
+    });
+  }
+
+  return { skipped: false, record, escalated, ...(notice ? { notice } : {}) };
+}
+
+/**
+ * Auditor registration path. registerItems itself stays human-only.
+ * Only the hidden Auditor for this Floor may use this path.
+ */
+export function registerItemsFromAuditor(input: {
+  floorId: string;
+  stage: FloorStage;
+  auditorId: string;
+  items: Array<{ label: string; weight: number; id?: string; producerBotId?: string }>;
+}): ProgressItem[] {
+  const auditor = getFloorAuditor(input.floorId);
+  const id = String(input.auditorId || "").trim();
+  if (!auditor || !id || auditor.id !== id) {
+    throw new HttpError(403, "only a human or the Auditor can register items");
+  }
+  return writeRegisteredItems({
+    floorId: input.floorId,
+    stage: input.stage,
+    items: input.items,
+    actor: { type: "bot", id: auditor.id, role: "auditor" },
+  });
+}

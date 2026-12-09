@@ -33,6 +33,8 @@ export type ProgressItem = {
   /** Bot that produced the work. That bot cannot re-verify the item after a fail. */
   producerBotId?: string;
   everFailed?: boolean;
+  /** Set when the Auditor escalates this item after the gap retry limit. */
+  escalated?: boolean;
   createdAt: number;
   updatedAt: number;
 };
@@ -196,8 +198,20 @@ function normalizeEvidence(evidence: EvidenceRef[] | undefined): EvidenceRef[] {
   return out;
 }
 
-/** Register checklist items for a stage. Appends items_registered; does not treat claims as progress. */
+/**
+ * Register checklist items for a stage. Human actors only.
+ * Appends items_registered; does not treat claims as progress.
+ */
 export function registerItems(input: RegisterItemsInput): ProgressItem[] {
+  const who = scrubActor(input.actor);
+  if (who.type !== "human") {
+    throw new HttpError(403, "registerItems is human-only");
+  }
+  return writeRegisteredItems(input);
+}
+
+/** Shared writer. Callers enforce who may register. */
+export function writeRegisteredItems(input: RegisterItemsInput): ProgressItem[] {
   const floor = getFloor(input.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
   if (!input.items?.length) throw new HttpError(400, "items required");
@@ -252,6 +266,19 @@ export function registerItems(input: RegisterItemsInput): ProgressItem[] {
   });
   touchFloorHead(floor.id, entry.seq, entry.hash);
   return created;
+}
+
+/** Mark a progress item escalated. Does not change verified weight. */
+export function markItemEscalated(floorId: string, itemId: string): ProgressItem | null {
+  const id = String(itemId || "").trim();
+  if (!id) return null;
+  const store = readStore();
+  const item = store.items.find((row) => row.floorId === floorId && row.id === id);
+  if (!item) return null;
+  item.escalated = true;
+  item.updatedAt = Date.now();
+  writeStore(store);
+  return { ...item };
 }
 
 export type ItemActionInput = {

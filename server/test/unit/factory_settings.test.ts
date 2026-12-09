@@ -44,6 +44,7 @@ afterEach(() => {
 function expectDevcon1Defaults(s: Record<string, unknown>) {
   expect(s.defaultModel).toBe("auto");
   expect(s.auditorRetries).toBe(2);
+  expect(s.auditorEnabled).toBe(false);
   expect(s.recursiveMaxRounds).toBe(3);
   expect(s.autoCreateBots).toBe(true);
   expect(s.createSecrets).toBe(true);
@@ -67,6 +68,7 @@ function expectDevcon1Defaults(s: Record<string, unknown>) {
 function expectProductDefaults(s: Record<string, unknown>) {
   expect(s.defaultModel).toBe("auto");
   expect(s.auditorRetries).toBe(2);
+  expect(s.auditorEnabled).toBe(false);
   expect(s.recursiveMaxRounds).toBe(3);
   expect(s.autoCreateBots).toBe(true);
   expect(s.createSecrets).toBe(true);
