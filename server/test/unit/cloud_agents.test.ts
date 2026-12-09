@@ -775,24 +775,31 @@ describe("cloud agents", () => {
     expect(calls.some((c) => c.url.includes("includeArchived=true"))).toBe(true);
   });
 
-  test("protected starting ref is a base and does not force a pull request", async () => {
+  test("startingRef on a protected branch is refused and never parked", async () => {
     await passKey();
     openCaps();
     calls = [];
-    const created = await launchCloudAgent(
-      { repoUrl: REPO, startingRef: "main", prompt: "from main", autoCreatePR: true },
-      "human",
+    for (const ref of ["main", "development", "development_grok", "master"]) {
+      await expect(
+        launchCloudAgent({ repoUrl: REPO, startingRef: ref, prompt: "no" }, "bot"),
+      ).rejects.toMatchObject({ code: "protected_branch" });
+      await expect(
+        launchCloudAgent({ repoUrl: REPO, startingRef: ref, prompt: "no", autoCreatePR: true }, "human"),
+      ).rejects.toMatchObject({ code: "protected_branch" });
+    }
+    updateCloudAgentSettings({ protectedExtras: ["release"] }, "human");
+    await expect(
+      launchCloudAgent({ repoUrl: REPO, startingRef: "release", prompt: "no" }, "mcp"),
+    ).rejects.toMatchObject({ code: "protected_branch" });
+    expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
+    expect(createPosts().length).toBe(0);
+
+    const parked = await launchCloudAgent(
+      { repoUrl: REPO, startingRef: "feature", prompt: "needs a yes" },
+      "bot",
     );
-    expect(created.ok).toBe(true);
-    const sent = JSON.parse(createPosts()[0]!.body) as {
-      autoCreatePR?: boolean;
-      workOnCurrentBranch?: boolean;
-      branchName?: string;
-      repos?: Array<{ startingRef?: string }>;
-    };
-    expect(sent.repos?.[0]?.startingRef).toBe("main");
-    expect(sent.workOnCurrentBranch).toBe(false);
-    expect(sent.autoCreatePR).toBe(false);
-    expect(sent.branchName).toBeUndefined();
+    expect(parked).toMatchObject({ ok: false, error: "approval_denied", pending: true });
+    expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(true);
+    expect(createPosts().length).toBe(0);
   });
 });
