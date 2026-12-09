@@ -203,20 +203,33 @@ export function buildSdkWorkerEnv(
 
 async function spawnSdkWorkerSession(
   seat: SeatUser,
-  opts: { probe?: boolean; extraEnv?: Record<string, string>; guardCwd?: string; isolateRuntime?: boolean } = {},
+  opts: { probe?: boolean; extraEnv?: Record<string, string>; guardCwd?: string; isolateRuntime?: boolean; cwd?: string } = {},
 ): Promise<WorkerSession> {
   const inner = resolveSdkWorkerCmd();
   if (opts.probe) inner.push("--probe");
 
+  const prefix = setprivPrefix(seat);
   let cmd = inner;
   if (opts.isolateRuntime) {
-    const { probeSandbox, wrapWorkerProcess } = await import("./recursive/guard");
+    const { probeSandbox, buildWorkerHostArgv } = await import("./recursive/guard");
     const probe = probeSandbox();
     if (!probe.ok || !probe.bwrap) throw new Error("sandbox unavailable");
-    cmd = wrapWorkerProcess(probe.bwrap, cmd);
-  }
-  const prefix = setprivPrefix(seat);
-  if (prefix) {
+    if (typeof process.getuid === "function" && process.getuid() === 0 && !prefix) {
+      throw new Error("sandbox unavailable");
+    }
+    const project = opts.cwd || opts.guardCwd;
+    if (!project) throw new Error("sandbox unavailable");
+    const scratch = `/tmp/homebase-sdk-${seat.uid}-${process.pid}`;
+    try { mkdirSync(scratch, { recursive: true }); } catch { /* best-effort */ }
+    // bwrap is the outer process. setpriv, when needed, runs inside it.
+    cmd = buildWorkerHostArgv({
+      bwrap: probe.bwrap,
+      inner,
+      setpriv: prefix,
+      project,
+      scratch,
+    });
+  } else if (prefix) {
     cmd = [...prefix, ...inner];
   } else if (typeof process.getuid === "function" && process.getuid() === 0) {
     throw new Error(
@@ -374,6 +387,7 @@ export async function createOwnerSdkAgentHandle(opts: {
     extraEnv: opts.extraEnv,
     guardCwd: opts.botRun || opts.hook ? opts.cwd : undefined,
     isolateRuntime: opts.isolateRuntime,
+    cwd: opts.cwd,
   });
 
   const currentUid = typeof process.getuid === "function" ? process.getuid() : -1;

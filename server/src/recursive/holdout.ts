@@ -4,7 +4,8 @@
  * The engine runs them after a worker round. Scenario source stays in that file.
  * Removal is not implemented.
  */
-import { randomBytes } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -226,16 +227,68 @@ export type HoldoutRunOptions = {
  * environment. The result has no command, output, or path. If the sandbox
  * cannot be confirmed, the command is not run.
  */
+/** Throwaway project copy, including `.git`, so a holdout cannot touch the real checkout. */
+export function makeHoldoutCopy(repo: string): { dir: string; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "hb-holdout-copy-"));
+  for (const name of readdirSync(repo)) copyEntry(join(repo, name), join(dir, name));
+  return {
+    dir,
+    cleanup: () => {
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    },
+  };
+}
+
+export type GitSeal = { head: string; refs: string; hooks: string; config: string };
+
+/** HEAD, refs, hooks, and git config of a checkout. Read-only. */
+export function gitCheckoutSeal(cwd: string): GitSeal {
+  const git = (args: string[]) => {
+    const r = spawnSyncGit(args, cwd);
+    return r;
+  };
+  const head = git(["rev-parse", "HEAD"]).trim();
+  const refs = git(["for-each-ref", "--format=%(refname) %(objectname)"]);
+  const hooksDir = join(cwd, ".git", "hooks");
+  let hooks = "";
+  if (existsSync(hooksDir)) {
+    hooks = readdirSync(hooksDir)
+      .filter((n) => !n.endsWith(".sample"))
+      .sort()
+      .map((n) => {
+        try {
+          return `${n}:${createHash("sha256").update(readFileSync(join(hooksDir, n))).digest("hex")}`;
+        } catch {
+          return `${n}:missing`;
+        }
+      })
+      .join(",");
+  }
+  const cfgPath = join(cwd, ".git", "config");
+  const config = existsSync(cfgPath) ? createHash("sha256").update(readFileSync(cfgPath)).digest("hex") : "";
+  return { head, refs, hooks, config };
+}
+
+function spawnSyncGit(args: string[], cwd: string): string {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  return r.stdout || "";
+}
+
+export function gitSealSame(a: GitSeal, b: GitSeal): boolean {
+  return a.head === b.head && a.refs === b.refs && a.hooks === b.hooks && a.config === b.config;
+}
+
 export async function runHoldoutScenario(
   scenario: HoldoutScenario,
   cwd: string,
   opts: HoldoutRunOptions = {},
 ): Promise<HoldoutExec> {
+  const copy = makeHoldoutCopy(cwd);
   try {
     const { runIsolatedBash } = await import("./guard");
     const ran = await runIsolatedBash({
       command: scenario.command,
-      cwd,
+      cwd: copy.dir,
       timeoutMs: scenario.timeoutMs,
       bwrapPath: opts.bwrapPath,
       hiddenPaths: opts.hiddenPaths,
@@ -250,6 +303,8 @@ export async function runHoldoutScenario(
     return { id: scenario.id, pass: true };
   } catch {
     return { sandboxUnavailable: "sandbox unavailable" };
+  } finally {
+    copy.cleanup();
   }
 }
 

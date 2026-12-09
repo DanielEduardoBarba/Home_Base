@@ -22,11 +22,11 @@ import { probeSandbox, runGuardedReview, type GuardOptions, type ReviewerAgent }
 import { clampMaxRounds, DEFAULT_MAX_ROUNDS, MAX_ROUNDS, MIN_ROUNDS } from "./limits";
 export { clampMaxRounds, DEFAULT_MAX_ROUNDS, MAX_ROUNDS, MIN_ROUNDS };
 import {
+  gitCheckoutSeal,
+  gitSealSame,
   holdoutStoreDir,
   readHoldoutsForJob,
-  restoreWorktree,
   runHoldoutScenario,
-  snapshotWorktree,
   type HoldoutExec,
   type HoldoutLoad,
 } from "./holdout";
@@ -485,7 +485,68 @@ export async function runRecursive(input: {
       }
     }
 
-    // scope check (git only, no agent)
+    // Holdouts run before scope and review, in a throwaway copy. The real
+    // checkout's HEAD, refs, hooks, config, and tree are what scope and the
+    // reviewer see afterwards.
+    if (deps.projectId) {
+      let loaded: HoldoutLoad;
+      try {
+        loaded = readHoldoutsForJob(deps.projectId, deps.holdoutStoreDir, deps.repoCwd);
+      } catch {
+        loaded = { scenarios: [], blocked: "Hidden end-to-end checks could not be read, so this round cannot pass." };
+      }
+      if (loaded.blocked) {
+        return finish({ status: "needs_you", reason: "evidence_unavailable" }, loaded.blocked);
+      }
+      if (loaded.scenarios.length) {
+        const probe = probeSandbox(deps.guard?.bwrapPath);
+        if (!probe.ok || !probe.bwrap) {
+          return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(probe.reason));
+        }
+        const sealBefore = gitCheckoutSeal(deps.repoCwd);
+        const h0 = now();
+        const holdResults: HoldoutRoundResult[] = [];
+        let stop: "cancel" | "sandbox" | null = null;
+        let sandboxDetail: string | undefined;
+        for (const scenario of loaded.scenarios) {
+          if (cancelled()) {
+            stop = "cancel";
+            break;
+          }
+          const exec: HoldoutExec = await runHoldoutScenario(scenario, deps.repoCwd, {
+            bwrapPath: deps.guard?.bwrapPath,
+            hiddenPaths: [holdoutStoreDir(deps.holdoutStoreDir)],
+          });
+          if ("sandboxUnavailable" in exec) {
+            stop = "sandbox";
+            sandboxDetail = exec.sandboxUnavailable;
+            break;
+          }
+          holdResults.push(exec);
+        }
+        budget.msUsed += Math.max(0, now() - h0);
+        const sealAfter = gitCheckoutSeal(deps.repoCwd);
+        if (!gitSealSame(sealBefore, sealAfter)) {
+          return finish(
+            { status: "needs_you", reason: "evidence_unavailable" },
+            "Hidden end-to-end checks changed git state in the project checkout, so this round cannot pass.",
+          );
+        }
+        if (stop === "cancel") return finish({ status: "needs_you", reason: "cancelled" });
+        if (stop === "sandbox") {
+          return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(sandboxDetail));
+        }
+        const passed = holdResults.filter((r) => r.pass).length;
+        rec.holdout = {
+          ran: holdResults.length,
+          passed,
+          failed: holdResults.length - passed,
+          results: holdResults.map((r) => (r.pass ? { id: r.id, pass: true } : { id: r.id, pass: false, reason: r.reason })),
+        };
+        touch();
+      }
+    }
+    // scope check (git only, no agent) — after holdouts
     const changed = changedSince(deps.repoCwd, baseline);
     let allowedSource: "option" | "checklist" | "prompt" | "none" = "none";
     let allowedNow: string[] = [];
@@ -522,79 +583,6 @@ export async function runRecursive(input: {
     }
     if (!scope.ok) {
       return finish({ status: "needs_you", reason: "scope_violation" }, `Out-of-scope paths: ${scope.offending.join(", ")}`);
-    }
-
-    if (deps.projectId) {
-      let loaded: HoldoutLoad;
-      try {
-        loaded = readHoldoutsForJob(deps.projectId, deps.holdoutStoreDir, deps.repoCwd);
-      } catch {
-        loaded = { scenarios: [], blocked: "Hidden end-to-end checks could not be read, so this round cannot pass." };
-      }
-      if (loaded.blocked) {
-        return finish({ status: "needs_you", reason: "evidence_unavailable" }, loaded.blocked);
-      }
-      if (loaded.scenarios.length) {
-        const probe = probeSandbox(deps.guard?.bwrapPath);
-        if (!probe.ok || !probe.bwrap) {
-          return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(probe.reason));
-        }
-        let snap;
-        try {
-          snap = snapshotWorktree(deps.repoCwd);
-        } catch {
-          return finish(
-            { status: "needs_you", reason: "evidence_unavailable" },
-            "The project tree could not be snapshotted before hidden end-to-end checks, so this round cannot pass.",
-          );
-        }
-        const h0 = now();
-        const holdResults: HoldoutRoundResult[] = [];
-        let stop: "cancel" | "sandbox" | null = null;
-        let sandboxDetail: string | undefined;
-        try {
-          for (const scenario of loaded.scenarios) {
-            if (cancelled()) {
-              stop = "cancel";
-              break;
-            }
-            const exec: HoldoutExec = await runHoldoutScenario(scenario, deps.repoCwd, {
-              bwrapPath: deps.guard?.bwrapPath,
-              hiddenPaths: [holdoutStoreDir(deps.holdoutStoreDir)],
-            });
-            if ("sandboxUnavailable" in exec) {
-              stop = "sandbox";
-              sandboxDetail = exec.sandboxUnavailable;
-              break;
-            }
-            holdResults.push(exec);
-          }
-        } finally {
-          const restored = restoreWorktree(snap);
-          snap.cleanup();
-          if (!restored.ok) stop = stop ?? "sandbox";
-          if (!restored.ok) sandboxDetail = "restore";
-        }
-        budget.msUsed += Math.max(0, now() - h0);
-        if (sandboxDetail === "restore") {
-          return finish(
-            { status: "needs_you", reason: "evidence_unavailable" },
-            "Hidden end-to-end checks changed the project tree and it could not be put back, so this round cannot pass.",
-          );
-        }
-        if (stop === "cancel") return finish({ status: "needs_you", reason: "cancelled" });
-        if (stop === "sandbox") {
-          return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(sandboxDetail));
-        }
-        const passed = holdResults.filter((r) => r.pass).length;
-        rec.holdout = {
-          ran: holdResults.length,
-          passed,
-          failed: holdResults.length - passed,
-          results: holdResults.map((r) => (r.pass ? { id: r.id, pass: true } : { id: r.id, pass: false, reason: r.reason })),
-        };
-        touch();
-      }
     }
 
     // reviewer: only open RUNNABLE items (passed items are locked, AC5)

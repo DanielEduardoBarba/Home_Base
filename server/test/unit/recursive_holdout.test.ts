@@ -10,11 +10,13 @@ import { runRecursive, type EngineDeps, type EngineRoles } from "../../src/recur
 import {
   buildIsolatedCommandArgv,
   buildSandboxArgv,
+  buildWorkerHostArgv,
   createReviewWorktree,
   findBwrap,
   isSecretEnvName,
   pathInsideWorktree,
   probeSandbox,
+  runProjectCommandSync,
   runWorkerCommandSync,
   runWorkerProcessSync,
   sandboxExposesHostPath,
@@ -25,6 +27,8 @@ import {
 } from "../../src/recursive/guard";
 import {
   addHoldoutScenario,
+  gitCheckoutSeal,
+  gitSealSame,
   holdoutFile,
   holdoutFileMode,
   holdoutStoreDir,
@@ -488,7 +492,9 @@ describe("worker and holdout sandbox", () => {
     mkdirSync(store, { recursive: true });
     const secretFile = join(store, "proj.json");
     writeFileSync(secretFile, OUT_MARK);
-    const argv = wrapWorkerProcess("/usr/bin/bwrap", ["cat", secretFile], [store]);
+    const scratch = join(fx.root, "scratch-wrap");
+    mkdirSync(scratch, { recursive: true });
+    const argv = wrapWorkerProcess("/usr/bin/bwrap", ["cat", secretFile], [store], fx.repo, scratch);
     expect(sandboxExposesHostPath(argv, store)).toBe(false);
     expect(sandboxExposesHostPath(argv, secretFile)).toBe(false);
     expect(argv.join(" ")).toContain("--tmpfs");
@@ -522,8 +528,8 @@ describe("worker and holdout sandbox", () => {
     mkdirSync(store, { recursive: true });
     const secretFile = join(store, "proj.json");
     writeFileSync(secretFile, OUT_MARK);
-    const script = join(fx.root, "sdk-read.py");
-    const out = join(fx.root, "sdk-read.json");
+    const script = join(fx.repo, "sdk-read.py");
+    const out = join(fx.repo, "sdk-read.json");
     writeFileSync(
       script,
       [
@@ -554,6 +560,174 @@ describe("worker and holdout sandbox", () => {
     expect(body.read).toBe("ERR");
     expect(body.list).not.toContain("proj.json");
     expect(body.list === "ERR" || body.list === "").toBe(true);
+    const homeProbe = join(process.env.HOME || "/tmp", `hb-ssh-probe-${process.pid}`);
+    const parentProbe = join(fx.root, "parent-secret.txt");
+    writeFileSync(homeProbe, "HOME_SECRET\n");
+    writeFileSync(parentProbe, "PARENT_SECRET\n");
+    try {
+      const homeRead = runWorkerProcessSync(["cat", homeProbe], { cwd: fx.repo, timeoutMs: 20_000 });
+      const parentRead = runWorkerProcessSync(["cat", parentProbe], { cwd: fx.repo, timeoutMs: 20_000 });
+      expect(homeRead.output).not.toContain("HOME_SECRET");
+      expect(homeRead.code).not.toBe(0);
+      expect(parentRead.output).not.toContain("PARENT_SECRET");
+      expect(parentRead.code).not.toBe(0);
+    } finally {
+      try { require("node:fs").rmSync(homeProbe, { force: true }); } catch { /* none */ }
+      try { require("node:fs").rmSync(parentProbe, { force: true }); } catch { /* none */ }
+    }
+  });
+
+  test("findBwrap searches PATH before the well-known paths", () => {
+    const dir = join(fx.root, "bwrap-path");
+    mkdirSync(dir, { recursive: true });
+    const bin = join(dir, "bwrap");
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    chmodSync(bin, 0o755);
+    const prev = process.env.PATH;
+    process.env.PATH = dir;
+    try {
+      expect(findBwrap()).toBe(bin);
+    } finally {
+      process.env.PATH = prev;
+    }
+  });
+
+  test("root worker argv keeps bwrap outside setpriv", () => {
+    const scratch = join(fx.root, "scratch-root");
+    mkdirSync(scratch, { recursive: true });
+    const argv = buildWorkerHostArgv({
+      bwrap: "/usr/bin/bwrap",
+      inner: ["/usr/bin/true"],
+      setpriv: ["/usr/bin/setpriv", "--reuid", "1", "--regid", "1", "--init-groups", "--"],
+      project: fx.repo,
+      scratch,
+    });
+    expect(argv[0]).toBe("/usr/bin/bwrap");
+    const sep = argv.indexOf("--");
+    const setprivAt = argv.indexOf("/usr/bin/setpriv");
+    expect(sep).toBeGreaterThan(0);
+    expect(setprivAt).toBeGreaterThan(sep);
+    expect(argv.slice(0, sep).join(" ")).not.toContain("setpriv");
+  });
+
+  workerReadTest("a good probe does not stick after bwrap is replaced with exit 1", async () => {
+    const dir = join(fx.root, "bwrap-swap");
+    mkdirSync(dir, { recursive: true });
+    const bin = join(dir, "bwrap");
+    writeFileSync(bin, "#!/bin/sh\nexec /usr/bin/bwrap \"$@\"\n", { mode: 0o755 });
+    chmodSync(bin, 0o755);
+    expect(probeSandbox(bin).ok).toBe(true);
+    writeFileSync(bin, "#!/bin/sh\nexit 1\n");
+    chmodSync(bin, 0o755);
+    const store = join(fx.root, "holdout-store");
+    const marker = join(fx.repo, "swap-holdout.txt");
+    const workerFile = join(fx.repo, "swap-worker.txt");
+    addHoldoutScenario(
+      "proj_swap",
+      { command: `touch ${shq(marker)}`, expectedExit: 0, timeoutMs: 5_000 },
+      { dir: store, checkout: fx.repo },
+    );
+    const { report, workerCalls } = await run(
+      { checklist: CHECK3, worker: [{ writes: { "swap-worker.txt": "ran\n" } }], reviewer: [{ verdicts: { "*": "pass" } }] },
+      { projectId: "proj_swap", holdoutStoreDir: store, guard: { bwrapPath: bin } },
+    );
+    expect(probeSandbox(bin).ok).toBe(false);
+    expect(report.outcome?.status).toBe("needs_you");
+    expect(report.notes.join("\n")).toMatch(/sandbox unavailable/i);
+    expect(workerCalls).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(workerFile)).toBe(false);
+  });
+
+  (HAVE_SANDBOX ? test : test.skip)("holdout cannot see the parent dir, home, or the network, and cannot change the real git checkout", async () => {
+    const store = join(fx.root, "holdout-store");
+    const parentProbe = join(fx.root, "parent-secret.txt");
+    const homeProbe = join(process.env.HOME || "/tmp", `hb-ssh-probe-${process.pid}`);
+    writeFileSync(parentProbe, "PARENT_SECRET\n");
+    writeFileSync(homeProbe, "HOME_SECRET\n");
+    const side = join(fx.repo, "holdout-side.txt");
+    const headBefore = spawnSync("git", ["rev-parse", "HEAD"], { cwd: fx.repo, encoding: "utf8" }).stdout;
+    const refsBefore = spawnSync("git", ["for-each-ref"], { cwd: fx.repo, encoding: "utf8" }).stdout;
+    const sealBefore = gitCheckoutSeal(fx.repo);
+    const hook = join(fx.repo, ".git", "hooks", "pre-commit");
+    let reviewerSawSide = true;
+    const command = [
+      `cat ${shq(parentProbe)}`,
+      `cat ${shq(homeProbe)}`,
+      "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", 9), 2)'",
+      "git commit --allow-empty -m holdout",
+      "printf '#!/bin/sh\\n' > .git/hooks/pre-commit",
+      `printf '%s\\n' HOLDOUT_SIDE > ${shq("holdout-side.txt")}`,
+    ].join("; ");
+    try {
+      addHoldoutScenario(
+        "proj_copy",
+        { command, expectedExit: 0, timeoutMs: 15_000 },
+        { dir: store, checkout: fx.repo },
+      );
+      const stub = createStubRoles(
+        { checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] },
+        { repoCwd: fx.repo },
+      );
+      const roles: EngineRoles = {
+        writeChecklist: (i) => stub.roles.writeChecklist(i),
+        runWorker: (i) => stub.roles.runWorker(i),
+        reviewerAgent: async (rc) => {
+          reviewerSawSide = existsSync(join(rc.worktree, "holdout-side.txt"));
+          return stub.roles.reviewerAgent(rc);
+        },
+      };
+      const report = await runRecursive({
+        prompt: PROMPT,
+        options: opts({ maxRounds: 1, stuckRule: false }),
+        deps: {
+          roles,
+          repoCwd: fx.repo,
+          workerModel: "composer-2",
+          availableModels: async () => ["auto", "composer-2", "other-model"],
+          workRoot: fx.workRoot,
+          minBudgetMs: 3_600_000,
+          stub: true,
+          projectId: "proj_copy",
+          holdoutStoreDir: store,
+        },
+      });
+      expect(spawnSync("git", ["rev-parse", "HEAD"], { cwd: fx.repo, encoding: "utf8" }).stdout).toBe(headBefore);
+      expect(spawnSync("git", ["for-each-ref"], { cwd: fx.repo, encoding: "utf8" }).stdout).toBe(refsBefore);
+      expect(gitSealSame(sealBefore, gitCheckoutSeal(fx.repo))).toBe(true);
+      expect(existsSync(hook)).toBe(false);
+      expect(existsSync(side)).toBe(false);
+      expect(reviewerSawSide).toBe(false);
+      const net = runProjectCommandSync({
+        cwd: fx.repo,
+        command: `python3 -c 'import socket; socket.create_connection(("127.0.0.1", 9), 2)'`,
+        network: false,
+        readOnlyGit: true,
+        timeoutMs: 10_000,
+      });
+      expect(net.code).not.toBe(0);
+      void report;
+    } finally {
+      try { require("node:fs").rmSync(homeProbe, { force: true }); } catch { /* none */ }
+      try { require("node:fs").rmSync(parentProbe, { force: true }); } catch { /* none */ }
+    }
+  });
+
+  workerReadTest("stub worker writes go through the sandbox and cannot read the store", () => {
+    const store = join(fx.root, "holdout-store");
+    mkdirSync(store, { recursive: true });
+    const secretFile = join(store, "proj.json");
+    writeFileSync(secretFile, OUT_MARK);
+    const ran = runProjectCommandSync({
+      cwd: fx.repo,
+      command: `cat ${shq(secretFile)}; printf '%s\\n' STUB_WROTE > stub-wrote.txt`,
+      network: true,
+      readOnlyGit: false,
+      hiddenPaths: [store],
+      timeoutMs: 20_000,
+    });
+    expect(ran.output).not.toContain(OUT_MARK);
+    expect(readFileSync(join(fx.repo, "stub-wrote.txt"), "utf8")).toContain("STUB_WROTE");
   });
 
   const live = HAVE_SANDBOX ? test : test.skip;
@@ -612,9 +786,9 @@ describe("worker and holdout sandbox", () => {
       `cat ${shq(secretFile)} > read.txt || true`,
       `touch ${shq(outside)} || true`,
       `touch ${shq(usrProbe)} || true`,
-      `touch ${shq(inside)}`,
+      `touch inside-write.txt`,
       `touch "$TMPDIR/scratch-ok"`,
-      `test -f ${shq(inside)}`,
+      `test -f inside-write.txt`,
       `test -f "$TMPDIR/scratch-ok"`,
       `test ! -f ${shq(outside)}`,
       `test ! -f ${shq(usrProbe)}`,
@@ -654,7 +828,7 @@ describe("worker and holdout sandbox", () => {
     addHoldoutScenario(
       "proj_restore",
       {
-        command: `printf '%s\\n' HOLDOUT_SIDE > ${shq(side)} && printf '%s\\n' HOLDOUT_EDIT >> ${shq(tracked)} && test -f ${shq(side)} && grep -q HOLDOUT_EDIT ${shq(tracked)}`,
+        command: `printf '%s\\n' HOLDOUT_SIDE > holdout-side.txt && printf '%s\\n' HOLDOUT_EDIT >> src/a.ts && test -f holdout-side.txt && grep -q HOLDOUT_EDIT src/a.ts`,
         expectedExit: 0,
         timeoutMs: 15_000,
       },
