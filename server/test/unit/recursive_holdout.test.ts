@@ -756,8 +756,9 @@ describe("worker and holdout sandbox", () => {
       readOnlyGit: false,
       timeoutMs: 20_000,
     });
+    const shell = runWorkerCommandSync(["/bin/sh", "-c", cmd], { cwd: fx.repo, timeoutMs: 20_000 });
     const hold = await runIsolatedBash({ command: cmd, cwd: fx.repo, timeoutMs: 15_000 });
-    for (const ran of [host, stub, hold]) {
+    for (const ran of [host, stub, shell, hold]) {
       expect(ran.sandboxUnavailable).toBeUndefined();
       expect(ran.output).toContain("SEARCH:absent");
       expect(ran.output).toContain("ENV:unreadable");

@@ -2269,10 +2269,10 @@ function launchRecursiveJob(a: {
         writeChecklist: makeRealChecklistWriter(job.cwd),
         runWorker: async ({ prompt, kind }) => {
           try {
+            const { probeSandbox } = await import("./recursive/guard");
+            if (!probeSandbox().ok) return { ok: false, error: "sandbox unavailable" };
             const skipUser = a.plainWorker && firstWorker && prompt.trim() === String(job.prompt || "").trim();
             firstWorker = false;
-            const { probeSandbox } = await import("./recursive/guard");
-            const runtimeSandbox = probeSandbox().ok;
             await deps.runner(job.projectId, {
               chatId: job.chatId,
               prompt: a.plainWorker ? prompt : handoffPrompt(prompt, job.branch),
@@ -2288,7 +2288,7 @@ function launchRecursiveJob(a: {
               sourceLabel: a.sourceLabel || undefined,
               jobId: job.id,
               ...(kind === "failed_items" ? { recursivePhase: "cross_check" as const } : {}),
-              ...(runtimeSandbox ? { runtimeSandbox: true } : {}),
+              runtimeSandbox: true,
             });
           } catch (e) {
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
