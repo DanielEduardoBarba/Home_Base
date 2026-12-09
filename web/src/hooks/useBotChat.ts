@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { applyApprovalResolved } from '../lib/approvalResolved'
 import { api, wsUrl } from '../lib/api'
 import { parseApprovalDraft } from '../lib/botDraftCard'
 import type { ChatImage, ChatTab, PendingApproval } from '../lib/chatTypes'
@@ -88,6 +89,8 @@ export function useBotChat(opts: UseBotChatOpts) {
   const [error, setError] = useState('')
   const [connState, setConnState] = useState<WsConnState>('connecting')
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
+  /** Cards taken off the list on click, so a refused resolve can put them back. */
+  const removedApprovalsRef = useRef(new Map<string, PendingApproval>())
   const [draft, setDraft] = useState('')
   const [sudoPrompt, setSudoPrompt] = useState<BotSudoPrompt | null>(null)
   const [sudoBusy, setSudoBusy] = useState(false)
@@ -446,7 +449,13 @@ export function useBotChat(opts: UseBotChatOpts) {
         }
         if (type === 'approval-resolved' || type === 'approval-ack') {
           const id = String(msg.id || '')
-          if (id) setPendingApprovals((prev) => prev.filter((p) => p.id !== id))
+          setPendingApprovals((prev) => {
+            const removed = id ? removedApprovalsRef.current.get(id) : undefined
+            const applied = applyApprovalResolved(prev, msg, removed)
+            if (applied.notice) setError(applied.notice)
+            else if (id) removedApprovalsRef.current.delete(id)
+            return applied.pending
+          })
           return
         }
 
@@ -850,8 +859,15 @@ export function useBotChat(opts: UseBotChatOpts) {
 
   const resolveApproval = useCallback(
     (id: string, allow: boolean) => {
-      sendWs({ type: 'approve', id, allow })
-      setPendingApprovals((prev) => prev.filter((p) => p.id !== id))
+      if (!sendWs({ type: 'approve', id, allow })) {
+        setError('Not connected — the approval was not sent. Try again.')
+        return
+      }
+      setPendingApprovals((prev) => {
+        const card = prev.find((p) => p.id === id)
+        if (card) removedApprovalsRef.current.set(id, card)
+        return prev.filter((p) => p.id !== id)
+      })
     },
     [sendWs],
   )
