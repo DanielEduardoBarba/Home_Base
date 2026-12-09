@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { vaultHidingArgv } from "./vault_hide";
 import type { Subprocess, Terminal } from "bun";
 import { enrichPtyEnv, loginEnvForUser, wrapArgvForUser } from "./shell_env";
 import { resolveProjectOwner } from "./project_owner";
@@ -314,7 +315,7 @@ export function spawnShell(opts: {
   let file = shell;
   let args = ["-l"];
   if (opts.command?.length) {
-    const wrapped = wrapArgvForUser(seat, opts.command);
+    const wrapped = vaultHidingArgv(wrapArgvForUser(seat, opts.command));
     file = wrapped[0]!;
     args = wrapped.slice(1);
   } else {

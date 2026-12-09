@@ -47,6 +47,7 @@ import {
 import { spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { RUNTIME_DIR } from "../config";
 import { runOperatorCmd } from "../operator_git_env";
 import { resolveProjectOwner } from "../project_owner";
 import { redactSecrets } from "../redact";
@@ -622,6 +623,7 @@ export function buildSandboxArgv(opts: {
     }
   }
   for (const l of opts.linkedRoots) roBind(l); // real node_modules: READ-ONLY
+  if (RUNTIME_DIR.startsWith("/") && RUNTIME_DIR !== "/") args.push("--tmpfs", RUNTIME_DIR);
   args.push("--bind", opts.root, opts.root);
   args.push("--ro-bind", opts.shimDir, opts.shimDir);
   args.push("--chdir", opts.tree, "--", join(opts.shimDir, "hb-run"), ...opts.argv);

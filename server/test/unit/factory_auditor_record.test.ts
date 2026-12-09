@@ -890,6 +890,24 @@ describe("auditor claim route", () => {
     expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
   });
 
+  test("a qa record signed with the raw vault key is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "unrelated qa output");
+    const body = { test: "ping.test.ts", raw: "1 passed", commit: sha };
+    const vault = loadVaultKeyOrNull();
+    expect(vault?.length).toBe(32);
+    const mac = _qaRunMacForTests(body, vault!);
+    const path = _qaRunsPathForTests(created.id)!;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ ...body, mac })}\n`);
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const res = await postClaim(created.id, run.secret, qaBody(sha, "1 passed"), {}, { origin: null });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+  });
+
   test("a missing vault key verifies nothing and does not crash", async () => {
     const created = floor();
     enable(created.id, { auditorEnabled: true });

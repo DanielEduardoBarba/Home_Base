@@ -9,7 +9,7 @@
  * an escalation, and the mailer may deliver it when it is configured.
  */
 import { spawnSync } from "node:child_process";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeSync, closeSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "../auth";
@@ -346,11 +346,21 @@ export type StoredQaRun = { test: string; raw: string; commit?: string };
  * process. There is no HTTP route and no homebase_* tool that appends a row.
  * A worker commit is not read as a QA result. homebased runs as root in
  * production and `.runtime` is 0700, so a seat-user worker cannot create
- * these files. Each row is HMAC-SHA256 with the vault key. The key is not
- * stored in the row. Unsigned, retampered, or wrong-key rows are ignored.
- * With no vault key, nothing is signed and nothing verifies.
+ * these files. Each row is HMAC-SHA256 with a key derived from the vault key
+ * (HKDF-SHA256, info `hb-qa-run-mac-v1`). The raw vault key never signs.
+ * Neither key is stored in the row. Unsigned, retampered, wrong-key, or
+ * raw-vault-key rows are ignored. With no vault key, nothing is signed and
+ * nothing verifies.
  */
 const QA_RUNS_DIR = () => join(RUNTIME_DIR, "factory", "qa_runs");
+const QA_MAC_INFO = "hb-qa-run-mac-v1";
+
+/** 32-byte HMAC key. Null when the vault key is missing or unusable. Never the raw vault key. */
+function qaMacKey(): Buffer | null {
+  const vault = loadVaultKeyOrNull();
+  if (!vault) return null;
+  return Buffer.from(hkdfSync("sha256", vault, Buffer.alloc(0), QA_MAC_INFO, 32));
+}
 
 function qaRunMacBody(row: { test: string; raw: string; commit?: string }): string {
   return `homebase-qa-run-v1\n${JSON.stringify({
@@ -360,9 +370,9 @@ function qaRunMacBody(row: { test: string; raw: string; commit?: string }): stri
   })}`;
 }
 
-/** Hex HMAC, or null when the vault has no usable key. The key is not logged. */
+/** Hex HMAC of the derived key, or null when the vault has no usable key. The key is not logged. */
 function qaRunMac(row: { test: string; raw: string; commit?: string }): string | null {
-  const key = loadVaultKeyOrNull();
+  const key = qaMacKey();
   if (!key) return null;
   return createHmac("sha256", key).update(qaRunMacBody(row)).digest("hex");
 }
