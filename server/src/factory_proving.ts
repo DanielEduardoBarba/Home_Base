@@ -1,13 +1,16 @@
 /**
  * Final proving: the last acceptance run for a Floor.
  * A pass writes a report and leaves Diamond 2 for a human. It does not approve it.
- * Screen lock and open-bug reads are ports with stubs until later phases wire them.
+ * Locked screens and the spec version come from the active phase 3 design lock.
+ * Open bugs are unresolved Auditor gaps in the claims ledger.
  */
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "./auth";
+import { readClaims, type ClaimRecord } from "./factory/claims";
 import type { Actor } from "./factory/floors";
+import { activeKit, listDesignLocks, type FrozenKit, type ReferenceShot } from "./factory/phase3_lock";
 import {
   assertCapsStayZero,
   assertFeatureOn,
@@ -52,25 +55,127 @@ export type VisionJudgePort = {
   };
 };
 
-const stubDesignLock: DesignLockPort = {
-  lockedScreens: () => [],
-  specVersion: () => 1,
+const SCREEN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,80}$/;
+
+/**
+ * The active design lock is the latest phase 3 row. Its specVersion is the
+ * frozen spec, not the append-only row index. Missing or unreadable locks
+ * stay at version 1 and contribute no screens.
+ */
+function activeFrozenKit(floorId: string): FrozenKit | null {
+  try {
+    const current = activeKit(floorId);
+    const listed = listDesignLocks(floorId);
+    const fromList = listed.length > 0 ? listed[listed.length - 1]?.record ?? null : null;
+    if (!current) return fromList;
+    if (fromList?.lockId && current.lockId && fromList.lockId !== current.lockId) return fromList;
+    return current;
+  } catch {
+    return null;
+  }
+}
+
+function specVersionOf(kit: FrozenKit | null): number {
+  const n = Number(kit?.specVersion);
+  if (!Number.isInteger(n) || n < 1) return 1;
+  return n;
+}
+
+/** Proving screen ids cannot contain slashes, so a reference shot is viewport.theme.state. */
+function referenceScreenId(shot: ReferenceShot): string | null {
+  const viewport = String(shot?.viewport || "").trim();
+  const theme = String(shot?.theme || "").trim();
+  const state = String(shot?.state || "").trim();
+  if (!viewport || !theme || !state) return null;
+  const id = `${viewport}.${theme}.${state}`;
+  if (!SCREEN_ID.test(id)) return null;
+  return id;
+}
+
+function lockedScreensOf(kit: FrozenKit | null): Array<{ screenId: string; mockupRef: string }> {
+  const shots = kit?.referenceScreenshots;
+  if (!Array.isArray(shots)) return [];
+  const out: Array<{ screenId: string; mockupRef: string }> = [];
+  const seen = new Set<string>();
+  for (const shot of shots) {
+    if (!shot || typeof shot !== "object") continue;
+    const screenId = referenceScreenId(shot);
+    const mockupRef = String(shot.ref || "").trim();
+    if (!screenId || !mockupRef || seen.has(screenId)) continue;
+    seen.add(screenId);
+    out.push({ screenId, mockupRef });
+  }
+  return out;
+}
+
+/**
+ * Open bugs are unresolved Auditor gaps. The claims ledger is the record:
+ * the Auditor writes match, gap, and unverified rows there and keeps no
+ * separate bug list. The latest gap for a step and item (or ask, when the
+ * claim has no item) stays open until a later match. Escalated gaps stay open.
+ */
+function gapKey(row: Pick<ClaimRecord, "step" | "itemId" | "ask">): string {
+  const itemId = String(row.itemId || "").trim();
+  return `${String(row.step || "")}\n${itemId || String(row.ask || "")}`;
+}
+
+function bugIdOf(row: Pick<ClaimRecord, "id" | "itemId">): string | null {
+  const itemId = String(row.itemId || "").trim();
+  if (itemId && SCREEN_ID.test(itemId)) return itemId;
+  const id = String(row.id || "").trim();
+  if (id && SCREEN_ID.test(id)) return id;
+  return null;
+}
+
+function openBugIdsFromClaims(floorId: string): string[] {
+  let rows: ClaimRecord[];
+  try {
+    rows = readClaims(floorId);
+  } catch {
+    return [];
+  }
+  const latest = new Map<string, ClaimRecord>();
+  for (const row of rows) {
+    if (!row || (row.verdict !== "gap" && row.verdict !== "match")) continue;
+    latest.set(gapKey(row), row);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const row of latest.values()) {
+    if (row.verdict !== "gap") continue;
+    const id = bugIdOf(row);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+const phase3DesignLock: DesignLockPort = {
+  lockedScreens(floorId) {
+    return lockedScreensOf(activeFrozenKit(floorId));
+  },
+  specVersion(floorId) {
+    return specVersionOf(activeFrozenKit(floorId));
+  },
 };
 
-const stubAuditor: AuditorPort = {
-  openBugIds: () => [],
+const phase2Auditor: AuditorPort = {
+  openBugIds(floorId) {
+    return openBugIdsFromClaims(floorId);
+  },
 };
 
-let designLock: DesignLockPort = stubDesignLock;
-let auditor: AuditorPort = stubAuditor;
+let designLock: DesignLockPort = phase3DesignLock;
+let auditor: AuditorPort = phase2Auditor;
 let visionJudge: VisionJudgePort | null = null;
 
 export function _setDesignLockPortForTests(port: DesignLockPort | null): void {
-  designLock = port ?? stubDesignLock;
+  designLock = port ?? phase3DesignLock;
 }
 
 export function _setAuditorPortForTests(port: AuditorPort | null): void {
-  auditor = port ?? stubAuditor;
+  auditor = port ?? phase2Auditor;
 }
 
 export function _setVisionJudgeForTests(port: VisionJudgePort | null): void {
@@ -78,15 +183,20 @@ export function _setVisionJudgeForTests(port: VisionJudgePort | null): void {
 }
 
 export function currentDesignSpecVersion(floorId: string): number {
-  const n = Number(designLock.specVersion(floorId));
+  let n = 1;
+  try {
+    n = Number(designLock.specVersion(floorId));
+  } catch {
+    return 1;
+  }
   if (!Number.isInteger(n) || n < 1) return 1;
   return n;
 }
 
 export function _resetPhase5ForTests(): void {
   _resetPhase5StoreForTests();
-  designLock = stubDesignLock;
-  auditor = stubAuditor;
+  designLock = phase3DesignLock;
+  auditor = phase2Auditor;
   visionJudge = null;
 }
 

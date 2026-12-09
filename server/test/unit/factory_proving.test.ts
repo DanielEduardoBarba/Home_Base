@@ -1,13 +1,23 @@
 /**
  * Final proving gate: evidence, screen bar, open bugs, and a human-only Diamond 2.
  */
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { app } from "../../src/app";
 import * as auth from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
+import { auditClaim } from "../../src/factory/auditor";
+import { _resetClaimsForTests } from "../../src/factory/claims";
 import { createFloor, getFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
+import { proposeDesignPack, saveDesignPack } from "../../src/factory/phase3_design";
+import { approveDesignLock } from "../../src/factory/phase3_lock";
+import { _resetPhase3ForTests } from "../../src/factory/phase3_log";
+import { judgeMatrix } from "../../src/factory/phase3_playground";
+import { patchPhase3Settings } from "../../src/factory/phase3_settings";
+import { saveSpecPart1, type SpecPart1 } from "../../src/factory/phase3_specs";
+import { verifiedHumanFromSession } from "../../src/factory/session_actor";
 import { applySettingsPatch } from "../../src/factory/settings";
 import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
 import {
@@ -18,6 +28,7 @@ import {
   _setDesignLockPortForTests,
   _setVisionJudgeForTests,
   approveDiamond2,
+  currentDesignSpecVersion,
   evaluateProvingGate,
   listProvingRuns,
   startFinalProving,
@@ -26,9 +37,13 @@ import {
 const actor = { type: "human" as const, id: "owner" };
 const bot = { type: "bot" as const, id: "bot" };
 
+const verified = () => verifiedHumanFromSession({ sub: "owner" });
+
 beforeEach(() => {
   _resetFloorsForTests();
   _resetLedgerForTests();
+  _resetClaimsForTests();
+  _resetPhase3ForTests();
   _resetBotsStoreForTests();
   _resetPhase5ForTests();
   _setFactoryInstanceForTests(false);
@@ -272,6 +287,170 @@ describe("proving gate", () => {
       }),
     ).toThrow(/release build/);
     expect(listProvingRuns(created.id)).toHaveLength(0);
+  });
+});
+
+function readySpec(): SpecPart1 {
+  return {
+    requestItems: [{ id: "r1", text: "Export a PDF report" }],
+    features: [
+      {
+        id: "feat1",
+        title: "Export the PDF report",
+        summary: "Writes a file the operator can download",
+        requestIds: ["r1"],
+      },
+    ],
+    architecture: {
+      stack: ["typescript"],
+      data: ["json file"],
+      apis: ["GET /items"],
+      services: ["worker"],
+    },
+    acceptance: [
+      {
+        id: "ac1",
+        statement: "The export screen must reject an empty title",
+        requestIds: ["r1"],
+      },
+    ],
+    screens: [{ id: "export", name: "Export", requestIds: ["r1"] }],
+  };
+}
+
+function referenceShots() {
+  return judgeMatrix().map((shot) => ({
+    viewport: shot.viewport,
+    theme: shot.theme,
+    state: shot.state,
+    sha256: createHash("sha256").update(`${shot.viewport}.${shot.theme}.${shot.state}`).digest("hex"),
+    ref: `shots/${shot.viewport}-${shot.theme}-${shot.state}.png`,
+  }));
+}
+
+function lockSpecVersion(floorId: string, specVersion: number) {
+  const names = readySpec().screens.map((screen) => screen.name);
+  const pack = proposeDesignPack(names);
+  const design = saveDesignPack(floorId, pack, verified(), names);
+  return approveDesignLock(
+    floorId,
+    {
+      specVersion,
+      designVersion: design.row.version,
+      chosenOptionId: "plain",
+      referenceScreenshots: referenceShots(),
+    },
+    verified(),
+  );
+}
+
+async function recordGap(floorId: string, itemId: string | undefined, ask: string) {
+  return auditClaim({
+    floorId,
+    step: "dev",
+    ask,
+    claim: ask,
+    ...(itemId ? { itemId } : {}),
+    evidence: [{ type: "file", ref: "diff.txt" }],
+    dev: {
+      diff: "unrelated",
+      buildOk: false,
+      outOfScope: ["extra.ts"],
+      feature: ask,
+    },
+  });
+}
+
+describe("design lock and auditor wiring", () => {
+  test("a locked design returns its reference screens and spec version", () => {
+    const created = floor();
+    patchPhase3Settings(created.id, { specStage: true, designPack: true }, verified());
+    saveSpecPart1(created.id, readySpec(), verified());
+    saveSpecPart1(created.id, readySpec(), verified());
+    lockSpecVersion(created.id, 2);
+
+    expect(currentDesignSpecVersion(created.id)).toBe(2);
+    _setDesignLockPortForTests({
+      lockedScreens: () => [],
+      specVersion: () => 9,
+    });
+    expect(currentDesignSpecVersion(created.id)).toBe(9);
+    _setDesignLockPortForTests(null);
+    _resetPhase5ForTests();
+    expect(currentDesignSpecVersion(created.id)).toBe(2);
+
+    const expected = judgeMatrix().map((shot) => ({
+      screenId: `${shot.viewport}.${shot.theme}.${shot.state}`,
+      mockupRef: `shots/${shot.viewport}-${shot.theme}-${shot.state}.png`,
+    }));
+    const run = startFinalProving({
+      floorId: created.id,
+      actor,
+      ...passing({ screens: [] }),
+    });
+    expect(run.screens.map((screen) => ({ screenId: screen.screenId, mockupRef: screen.mockupRef }))).toEqual(
+      expected,
+    );
+    expect(run.screens.every((screen) => screen.differences.includes("no capture recorded"))).toBe(true);
+    expect(run.pass).toBe(false);
+  });
+
+  test("open auditor gaps are the unresolved claims, and a later match closes them", async () => {
+    const created = floor();
+    applySettingsPatch(created.id, { auditorEnabled: true }, { actor });
+    const open = await recordGap(created.id, "bug-export", "add the export route");
+    expect(open.record?.verdict).toBe("gap");
+    const closed = await recordGap(created.id, "bug-health", "add the health route");
+    expect(closed.record?.verdict).toBe("gap");
+    const matched = await auditClaim({
+      floorId: created.id,
+      step: "dev",
+      ask: "add the health route",
+      claim: "add the health route",
+      itemId: "bug-health",
+      evidence: [{ type: "file", ref: "health.txt" }],
+      dev: {
+        diff: "add the health route",
+        buildOk: true,
+        outOfScope: [],
+        feature: "add the health route",
+      },
+    });
+    expect(matched.record?.verdict).toBe("match");
+    const bare = await recordGap(created.id, undefined, "add the ping route");
+    const bareId = String(bare.record?.id || "");
+    expect(bare.record?.verdict).toBe("gap");
+    expect(bareId).toMatch(/^cl_/);
+
+    _setAuditorPortForTests({ openBugIds: () => ["ZZ"] });
+    _setAuditorPortForTests(null);
+
+    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(run.openBugs).toEqual(["bug-export", bareId]);
+    expect(run.openBugs).not.toContain("bug-health");
+    expect(run.pass).toBe(false);
+    expect(run.gaps.some((gap) => gap.includes("bug-export"))).toBe(true);
+    expect(run.screens.map((screen) => screen.screenId).sort()).toEqual(["home", "pay"]);
+  });
+
+  test("a floor with no lock and no claims stays empty, and proving stays off", async () => {
+    const created = floor();
+    expect(currentDesignSpecVersion(created.id)).toBe(1);
+    expect(currentDesignSpecVersion("not-a-floor")).toBe(1);
+    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(run.pass).toBe(true);
+    expect(run.openBugs).toEqual([]);
+    expect(run.screens.map((screen) => screen.screenId).sort()).toEqual(["home", "pay"]);
+
+    const off = createFloor({
+      name: "Off proving",
+      idea: "flag stays off",
+      createdBy: actor,
+      isDevcon1: true,
+    });
+    applySettingsPatch(off.id, { auditorEnabled: true }, { actor });
+    await recordGap(off.id, "bug-off", "add the export route");
+    expect(() => startFinalProving({ floorId: off.id, actor, ...passing() })).toThrow(/final proving is off/);
   });
 });
 
