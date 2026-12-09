@@ -54,6 +54,11 @@ export function BotDraftCard({
         {DRAFT_NOTE}
         {expiry ? ` (${expiry})` : ''}
       </p>
+      {approval.resolveError ? (
+        <p className="hb-bots-error" role="alert">
+          {approval.resolveError}
+        </p>
+      ) : null}
       <div className="hb-botchat-card-actions">
         <button
           type="button"
