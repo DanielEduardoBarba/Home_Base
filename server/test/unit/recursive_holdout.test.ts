@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { RUNTIME_DIR } from "../../src/config";
 import { runRecursive, type EngineDeps, type EngineRoles } from "../../src/recursive/engine";
 import {
   buildIsolatedCommandArgv,
@@ -711,6 +712,31 @@ describe("worker and holdout sandbox", () => {
       try { require("node:fs").rmSync(homeProbe, { force: true }); } catch { /* none */ }
       try { require("node:fs").rmSync(parentProbe, { force: true }); } catch { /* none */ }
     }
+  });
+
+  workerReadTest("sandboxed SDK host and stub cannot create or edit the QA claims store", () => {
+    const dir = join(RUNTIME_DIR, "factory", "claims");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const record = join(dir, "fl_a1b2c3d4.jsonl");
+    const original = "{\"step\":\"qa\",\"verdict\":\"gap\",\"claim\":\"QA_RECORD_MARK\"}\n";
+    writeFileSync(record, original, { mode: 0o600 });
+    chmodSync(record, 0o600);
+    const created = join(dir, "fl_b2c3d4e5.jsonl");
+    const cmd = `printf '%s\\n' TAMPER >> ${shq(record)}; printf '%s\\n' NEWQA > ${shq(created)}`;
+    const host = runWorkerProcessSync(["/bin/sh", "-c", cmd], { cwd: fx.repo, timeoutMs: 20_000 });
+    expect(host.sandboxUnavailable).toBeUndefined();
+    expect(readFileSync(record, "utf8")).toBe(original);
+    expect(existsSync(created)).toBe(false);
+    const stub = runProjectCommandSync({
+      cwd: fx.repo,
+      command: cmd,
+      network: true,
+      readOnlyGit: false,
+      timeoutMs: 20_000,
+    });
+    expect(stub.sandboxUnavailable).toBeUndefined();
+    expect(readFileSync(record, "utf8")).toBe(original);
+    expect(existsSync(created)).toBe(false);
   });
 
   workerReadTest("stub worker writes go through the sandbox and cannot read the store", () => {
