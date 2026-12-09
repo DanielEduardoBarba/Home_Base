@@ -30,6 +30,7 @@ import { readClaims } from "./claims";
 import { failItem, getProgress, registerItems, reopenItem, verifyItem } from "./progress";
 import { applySettingsPatch, type SettingsPatch } from "./settings";
 import { recordSignoff } from "./signoffs";
+import { registerFactoryPhase4Routes } from "./phase4_routes";
 import { registerFactoryPhase5Routes } from "../factory_phase5_routes";
 
 const STAGES = new Set<FloorStage>([
@@ -519,6 +520,7 @@ export function registerFactoryRoutes(app: Hono): void {
   });
 
   registerFactoryPhase5Routes(app);
+  registerFactoryPhase4Routes(app);
 
   app.on(["PUT", "DELETE"], "/api/factory", (c) =>
     c.json({ detail: "method not allowed" }, 405),

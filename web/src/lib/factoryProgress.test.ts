@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   PHASE1_LIMIT_NOTE,
   PHASE1_LOCKED_OFF,
+  SETTING_ROWS,
   buildSignoffBody,
   devcon1FlagChange,
   displayedPercent,
@@ -199,6 +200,13 @@ describe('factory progress view helpers', () => {
     expect(settingsSurface(1280)).toBe('popover')
     expect(numberSettingValue('auditorRetries', '11').ok).toBe(false)
     expect(numberSettingValue('recursiveMaxRounds', '3')).toEqual({ ok: true, value: 3 })
+  })
+
+  test('the release plan flag is listed off until a human turns it on', () => {
+    const row = SETTING_ROWS.find((item) => item.key === 'phase4Enabled')
+    expect(row?.group).toBe('Merge and release')
+    expect(row?.risk.toLowerCase()).toContain('off')
+    expect(settingChangeNeedsHold(true, 'phase4Enabled', true)).toBe(false)
   })
 
   test('the sparkline uses stored history percents only', () => {
