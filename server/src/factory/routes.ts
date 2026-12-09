@@ -7,10 +7,12 @@ import { HttpError, bearerFromHeader } from "../auth";
 import { botChatSend, findFactoryBot } from "../bots";
 import { getBotSpend } from "../bot_spend";
 import { assertSameOrigin, requireAuth } from "../http";
+import { verifyRunHookSecret } from "../internal_secrets";
 import { forbiddenMcpBearerReason } from "../mcp_admin";
 import { assertCsrf, csrfRequired } from "../session_cookie";
 import { verifiedHumanFromSession, type VerifiedHumanActor } from "./session_actor";
-import { addFactoryBot, listFloorBots } from "./bots";
+import { addFactoryBot, getFloorAuditor, listFloorBots } from "./bots";
+import { verifiedFactoryBotFromCredential } from "./bot_actor";
 import {
   archiveFloor,
   createFloor,
@@ -25,7 +27,7 @@ import {
 import { isDevcon1Instance } from "./instance";
 import { appendEntry, readEntries, verifyChain, type EvidenceRef } from "./ledger";
 import { evaluateFloorAction } from "./policy";
-import { registerItemsFromAuditor } from "./auditor";
+import { recordAuditorClaim, registerItemsFromAuditor } from "./auditor";
 import { readClaims } from "./claims";
 import { failItem, getProgress, registerItems, reopenItem, verifyItem } from "./progress";
 import { applySettingsPatch, type SettingsPatch } from "./settings";
@@ -165,6 +167,51 @@ function signoffEvidence(raw: unknown): EvidenceRef[] {
   );
   if (!ok) throw new HttpError(400, "sign-off requires a QA or Ops report");
   return evidence;
+}
+
+const EVIDENCE_TYPES = new Set<EvidenceRef["type"]>([
+  "file",
+  "url",
+  "commit",
+  "job",
+  "run",
+  "log",
+  "ledger",
+  "screenshot",
+  "report",
+]);
+
+/**
+ * The Floor Auditor's run credential. The bot id is the one stored when the
+ * server minted that credential. Role, auditorId, and bot id in the body are
+ * not read. A human session cookie is not this credential.
+ */
+function auditorCaller(c: Ctx) {
+  const token = bearerFromHeader(c.req.header("authorization"));
+  const run = token ? verifyRunHookSecret(token) : null;
+  if (!run?.botId) throw new HttpError(403, "only the Floor Auditor can record a claim");
+  return verifiedFactoryBotFromCredential(run);
+}
+
+function claimEvidence(raw: unknown): EvidenceRef[] | undefined {
+  if (raw == null) return undefined;
+  if (!Array.isArray(raw)) throw new HttpError(400, "evidence must be a list");
+  const out: EvidenceRef[] = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const rec = row as { type?: unknown; ref?: unknown };
+    const ref = String(rec.ref ?? "").trim();
+    if (!ref) continue;
+    const kind = String(rec.type || "");
+    const type = EVIDENCE_TYPES.has(kind as EvidenceRef["type"]) ? (kind as EvidenceRef["type"]) : "file";
+    out.push({ type, ref });
+  }
+  return out;
+}
+
+function objectField(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  return raw as Record<string, unknown>;
 }
 
 function progressSummary(floor: Floor) {
@@ -349,6 +396,48 @@ export function registerFactoryRoutes(app: Hono): void {
     if (step) rows = rows.filter((row) => row.step === step);
     if (verdict) rows = rows.filter((row) => row.verdict === verdict);
     return c.json({ floorId: floor.id, claims: rows.slice(0, limit) });
+  });
+
+  app.post("/api/factory/floors/:id/claims", async (c) => {
+    const caller = auditorCaller(c);
+    const floor = getFloor(c.req.param("id"));
+    const auditor = floor ? getFloorAuditor(floor.id) : null;
+    if (!floor || !auditor || auditor.id !== caller.id) {
+      throw new HttpError(403, "only the Floor Auditor can record a claim");
+    }
+    // Same-origin rule as other Factory writes. A bearer credential does not
+    // use the cookie double-submit (csrfRequired is false when a bearer is present).
+    const origin = (c.req.header("origin") || "").trim();
+    if (!origin) throw new HttpError(403, { code: "csrf_origin", message: "Origin required" });
+    assertSameOrigin(c);
+    const body = await readBody(c);
+    const evidence = claimEvidence(body.evidence);
+    const result = await recordAuditorClaim({
+      floorId: floor.id,
+      caller,
+      commit: body.commit,
+      step: String(body.step ?? ""),
+      ask: String(body.ask ?? ""),
+      claim: String(body.claim ?? ""),
+      ...(evidence ? { evidence } : {}),
+      ...(objectField(body.dev) ? { dev: objectField(body.dev) } : {}),
+      ...(objectField(body.qa) ? { qa: objectField(body.qa) } : {}),
+      ...(body.producerBotId != null ? { producerBotId: String(body.producerBotId) } : {}),
+      ...(body.itemId != null ? { itemId: String(body.itemId) } : {}),
+    });
+    if (result.skipped) {
+      return c.json({
+        skipped: true,
+        recorded: false,
+        reason: result.reason || "auditor is off",
+      });
+    }
+    return c.json({
+      skipped: false,
+      recorded: true,
+      record: result.record,
+      escalated: result.escalated,
+    });
   });
 
   app.get("/api/factory/floors/:id/ledger", async (c) => {

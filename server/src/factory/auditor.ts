@@ -13,6 +13,7 @@ import type { EvidenceRef } from "./ledger";
 import { appendEntry } from "./ledger";
 import { getFloor, scrubFloor, _replaceFloorRecord, type Floor, type FloorStage } from "./floors";
 import { getFloorAuditor } from "./bots";
+import { isVerifiedFactoryBot, type VerifiedFactoryBot } from "./bot_actor";
 import { appendClaim, readClaims, type ClaimRecord, type ClaimVerdict } from "./claims";
 import { markItemEscalated, writeRegisteredItems, type ProgressItem } from "./progress";
 import type { FloorSettings } from "./settings";
@@ -55,7 +56,15 @@ export type AuditClaimInput = {
    */
   summary?: string;
   producerSummary?: string;
+  /**
+   * Server-supplied commit. Appended to the stored evidenceRef after the
+   * Auditor's refs. Omitted from the verdict: auditClaim still judges the
+   * raw evidence.
+   */
+  commitSha?: string;
 };
+
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 
 export type AuditResult = {
   skipped: boolean;
@@ -243,6 +252,7 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
     }
   }
 
+  const commitSha = String(input.commitSha || "").trim();
   const record = appendClaim({
     floorId: floor.id,
     step,
@@ -251,6 +261,7 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
     evidenceRef,
     evidenceShows: judged.evidenceShows,
     verdict: judged.verdict,
+    ...(commitSha ? { commitSha } : {}),
     ...(producerBotId ? { producerBotId } : {}),
     ...(itemId ? { itemId } : {}),
     ...(retryNo != null ? { retryNo } : {}),
@@ -308,6 +319,54 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
   }
 
   return { skipped: false, record, escalated, ...(notice ? { notice } : {}) };
+}
+
+/**
+ * Record one claim for the Floor Auditor.
+ * `caller` is the bot the server authenticated. A role, auditorId, or bot id
+ * from a request body cannot satisfy this check.
+ * The commit is stored as its own word on evidenceRef. The verdict is whatever
+ * auditClaim computes from the raw evidence.
+ * When the Auditor setting is off, nothing is written.
+ */
+export async function recordAuditorClaim(input: {
+  floorId: string;
+  caller: VerifiedFactoryBot;
+  commit: unknown;
+  step: string;
+  ask: string;
+  claim: string;
+  evidence?: EvidenceRef[];
+  producerBotId?: string;
+  itemId?: string;
+  dev?: unknown;
+  qa?: unknown;
+}): Promise<AuditResult> {
+  if (!isVerifiedFactoryBot(input.caller)) {
+    throw new HttpError(403, "only the Floor Auditor can record a claim");
+  }
+  const floor = getFloor(input.floorId);
+  const auditor = floor ? getFloorAuditor(floor.id) : null;
+  const callerId = input.caller.id.trim();
+  if (!floor || !auditor || !callerId || auditor.id !== callerId) {
+    throw new HttpError(403, "only the Floor Auditor can record a claim");
+  }
+  const commit = String(input.commit ?? "").trim();
+  if (!COMMIT_SHA_RE.test(commit)) {
+    throw new HttpError(400, "commit must be 40 lowercase hex characters");
+  }
+  return auditClaim({
+    floorId: floor.id,
+    step: input.step,
+    ask: input.ask,
+    claim: input.claim,
+    evidence: input.evidence,
+    ...(input.producerBotId ? { producerBotId: input.producerBotId } : {}),
+    ...(input.itemId ? { itemId: input.itemId } : {}),
+    ...(input.dev && typeof input.dev === "object" ? { dev: input.dev as DevCheck } : {}),
+    ...(input.qa && typeof input.qa === "object" ? { qa: input.qa as { criteria?: QaCriterion[] } } : {}),
+    commitSha: commit,
+  });
 }
 
 /**
