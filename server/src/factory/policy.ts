@@ -13,10 +13,12 @@ import {
 /**
  * Production callers of `evaluateFloorAction`.
  * Later phases append a file:function or route id here.
- * Phase 4 release planning consults the evaluator and does not run git.
+ * Phase 4 release planning and the factory secrets service consult the
+ * evaluator. Planning does not run git. Secrets do not call providers.
  */
 export const EVALUATE_FLOOR_ACTION_CALL_SITES: readonly string[] = [
   "server/src/factory/phase4.ts:planRelease",
+  "server/src/factory/secrets.ts:assertFactorySecretAllowed",
 ];
 
 export type FloorActionEnv = "test" | "staging" | "production" | string;

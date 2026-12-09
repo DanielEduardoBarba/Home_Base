@@ -35,6 +35,7 @@ describe("factory policy evaluator", () => {
     expect(Array.isArray(EVALUATE_FLOOR_ACTION_CALL_SITES)).toBe(true);
     expect(EVALUATE_FLOOR_ACTION_CALL_SITES).toEqual([
       "server/src/factory/phase4.ts:planRelease",
+      "server/src/factory/secrets.ts:assertFactorySecretAllowed",
     ]);
   });
 
