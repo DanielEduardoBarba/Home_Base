@@ -58,10 +58,31 @@ export type AppendClaimInput = {
   retryNo?: number;
   escalated?: boolean;
   ts?: number;
+  /**
+   * Server-supplied commit. Appended as its own word after scrubbing the
+   * Auditor's evidence refs. Not a verdict and not taken from a request role.
+   */
+  commitSha?: string;
 };
 
 const CLAIMS_DIR = () => join(RUNTIME_DIR, "factory", "claims");
 const SAFE_FLOOR_ID = /^fl_[a-f0-9]+$/;
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+
+/**
+ * The commit is bound after scrubbing so a secret-shaped auditor ref cannot
+ * take the sha with it. The sha stays its own whitespace-separated word.
+ */
+function withServerCommit(evidenceRef: string, commitSha: string | undefined): string {
+  const sha = String(commitSha || "").trim();
+  if (!sha) return evidenceRef;
+  if (!COMMIT_SHA_RE.test(sha)) {
+    throw new HttpError(400, "commit must be 40 lowercase hex characters");
+  }
+  const suffix = evidenceRef ? ` ${sha}` : sha;
+  const room = Math.max(0, 4096 - suffix.length);
+  return `${evidenceRef.slice(0, room)}${suffix}`;
+}
 
 function claimsPath(floorId: string): string {
   const id = String(floorId || "").trim();
@@ -169,13 +190,14 @@ export function appendClaim(input: AppendClaimInput): ClaimRecord {
   if (!step) throw new HttpError(400, "step required");
   if (!ask) throw new HttpError(400, "ask required");
   if (!claim) throw new HttpError(400, "claim required");
-  const evidenceRef = capText(scrubText(String(input.evidenceRef || "").trim()));
+  const scrubbedRef = capText(scrubText(String(input.evidenceRef || "").trim()));
   let verdict: ClaimVerdict = input.verdict;
   if (verdict !== "match" && verdict !== "gap" && verdict !== "unverified") {
     throw new HttpError(400, "verdict must be match, gap, or unverified");
   }
-  if (!evidenceRef && verdict !== "unverified") verdict = "unverified";
-  const evidenceShows = evidenceRef
+  if (!scrubbedRef && verdict !== "unverified") verdict = "unverified";
+  const evidenceRef = withServerCommit(scrubbedRef, input.commitSha);
+  const evidenceShows = scrubbedRef
     ? capText(scrubText(String(input.evidenceShows || "").trim()))
     : "";
 
