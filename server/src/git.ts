@@ -9,6 +9,7 @@ import { projectHasActiveCursorJob } from "./cursor_jobs";
 import { pushNotification } from "./notifications";
 import { appendTrace } from "./trace";
 import { pinHomebaseGitEnv, runOperatorCmd } from "./operator_git_env";
+import { explicitPushPlan } from "./operator_push";
 import {
   ensureProjectOwnership,
   ownershipQaAfterGitOp,
@@ -490,7 +491,7 @@ export type GitAction =
     }
   | { action: "stage"; paths?: string[] }
   | { action: "commit"; message: string; stageAll?: boolean }
-  | { action: "push" }
+  | { action: "push"; branch?: string }
   | {
       action: "stash";
       mode: "push" | "list" | "pop";
@@ -853,8 +854,9 @@ export function runGitAction(
     }
 
     case "push": {
-      const branch = currentBranchName(cwd);
-      const r = runGitRaw(cwd, ["push", "-u", "origin", "HEAD"], {
+      const plan = explicitPushPlan(action.branch || "");
+      if ("error" in plan) return plainError(plan.error);
+      const r = runGitRaw(cwd, plan.args, {
         timeoutMs: 180_000,
       });
       return finishWrite(
@@ -867,7 +869,7 @@ export function runGitAction(
           stderr: r.stderr,
           code: r.code,
         },
-        branch,
+        plan.dest,
       );
     }
 

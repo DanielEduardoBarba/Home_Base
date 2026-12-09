@@ -23,6 +23,12 @@ export function emptyGitConfigFile(): string {
   return emptyConfig;
 }
 
+function emptyGraftFile(): string {
+  const path = join(tmpdir(), "homebase-empty-grafts");
+  if (!existsSync(path)) writeFileSync(path, "");
+  return path;
+}
+
 export function safeGitEnv(base: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
@@ -33,6 +39,7 @@ export function safeGitEnv(base: Record<string, string | undefined> = {}): NodeJ
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_PAGER = "cat";
   env.PAGER = "cat";
+  env.GIT_GRAFT_FILE = emptyGraftFile();
   return env;
 }
 
@@ -51,7 +58,7 @@ function gitSubcommand(args: string[]): string {
 }
 
 const DANGEROUS_KEY =
-  /^(?:core\.(?:fsmonitor|hookspath|pager|sshcommand)|diff\.external|filter\.[^.]+\.(?:clean|smudge|process)|diff\.[^.]+\.(?:command|textconv))$/i;
+  /^(?:core\.(?:fsmonitor|hookspath|pager|sshcommand)|diff\.external|filter\.[^.]+\.(?:clean|smudge|process|required)|diff\.[^.]+\.(?:command|textconv)|merge\.[^.]+\.driver|alias\..+)$/i;
 
 function listGitConfig(cwd: string, extra: string[]): string {
   const r = spawnSync(
@@ -93,6 +100,7 @@ export function discoveredGitOverrides(cwd: string): string[] {
     ["gpg.x509.program", "gpg.x509.program="],
     ["gpg.ssh.allowedsignersfile", "gpg.ssh.allowedSignersFile="],
     ["log.showsignature", "log.showSignature=false"],
+    ["core.sparsecheckout", "core.sparseCheckout=false"],
   ]);
   for (const blob of blobs) {
     for (const line of blob.split("\n")) {
@@ -103,7 +111,7 @@ export function discoveredGitOverrides(cwd: string): string[] {
       if (!DANGEROUS_KEY.test(key)) continue;
       const id = key.toLowerCase();
       if (fixed.has(id)) continue;
-      fixed.set(id, `${key}=`);
+      fixed.set(id, /\.required$/i.test(key) ? `${key}=false` : `${key}=`);
     }
   }
   const extra: string[] = [];
@@ -131,6 +139,7 @@ export function safeGitArgv(argv: string[], cwd?: string): string[] {
       "-c", "gpg.x509.program=",
       "-c", "gpg.ssh.allowedSignersFile=",
       "-c", "log.showSignature=false",
+      "-c", "core.sparseCheckout=false",
     ]),
     "--no-pager",
     ...rest,

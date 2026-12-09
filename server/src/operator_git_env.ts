@@ -222,7 +222,11 @@ export function buildOperatorCmd(
   }
   if (cmd === "git") pinHomebaseGitEnv(env);
   if (opts.extraEnv) Object.assign(env, opts.extraEnv);
-  if (cmd === "git") args = [...operatorGitPins(opts.cwd, args, env), ...args];
+  if (cmd === "git") {
+    // A worker-written GIT_GRAFT_FILE or .git/info/grafts must not rewrite history.
+    env.GIT_GRAFT_FILE = emptyGraftFile();
+    args = [...operatorGitPins(opts.cwd, args, env), ...args];
+  }
 
   const bin = resolveBin(cmd, env.PATH || process.env.PATH || "") || cmd;
   let argv = [bin, ...args];
@@ -264,10 +268,12 @@ function signerTimeoutWrapper(realProgram: string): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = createHash("sha256").update(realProgram).digest("hex").slice(0, 16);
   const path = join(dir, `sign-${id}.sh`);
+  // Any status >= 124 is a timeout or a signal (124, 137, 143, …).
+  // Do not pass --foreground: that leaves the signer's children (sleep) running.
   const body = `#!/bin/sh
 timeout -k 1s ${SIGNER_TIMEOUT_SEC}s ${shQuote(realProgram)} "$@"
 code=$?
-if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+if [ "$code" -ge 124 ]; then
   echo "commit signing timed out" >&2
   exit 1
 fi
@@ -275,6 +281,12 @@ exit "$code"
 `;
   writeFileSync(path, body, { mode: 0o755 });
   chmodSync(path, 0o755);
+  return path;
+}
+
+function emptyGraftFile(): string {
+  const path = join(tmpdir(), "homebase-empty-grafts");
+  if (!existsSync(path)) writeFileSync(path, "");
   return path;
 }
 
@@ -369,7 +381,29 @@ function commandWillSign(cwd: string | undefined, args: string[], env: NodeJS.Pr
 }
 
 const LOCAL_DRIVER_KEY =
-  /^(?:filter\.[^.]+\.(?:clean|smudge|process)|diff\.[^.]+\.(?:command|textconv)|diff\.external)$/i;
+  /^(?:filter\.[^.]+\.(?:clean|smudge|process|required)|diff\.[^.]+\.(?:command|textconv)|diff\.external)$/i;
+
+/** Commands that live in the repo's git dir, a submodule module, or config.worktree. */
+const REPO_COMMAND_KEY = /^(?:alias\..+|merge\.[^.]+\.driver)$/i;
+
+function parseOriginLines(blob: string): Array<{ origin: string; key: string; value: string }> {
+  const out: Array<{ origin: string; key: string; value: string }> = [];
+  for (const line of blob.split("\n")) {
+    if (!line.trim()) continue;
+    const tab = line.indexOf("\t");
+    const origin = tab >= 0 ? line.slice(0, tab) : "";
+    const body = tab >= 0 ? line.slice(tab + 1) : line;
+    const eq = body.indexOf("=");
+    if (eq <= 0) continue;
+    out.push({ origin, key: body.slice(0, eq).trim(), value: body.slice(eq + 1) });
+  }
+  return out;
+}
+
+function repoGitOrigin(origin: string): boolean {
+  const path = origin.replace(/^file:/, "");
+  return path.includes("/.git/") || path.startsWith(".git/");
+}
 
 function gitProbe(args: string[], env: NodeJS.ProcessEnv): string {
   const r = spawnSync("git", args, { encoding: "utf8", timeout: 3_000, env });
@@ -424,11 +458,22 @@ function localDriverPins(cwd: string, env: NodeJS.ProcessEnv, trusted: Map<strin
   const seen = new Set<string>();
   const pins: string[] = [];
   for (const blob of blobs) {
-    for (const row of parseConfigLines(blob)) {
-      if (!LOCAL_DRIVER_KEY.test(row.key)) continue;
+    for (const row of parseOriginLines(blob)) {
+      const localDriver = LOCAL_DRIVER_KEY.test(row.key);
+      const repoCommand = repoGitOrigin(row.origin) && REPO_COMMAND_KEY.test(row.key);
+      if (!localDriver && !repoCommand) continue;
+      if (/\.required$/i.test(row.key) && !repoGitOrigin(row.origin)) continue;
       const id = row.key.toLowerCase();
       if (seen.has(id)) continue;
       seen.add(id);
+      if (repoCommand) {
+        pins.push("-c", `${row.key}=`);
+        continue;
+      }
+      if (/\.required$/i.test(row.key)) {
+        pins.push("-c", `${row.key}=false`);
+        continue;
+      }
       const trustedValue = trusted.get(id);
       pins.push("-c", trustedValue !== undefined ? `${row.key}=${trustedValue}` : `${row.key}=`);
     }
@@ -458,8 +503,12 @@ function operatorGitPins(cwd: string | undefined, args: string[], env: NodeJS.Pr
   const common = cwd ? repoCommonDir(cwd, env) : "";
   const hooks = trusted.get("core.hookspath") || (common ? join(common, "hooks") : "");
   const sshCmd = trusted.get("core.sshcommand") || "ssh";
+  const format = trusted.get("gpg.format") || "openpgp";
   const pins = [
     "-c", "core.fsmonitor=false",
+    "-c", "core.sparseCheckout=false",
+    "-c", "advice.graftFileDeprecated=false",
+    "-c", `gpg.format=${format}`,
     "-c", `gpg.program=${gpg}`,
     "-c", `gpg.openpgp.program=${openpgp}`,
     "-c", `gpg.ssh.program=${sshProg}`,
@@ -469,6 +518,78 @@ function operatorGitPins(cwd: string | undefined, args: string[], env: NodeJS.Pr
   if (hooks) pins.push("-c", `core.hooksPath=${hooks}`);
   if (common) pins.push(...localDriverPins(cwd!, env, trusted));
   return pins;
+}
+
+const SIGNATURE_MARK = /-----BEGIN (?:PGP SIGNATURE|PGP MESSAGE|SIGNED MESSAGE|SSH SIGNATURE)-----/;
+
+function gitPlain(
+  cwd: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): { status: number | null; stdout: string } {
+  const r = spawnSync("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
+    cwd,
+    encoding: "utf8",
+    timeout: 10_000,
+    maxBuffer: 2 * 1024 * 1024,
+    env,
+  });
+  return { status: r.status, stdout: String(r.stdout || "") };
+}
+
+function snapshotRefs(cwd: string, env: NodeJS.ProcessEnv): Map<string, string> {
+  const out = new Map<string, string>();
+  const listed = gitPlain(cwd, ["for-each-ref", "--format=%(objectname) %(refname)"], env);
+  if (listed.status !== 0) return out;
+  for (const line of listed.stdout.split("\n")) {
+    const sp = line.indexOf(" ");
+    if (sp <= 0) continue;
+    out.set(line.slice(sp + 1).trim(), line.slice(0, sp).trim());
+  }
+  return out;
+}
+
+/** true = signature present, false = object has none, null = could not read. */
+function objectHasSignature(cwd: string, oid: string, env: NodeJS.ProcessEnv): boolean | null {
+  const kind = gitPlain(cwd, ["cat-file", "-t", oid], env);
+  if (kind.status !== 0) return null;
+  const body = gitPlain(cwd, ["cat-file", "-p", oid], env);
+  if (body.status !== 0) return null;
+  const type = kind.stdout.trim();
+  const text = body.stdout;
+  if (type === "commit") return /(^|\n)gpgsig /.test(text);
+  if (type === "tag") return SIGNATURE_MARK.test(text);
+  return true;
+}
+
+/**
+ * git 2.43 `sign_buffer_ssh` returns the signer's positive exit code.
+ * `build_tag_object` only aborts when `do_sign() < 0`, so an ssh tag
+ * failure still writes an unsigned annotated tag and git exits 0.
+ * openpgp/x509 return -1, which is why a hanging openpgp `-m` test
+ * saw no tag. Drop any ref this command created without a signature,
+ * and put a pre-existing ref back. Never delete a ref that was already there.
+ */
+function rollbackUnsignedObjects(
+  cwd: string,
+  before: Map<string, string>,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  const after = snapshotRefs(cwd, env);
+  let removed = false;
+  for (const [ref, oid] of after) {
+    if (before.get(ref) === oid) continue;
+    const signed = objectHasSignature(cwd, oid, env);
+    if (signed !== false) continue;
+    const prev = before.get(ref);
+    if (prev) {
+      gitPlain(cwd, ["update-ref", ref, prev], env);
+    } else {
+      gitPlain(cwd, ["update-ref", "-d", ref], env);
+    }
+    removed = true;
+  }
+  return removed;
 }
 
 function defaultOperatorRunner(
@@ -484,6 +605,8 @@ function defaultOperatorRunner(
   if ("error" in built) {
     return { code: 1, stdout: "", stderr: built.error, argv: [cmd, ...args] };
   }
+  const willSign = cmd === "git" && !!opts.cwd && commandWillSign(opts.cwd, args, built.env);
+  const before = willSign && opts.cwd ? snapshotRefs(opts.cwd, built.env) : null;
   const r = spawnSync(built.file, built.args, {
     cwd: opts.cwd,
     encoding: "utf8",
@@ -493,9 +616,23 @@ function defaultOperatorRunner(
   });
   let stderr = (r.stderr || "").toString();
   if (!stderr && r.error) stderr = String(r.error.message);
+  const stdout = (r.stdout || "").toString();
+  let code = r.status;
+  if (willSign && opts.cwd && before) {
+    const removed = rollbackUnsignedObjects(opts.cwd, before, built.env);
+    const timedOut = `${stderr}\n${stdout}`.includes("commit signing timed out");
+    if (removed || (timedOut && code === 0)) {
+      if (code === 0 || code === null) code = 1;
+      if (gitPrimarySubcommand(args) === "tag" && !stderr.includes("tag signing failed")) {
+        stderr += `${stderr.endsWith("\n") || !stderr ? "" : "\n"}tag signing failed\n`;
+      } else if (!timedOut && !stderr.includes("commit signing timed out")) {
+        stderr += `${stderr.endsWith("\n") || !stderr ? "" : "\n"}commit signing timed out\n`;
+      }
+    }
+  }
   return {
-    code: r.status,
-    stdout: (r.stdout || "").toString(),
+    code,
+    stdout,
     stderr,
     argv: built.argv,
   };

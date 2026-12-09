@@ -1875,7 +1875,7 @@ app.post("/api/projects/:projectId/git", async (c) => {
       };
       break;
     case "push":
-      action = { action: "push" };
+      action = { action: "push", branch: body.branch };
       break;
     case "stash":
       action = {

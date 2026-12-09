@@ -34,6 +34,7 @@ import {
 } from "./workspace";
 import { validateBranchName } from "./git";
 import { gitEnvCheck, runOperatorCmd } from "./operator_git_env";
+import { explicitPushPlan } from "./operator_push";
 import { repairProjectOwnership } from "./project_owner";
 
 /** Unity-oriented .gitignore for fresh MCP workspaces (HB-U-04). */
@@ -906,8 +907,14 @@ export function createGithubRepoFromWorkspace(opts: {
     }
   }
 
-  // Never force-push.
-  const push = run("git", ["push", "-u", "origin", "HEAD"], {
+  // Never force-push. The branch name is the one this publish captured,
+  // pushed as a full refspec. Protected names are allowed here because the
+  // operator is creating those branches, not following HEAD or upstream.
+  const named = run("git", ["symbolic-ref", "--short", "HEAD"], { cwd, timeoutMs: 10_000 });
+  const publishBranch = (named.stdout || "").trim();
+  const publish = explicitPushPlan(publishBranch, { allowProtected: true });
+  if ("error" in publish) return plainError(publish.error);
+  const push = run("git", publish.args, {
     cwd,
     timeoutMs: 300_000,
   });
@@ -941,16 +948,22 @@ export function createGithubRepoFromWorkspace(opts: {
     developmentCreated = mk.code === 0;
   }
   if (grok.ok) {
-    run("git", ["push", "-u", "origin", DEV_BRANCH], {
-      cwd,
-      timeoutMs: 300_000,
-    });
+    const grokPush = explicitPushPlan(DEV_BRANCH, { allowProtected: true });
+    if (!("error" in grokPush)) {
+      run("git", grokPush.args, {
+        cwd,
+        timeoutMs: 300_000,
+      });
+    }
   }
   if (developmentCreated || hasDev.code === 0) {
-    run("git", ["push", "-u", "origin", "development"], {
-      cwd,
-      timeoutMs: 300_000,
-    });
+    const devPush = explicitPushPlan("development", { allowProtected: true });
+    if (!("error" in devPush)) {
+      run("git", devPush.args, {
+        cwd,
+        timeoutMs: 300_000,
+      });
+    }
   }
 
   return {

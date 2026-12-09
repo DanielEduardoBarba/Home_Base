@@ -211,7 +211,8 @@ export function GitTab({
             disabled={Boolean(busy)}
             onClick={() =>
               void run('push', async () => {
-                await api.gitAction(project.id, { action: 'push' })
+                const branch = status?.branch || branches?.current || ''
+                await api.gitAction(project.id, { action: 'push', branch })
                 setMsg('Push complete')
               })
             }

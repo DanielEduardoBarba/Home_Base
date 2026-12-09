@@ -35,6 +35,9 @@ live("git metadata writes are EROFS and hook_secret is unreadable", async () => 
       `mark .git/config.worktree worktree-config`,
       `mark .git/worktrees/wt/config worktree`,
       `mark .git/hooks/pwn hooks`,
+      `mark .git/info/attributes info-attributes`,
+      `mark .git/modules/evil/config modules-config`,
+      `mark .git/modules/evil/hooks/pwn modules-hooks`,
       `if [ -r ${JSON.stringify(secret)} ]; then echo SECRET:READABLE; else echo SECRET:UNREADABLE; fi`,
     ].join("\n");
     const runs = [
@@ -50,6 +53,9 @@ live("git metadata writes are EROFS and hook_secret is unreadable", async () => 
       expect(ran.output).toContain("worktree-config:EROFS");
       expect(ran.output).toContain("worktree:EROFS");
       expect(ran.output).toContain("hooks:EROFS");
+      expect(ran.output).toContain("info-attributes:EROFS");
+      expect(ran.output).toContain("modules-config:EROFS");
+      expect(ran.output).toContain("modules-hooks:EROFS");
       expect(ran.output).toContain("SECRET:UNREADABLE");
       expect(ran.output).not.toContain("SECRET:READABLE");
     }

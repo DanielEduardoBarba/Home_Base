@@ -874,6 +874,13 @@ function roBindGitMetadata(args: string[], project: string, scratch: string): vo
     }
     const hooks = join(dir, "hooks");
     ro(existsSync(hooks) ? hooks : emptyDir, hooks);
+    // info/attributes, exclude, sparse-checkout, grafts, and submodule
+    // config/hooks are not writable from the worker. Operator git also
+    // overrides grafts, sparse checkout, and repo-local drivers.
+    const info = join(dir, "info");
+    ro(existsSync(info) ? info : emptyDir, info);
+    const modules = join(dir, "modules");
+    ro(existsSync(modules) ? modules : emptyDir, modules);
   }
 }
 

@@ -2067,13 +2067,20 @@ export function buildHomebaseTools(
     };
     tools.homebase_git_push = {
       description:
-        "Push current branch to origin (never --force). MCP write toggle required.",
+        "Push an explicit branch to origin as refs/heads/<branch>:refs/heads/<branch> (never HEAD, never --force). The branch argument is the destination that the protected-branch check sees. MCP write toggle required.",
       parameters: {
         type: "object",
-        properties: { projectId: { type: "string" } },
-        required: ["projectId"],
+        properties: {
+          projectId: { type: "string" },
+          branch: {
+            type: "string",
+            description: "Branch to push. Not HEAD. Protected names (main, master, development, development_grok) are refused.",
+          },
+        },
+        required: ["projectId", "branch"],
       },
-      execute: async (args) => runProjectGit(args, { action: "push" }),
+      execute: async (args) =>
+        runProjectGit(args, { action: "push", branch: String(args.branch || "") }),
     };
     tools.homebase_git_stash = {
       description:
