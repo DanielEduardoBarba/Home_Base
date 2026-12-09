@@ -5,12 +5,22 @@
  * Open bugs are unresolved Auditor gaps in the claims ledger.
  * A lock or claims file that cannot be read, is corrupt, or fails its check
  * fails the run and asks a person to look. A missing file stays empty.
+ * A damaged claims ledger (blank, torn, or a broken chain) is needs_you
+ * with "claims ledger damaged", and can be repaired without deleting bytes.
  */
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "./auth";
-import { claimsLedgerPath, readClaims, verifyClaimsChain, type ClaimRecord } from "./factory/claims";
+import {
+  CLAIMS_LEDGER_DAMAGED,
+  CLAIMS_LEDGER_UNREADABLE,
+  inspectClaimsLedger,
+  readClaims,
+  repairClaimsLedger,
+  type ClaimRecord,
+  type ClaimsRepairResult,
+} from "./factory/claims";
 import type { Actor } from "./factory/floors";
 import {
   activeKit,
@@ -68,7 +78,6 @@ const SCREEN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,80}$/;
 const PHASE3_SHOT_ID = /^(small|large)\/(light|dark)\/(empty|error|long-text)$/;
 
 const DESIGN_LOCK_UNREADABLE = "design lock could not be read";
-const CLAIMS_UNREADABLE = "claims ledger could not be read";
 const LOCKED_SCREEN_COLLISION = "two locked screens share an id";
 const LOCKED_SCREEN_UNNAMED = "design lock has a screen that could not be named";
 
@@ -240,7 +249,8 @@ function lockedScreensOf(kit: FrozenKit | null): Array<{ screenId: string; mocku
  * An unverified row is not verified, so it blocks proving the same way a
  * gap does. Escalated gaps stay open.
  * A missing ledger is an empty ledger. A ledger file that exists but is
- * empty or only whitespace is not missing: proving fails closed.
+ * empty, whitespace, torn, or fails its check is damaged: proving fails
+ * closed and the floor needs a person. An unreadable file stays unreadable.
  */
 function gapKey(row: Pick<ClaimRecord, "step" | "itemId" | "ask">): string {
   const itemId = String(row.itemId || "").trim();
@@ -256,20 +266,18 @@ function bugIdOf(row: Pick<ClaimRecord, "id" | "itemId">): string | null {
 }
 
 function openBugIdsFromClaims(floorId: string): string[] {
-  let path: string;
+  let health: ReturnType<typeof inspectClaimsLedger>;
   try {
-    path = claimsLedgerPath(floorId);
+    health = inspectClaimsLedger(floorId);
   } catch {
     return [];
   }
-  const read = readExistingText(path, CLAIMS_UNREADABLE);
-  if (read.missing) return [];
-  // Same rule as the design lock: "" , "\n" , and whitespace-only are present files.
-  if (read.text.trim().length === 0) throw new ProvingSourceError(CLAIMS_UNREADABLE);
-  const chain = verifyClaimsChain(floorId);
-  if (!chain.ok || (nonEmptyLines(read.text) && chain.checked === 0)) {
-    throw new ProvingSourceError(CLAIMS_UNREADABLE);
+  if (!health.ok) {
+    throw new ProvingSourceError(
+      health.reason === "damaged" ? CLAIMS_LEDGER_DAMAGED : CLAIMS_LEDGER_UNREADABLE,
+    );
   }
+  if (!health.present) return [];
   const rows = readClaims(floorId);
   const latest = new Map<string, ClaimRecord>();
   for (const row of rows) {
@@ -393,7 +401,7 @@ export type FinalProvingRun = {
   floorId: string;
   mode: "final" | "partial";
   laneId?: string;
-  status: "passed" | "gaps";
+  status: "passed" | "gaps" | "needs_you";
   pass: boolean;
   environment: typeof PROVING_ENVIRONMENT;
   personas: Array<{ id: string; label: string }>;
@@ -859,7 +867,7 @@ export function startFinalProving(input: {
     if (!isProvingSourceError(err)) throw err;
     blockers.push(err.message);
   }
-  const openBugs = [...cleanBugs(input.openBugs), ...ledgerBugs];
+  const openBugs = [...new Set([...cleanBugs(input.openBugs), ...ledgerBugs])];
   const judged = applyVisionJudge(input.useVisionJudge === true, screens);
   const gate = evaluateProvingGate({
     criteria,
@@ -875,11 +883,12 @@ export function startFinalProving(input: {
   });
   const rerun = new Set(gate.journeysToRerun);
   const now = Date.now();
+  const claimsDamaged = blockers.includes(CLAIMS_LEDGER_DAMAGED);
   const run: FinalProvingRun = {
     id: `pv_${randomBytes(8).toString("hex")}`,
     floorId: floor.id,
     mode: "final",
-    status: gate.pass ? "passed" : "gaps",
+    status: gate.pass ? "passed" : claimsDamaged ? "needs_you" : "gaps",
     pass: gate.pass,
     environment: { ...PROVING_ENVIRONMENT },
     personas,
@@ -927,6 +936,68 @@ export function startFinalProving(input: {
     });
   }
   return structuredClone(run);
+}
+
+/**
+ * Floor-owner repair. Keeps the longest valid claims prefix, moves the bad
+ * tail aside, then runs the chain audit again. When final proving is on and
+ * a run already exists, that run's inputs are proved again.
+ */
+export function repairFloorClaimsLedger(input: {
+  floorId: string;
+  actor: Actor;
+}): { repair: ClaimsRepairResult; proving: FinalProvingRun | null } {
+  assertHumanActor(input.actor, "claims ledger repair");
+  const floor = requireActiveFloor(input.floorId);
+  const repair = repairClaimsLedger(floor.id);
+  const sideName = repair.sideFile ? repair.sideFile.split(/[/\\]/).pop() || "" : "";
+  recordPhase5Note({
+    floorId: floor.id,
+    actor: input.actor,
+    text: sideName
+      ? `claims ledger repaired; kept ${repair.keptRows} rows; damaged tail saved beside the ledger`
+      : `claims ledger repair found a valid chain of ${repair.keptRows} rows`,
+    data: {
+      keptRows: repair.keptRows,
+      keptBytes: repair.keptBytes,
+      tailBytes: repair.tailBytes,
+      ...(sideName ? { sideFile: sideName } : {}),
+    },
+  });
+  let proving: FinalProvingRun | null = null;
+  if (floor.settings.finalProvingEnabled === true) {
+    const prior = readRuns(floor.id);
+    const last = prior[prior.length - 1];
+    if (last) {
+      proving = startFinalProving({
+        floorId: floor.id,
+        actor: input.actor,
+        floorDone: true,
+        environment: last.environment,
+        personas: last.personas,
+        journeys: last.journeys.map((journey) => ({
+          id: journey.id,
+          name: journey.name,
+          criterionIds: journey.criterionIds,
+          screenIds: journey.screenIds,
+        })),
+        criteria: last.criteria,
+        screens: last.screens.map((screen) => ({
+          screenId: screen.screenId,
+          similarity: screen.similarity,
+          differences: screen.differences,
+        })),
+        passBar: last.passBar,
+        useVisionJudge: last.visionJudge,
+        accessibility: last.accessibility,
+        speed: last.speed,
+        crashes: last.crashes,
+        flows: last.flows,
+        openBugs: last.openBugs,
+      });
+    }
+  }
+  return { repair, proving };
 }
 
 /** Diamond 2 is never granted from proving. Bots are refused before that. */

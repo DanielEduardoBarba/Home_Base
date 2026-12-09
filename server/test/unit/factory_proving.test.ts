@@ -2,15 +2,22 @@
  * Final proving gate: evidence, screen bar, open bugs, and a human-only Diamond 2.
  */
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { app } from "../../src/app";
 import { HttpError } from "../../src/auth";
 import * as auth from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
-import { auditClaim } from "../../src/factory/auditor";
-import { claimsLedgerPath, _resetClaimsForTests } from "../../src/factory/claims";
+import { auditClaim, _setAuditorRepoForTests } from "../../src/factory/auditor";
+import {
+  appendClaim,
+  claimsLedgerPath,
+  repairClaimsLedger,
+  _resetClaimsForTests,
+} from "../../src/factory/claims";
 import { createFloor, getFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
@@ -34,6 +41,7 @@ import {
   currentDesignSpecVersion,
   evaluateProvingGate,
   listProvingRuns,
+  repairFloorClaimsLedger,
   startFinalProving,
   type FinalProvingRun,
 } from "../../src/factory_proving";
@@ -349,6 +357,36 @@ function lockSpecVersion(floorId: string, specVersion: number) {
   );
 }
 
+function provingCommit(floorId: string, symbol: string): string {
+  const repo = mkdtempSync(join(tmpdir(), "hb-prove-repo-"));
+  execFileSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=", "init", "-b", "integration"], {
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "proving",
+      GIT_AUTHOR_EMAIL: "proving@example.com",
+      GIT_COMMITTER_NAME: "proving",
+      GIT_COMMITTER_EMAIL: "proving@example.com",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+  });
+  writeFileSync(join(repo, `${symbol}.ts`), `export function ${symbol}() {\n  return true;\n}\n`);
+  const git = (args: string[]) =>
+    execFileSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=", ...args], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "proving",
+        GIT_AUTHOR_EMAIL: "proving@example.com",
+        GIT_COMMITTER_NAME: "proving",
+        GIT_COMMITTER_EMAIL: "proving@example.com",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+  git(["add", `${symbol}.ts`]);
+  git(["commit", "-m", symbol]);
+  _setAuditorRepoForTests(floorId, repo);
+  return execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+}
+
 async function recordGap(floorId: string, itemId: string | undefined, ask: string) {
   return auditClaim({
     floorId,
@@ -407,13 +445,15 @@ describe("design lock and auditor wiring", () => {
     expect(open.record?.verdict).toBe("gap");
     const closed = await recordGap(created.id, "bug-health", "add the health route");
     expect(closed.record?.verdict).toBe("gap");
+    const healthSha = provingCommit(created.id, "healthRoute");
     const matched = await auditClaim({
       floorId: created.id,
       step: "dev",
       ask: "add the health route",
       claim: "add the health route",
       itemId: "bug-health",
-      evidence: [{ type: "file", ref: "health.txt" }],
+      commitSha: healthSha,
+      evidence: [{ type: "commit", ref: healthSha }, { type: "file", ref: "health.txt" }],
       dev: {
         diff: "add the health route",
         buildOk: true,
@@ -502,6 +542,15 @@ function expectNeedsPerson(run: FinalProvingRun, reason: string) {
   expect(run.journeys.every((journey) => journey.status === "rerun")).toBe(true);
 }
 
+function expectNeedsYou(run: FinalProvingRun, reason: string) {
+  expect(run.pass).toBe(false);
+  expect(run.status).toBe("needs_you");
+  expect(run.report).toBeNull();
+  expect(run.managerNotice?.to).toBe("floor_manager");
+  expect(run.gaps.some((gap) => gap.includes(reason))).toBe(true);
+  expect(run.journeys.every((journey) => journey.status === "rerun")).toBe(true);
+}
+
 function writeTextFile(path: string, body: string) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, body);
@@ -549,7 +598,7 @@ describe("fail closed reads", () => {
       const created = floor();
       writeTextFile(claimsLedgerPath(created.id), body);
       const run = startFinalProving({ floorId: created.id, actor, ...passing() });
-      expectNeedsPerson(run, "claims ledger could not be read");
+      expectNeedsYou(run, "claims ledger damaged");
       expect(run.openBugs).toEqual([]);
     }
   });
@@ -610,7 +659,7 @@ describe("fail closed reads", () => {
     const corrupt = floor();
     writeTextFile(claimsLedgerPath(corrupt.id), "not-json\n");
     const corruptRun = startFinalProving({ floorId: corrupt.id, actor, ...passing() });
-    expectNeedsPerson(corruptRun, "claims ledger could not be read");
+    expectNeedsYou(corruptRun, "claims ledger damaged");
     expect(corruptRun.openBugs).toEqual([]);
 
     const broken = floor();
@@ -633,7 +682,7 @@ describe("fail closed reads", () => {
       })}\n`,
     );
     const brokenRun = startFinalProving({ floorId: broken.id, actor, ...passing() });
-    expectNeedsPerson(brokenRun, "claims ledger could not be read");
+    expectNeedsYou(brokenRun, "claims ledger damaged");
     expect(brokenRun.openBugs).not.toContain("bug-chain");
 
     const unreadable = floor();
@@ -831,13 +880,15 @@ describe("unverified auditor rows", () => {
     expect(blocked.gaps.some((gap) => gap.includes("bug-quiet"))).toBe(true);
     expect(blocked.managerNotice?.to).toBe("floor_manager");
 
+    const quietSha = provingCommit(created.id, "quietRoute");
     const matched = await auditClaim({
       floorId: created.id,
       step: "dev",
       ask: "add the quiet route",
       claim: "add the quiet route",
       itemId: "bug-quiet",
-      evidence: [{ type: "file", ref: "quiet.txt" }],
+      commitSha: quietSha,
+      evidence: [{ type: "commit", ref: quietSha }, { type: "file", ref: "quiet.txt" }],
       dev: {
         diff: "add the quiet route",
         buildOk: true,
@@ -875,13 +926,15 @@ describe("unverified auditor rows", () => {
     expect(open.pass).toBe(false);
     expect(open.openBugs.sort()).toEqual(["bug-export", "bug-quiet"]);
 
+    const exportSha = provingCommit(created.id, "exportRoute");
     const matched = await auditClaim({
       floorId: created.id,
       step: "dev",
       ask: "add the export route",
       claim: "add the export route",
       itemId: "bug-export",
-      evidence: [{ type: "file", ref: "export.txt" }],
+      commitSha: exportSha,
+      evidence: [{ type: "commit", ref: exportSha }, { type: "file", ref: "export.txt" }],
       dev: {
         diff: "add the export route",
         buildOk: true,
@@ -893,5 +946,281 @@ describe("unverified auditor rows", () => {
     const run = startFinalProving({ floorId: created.id, actor, ...passing() });
     expect(run.openBugs).toEqual(["bug-quiet"]);
     expect(run.pass).toBe(false);
+  });
+});
+
+function modeOf(path: string): number {
+  return statSync(path).mode & 0o777;
+}
+
+function claimRow(floorId: string, n: number) {
+  return appendClaim({
+    floorId,
+    step: "dev",
+    ask: `ask ${n}`,
+    claim: `claim ${n}`,
+    evidenceRef: `evidence/${n}.txt`,
+    evidenceShows: `shows ${n}`,
+    verdict: "match",
+    ts: 1_700_000_000_000 + n,
+  });
+}
+
+describe("claims ledger recovery", () => {
+  test("whitespace-only claims ledger puts the floor in needs_you", async () => {
+    const created = floor();
+    writeTextFile(claimsLedgerPath(created.id), " \n\t\n");
+    const before = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expectNeedsYou(before, "claims ledger damaged");
+    expect(before.pass).toBe(false);
+
+    if (!auth.passwordIsSet()) auth.bootstrapPassword("Factory-phase5-route-ok-1!");
+    const session = await auth.issueJwt({ kind: "session", subject: "owner" });
+    const view = await app.request(
+      new Request(`http://127.0.0.1/api/factory/floors/${created.id}`, {
+        headers: { authorization: `Bearer ${session.token}` },
+      }),
+    );
+    expect(view.status).toBe(200);
+    const body = (await view.json()) as { needsYou?: boolean; needsYouMessage?: string | null };
+    expect(body.needsYou).toBe(true);
+    expect(body.needsYouMessage).toBe("claims ledger damaged");
+
+    const path = claimsLedgerPath(created.id);
+    const bytes = readFileSync(path);
+    const repair = repairClaimsLedger(created.id);
+    expect(repair.keptRows).toBe(0);
+    expect(repair.sideFile).toBeTruthy();
+    expect(readFileSync(repair.sideFile!).equals(bytes)).toBe(true);
+    expect(existsSync(path)).toBe(false);
+    expect(modeOf(repair.sideFile!)).toBe(0o600);
+    const after = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(after.pass).toBe(true);
+    expect(after.gaps.some((gap) => gap.includes("claims ledger damaged"))).toBe(false);
+  });
+
+  test("appendClaim writes a leading newline when the ledger does not end with one", () => {
+    const created = floor();
+    const first = claimRow(created.id, 1);
+    const path = claimsLedgerPath(created.id);
+    const torn = readFileSync(path).subarray(0, readFileSync(path).length - 1);
+    writeFileSync(path, torn);
+    expect(torn[torn.length - 1]).not.toBe(0x0a);
+
+    const second = claimRow(created.id, 2);
+    const after = readFileSync(path);
+    expect(after[torn.length]).toBe(0x0a);
+    const lines = after.toString("utf8").split("\n").filter((line) => line.length > 0);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe(torn.toString("utf8"));
+    expect(JSON.parse(lines[1]!).id).toBe(second.id);
+    expect(lines[1]!.startsWith(lines[0]!)).toBe(false);
+    expect(JSON.parse(lines[0]!).id).toBe(first.id);
+    expect(JSON.parse(lines[1]!).prevHash).toBe(first.hash);
+  });
+
+  test("proving stays fail closed before a damaged claims ledger is repaired", () => {
+    const created = floor();
+    claimRow(created.id, 1);
+    const path = claimsLedgerPath(created.id);
+    const original = readFileSync(path);
+    writeFileSync(path, Buffer.concat([original, Buffer.from('{"torn":')]));
+    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expectNeedsYou(run, "claims ledger damaged");
+    expect(run.pass).toBe(false);
+    expect(run.report).toBeNull();
+    expect(readFileSync(path).equals(Buffer.concat([original, Buffer.from('{"torn":')]))).toBe(true);
+  });
+
+  test("a valid row followed by a torn line fails closed until repair", () => {
+    const created = floor();
+    const row = claimRow(created.id, 1);
+    const path = claimsLedgerPath(created.id);
+    const original = readFileSync(path);
+    const torn = Buffer.from('{"torn":true');
+    const damaged = Buffer.concat([original, torn]);
+    writeFileSync(path, damaged);
+    const before = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expectNeedsYou(before, "claims ledger damaged");
+    expect(before.pass).toBe(false);
+
+    const repair = repairClaimsLedger(created.id);
+    expect(repair.keptRows).toBe(1);
+    expect(repair.sideFile).toBeTruthy();
+    expect(readFileSync(path).equals(original)).toBe(true);
+    expect(readFileSync(repair.sideFile!).equals(torn)).toBe(true);
+    expect(Buffer.concat([readFileSync(path), readFileSync(repair.sideFile!)]).equals(damaged)).toBe(true);
+    expect(modeOf(path)).toBe(0o600);
+    expect(modeOf(repair.sideFile!)).toBe(0o600);
+    expect(repair.chain.ok).toBe(true);
+    expect(repair.chain.checked).toBe(1);
+    const kept = readFileSync(path, "utf8").split("\n").filter((line) => line.length > 0);
+    expect(JSON.parse(kept[0]!).id).toBe(row.id);
+
+    const after = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(after.pass).toBe(true);
+    expect(after.status).toBe("passed");
+    expect(after.gaps.some((gap) => gap.includes("claims ledger damaged"))).toBe(false);
+  });
+
+  test("a torn last line is separated on append and repair keeps the valid prefix", () => {
+    const created = floor();
+    const first = claimRow(created.id, 1);
+    claimRow(created.id, 2);
+    const path = claimsLedgerPath(created.id);
+    const full = readFileSync(path);
+    const nl = full.indexOf(0x0a);
+    const row1 = full.subarray(0, nl + 1);
+    const tornRow2 = full.subarray(nl + 1, full.length - 8);
+    writeFileSync(path, Buffer.concat([row1, tornRow2]));
+    const partial = readFileSync(path);
+    expect(partial[partial.length - 1]).not.toBe(0x0a);
+
+    const third = claimRow(created.id, 3);
+    const appended = readFileSync(path);
+    expect(appended[partial.length]).toBe(0x0a);
+    const lines = appended.toString("utf8").split("\n").filter((line) => line.length > 0);
+    expect(JSON.parse(lines[lines.length - 1]!).id).toBe(third.id);
+    expect(lines.some((line) => line.includes(tornRow2.toString("utf8")) && line.includes(third.id))).toBe(false);
+
+    const before = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expectNeedsYou(before, "claims ledger damaged");
+    expect(before.pass).toBe(false);
+
+    const repair = repairClaimsLedger(created.id);
+    expect(repair.sideFile).toBeTruthy();
+    const kept = readFileSync(path);
+    const tail = readFileSync(repair.sideFile!);
+    expect(kept.equals(row1)).toBe(true);
+    expect(Buffer.concat([kept, tail]).equals(appended)).toBe(true);
+    expect(modeOf(path)).toBe(0o600);
+    expect(modeOf(repair.sideFile!)).toBe(0o600);
+    expect(JSON.parse(kept.toString("utf8").trim()).id).toBe(first.id);
+    expect(tail.toString("utf8")).toContain(third.id);
+    expect(repair.chain.ok).toBe(true);
+    expect(repair.keptRows).toBe(1);
+  });
+
+  test("repair preserves the bad tail bytes and the valid rows", () => {
+    const created = floor();
+    const first = claimRow(created.id, 1);
+    claimRow(created.id, 2);
+    const path = claimsLedgerPath(created.id);
+    const original = readFileSync(path);
+    const nl = original.indexOf(0x0a);
+    const prefix = original.subarray(0, nl + 1);
+    const badTail = Buffer.concat([
+      Buffer.from(original.subarray(nl + 1, original.length - 4).toString("utf8")),
+      Buffer.from("\n"),
+    ]);
+    const damaged = Buffer.concat([prefix, badTail]);
+    writeFileSync(path, damaged);
+
+    const repair = repairClaimsLedger(created.id);
+    expect(repair.keptRows).toBe(1);
+    expect(repair.sideFile && repair.sideFile.includes(".damaged-")).toBe(true);
+    const kept = readFileSync(path);
+    const tail = readFileSync(repair.sideFile!);
+    expect(kept.equals(prefix)).toBe(true);
+    expect(tail.equals(badTail)).toBe(true);
+    expect(Buffer.concat([kept, tail]).equals(damaged)).toBe(true);
+    expect(modeOf(repair.sideFile!)).toBe(0o600);
+    expect(modeOf(path)).toBe(0o600);
+    expect(JSON.parse(kept.toString("utf8").trim()).id).toBe(first.id);
+    expect(repair.chain.ok).toBe(true);
+    expect(existsSync(path)).toBe(true);
+    expect(existsSync(repair.sideFile!)).toBe(true);
+  });
+
+  test("a broken hash chain puts the floor in needs_you until repair", () => {
+    const created = floor();
+    claimRow(created.id, 1);
+    const path = claimsLedgerPath(created.id);
+    const original = readFileSync(path);
+    const text = original.toString("utf8");
+    const flipped = text.replace(/"hash":"([0-9a-f])/, (_match, digit: string) =>
+      `"hash":"${digit === "0" ? "1" : "0"}`,
+    );
+    expect(flipped).not.toBe(text);
+    writeFileSync(path, flipped);
+    const run = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expectNeedsYou(run, "claims ledger damaged");
+    const repair = repairClaimsLedger(created.id);
+    expect(repair.keptRows).toBe(0);
+    expect(repair.sideFile).toBeTruthy();
+    expect(readFileSync(repair.sideFile!).toString("utf8")).toBe(flipped);
+    expect(existsSync(path)).toBe(false);
+    expect(modeOf(repair.sideFile!)).toBe(0o600);
+    const after = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(after.pass).toBe(true);
+  });
+
+  test("claims repair route is a floor-owner write and re-runs proving", async () => {
+    const created = floor();
+    claimRow(created.id, 1);
+    const path = claimsLedgerPath(created.id);
+    const original = readFileSync(path);
+    writeFileSync(path, Buffer.concat([original, Buffer.from("garbage\n")]));
+    const failed = startFinalProving({ floorId: created.id, actor, ...passing() });
+    expect(failed.status).toBe("needs_you");
+    expect(failed.pass).toBe(false);
+
+    if (!auth.passwordIsSet()) auth.bootstrapPassword("Factory-phase5-route-ok-1!");
+    const session = await auth.issueJwt({ kind: "session", subject: "owner" });
+    const csrf = "csrf-claims-repair";
+    const bearer = await app.request(
+      new Request(`http://127.0.0.1/api/factory/floors/${created.id}/claims/repair`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${session.token}`,
+          "content-type": "application/json",
+          origin: "http://127.0.0.1",
+        },
+        body: "{}",
+      }),
+    );
+    expect(bearer.status).toBe(403);
+    expect(existsSync(path)).toBe(true);
+    expect(readFileSync(path).equals(Buffer.concat([original, Buffer.from("garbage\n")]))).toBe(true);
+
+    let botErr: unknown;
+    try {
+      repairFloorClaimsLedger({
+        floorId: created.id,
+        actor: { type: "bot", id: "bot" },
+      });
+    } catch (err) {
+      botErr = err;
+    }
+    expect((botErr as { status?: number }).status).toBe(403);
+    expect(readFileSync(path).equals(Buffer.concat([original, Buffer.from("garbage\n")]))).toBe(true);
+
+    const res = await app.request(
+      new Request(`http://127.0.0.1/api/factory/floors/${created.id}/claims/repair`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=${csrf}`,
+          origin: "http://127.0.0.1",
+          [CSRF_HEADER]: csrf,
+        },
+        body: "{}",
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      repair: { keptRows: number; sideFile: string | null; chain: { ok: boolean } };
+      proving: { pass: boolean; status: string; gaps: string[] } | null;
+    };
+    expect(body.repair.keptRows).toBe(1);
+    expect(body.repair.chain.ok).toBe(true);
+    expect(body.repair.sideFile).toBeTruthy();
+    expect(readFileSync(body.repair.sideFile!).equals(Buffer.from("garbage\n"))).toBe(true);
+    expect(readFileSync(path).equals(original)).toBe(true);
+    expect(modeOf(body.repair.sideFile!)).toBe(0o600);
+    expect(body.proving?.pass).toBe(true);
+    expect(body.proving?.status).toBe("passed");
+    expect(body.proving?.gaps.some((gap) => gap.includes("claims ledger damaged"))).toBe(false);
+    expect(listProvingRuns(created.id).length).toBe(2);
   });
 });

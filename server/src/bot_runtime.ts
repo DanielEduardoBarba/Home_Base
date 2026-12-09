@@ -10,6 +10,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { BUNDLE_ROOT } from "./config";
+import { runWorkerProcessSync, type HiddenChildResult } from "./vault_hide";
 
 /** Deterministic stub reply + token accounting for local Factory tests. */
 export type StubBotRunResult = {
@@ -57,6 +58,21 @@ export function isBotRuntimeStubEnabled(): boolean {
     String(process.env.HB_BOT_RUNTIME || "").trim().toLowerCase() === "stub";
   const allow = String(process.env.HB_ALLOW_STUB_RUNTIME || "").trim() === "1";
   return runtime && allow;
+}
+
+/** Same-uid stub child. The runtime directory is an empty tmpfs. */
+export function runStubWorkerSync(
+  cmd: string[],
+  opts?: { cwd?: string; env?: Record<string, string> },
+): HiddenChildResult {
+  return runWorkerProcessSync(cmd, {
+    cwd: opts?.cwd,
+    env: {
+      ...(opts?.env ?? process.env),
+      HB_BOT_RUNTIME: "stub",
+      HB_ALLOW_STUB_RUNTIME: "1",
+    },
+  });
 }
 
 export function stubBotRun(input: {

@@ -10,7 +10,7 @@ import { app } from "../../src/app";
 import * as auth from "../../src/auth";
 import { HttpError } from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
-import { auditClaim } from "../../src/factory/auditor";
+import { _setAuditorRepoForTests, auditClaim } from "../../src/factory/auditor";
 import { _resetClaimsForTests, readClaims } from "../../src/factory/claims";
 import { createFloor, getFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
@@ -40,6 +40,7 @@ beforeEach(() => {
   _resetBotsStoreForTests();
   _resetPhase4ForTests();
   _setFactoryInstanceForTests(false);
+  _setAuditorRepoForTests(null, null);
 });
 
 function floor(on = true) {
@@ -67,14 +68,45 @@ function body(over: Record<string, unknown> = {}) {
   };
 }
 
+function gitQuiet(repo: string, args: string[]): string {
+  return execFileSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=", ...args], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "phase4",
+      GIT_AUTHOR_EMAIL: "phase4@example.com",
+      GIT_COMMITTER_NAME: "phase4",
+      GIT_COMMITTER_EMAIL: "phase4@example.com",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+  });
+}
+
+/** A real commit whose code, not a comment, contains the feature words. */
+function repoWithFeature(_feature: string): { repo: string; sha: string } {
+  const repo = mkdtempSync(join(tmpdir(), "hb-auditor-repo-"));
+  gitQuiet(repo, ["init", "-b", "integration"]);
+  writeFileSync(
+    join(repo, "featureMarker.ts"),
+    "export function featureMarkerLanded() {\n  return true;\n}\n",
+  );
+  gitQuiet(repo, ["add", "featureMarker.ts"]);
+  gitQuiet(repo, ["commit", "-m", "show the feature"]);
+  const sha = gitQuiet(repo, ["rev-parse", "HEAD"]).trim();
+  return { repo, sha };
+}
+
 /** Record an Auditor claim the way auditClaim stores it: joined evidence refs, verdict on the claim. */
 async function seedAuditor(
   floorId: string,
   commit: string,
   verdict: "match" | "gap" | "unverified",
-): Promise<void> {
+): Promise<string> {
   applySettingsPatch(floorId, { auditorEnabled: true }, { actor });
-  const sha = String(commit || "").trim().toLowerCase();
+  const requested = String(commit || "").trim().toLowerCase();
+  const real = verdict === "match" ? repoWithFeature("feature-ok") : null;
+  if (real) _setAuditorRepoForTests(floorId, real.repo);
+  const sha = real?.sha || requested;
   const evidence = [
     { type: "commit" as const, ref: sha },
     { type: "file" as const, ref: "diff.txt" },
@@ -85,9 +117,9 @@ async function seedAuditor(
           floorId,
           step: "dev",
           ask: "check the integration head",
-          claim: "feature-ok",
+          claim: "feature marker landed",
           evidence,
-          dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
+          dev: { diff: "feature marker landed", buildOk: true, outOfScope: [], feature: "feature marker landed" },
           commitSha: sha,
         })
       : verdict === "gap"
@@ -95,16 +127,16 @@ async function seedAuditor(
             floorId,
             step: "dev",
             ask: "check the integration head",
-            claim: "feature-ok",
+            claim: "feature marker landed",
             evidence,
-            dev: { diff: "unrelated", buildOk: false, outOfScope: ["other.ts"], feature: "feature-ok" },
+            dev: { diff: "unrelated", buildOk: false, outOfScope: ["other.ts"], feature: "feature marker landed" },
             commitSha: sha,
           })
         : await auditClaim({
             floorId,
             step: "release",
             ask: "check the integration head",
-            claim: "feature-ok",
+            claim: "feature marker landed",
             evidence,
             commitSha: sha,
           });
@@ -112,6 +144,7 @@ async function seedAuditor(
   const stored = readClaims(floorId).at(-1);
   expect(stored?.commit).toBe(sha);
   expect(stored?.evidenceRef.toLowerCase().split(/\s+/)).toContain(sha);
+  return sha;
 }
 
 function statusOf(fn: () => void): number {
@@ -194,7 +227,7 @@ describe("release guards", () => {
       evidence: [{ type: "commit", ref: `${COMMIT}aa` }],
       dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
     });
-    expect(recorded.record?.verdict).toBe("match");
+    expect(recorded.record?.verdict).toBe("unverified");
     expect(recorded.record?.evidenceRef).toBe(`${COMMIT}aa`);
     expect(
       statusOf(() =>
@@ -232,22 +265,23 @@ describe("release guards", () => {
 
   test("a stored pass for that commit allows the plan when the caller sends a gap or omits the verdict", async () => {
     const created = floor();
-    await seedAuditor(created.id, COMMIT.toUpperCase(), "match");
+    const sha = await seedAuditor(created.id, COMMIT.toUpperCase(), "match");
     await seedAuditor(created.id, OTHER, "gap");
     const sentGap = planRelease(
       body({
         floorId: created.id,
-        auditor: { commit: COMMIT, verdict: "gap" },
+        commit: sha,
+        auditor: { commit: sha, verdict: "gap" },
         verdicts: { auditor: "gap" },
       }),
     );
-    expect(sentGap.plan.commit).toBe(COMMIT);
+    expect(sentGap.plan.commit).toBe(sha);
     expect(sentGap.plan.auditorVerdict).toBe("pass");
     expect(sentGap.plan.verdicts.auditor).toBe("pass");
     expect(sentGap.executed).toBe(false);
-    const omitted = planRelease(body({ floorId: created.id }));
+    const omitted = planRelease(body({ floorId: created.id, commit: sha }));
     expect(omitted.plan.auditorVerdict).toBe("pass");
-    expect(omitted.plan.commit).toBe(COMMIT);
+    expect(omitted.plan.commit).toBe(sha);
   });
 
   test("force-push, deletes, and history rewrites are refused", () => {
@@ -315,11 +349,12 @@ describe("dry-run plan", () => {
     const beforeHead = git(["rev-parse", "HEAD"]);
 
     const created = floor();
-    await seedAuditor(created.id, COMMIT, "match");
+    const sha = await seedAuditor(created.id, COMMIT, "match");
     const settingsBefore = { ...getFloor(created.id)!.settings };
     const changed = planRelease(
       body({
         floorId: created.id,
+        commit: sha,
         fingerprint: { previous: FP, current: "fff123def456" },
       }),
     );
@@ -330,10 +365,10 @@ describe("dry-run plan", () => {
     expect(changed.git).toEqual({ push: false, merge: false, tag: false, deploy: false });
     expect(changed.detail).toBe(PHASE4_DRY_RUN_DETAIL);
     expect(changed.plan.targetBranch).toBe("development_grok");
-    expect(changed.plan.rollbackTag).toBe(rollbackTagFor(COMMIT));
+    expect(changed.plan.rollbackTag).toBe(rollbackTagFor(sha));
     expect(phase4GitMutationCount()).toBe(0);
 
-    const same = planRelease(body({ floorId: created.id }));
+    const same = planRelease(body({ floorId: created.id, commit: sha }));
     expect(same.plan.releaseKind).toBe("EAS Update");
 
     const rows = readEntries(created.id).filter((entry) => entry.kind === "merge" || entry.kind === "deploy");
@@ -341,8 +376,8 @@ describe("dry-run plan", () => {
     for (const entry of rows) {
       expect(entry.data?.specId).toBe("spec_1");
       expect(entry.data?.branch).toBe("integration");
-      expect(entry.data?.commit).toBe(COMMIT);
-      expect(entry.data?.rollbackTag).toBe(rollbackTagFor(COMMIT));
+      expect(entry.data?.commit).toBe(sha);
+      expect(entry.data?.rollbackTag).toBe(rollbackTagFor(sha));
       expect(entry.data?.verdicts).toMatchObject({
         auditor: "pass",
         development: "blocked",
@@ -439,12 +474,12 @@ describe("phase 4 routes", () => {
       [CSRF_HEADER]: csrf,
     };
     const created = floor();
-    await seedAuditor(created.id, COMMIT, "match");
+    const sha = await seedAuditor(created.id, COMMIT, "match");
     const posted = await app.request(
       new Request(`http://127.0.0.1/api/factory/floors/${created.id}/release-plan`, {
         method: "POST",
         headers,
-        body: JSON.stringify(body()),
+        body: JSON.stringify(body({ commit: sha })),
       }),
     );
     expect(posted.status).toBe(200);
@@ -459,6 +494,6 @@ describe("phase 4 routes", () => {
     expect(read.status).toBe(200);
     const listed = (await read.json()) as { executed?: boolean; plan?: { commit?: string } };
     expect(listed.executed).toBe(false);
-    expect(listed.plan?.commit).toBe(COMMIT);
+    expect(listed.plan?.commit).toBe(sha);
   });
 });

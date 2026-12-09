@@ -270,8 +270,22 @@ export function _holdActiveCursorJobForTests(jobId: string | null): void {
 export function _resetCursorJobsForTests(): void {
   for (const t of retryTimers.values()) clearTimeout(t);
   retryTimers.clear();
-  jobs.clear();
+  const runs = [...recursiveByJob.values()];
   recursiveByJob.clear();
+  for (const rs of runs) {
+    rs.cancelled = true;
+    try {
+      rs.ac.abort();
+    } catch {
+      /* ignore */
+    }
+    try {
+      rs.pendingApproval?.reject(new Error("reset"));
+    } catch {
+      /* ignore */
+    }
+  }
+  jobs.clear();
   callbackAuthByJobId.clear();
   holdActiveForTests.clear();
   listFlagCtxOverride = null;
@@ -2134,6 +2148,10 @@ export function _setRecursiveReportDirForTests(dir: string | null): void {
 }
 
 function persistRecursiveReport(jobId: string, report: RecursiveReport): void {
+  // A reset drops the run from the map while its worker may still be in a
+  // delay. A late onUpdate must not write into whatever report dir the next
+  // test (or the next job) has since selected.
+  if (!recursiveByJob.has(jobId)) return;
   try {
     ensureRuntimeDirs();
     fsMkdir(RECURSIVE_REPORT_DIR, { recursive: true });

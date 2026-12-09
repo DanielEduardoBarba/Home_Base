@@ -1,11 +1,14 @@
 /**
- * Factory operator MCP reads (J5). No write tools. Leak retries for the Floor Manager and the 13th bot.
+ * Factory operator MCP. Reads, plus claims repair (the damaged-ledger write).
+ * Leak retries for the Floor Manager and the 13th bot.
  */
+import { readFileSync, writeFileSync } from "node:fs";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { app } from "../../src/app";
 import * as auth from "../../src/auth";
 import { createBot, _resetBotsStoreForTests } from "../../src/bots";
 import { listFloorBots } from "../../src/factory/bots";
+import { appendClaim, claimsLedgerPath, _resetClaimsForTests } from "../../src/factory/claims";
 import { listFloors, _resetFloorsForTests } from "../../src/factory/floors";
 import { _resetLedgerForTests } from "../../src/factory/ledger";
 import { _resetProgressForTests } from "../../src/factory/progress";
@@ -43,17 +46,19 @@ function asAdmin<T>(fn: () => T | Promise<T>): Promise<T> {
 beforeEach(() => {
   _resetFloorsForTests();
   _resetLedgerForTests();
+  _resetClaimsForTests();
   _resetProgressForTests();
   _resetBotsStoreForTests();
   if (!auth.passwordIsSet()) auth.bootstrapPassword(PASSWORD);
 });
 
 describe("factory MCP reads", () => {
-  test("only the read tools are registered", () => {
+  test("factory tools are the reads plus claims repair", () => {
     const tools = buildMcpTools(features);
     const factoryNames = Object.keys(tools).filter((n) => n.startsWith("homebase_factory_") || n.startsWith("homebase_floor_"));
     expect(factoryNames.sort()).toEqual([
       "homebase_factory_claims_read",
+      "homebase_factory_claims_repair",
       "homebase_factory_floor_get",
       "homebase_factory_floor_list",
       "homebase_factory_ledger_read",
@@ -142,6 +147,7 @@ describe("factory MCP reads", () => {
       "homebase_factory_floor_get",
       "homebase_factory_ledger_read",
       "homebase_factory_claims_read",
+      "homebase_factory_claims_repair",
     ] as const) {
       let err: unknown;
       try {
@@ -174,5 +180,45 @@ describe("factory MCP reads", () => {
     });
     expect(res.status).toBe(403);
     expect(listFloors()).toHaveLength(0);
+  });
+
+  test("admin MCP can repair a damaged claims ledger and a bot context cannot", async () => {
+    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+    const created = await factoryWrite("/api/factory/floors", session.token, {
+      name: "RepairFloor",
+      idea: "claims",
+      isDevcon1: false,
+    });
+    const floorId = ((await created.json()) as { floor: { id: string } }).floor.id;
+    appendClaim({
+      floorId,
+      step: "dev",
+      ask: "add a ping route",
+      claim: "added",
+      evidenceRef: "diff.txt",
+      evidenceShows: "ping",
+      verdict: "match",
+    });
+    const path = claimsLedgerPath(floorId);
+    const original = readFileSync(path);
+    writeFileSync(path, Buffer.concat([original, Buffer.from("torn")]));
+    const tools = buildMcpTools(features);
+    let denied: unknown;
+    try {
+      await tools.homebase_factory_claims_repair!.execute({ floorId });
+    } catch (err) {
+      denied = err;
+    }
+    expect((denied as { status?: number }).status).toBe(403);
+    expect(readFileSync(path).equals(Buffer.concat([original, Buffer.from("torn")]))).toBe(true);
+
+    const repaired = JSON.parse(
+      String(await asAdmin(() => tools.homebase_factory_claims_repair!.execute({ floorId }))),
+    ) as { repair: { keptRows: number; sideFile: string | null; chain: { ok: boolean } } };
+    expect(repaired.repair.keptRows).toBe(1);
+    expect(repaired.repair.chain.ok).toBe(true);
+    expect(repaired.repair.sideFile).toBeTruthy();
+    expect(readFileSync(repaired.repair.sideFile!).equals(Buffer.from("torn"))).toBe(true);
+    expect(readFileSync(path).equals(original)).toBe(true);
   });
 });

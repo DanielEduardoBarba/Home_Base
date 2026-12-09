@@ -230,6 +230,47 @@ describe("MCP/job path: mode:recursive", () => {
     await cancelCursorJob({ projectId: "demo", jobId: j.id });
   });
 
+  test("a cancelled run writes exactly one recursive report", async () => {
+    script = { checklist: CHECK3, worker: [{ ...okWorker, delayMs: 400 }], reviewer: [{}] };
+    const j = await startCursorJob({ projectId: "demo", prompt: "p", mode: "recursive", waitMs: 0 });
+    await Bun.sleep(80);
+    const cancelled = await cancelCursorJob({ projectId: "demo", jobId: j.id });
+    expect(cancelled.status).toBe("cancelled");
+    expect(cancelled.recursive?.reason).toBe("cancelled");
+    let report: { public?: { status?: string; reason?: string; plainReason?: string } } | null = null;
+    for (let i = 0; i < 40; i++) {
+      const file = join(reportDir, `${j.id}.json`);
+      if (existsSync(file)) {
+        report = JSON.parse(readFileSync(file, "utf8"));
+        if (report.public?.reason === "cancelled") break;
+      }
+      await Bun.sleep(50);
+    }
+    const names = readdirSync(reportDir);
+    expect(names.filter((name) => name.endsWith(".json"))).toEqual([`${j.id}.json`]);
+    expect(names.some((name) => name.endsWith(".tmp"))).toBe(false);
+    expect(report?.public?.status).toBe("needs_you");
+    expect(report?.public?.reason).toBe("cancelled");
+    expect(String(report?.public?.plainReason || "").length).toBeGreaterThan(0);
+  });
+
+  test("a needs_you run writes exactly one recursive report", async () => {
+    script = { checklist: CHECK3, worker: [okWorker], reviewer: [{ verdicts: { "*": "pass", c2: "fail" } }] };
+    const job = await startCursorJob({ projectId: "demo", prompt: "p", mode: "recursive", waitMs: 20_000 });
+    expect(job.status).toBe("needs_you");
+    expect(job.recursive?.reason).toBe("stuck");
+    expect(String(job.recursive?.plainReason || "").length).toBeGreaterThan(0);
+    const names = readdirSync(reportDir);
+    expect(names.filter((name) => name.endsWith(".json"))).toEqual([`${job.id}.json`]);
+    expect(names.some((name) => name.endsWith(".tmp"))).toBe(false);
+    const report = JSON.parse(readFileSync(join(reportDir, `${job.id}.json`), "utf8")) as {
+      public?: { status?: string; reason?: string; plainReason?: string };
+    };
+    expect(report.public?.status).toBe("needs_you");
+    expect(report.public?.reason).toBe("stuck");
+    expect(String(report.public?.plainReason || "").length).toBeGreaterThan(0);
+  });
+
   test("AC15: a recursive run triggers no push/deploy: remote refs unchanged", async () => {
     const before = sh(fx.repo, "git", ["ls-remote", fx.remote]);
     await startCursorJob({ projectId: "demo", prompt: "p", mode: "recursive", waitMs: 20_000 });

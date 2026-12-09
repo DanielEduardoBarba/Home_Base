@@ -40,6 +40,11 @@ export function _setVaultKeyPathForTests(path: string | null): void {
 function vaultKeyPath(): string {
   return keyPathForTests || KEY_PATH;
 }
+
+/** Path of the vault key file. Not the key bytes. */
+export function vaultKeyFilePath(): string {
+  return vaultKeyPath();
+}
 const CURSOR_KEY_PATH = join(RUNTIME_DIR, "cursor_api_key.enc");
 /** Non-secret display placeholder only (first/last 4). Never store the full key here. */
 const CURSOR_HINT_PATH = join(RUNTIME_DIR, "cursor_api_key.hint");
@@ -136,6 +141,23 @@ export function ensureVaultKey(): Buffer {
     /* ignore */
   }
   return key;
+}
+
+/**
+ * The vault key if the file is already a 32-byte key. Missing, unreadable,
+ * or wrong-length files return null. This does not create or rewrite the file
+ * and does not throw.
+ */
+export function loadVaultKeyOrNull(): Buffer | null {
+  const path = vaultKeyPath();
+  if (!existsSync(path)) return null;
+  try {
+    const raw = readFileSync(path);
+    if (raw.length !== VAULT_KEY_BYTES) return null;
+    return Buffer.from(raw);
+  } catch {
+    return null;
+  }
 }
 
 /** Boot check. A bad key throws VaultKeyError after a logged error. */

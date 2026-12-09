@@ -148,6 +148,14 @@ cd web && npm run typecheck && npm run build
 
 ---
 
+## Factory
+
+A Factory Floor keeps an append-only claims ledger at `.runtime/factory/claims/<floorId>.jsonl` (mode `0600`). Each row ends with a newline. If the file is non-empty and the last byte is not a newline, the next append writes that newline first so a torn last line is not glued onto the new row.
+
+Final proving stays fail-closed. A missing ledger is an empty ledger. A ledger that is whitespace-only, torn on the last line, valid rows followed by a torn or garbage line, or a broken hash chain does not pass. The floor is **needs you** with the message `claims ledger damaged`.
+
+The floor owner repairs it with `POST /api/factory/floors/:id/claims/repair` (cookie session and CSRF, same rule as other Floor writes) or the admin MCP tool `homebase_factory_claims_repair` (same operator gate as the other Factory tools). Repair keeps the longest valid prefix of rows and moves the bad tail into `<ledger>.damaged-<timestamp>` next to the ledger (mode `0600`). Those bytes are not deleted. It then checks the chain and, when final proving is on and a run already exists, proves that run again.
+
 ## Known limits
 
 - Production / WireGuard host / View (X11) are **Linux-first**

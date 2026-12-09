@@ -8,6 +8,9 @@ import type { McpAuthDecisionLike, McpAuthRequestLike } from "./bot_connector_au
 import { spawn, type Subprocess } from "bun";
 import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
+import { vaultHidingArgv } from "./vault_hide";
+
+export { vaultHidingArgv } from "./vault_hide";
 import {
   loginEnvForUser,
   setprivPrefix,
@@ -236,6 +239,7 @@ async function spawnSdkWorkerSession(
       "setpriv/runuser required to run Cursor SDK jobs as checkout owner",
     );
   }
+  cmd = vaultHidingArgv(cmd);
 
   const scratch = `/tmp/homebase-sdk-${seat.uid}-${process.pid}`;
   try {

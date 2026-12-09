@@ -38,7 +38,7 @@ export function FloorView({
   onAdd: (role: string, name: string) => Promise<void>
   onReload: () => void
 }) {
-  const { floor, progress, spend, spendCap, blocked, team } = detail
+  const { floor, progress, spend, spendCap, blocked, needsYou, needsYouMessage, team } = detail
   const percent = formatStoredPercent(progress?.percentVerified ?? 0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [signoffOpen, setSignoffOpen] = useState(false)
@@ -84,6 +84,11 @@ export function FloorView({
           <span className="truncate">{floor.name}</span>
         </h2>
         <p className="text-sm text-mute break-words">{stageLabel(floor.stage)}</p>
+        {needsYou ? (
+          <p className="text-sm break-words" role="status" data-testid="floor-needs-you">
+            Needs you. {needsYouMessage || 'claims ledger damaged'}
+          </p>
+        ) : null}
         <div className="h-2 rounded bg-black/10 overflow-hidden" aria-hidden>
           <div
             className="h-full bg-amber-700"

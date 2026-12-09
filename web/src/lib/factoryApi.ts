@@ -84,6 +84,8 @@ export type FactoryFloorDetail = {
   spend: { tokens: number; turns: number }
   spendCap: FactorySpendCap
   blocked: boolean
+  needsYou?: boolean
+  needsYouMessage?: string | null
   progress: FactoryProgress
 }
 
