@@ -2,14 +2,16 @@
  * Final proving gate: evidence, screen bar, open bugs, and a human-only Diamond 2.
  */
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { app } from "../../src/app";
 import { HttpError } from "../../src/auth";
 import * as auth from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
-import { auditClaim } from "../../src/factory/auditor";
+import { auditClaim, _setAuditorRepoForTests } from "../../src/factory/auditor";
 import {
   appendClaim,
   claimsLedgerPath,
@@ -355,6 +357,36 @@ function lockSpecVersion(floorId: string, specVersion: number) {
   );
 }
 
+function provingCommit(floorId: string, symbol: string): string {
+  const repo = mkdtempSync(join(tmpdir(), "hb-prove-repo-"));
+  execFileSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=", "init", "-b", "integration"], {
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "proving",
+      GIT_AUTHOR_EMAIL: "proving@example.com",
+      GIT_COMMITTER_NAME: "proving",
+      GIT_COMMITTER_EMAIL: "proving@example.com",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+  });
+  writeFileSync(join(repo, `${symbol}.ts`), `export function ${symbol}() {\n  return true;\n}\n`);
+  const git = (args: string[]) =>
+    execFileSync("git", ["-C", repo, "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=", ...args], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "proving",
+        GIT_AUTHOR_EMAIL: "proving@example.com",
+        GIT_COMMITTER_NAME: "proving",
+        GIT_COMMITTER_EMAIL: "proving@example.com",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+  git(["add", `${symbol}.ts`]);
+  git(["commit", "-m", symbol]);
+  _setAuditorRepoForTests(floorId, repo);
+  return execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+}
+
 async function recordGap(floorId: string, itemId: string | undefined, ask: string) {
   return auditClaim({
     floorId,
@@ -413,13 +445,15 @@ describe("design lock and auditor wiring", () => {
     expect(open.record?.verdict).toBe("gap");
     const closed = await recordGap(created.id, "bug-health", "add the health route");
     expect(closed.record?.verdict).toBe("gap");
+    const healthSha = provingCommit(created.id, "healthRoute");
     const matched = await auditClaim({
       floorId: created.id,
       step: "dev",
       ask: "add the health route",
       claim: "add the health route",
       itemId: "bug-health",
-      evidence: [{ type: "file", ref: "health.txt" }],
+      commitSha: healthSha,
+      evidence: [{ type: "commit", ref: healthSha }, { type: "file", ref: "health.txt" }],
       dev: {
         diff: "add the health route",
         buildOk: true,
@@ -846,13 +880,15 @@ describe("unverified auditor rows", () => {
     expect(blocked.gaps.some((gap) => gap.includes("bug-quiet"))).toBe(true);
     expect(blocked.managerNotice?.to).toBe("floor_manager");
 
+    const quietSha = provingCommit(created.id, "quietRoute");
     const matched = await auditClaim({
       floorId: created.id,
       step: "dev",
       ask: "add the quiet route",
       claim: "add the quiet route",
       itemId: "bug-quiet",
-      evidence: [{ type: "file", ref: "quiet.txt" }],
+      commitSha: quietSha,
+      evidence: [{ type: "commit", ref: quietSha }, { type: "file", ref: "quiet.txt" }],
       dev: {
         diff: "add the quiet route",
         buildOk: true,
@@ -890,13 +926,15 @@ describe("unverified auditor rows", () => {
     expect(open.pass).toBe(false);
     expect(open.openBugs.sort()).toEqual(["bug-export", "bug-quiet"]);
 
+    const exportSha = provingCommit(created.id, "exportRoute");
     const matched = await auditClaim({
       floorId: created.id,
       step: "dev",
       ask: "add the export route",
       claim: "add the export route",
       itemId: "bug-export",
-      evidence: [{ type: "file", ref: "export.txt" }],
+      commitSha: exportSha,
+      evidence: [{ type: "commit", ref: exportSha }, { type: "file", ref: "export.txt" }],
       dev: {
         diff: "add the export route",
         buildOk: true,

@@ -227,7 +227,7 @@ describe("release guards", () => {
       evidence: [{ type: "commit", ref: `${COMMIT}aa` }],
       dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
     });
-    expect(recorded.record?.verdict).toBe("match");
+    expect(recorded.record?.verdict).toBe("unverified");
     expect(recorded.record?.evidenceRef).toBe(`${COMMIT}aa`);
     expect(
       statusOf(() =>

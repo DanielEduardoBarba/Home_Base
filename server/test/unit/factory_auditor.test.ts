@@ -158,7 +158,8 @@ describe("auditor checks", () => {
         feature: "ping route",
       },
     });
-    expect(matched.record?.verdict).toBe("match");
+    expect(matched.record?.verdict).toBe("unverified");
+    expect(matched.record?.evidenceShows).toBe("no commit to read");
     expect(matched.record?.evidenceRef).toContain("diff.txt");
     expect(matched.escalated).toBe(false);
 
@@ -175,8 +176,8 @@ describe("auditor checks", () => {
         feature: "health route",
       },
     });
-    expect(outside.record?.verdict).toBe("gap");
-    expect(outside.record?.evidenceShows).toContain("out of scope");
+    expect(outside.record?.verdict).toBe("unverified");
+    expect(outside.record?.evidenceShows).toBe("no commit to read");
 
     const qa = await auditClaim({
       floorId: floor.id,
@@ -196,7 +197,8 @@ describe("auditor checks", () => {
         ],
       },
     });
-    expect(qa.record?.verdict).toBe("match");
+    expect(qa.record?.verdict).toBe("unverified");
+    expect(qa.record?.evidenceShows).toBe("no commit to read");
 
     const mismatch = await auditClaim({
       floorId: floor.id,

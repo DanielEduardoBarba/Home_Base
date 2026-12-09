@@ -3,9 +3,9 @@
  * The caller is the bot on the run credential, never a body role or id.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { app } from "../../src/app";
 import * as auth from "../../src/auth";
@@ -16,6 +16,7 @@ import {
   _qaRunsPathForTests,
   _resetQaRunsForTests,
   _setAuditorRepoForTests,
+  auditClaim,
   recordStoredQaRun,
 } from "../../src/factory/auditor";
 import { resolveAuditorClaimScript } from "../../src/factory/auditor_claim_run";
@@ -75,6 +76,20 @@ function repoWithFile(floorId: string, name: string, body: string): string {
 
 function repoWithFeature(floorId: string, feature: string): string {
   return repoWithFile(floorId, "featureMarker.ts", `export function featureMarkerLanded() {\n  return ${JSON.stringify(feature)};\n}\n`);
+}
+
+function repoWithFiles(floorId: string, files: Record<string, string>): string {
+  const repo = mkdtempSync(join(tmpdir(), "hb-claim-repo-"));
+  gitQuiet(repo, ["init", "-b", "integration"]);
+  for (const [name, body] of Object.entries(files)) {
+    const path = join(repo, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, body.endsWith("\n") ? body : `${body}\n`);
+  }
+  gitQuiet(repo, ["add", "-A", "-f"]);
+  gitQuiet(repo, ["commit", "-m", "show the feature"]);
+  _setAuditorRepoForTests(floorId, repo);
+  return gitQuiet(repo, ["rev-parse", "HEAD"]).trim();
 }
 
 function floor() {
@@ -493,7 +508,25 @@ describe("auditor claim route", () => {
     const missing = "e".repeat(40);
     const unread = await postClaim(created.id, run.secret, claimBody({ commit: missing }), {}, { origin: null });
     expect(unread.status).toBe(200);
-    expect(((await unread.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+    const unreadBody = (await unread.json()) as { record?: { verdict?: string; evidenceShows?: string } };
+    expect(unreadBody.record?.verdict).toBe("unverified");
+    expect(unreadBody.record?.evidenceShows || "").not.toContain("feature is in the diff");
+  });
+
+  test("a claim with no commit is unverified and does not repeat the caller diff", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const recorded = await auditClaim({
+      floorId: created.id,
+      step: "dev",
+      ask: "feature marker landed",
+      claim: "feature marker landed",
+      evidence: [{ type: "file", ref: "diff.txt" }],
+      dev: { diff: "feature marker landed", buildOk: true, outOfScope: [], feature: "feature marker landed" },
+    });
+    expect(recorded.record?.verdict).toBe("unverified");
+    expect(recorded.record?.evidenceShows).toBe("no commit to read");
+    expect(recorded.record?.evidenceShows || "").not.toContain("feature is in the diff");
   });
 
   test("a one-character feature is unverified and a criterion-tied feature matches", async () => {
@@ -594,6 +627,90 @@ describe("auditor claim route", () => {
     expect(((await tiny.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
   });
 
+  test("a commit that changes a protected path is a gap even when the caller lists nothing", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFiles(created.id, {
+      "passwordReset.ts": "export function resetForgottenPassword(login: string) {\n  return login.length > 0;\n}\n",
+      ".env": "TOKEN=not-a-secret\n",
+    });
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const criterion = "A signed-in user can reset a forgotten password from the login screen";
+    const res = await postClaim(created.id, run.secret, claimBody({
+      commit: sha,
+      claim: criterion,
+      ask: criterion,
+      dev: {
+        diff: "Reset a Forgotten Password landed",
+        buildOk: true,
+        outOfScope: [],
+        feature: "Reset a Forgotten Password",
+      },
+    }), {}, { origin: null });
+    const body = (await res.json()) as { record?: { verdict?: string; evidenceShows?: string } };
+    expect(res.status).toBe(200);
+    expect(body.record?.verdict).toBe("gap");
+    expect(body.record?.evidenceShows || "").toContain(".env");
+    expect(body.record?.evidenceShows || "").not.toContain("feature is in the diff");
+  });
+
+  test("a caller-listed path the commit never touched is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFile(
+      created.id,
+      "passwordReset.ts",
+      "export function resetForgottenPassword(login: string) {\n  return login.length > 0;\n}\n",
+    );
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const criterion = "A signed-in user can reset a forgotten password from the login screen";
+    const res = await postClaim(created.id, run.secret, claimBody({
+      commit: sha,
+      claim: criterion,
+      ask: criterion,
+      dev: {
+        diff: "Reset a Forgotten Password landed",
+        buildOk: true,
+        outOfScope: ["unasked.ts"],
+        feature: "Reset a Forgotten Password",
+      },
+    }), {}, { origin: null });
+    const body = (await res.json()) as { record?: { verdict?: string; evidenceShows?: string } };
+    expect(res.status).toBe(200);
+    expect(body.record?.verdict).toBe("unverified");
+    expect(body.record?.evidenceShows || "").toContain("unasked.ts");
+    expect(body.record?.evidenceShows || "").not.toContain("feature is in the diff");
+  });
+
+  test("a caller-listed path the commit did change is a gap", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFiles(created.id, {
+      "passwordReset.ts": "export function resetForgottenPassword(login: string) {\n  return login.length > 0;\n}\n",
+      "unasked.ts": "export function extra() {\n  return 1;\n}\n",
+    });
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const criterion = "A signed-in user can reset a forgotten password from the login screen";
+    const res = await postClaim(created.id, run.secret, claimBody({
+      commit: sha,
+      claim: criterion,
+      ask: criterion,
+      dev: {
+        diff: "Reset a Forgotten Password landed",
+        buildOk: true,
+        outOfScope: ["unasked.ts"],
+        feature: "Reset a Forgotten Password",
+      },
+    }), {}, { origin: null });
+    const body = (await res.json()) as { record?: { verdict?: string; evidenceShows?: string } };
+    expect(res.status).toBe(200);
+    expect(body.record?.verdict).toBe("gap");
+    expect(body.record?.evidenceShows || "").toContain("unasked.ts");
+  });
+
   test("caller qa that the stored run does not back is unverified", async () => {
     const created = floor();
     enable(created.id, { auditorEnabled: true });
@@ -677,6 +794,36 @@ describe("auditor claim route", () => {
     }, {}, { origin: null });
     expect(planted.status).toBe(200);
     expect(((await planted.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+  });
+
+  test("a test name absent from the stored qa run is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "unrelated qa output");
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    recordStoredQaRun(created.id, { test: "ping.test.ts", raw: "1 passed", commit: sha });
+    const res = await postClaim(created.id, run.secret, {
+      commit: sha,
+      step: "qa",
+      ask: "ping returns ok",
+      claim: "ping returns ok",
+      evidence: [{ type: "commit", ref: sha }],
+      qa: {
+        criteria: [{
+          criterion: "ping returns ok",
+          test: "missing.test.ts",
+          ran: true,
+          reported: "1 passed",
+          raw: "1 passed",
+        }],
+      },
+    }, {}, { origin: null });
+    const body = (await res.json()) as { record?: { verdict?: string; evidenceShows?: string } };
+    expect(res.status).toBe(200);
+    expect(body.record?.verdict).toBe("unverified");
+    expect(body.record?.evidenceShows || "").toContain("missing.test.ts");
+    expect(body.record?.evidenceShows || "").not.toContain("matches raw output");
   });
 
   test("an unreadable qa store and commit is unverified", async () => {

@@ -198,14 +198,11 @@ function judgeDev(input: AuditClaimInput, _evidenceRef: string): { verdict: Clai
   if (!feature) return { verdict: "unverified", evidenceShows: "" };
   const inDiff = dev.diff.includes(feature);
   const builds = dev.buildOk === true;
-  const outside = dev.outOfScope.map((p) => String(p || "").trim()).filter(Boolean);
-  const scoped = outside.length === 0;
   const evidenceShows = [
     inDiff ? "feature is in the diff" : "feature is not in the diff",
     builds ? "build succeeded" : "build did not succeed",
-    scoped ? "no out-of-scope changes" : `out of scope: ${outside.join(", ")}`,
   ].join("; ");
-  if (inDiff && builds && scoped) return { verdict: "match", evidenceShows };
+  if (inDiff && builds) return { verdict: "match", evidenceShows };
   return { verdict: "gap", evidenceShows };
 }
 
@@ -275,38 +272,67 @@ function addedCodeLines(patch: string): string {
 }
 
 /**
- * A match on a stored commit has to be in that commit's real diff.
- * The feature must contain at least half of the claim's content words
- * (minimum 2). Those same criterion words must show up in the commit's
- * changed paths or in non-comment added lines. The feature string does not
- * have to appear verbatim. buildOk requires the changed paths to exist in
- * the commit. An out-of-scope path that the commit changed is not a match.
- * Unreadable commits are unverified.
+ * Paths a commit must not change. Same set the scope guard treats as protected:
+ * git metadata, env files, lockfiles, workflow files, and hook directories.
+ * This does not read the caller's outOfScope list.
  */
-function realCommitSupportsMatch(floor: Floor, commitSha: string, input: AuditClaimInput): boolean {
+function protectedCommitPath(path: string): boolean {
+  return (
+    /(^|\/)\.git(\/|$)/.test(path) ||
+    /(^|\/)\.env(\..*)?$/.test(path) ||
+    /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|Gemfile\.lock|go\.sum)$/.test(path) ||
+    /(^|\/)\.github\/workflows\//.test(path) ||
+    /(^|\/)\.husky\//.test(path)
+  );
+}
+
+function commitTouches(paths: string[], listed: string): boolean {
+  const name = listed.replace(/^\.\//, "").replace(/\/+$/, "");
+  if (!name) return false;
+  return paths.some((path) => path === name || path.startsWith(`${name}/`));
+}
+
+type CommitAssessment = { verdict: ClaimVerdict; evidenceShows: string };
+
+/**
+ * Scope and feature proof come from the commit git shows.
+ * A protected path, or a caller-listed path the commit actually changed, is a gap.
+ * A caller-listed path the commit did not change is unverified.
+ * Evidence text names those paths. It does not repeat the caller's diff.
+ */
+function assessDevCommit(floor: Floor, commitSha: string, input: AuditClaimInput): CommitAssessment {
   const claim = String(input.claim || "").trim();
   const feature = String(input.dev?.feature || claim).trim();
+  const repo = floorRepo(floor);
+  const work = repo ? readCommitWork(repo, commitSha) : null;
+  if (!repo || !work) return { verdict: "unverified", evidenceShows: "commit could not be read" };
+  const changed = work.paths.length ? work.paths.join(", ") : "no files";
+  const callerListed = (input.dev?.outOfScope || []).map((p) => String(p || "").trim()).filter(Boolean);
+  const protectedHits = work.paths.filter(protectedCommitPath);
+  const listedHits = callerListed.filter((listed) => commitTouches(work.paths, listed));
+  const scopeHits = [...new Set([...protectedHits, ...listedHits])];
+  if (scopeHits.length > 0) {
+    return { verdict: "gap", evidenceShows: `commit changed out of scope: ${scopeHits.join(", ")}` };
+  }
+  const listedMissing = callerListed.filter((listed) => !commitTouches(work.paths, listed));
+  if (listedMissing.length > 0) {
+    return { verdict: "unverified", evidenceShows: `commit does not change ${listedMissing.join(", ")}` };
+  }
   const criterionWords = tieWords(claim);
   const required = requiredCriterionWords(criterionWords.length);
-  if (!featureTiedToCriterion(feature, claim)) return false;
-  const repo = floorRepo(floor);
-  if (!repo) return false;
-  const work = readCommitWork(repo, commitSha);
-  if (!work) return false;
+  if (!featureTiedToCriterion(feature, claim) || work.paths.length === 0 || input.dev?.buildOk !== true) {
+    return { verdict: "unverified", evidenceShows: `commit changed ${changed}` };
+  }
   const evidenceText = `${work.paths.join("\n")}\n${addedCodeLines(work.patch)}`;
   const present = new Set(tieWords(evidenceText));
   const covered = criterionWords.filter((word) => present.has(word)).length;
-  if (covered < required) return false;
-  if (work.paths.length === 0) return false;
-  const outside = (input.dev?.outOfScope || []).map((p) => String(p || "").trim()).filter(Boolean);
-  if (work.paths.some((path) => outside.some((banned) => path === banned || path.startsWith(`${banned}/`)))) {
-    return false;
-  }
-  if (input.dev?.buildOk !== true) return false;
+  if (covered < required) return { verdict: "unverified", evidenceShows: `commit changed ${changed}` };
   for (const path of work.paths) {
-    if (gitRead(repo, ["cat-file", "-e", `${commitSha}:${path}`]) == null) return false;
+    if (gitRead(repo, ["cat-file", "-e", `${commitSha}:${path}`]) == null) {
+      return { verdict: "unverified", evidenceShows: "commit could not be read" };
+    }
   }
-  return true;
+  return { verdict: "match", evidenceShows: `commit changed ${changed}` };
 }
 
 export type StoredQaRun = { test: string; raw: string; commit?: string };
@@ -390,27 +416,36 @@ export function _resetQaRunsForTests(): void {
 }
 
 /**
- * A QA match counts only when this process's QA run store has the test and
- * the raw result. Commit contents never back a QA match. A missing or
- * unreadable store is not a match.
+ * A QA match counts only when this process's QA run store has that test name
+ * and the raw result. A test name absent from the store is not a match.
+ * Commit contents never back a QA match. A missing or unreadable store is not
+ * a match. The evidence text names the stored test, not the caller's diff.
  */
-function storedQaBacks(floor: Floor, commitSha: string, input: AuditClaimInput): boolean {
+function assessStoredQa(floor: Floor, commitSha: string, input: AuditClaimInput): CommitAssessment {
   const criteria = input.qa?.criteria;
-  if (!Array.isArray(criteria) || criteria.length === 0) return false;
+  if (!Array.isArray(criteria) || criteria.length === 0) {
+    return { verdict: "unverified", evidenceShows: "no stored qa run" };
+  }
   const runs = readStoredQaRuns(floor.id);
-  if (!runs || runs.length === 0) return false;
+  if (runs === null) return { verdict: "unverified", evidenceShows: "qa run store could not be read" };
+  if (runs.length === 0) return { verdict: "unverified", evidenceShows: "no stored qa run" };
+  const backed: string[] = [];
   for (const row of criteria) {
     const name = String(row?.criterion || "").trim();
     const test = String(row?.test || "").trim();
     const raw = row?.raw == null ? "" : String(row.raw);
     const reported = row?.reported == null ? "" : String(row.reported);
-    if (name.length < MIN_FEATURE_LENGTH || !test || row?.ran !== true || !raw || reported !== raw) return false;
+    const label = test || name || "(no test)";
+    if (name.length < MIN_FEATURE_LENGTH || !test || row?.ran !== true || !raw || reported !== raw) {
+      return { verdict: "unverified", evidenceShows: `no stored qa run for ${label}` };
+    }
     const fromStore = runs.some(
       (saved) => saved.test === test && saved.raw === raw && (!saved.commit || saved.commit === commitSha),
     );
-    if (!fromStore) return false;
+    if (!fromStore) return { verdict: "unverified", evidenceShows: `no stored qa run for ${test}` };
+    backed.push(test);
   }
-  return true;
+  return { verdict: "match", evidenceShows: `stored qa run ${backed.join(", ")}` };
 }
 
 function judgeQa(input: AuditClaimInput): { verdict: ClaimVerdict; evidenceShows: string } {
@@ -522,13 +557,25 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
   const evidenceRef = capText(scrubText(rawEvidenceRef(input.evidence)));
   const judged = judge({ ...input, step, ask, claim }, evidenceRef);
   const commitSha = input.commitSha == null || input.commitSha === "" ? "" : exactCommitSha(input.commitSha);
-  if (judged.verdict === "match") {
-    const commitMissing = Boolean(commitSha) && !evidenceHasCommit(input.evidence, commitSha);
-    const diffMissing =
-      Boolean(commitSha) && DEV_STEPS.has(step) && !realCommitSupportsMatch(floor, commitSha, { ...input, claim });
-    const qaMissing = Boolean(commitSha) && QA_STEPS.has(step) && !storedQaBacks(floor, commitSha, { ...input, claim });
-    if (commitMissing || evidenceContradicts(input.evidence) || diffMissing || qaMissing) {
+  if (!commitSha) {
+    if (judged.verdict === "match") {
       judged.verdict = "unverified";
+      judged.evidenceShows = "no commit to read";
+    }
+  } else if (judged.verdict === "match") {
+    const commitMissing = !evidenceHasCommit(input.evidence, commitSha);
+    const contradicted = evidenceContradicts(input.evidence);
+    if (DEV_STEPS.has(step)) {
+      const assessed = assessDevCommit(floor, commitSha, { ...input, claim });
+      judged.evidenceShows = assessed.evidenceShows;
+      judged.verdict = assessed.verdict === "match" && (commitMissing || contradicted) ? "unverified" : assessed.verdict;
+    } else if (QA_STEPS.has(step)) {
+      const assessed = assessStoredQa(floor, commitSha, { ...input, claim });
+      judged.evidenceShows = assessed.evidenceShows;
+      judged.verdict = assessed.verdict === "match" && (commitMissing || contradicted) ? "unverified" : assessed.verdict;
+    } else if (commitMissing || contradicted) {
+      judged.verdict = "unverified";
+      judged.evidenceShows = "no commit to read";
     }
   }
   const itemId = String(input.itemId || "").trim();
