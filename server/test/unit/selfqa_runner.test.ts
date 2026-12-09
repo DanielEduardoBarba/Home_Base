@@ -43,7 +43,7 @@ function initRepo(dir: string, branch = "development_grok") {
     "bash",
     [
       "-c",
-      `git init -q && git checkout -q -b ${branch} && git config user.email t@t && git config user.name t && echo hi > README && git add README && git commit -q -m init`,
+      `git init -q && git checkout -q -b ${branch} && git config --local user.email t@t && git config --local user.name t && git config --local commit.gpgsign false && git config --local core.fsmonitor false && echo hi > README && git add README && git commit -q -m init`,
     ],
     { cwd: dir, encoding: "utf8" },
   );

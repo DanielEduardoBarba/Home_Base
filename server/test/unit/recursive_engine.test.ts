@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   buildChecklist,
@@ -841,7 +841,10 @@ describe("job start never mutates the user's REAL checkout (Fix 3)", () => {
     dirtyCheckout();
     const lsBeforeStatus = sh(fx.repo, "git", ["ls-files", "-s"]);
     const indexBeforeStatus = readIndex();
-    // git status rewrites the index stat cache. Staged content (ls-files -s) does not move.
+    // git status rewrites the index stat cache when an entry's mtime moved.
+    // A future mtime forces that refresh. Host core.fsmonitor must not be what changes these bytes.
+    const later = new Date(Date.now() + 30_000);
+    utimesSync(join(fx.repo, "staged.txt"), later, later);
     sh(fx.repo, "git", ["status", "--porcelain=v1", "--untracked-files=all"]);
     const indexAfterStatus = readIndex();
     expect(indexBeforeStatus.equals(indexAfterStatus)).toBe(false);
