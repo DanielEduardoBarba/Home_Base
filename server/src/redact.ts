@@ -29,9 +29,21 @@ export function registerExtraValueRedactor(fn: ((s: string) => string) | null): 
   if (!extraValueRedactors.includes(fn)) extraValueRedactors.push(fn);
 }
 
+/** user:pass, token@host, and ?token= in URLs, plus Authorization-style headers. */
+export function redactUrlCredentials(text: string): string {
+  let s = String(text || "");
+  s = s.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1[redacted]@");
+  s = s.replace(/([?&#](?:access_token|token|password|secret|auth|api_key)=)[^&#\s]+/gi, "$1[redacted]");
+  s = s.replace(
+    /\b((?:proxy-)?authorization|x-access-token)\s*[:=]\s*(?:Bearer\s+|Basic\s+)?\S+/gi,
+    "$1: [redacted]",
+  );
+  return s;
+}
+
 /** Strip known secret *values* from a string. */
 export function redactSecrets(text: string): string {
-  let s = String(text || "");
+  let s = redactUrlCredentials(text);
   for (const fn of extraValueRedactors) {
     try {
       s = fn(s);
