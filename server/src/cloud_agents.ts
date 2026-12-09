@@ -9,6 +9,7 @@
  * Whether agents started outside this API appear in GET /v1/agents is
  * unverified. The scene pages that list and shows whatever it returns.
  */
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -119,9 +120,15 @@ type FetchInit = {
 
 type CursorFetch = (url: string, init?: FetchInit) => Promise<Response>;
 
+type RemoteRefs = { heads: string[]; tags: string[] };
+type LsRemoteFn = (repoUrl: string) => Promise<RemoteRefs> | RemoteRefs;
+
 let fetchImpl: CursorFetch = (url, init) => globalThis.fetch(url, init);
 let keyOverride: string | null | undefined;
 let nowOverride: number | null = null;
+let lsRemoteOverride: LsRemoteFn | null = null;
+
+const LS_REMOTE_TIMEOUT_MS = 8000;
 
 export function _setCloudAgentFetchForTests(fn: CursorFetch | null): void {
   fetchImpl = fn || ((url, init) => globalThis.fetch(url, init));
@@ -136,9 +143,15 @@ export function _setCloudAgentNowForTests(ms: number | null): void {
   nowOverride = ms;
 }
 
+/** Test seam for `git ls-remote`. null uses the real git lookup. */
+export function _setCloudAgentLsRemoteForTests(fn: LsRemoteFn | null): void {
+  lsRemoteOverride = fn;
+}
+
 export function _resetCloudAgentsForTests(): void {
   keyOverride = undefined;
   nowOverride = null;
+  lsRemoteOverride = null;
   fetchImpl = (url, init) => globalThis.fetch(url, init);
   const path = STORE_PATH();
   if (existsSync(path)) {
@@ -753,8 +766,13 @@ function looksLikeRemote(token: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(token);
 }
 
-/** One prefix layer. Tags stay put so the caller can refuse them. */
-function peelOneHeadPrefix(text: string): string {
+/**
+ * One prefix layer. Tags stay put so the caller can refuse them.
+ * A bare `<remote>/<branch>` peels only when `peelRemoteSegment` is set, so
+ * `origin/main` becomes `main` while `feature/login` can still be looked up
+ * as itself.
+ */
+function peelOneHeadPrefix(text: string, peelRemoteSegment: boolean): string {
   const lower = text.toLowerCase();
   if (lower.startsWith("refs/tags/")) return text;
   if (lower.startsWith("refs/heads/")) return text.slice("refs/heads/".length).trim();
@@ -774,10 +792,20 @@ function peelOneHeadPrefix(text: string): string {
       const restLower = rest.toLowerCase();
       const nested =
         restLower.startsWith("refs/") || restLower.startsWith("heads/") || restLower.startsWith("remotes/");
-      if (!rest.includes("/") || nested) return rest;
+      if (nested || (peelRemoteSegment && !rest.includes("/"))) return rest;
     }
   }
   return text;
+}
+
+function peelUntilStable(raw: string, peelRemoteSegment: boolean): string {
+  let text = raw.trim();
+  for (let i = 0; i < 8; i++) {
+    const next = peelOneHeadPrefix(text, peelRemoteSegment);
+    if (next === text) break;
+    text = next;
+  }
+  return text.trim();
 }
 
 /**
@@ -786,34 +814,88 @@ function peelOneHeadPrefix(text: string): string {
  * refs/remotes/origin/heads/main and origin/refs/heads/main collapse to the branch.
  */
 function peelHeadPrefixes(raw: string): string {
-  let text = raw.trim();
-  for (let i = 0; i < 8; i++) {
-    const next = peelOneHeadPrefix(text);
-    if (next === text) break;
-    text = next;
+  return peelUntilStable(raw, true);
+}
+
+function branchNameOk(name: string): boolean {
+  if (!name || name === "head") return false;
+  if (name.startsWith("refs/") || name.startsWith("-") || name.endsWith("/") || name.endsWith(".") || name.endsWith(".lock")) {
+    return false;
   }
-  return text.trim();
+  if (name.includes("//") || !/^[a-z0-9][a-z0-9._/-]*$/.test(name)) return false;
+  return true;
 }
 
 /**
- * Prefixes, including remotes/<remote>/ and nested ref forms, are stripped
- * before the protected-branch check. The result is trimmed and lowercased.
- * Tags, SHAs, HEAD, and revision syntax are not branch names.
+ * Prefixes are stripped, then the name is trimmed and lowercased.
+ * `name` is what the protected-branch check sees (`origin/main` → `main`).
+ * `lookups` are the remote branch names that may satisfy `refs/heads/<name>`,
+ * including a real nested branch such as `feature/login`.
+ * Hex is not special: a branch may be named `cafe123`.
+ * Tags, HEAD, and revision syntax are not branch names.
  */
-function normalizeHeadRef(raw: string): { ok: true; name: string } | { ok: false } {
+function normalizeHeadRef(raw: string): { ok: true; name: string; lookups: string[] } | { ok: false } {
   const trimmed = String(raw).trim();
   if (!trimmed || hasRevisionSyntax(trimmed)) return { ok: false };
   if (trimmed.toLowerCase().startsWith("refs/tags/")) return { ok: false };
   const peeled = peelHeadPrefixes(trimmed);
+  const explicit = peelUntilStable(trimmed, false);
   if (!peeled || hasRevisionSyntax(peeled) || peeled.toLowerCase().startsWith("refs/tags/")) return { ok: false };
+  if (!explicit || hasRevisionSyntax(explicit) || explicit.toLowerCase().startsWith("refs/tags/")) return { ok: false };
   const name = peeled.trim().toLowerCase();
-  if (!name || name === "head") return { ok: false };
-  if (/^[0-9a-f]{40}$/.test(name) || /^[0-9a-f]{64}$/.test(name)) return { ok: false };
-  if (name.startsWith("refs/") || name.startsWith("-") || name.endsWith("/") || name.endsWith(".") || name.endsWith(".lock")) {
-    return { ok: false };
+  const also = explicit.trim().toLowerCase();
+  if (!branchNameOk(name) || !branchNameOk(also)) return { ok: false };
+  const lookups = name === also ? [name] : [name, also];
+  return { ok: true, name, lookups };
+}
+
+function parseLsRemote(text: string): RemoteRefs {
+  const heads: string[] = [];
+  const tags: string[] = [];
+  for (const line of text.split("\n")) {
+    const tab = line.indexOf("\t");
+    if (tab < 0) continue;
+    const ref = line.slice(tab + 1).trim();
+    if (ref.startsWith("refs/heads/")) heads.push(ref.slice("refs/heads/".length));
+    else if (ref.startsWith("refs/tags/")) {
+      let tag = ref.slice("refs/tags/".length);
+      if (tag.endsWith("^{}")) tag = tag.slice(0, -3);
+      if (tag) tags.push(tag);
+    }
   }
-  if (name.includes("//") || !/^[a-z0-9][a-z0-9._/-]*$/.test(name)) return { ok: false };
-  return { ok: true, name };
+  return { heads, tags };
+}
+
+function lsRemoteEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  env.GIT_TERMINAL_PROMPT = "0";
+  env.GCM_INTERACTIVE = "Never";
+  return env;
+}
+
+/** Real `git ls-remote --heads --tags`. Throws when git cannot answer. Stderr is discarded. */
+function gitLsRemote(repoUrl: string): RemoteRefs {
+  const result = spawnSync("git", ["ls-remote", "--heads", "--tags", "--", repoUrl], {
+    encoding: "utf8",
+    timeout: LS_REMOTE_TIMEOUT_MS,
+    maxBuffer: 32 * 1024 * 1024,
+    env: lsRemoteEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  if (result.error || result.status !== 0) throw new Error("ls-remote failed");
+  return parseLsRemote(result.stdout || "");
+}
+
+async function listRemoteRefs(repoUrl: string): Promise<RemoteRefs> {
+  if (lsRemoteOverride) return await lsRemoteOverride(repoUrl);
+  return gitLsRemote(repoUrl);
+}
+
+function refIsRemoteBranch(norm: { lookups: string[] }, listing: RemoteRefs): boolean {
+  const heads = new Set(listing.heads.map((h) => h.trim().toLowerCase()).filter(Boolean));
+  const tags = new Set(listing.tags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+  return norm.lookups.some((name) => heads.has(name) && !tags.has(name));
 }
 
 function requestedHeadRefs(input: Record<string, unknown>): string[] {
@@ -827,15 +909,33 @@ function requestedHeadRefs(input: Record<string, unknown>): string[] {
   return heads;
 }
 
-function assertBranchAllowed(input: Record<string, unknown>, actor: Actor): void {
+/**
+ * Protected names refuse as protected_branch before any lookup.
+ * Everything else must be an existing remote branch (`refs/heads/<name>`)
+ * and not a tag. A failed, timed-out, or unauthenticated ls-remote refuses
+ * as not_a_branch. No approval card and no Cursor call either way.
+ */
+async function assertBranchAllowed(input: Record<string, unknown>, actor: Actor, repoUrl: string): Promise<void> {
   const store = readStore();
   const blocked = protectedSet(store.settings.protectedExtras);
   const workOn = input.workOnCurrentBranch === true || String(input.workOnCurrentBranch || "").toLowerCase() === "true";
   if (workOn) deny("protected_branch", 403, actor, "Refused to use a protected branch as the head");
+  const accepted: Array<{ lookups: string[] }> = [];
   for (const raw of requestedHeadRefs(input)) {
     const norm = normalizeHeadRef(raw);
-    if (!norm.ok || blocked.has(norm.name)) {
-      deny("protected_branch", 403, actor, "Refused to use a protected branch as the head");
+    if (!norm.ok) deny("not_a_branch", 403, actor, "Refused a starting ref that is not a branch");
+    if (blocked.has(norm.name)) deny("protected_branch", 403, actor, "Refused to use a protected branch as the head");
+    accepted.push(norm);
+  }
+  let listing: RemoteRefs;
+  try {
+    listing = await listRemoteRefs(repoUrl);
+  } catch {
+    deny("not_a_branch", 403, actor, "Refused a starting ref that is not a branch");
+  }
+  for (const norm of accepted) {
+    if (!refIsRemoteBranch(norm, listing)) {
+      deny("not_a_branch", 403, actor, "Refused a starting ref that is not a branch");
     }
   }
 }
@@ -1269,7 +1369,7 @@ export async function launchCloudAgent(input: Record<string, unknown>, actor: Ac
   const repoUrl = assertAllowedRepo(String(input.repoUrl || input.repo || ""), actor);
   const startingRef = String(input.startingRef || "").trim();
   if (!startingRef) deny("starting_ref_required", 400, actor, "startingRef is required");
-  assertBranchAllowed(input, actor);
+  await assertBranchAllowed(input, actor, repoUrl);
   const promptText = promptFrom(input);
   if (!promptText) deny("prompt_required", 400, actor, "prompt is required");
   const model = String(input.model || "").trim();
