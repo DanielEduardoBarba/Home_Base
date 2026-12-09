@@ -3,7 +3,7 @@
  * and never prints the planted key.
  */
 import { beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { app } from "../../src/app";
 import * as auth from "../../src/auth";
@@ -915,15 +915,19 @@ describe("cloud agents", () => {
     });
     const failed = JSON.parse(String(await launch({ repoUrl: REPO, startingRef: "feature", prompt: "no" }))) as {
       error?: string;
+      message?: string;
     };
-    expect(failed).toMatchObject({ ok: false, error: "not_a_branch" });
+    expect(failed).toMatchObject({ ok: false, error: "branch_lookup_failed" });
+    expect(failed.message).toContain("ls-remote unavailable");
     const humanFail = await human("POST", "/api/cloud-agents", {
       repoUrl: REPO,
       startingRef: "qa-feature",
       prompt: "no",
     });
     expect(humanFail.status).toBe(403);
-    expect(await humanFail.json()).toMatchObject({ detail: { code: "not_a_branch" } });
+    expect(await humanFail.json()).toMatchObject({
+      detail: { code: "branch_lookup_failed", message: expect.stringContaining("ls-remote unavailable") },
+    });
     expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
     expect(createPosts().length).toBe(0);
 
@@ -960,5 +964,78 @@ describe("cloud agents", () => {
     }
     expect(listPending().filter((p) => p.kind === "cloud_agent")).toHaveLength(3);
     expect(createPosts().length).toBe(3);
+  });
+
+  test("branch lookup failure redacts a credential in the remote URL", async () => {
+    await passKey();
+    openCaps();
+    calls = [];
+    const secret = "hb-lookup-token-991";
+    const credUrl = `https://x-access-token:${secret}@github.com/Example/Repo.git`;
+    let seen = "";
+    _setCloudAgentLsRemoteForTests(async (repoUrl) => {
+      seen = repoUrl;
+      throw new Error(
+        `fatal: unable to access '${repoUrl}': authentication failed Authorization: Bearer ${secret}`,
+      );
+    });
+    const lines: string[] = [];
+    const origErr = console.error;
+    const origLog = console.log;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map((part) => String(part)).join(" "));
+      origErr(...args);
+    };
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map((part) => String(part)).join(" "));
+      origLog(...args);
+    };
+    try {
+      const launch = buildMcpTools().homebase_cloud_agent_launch!.execute!;
+      const mcpText = String(await launch({ repoUrl: credUrl, startingRef: "feature", prompt: "no" }));
+      const mcp = JSON.parse(mcpText) as { ok?: boolean; error?: string; message?: string };
+      expect(mcp).toMatchObject({ ok: false, error: "branch_lookup_failed" });
+      expect(mcp.message).toContain("[redacted]");
+      expect(mcp.message).toContain("authentication failed");
+
+      const res = await human("POST", "/api/cloud-agents", {
+        repoUrl: credUrl,
+        startingRef: "feature",
+        prompt: "no",
+      });
+      expect(res.status).toBe(403);
+      const body = await res.json();
+      expect(body).toMatchObject({
+        detail: { code: "branch_lookup_failed" },
+      });
+      expect(String((body as { detail?: { message?: string } }).detail?.message)).toContain("[redacted]");
+
+      const onDisk: string[] = [];
+      for (const sub of ["activity", "logs"]) {
+        try {
+          for (const name of readdirSync(join(RUNTIME_DIR, sub))) {
+            onDisk.push(readFileSync(join(RUNTIME_DIR, sub, name), "utf8"));
+          }
+        } catch {
+          /* no files yet */
+        }
+      }
+      const blob = [
+        mcpText,
+        JSON.stringify(body),
+        JSON.stringify(listPending()),
+        JSON.stringify(cloudEvents()),
+        lines.join("\n"),
+        onDisk.join("\n"),
+      ].join("\n");
+      expect(seen.includes(secret)).toBe(true);
+      expect(blob.includes(secret)).toBe(false);
+      expect(blob.includes("branch_lookup_failed")).toBe(true);
+      expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
+      expect(createPosts().length).toBe(0);
+    } finally {
+      console.error = origErr;
+      console.log = origLog;
+    }
   });
 });

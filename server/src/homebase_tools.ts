@@ -4526,6 +4526,9 @@ export function buildHomebaseTools(
           json({
             ok: false,
             error: e instanceof cloud.CloudAgentError ? e.code : "error",
+            ...(e instanceof cloud.CloudAgentError
+              ? { message: cloud.scrubCloudText(e.message) }
+              : {}),
           }),
         );
       tools.homebase_cloud_agent_launch = {

@@ -339,8 +339,9 @@ function audit(
 }
 
 function deny(code: string, status: number, actor: Actor, summary?: string): never {
-  audit("cloud_agent_denied", summary || `Cloud agent refused (${code})`, { code }, actor);
-  throw new CloudAgentError(status, code);
+  const safe = scrubCloudText(summary || `Cloud agent refused (${code})`).replace(/\s+/g, " ").trim().slice(0, 400);
+  audit("cloud_agent_denied", safe || `Cloud agent refused (${code})`, { code }, actor);
+  throw new CloudAgentError(status, code, code === "branch_lookup_failed" ? safe || "git ls-remote failed" : undefined);
 }
 
 function requireProvider(actor: Actor): void {
@@ -873,7 +874,25 @@ function lsRemoteEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** Real `git ls-remote --heads --tags`. Throws when git cannot answer. Stderr is discarded. */
+function gitLsRemoteFailureText(result: {
+  error?: Error | null;
+  stderr?: string | null;
+  status?: number | null;
+}): string {
+  const parts: string[] = [];
+  const err = result.error as NodeJS.ErrnoException | null | undefined;
+  if (err?.code === "ETIMEDOUT" || (err?.message && /timed out/i.test(err.message))) {
+    parts.push("git ls-remote timed out");
+  } else if (err?.message) {
+    parts.push(err.message);
+  }
+  const stderr = String(result.stderr || "").trim();
+  if (stderr) parts.push(stderr);
+  if (result.status != null && result.status !== 0) parts.push(`git ls-remote exited ${result.status}`);
+  return parts.join(" ").replace(/\s+/g, " ").trim() || "git ls-remote failed";
+}
+
+/** Real `git ls-remote --heads --tags`. Throws with git's text when it cannot answer. */
 function gitLsRemote(repoUrl: string): RemoteRefs {
   const result = spawnSync("git", ["ls-remote", "--heads", "--tags", "--", repoUrl], {
     encoding: "utf8",
@@ -883,7 +902,7 @@ function gitLsRemote(repoUrl: string): RemoteRefs {
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
-  if (result.error || result.status !== 0) throw new Error("ls-remote failed");
+  if (result.error || result.status !== 0) throw new Error(gitLsRemoteFailureText(result));
   return parseLsRemote(result.stdout || "");
 }
 
@@ -911,9 +930,10 @@ function requestedHeadRefs(input: Record<string, unknown>): string[] {
 
 /**
  * Protected names refuse as protected_branch before any lookup.
- * Everything else must be an existing remote branch (`refs/heads/<name>`)
- * and not a tag. A failed, timed-out, or unauthenticated ls-remote refuses
- * as not_a_branch. No approval card and no Cursor call either way.
+ * A bad shape, a missing branch, or a name that is also a tag is not_a_branch.
+ * When ls-remote throws, times out, or git exits non-zero, the refusal is
+ * branch_lookup_failed and carries git's text with credentials removed.
+ * No approval card and no Cursor call on either refusal.
  */
 async function assertBranchAllowed(input: Record<string, unknown>, actor: Actor, repoUrl: string): Promise<void> {
   const store = readStore();
@@ -930,8 +950,9 @@ async function assertBranchAllowed(input: Record<string, unknown>, actor: Actor,
   let listing: RemoteRefs;
   try {
     listing = await listRemoteRefs(repoUrl);
-  } catch {
-    deny("not_a_branch", 403, actor, "Refused a starting ref that is not a branch");
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err || "");
+    deny("branch_lookup_failed", 403, actor, raw.replace(/\s+/g, " ").trim() || "git ls-remote failed");
   }
   for (const norm of accepted) {
     if (!refIsRemoteBranch(norm, listing)) {
@@ -1366,10 +1387,11 @@ function promptFrom(input: Record<string, unknown>): string {
 export async function launchCloudAgent(input: Record<string, unknown>, actor: Actor): Promise<Record<string, unknown>> {
   requireProvider(actor);
   requireKeyPass(actor);
-  const repoUrl = assertAllowedRepo(String(input.repoUrl || input.repo || ""), actor);
+  const suppliedRepo = String(input.repoUrl || input.repo || "");
+  const repoUrl = assertAllowedRepo(suppliedRepo, actor);
   const startingRef = String(input.startingRef || "").trim();
   if (!startingRef) deny("starting_ref_required", 400, actor, "startingRef is required");
-  await assertBranchAllowed(input, actor, repoUrl);
+  await assertBranchAllowed(input, actor, suppliedRepo.trim());
   const promptText = promptFrom(input);
   if (!promptText) deny("prompt_required", 400, actor, "prompt is required");
   const model = String(input.model || "").trim();
