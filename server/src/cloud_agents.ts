@@ -56,7 +56,7 @@ const FOLLOWUP_SCOPE_KEYS = [
   "targetBranch",
 ] as const;
 
-const HEAD_KEYS = ["branch", "branchName", "head", "targetBranch"] as const;
+const HEAD_KEYS = ["branch", "branchName", "head", "targetBranch", "startingRef"] as const;
 
 export type Actor = "human" | "bot" | "mcp";
 export type KeyCheck = "unknown" | "pass" | "fail";
@@ -745,21 +745,22 @@ function assertAllowedRepo(repoUrl: string, actor: Actor): string {
   return normalized!;
 }
 
-function requestedHead(input: Record<string, unknown>): string {
+function requestedHeads(input: Record<string, unknown>): string[] {
+  const heads: string[] = [];
   for (const key of HEAD_KEYS) {
-    if (input[key] !== undefined && input[key] !== null && String(input[key]).trim()) {
-      return String(input[key]).trim();
-    }
+    const raw = input[key];
+    if (raw === undefined || raw === null) continue;
+    const text = String(raw).trim().toLowerCase();
+    if (text) heads.push(text);
   }
-  return "";
+  return heads;
 }
 
 function assertBranchAllowed(input: Record<string, unknown>, actor: Actor): void {
   const store = readStore();
   const blocked = protectedSet(store.settings.protectedExtras);
   const workOn = input.workOnCurrentBranch === true || String(input.workOnCurrentBranch || "").toLowerCase() === "true";
-  const head = requestedHead(input).toLowerCase();
-  if (workOn || (head && blocked.has(head))) {
+  if (workOn || requestedHeads(input).some((head) => blocked.has(head))) {
     deny("protected_branch", 403, actor, "Refused to use a protected branch as the head");
   }
 }
