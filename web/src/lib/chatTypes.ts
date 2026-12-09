@@ -172,6 +172,8 @@ export type PendingApproval = {
   createdAt?: number
   connector?: ApprovalConnectorMeta
   draft?: ApprovalDraft
+  /** Set when the server refused approve/dismiss. The card stays up with this text. */
+  resolveError?: string
 }
 
 export type ChatTab = {

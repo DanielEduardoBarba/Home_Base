@@ -104,6 +104,11 @@ export function BotMcpAuthCard({
           {error}
         </p>
       ) : null}
+      {approval.resolveError ? (
+        <p className="hb-bots-error" role="alert">
+          {approval.resolveError}
+        </p>
+      ) : null}
 
       <div className="hb-botchat-card-actions">
         <button

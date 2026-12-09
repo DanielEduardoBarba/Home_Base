@@ -994,6 +994,11 @@ export function BotChatPanel({
             <p className="hb-botchat-card-hint">
               Sign in on the page itself — never type a password into this chat.
             </p>
+            {assist.resolveError ? (
+              <p className="hb-bots-error" role="alert">
+                {assist.resolveError}
+              </p>
+            ) : null}
             <div className="hb-botchat-card-actions">
               <button type="button" className="hb-btn hb-btn-primary hb-btn-sm" onClick={() => openBrowser(true)}>
                 Take over
@@ -1043,6 +1048,11 @@ export function BotChatPanel({
                 {isPrefs ? 'Approve this change?' : isMode ? 'Switch mode?' : 'Allow this action?'}
               </strong>
               <p>{ap.detail || ap.tool}</p>
+              {ap.resolveError ? (
+                <p className="hb-bots-error" role="alert">
+                  {ap.resolveError}
+                </p>
+              ) : null}
               <div className="hb-botchat-card-actions">
                 <button
                   type="button"
