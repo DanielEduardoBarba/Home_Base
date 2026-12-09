@@ -170,6 +170,8 @@ export type PendingApproval = {
   cwd?: string
   chatId?: string
   createdAt?: number
+  /** Epoch ms. Unattended cards carry the server deadline; a past value is no longer pending. */
+  expiresAt?: number
   connector?: ApprovalConnectorMeta
   draft?: ApprovalDraft
   /** Set when the server refused approve/dismiss. The card stays up with this text. */

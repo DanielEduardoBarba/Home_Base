@@ -104,6 +104,11 @@ export function listPendingUnattendedCards(): UnattendedCard[] {
   return readStore().cards.filter((c) => c.status === "pending");
 }
 
+/** Cards already stored as expired (does not expire due cards itself). */
+export function listExpiredUnattendedCards(): UnattendedCard[] {
+  return readStore().cards.filter((c) => c.status === "expired");
+}
+
 function expireDue(now: number): void {
   const s = readStore();
   let n = 0;

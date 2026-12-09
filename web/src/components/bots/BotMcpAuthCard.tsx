@@ -6,6 +6,7 @@
  */
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { api } from '../../lib/api'
+import { approvalActionsLocked } from '../../lib/approvalResolved'
 import type { PendingApproval } from '../../lib/chatTypes'
 import {
   mcpAuthCanAuthorize,
@@ -38,10 +39,11 @@ export function BotMcpAuthCard({
   }, [approval.id])
 
   const canAuth = mcpAuthCanAuthorize(missing, values) && !!targetBotId
+  const locked = approvalActionsLocked(approval)
 
   const authorize = async (e?: FormEvent) => {
     e?.preventDefault()
-    if (!canAuth || busy) return
+    if (!canAuth || busy || locked) return
     setBusy(true)
     setError('')
     try {
@@ -114,15 +116,18 @@ export function BotMcpAuthCard({
         <button
           type="submit"
           className="hb-btn hb-btn-primary hb-btn-sm"
-          disabled={!canAuth || busy}
+          disabled={!canAuth || busy || locked}
         >
           {busy ? 'Saving…' : missing.length ? 'Save & Authorize' : 'Approve / Authorize'}
         </button>
         <button
           type="button"
           className="hb-btn hb-btn-ghost hb-btn-sm"
-          disabled={busy}
-          onClick={() => onResolve(approval.id, false)}
+          disabled={busy || locked}
+          onClick={() => {
+            if (locked) return
+            onResolve(approval.id, false)
+          }}
         >
           Deny
         </button>

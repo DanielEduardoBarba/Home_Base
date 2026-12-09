@@ -25,6 +25,7 @@ import { botHistoryLoadState } from '../../lib/botChatHistoryFlow'
 import { applyMention, mentionOptions, mentionQueryAt } from '../../lib/botMentions'
 import { fileToCompressedChatImage, formatMb } from '../../lib/chatImageCompress'
 import { renderableImages } from '../../lib/chatMerge'
+import { approvalActionsLocked } from '../../lib/approvalResolved'
 import { chatImageSrc, type ChatImage } from '../../lib/chatTypes'
 import { ATTACH_ACCEPT, fileSizeLabel, isAllowedAttachment, planDraftFiles, type DraftFile } from '../../lib/botChatFiles'
 import { ChatMarkdown } from '../ChatMarkdown'
@@ -1006,6 +1007,7 @@ export function BotChatPanel({
               <button
                 type="button"
                 className="hb-btn hb-btn-ghost hb-btn-sm"
+                disabled={approvalActionsLocked(assist)}
                 onClick={() => resolveApproval(assist.id, true)}
               >
                 I&apos;m done, continue
@@ -1013,6 +1015,7 @@ export function BotChatPanel({
               <button
                 type="button"
                 className="hb-btn hb-btn-ghost hb-btn-sm"
+                disabled={approvalActionsLocked(assist)}
                 onClick={() => resolveApproval(assist.id, false)}
               >
                 Skip
@@ -1057,6 +1060,7 @@ export function BotChatPanel({
                 <button
                   type="button"
                   className="hb-btn hb-btn-primary hb-btn-sm"
+                  disabled={approvalActionsLocked(ap)}
                   onClick={() => resolveApproval(ap.id, true)}
                 >
                   {isMode ? 'Switch' : 'Approve'}
@@ -1064,6 +1068,7 @@ export function BotChatPanel({
                 <button
                   type="button"
                   className="hb-btn hb-btn-ghost hb-btn-sm"
+                  disabled={approvalActionsLocked(ap)}
                   onClick={() => resolveApproval(ap.id, false)}
                 >
                   {isMode ? 'Stay' : 'Deny'}

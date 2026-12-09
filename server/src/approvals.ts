@@ -5,6 +5,7 @@ import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import {
   findPendingParkedAsk,
   getUnattendedCard,
+  listExpiredUnattendedCards,
   listPendingUnattendedCards,
   patchUnattendedCard,
   releaseCurrentRun,
@@ -108,6 +109,35 @@ export function setPolicy(p: string): "ask" | "auto" {
   return policy;
 }
 
+/**
+ * Drop in-memory cards whose disk record is no longer pending.
+ * The disk status is the source of truth after expiry; the in-memory copy can
+ * still carry the original future expiresAt and would otherwise be listed as pending.
+ * The live timer is left alone while the disk card is still pending.
+ */
+function takeTerminalUnattendedFromMemory(): void {
+  for (const [id, p] of [...pending.entries()]) {
+    if (!p.unattended) continue;
+    const stored = getUnattendedCard(id);
+    if (!stored || stored.status === "pending") continue;
+    clearTimeout(p.timer);
+    pending.delete(id);
+  }
+}
+
+function pendingCardVisible(p: Pending, now: number): boolean {
+  if (!p.unattended) return true;
+  const stored = getUnattendedCard(p.id);
+  if (stored && stored.status !== "pending") return false;
+  const deadline = stored?.expiresAt ?? p.expiresAt;
+  return !expiresAtElapsed(deadline, now);
+}
+
+/** An expired card must not keep advertising the deadline it was given when it was still pending. */
+function expiredReportedExpiresAt(expiresAt: number, now: number): number {
+  return expiresAt > now ? now : expiresAt;
+}
+
 export function listPending(): Array<{
   id: string;
   kind: string;
@@ -124,7 +154,9 @@ export function listPending(): Array<{
   expiresAt?: number;
 }> {
   ensureHydrated();
-  return [...pending.values()].map(
+  takeTerminalUnattendedFromMemory();
+  const now = Date.now();
+  return [...pending.values()].filter((p) => pendingCardVisible(p, now)).map(
     ({ id, kind, tool, detail, command, cwd, agentId, chatId, createdAt, connector, draft, unattended, expiresAt }) => ({
       id,
       kind,
@@ -248,6 +280,10 @@ export function listParkedAndPendingApprovals(): Array<{
     projectId?: string;
   }> = [];
   const seen = new Set<string>();
+  // Expire due cards on disk before reconciling, so a past deadline is status
+  // "expired" and is not shadowed by the in-memory card's original expiresAt.
+  const pendingDisk = listPendingUnattendedCards();
+  takeTerminalUnattendedFromMemory();
   const add = (c: {
     id: string;
     botId?: string;
@@ -278,8 +314,16 @@ export function listParkedAndPendingApprovals(): Array<{
       ...(c.projectId ? { projectId: c.projectId } : {}),
     });
   };
-  for (const c of listPendingUnattendedCards()) add(c);
+  for (const c of pendingDisk) add(c);
   for (const c of listPending()) add({ ...c, status: "pending" });
+  const now = Date.now();
+  for (const c of listExpiredUnattendedCards()) {
+    add({
+      ...c,
+      status: "expired",
+      expiresAt: expiredReportedExpiresAt(c.expiresAt, now),
+    });
+  }
   return out;
 }
 

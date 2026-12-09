@@ -8,6 +8,7 @@ import { handleCursorMessage } from "../../src/cursor";
 import {
   APPROVAL_EXPIRED_ERROR,
   _reloadUnattendedApprovalsForTests,
+  listParkedAndPendingApprovals,
   listPending,
   requestApproval,
   resolveApproval,
@@ -133,5 +134,53 @@ describe("approval expiry is enforced when the human decides", () => {
 
     await _awaitLastUnattendedRunForTests();
     expect(runs).toEqual([]);
+  });
+
+  test("a card expired on disk is not pending in the UI list or the operator list", async () => {
+    const id = await park("list-after-disk-expiry");
+    const future = listPending().find((p) => p.id === id)!.expiresAt!;
+    expect(future).toBeGreaterThan(Date.now());
+    const past = Date.now() - 2_000;
+    patchUnattendedCard(id, { status: "expired", expiresAt: past });
+
+    // Home and back reads listPending(). The expired card must not come back as pending.
+    expect(listPending().some((p) => p.id === id)).toBe(false);
+
+    const row = listParkedAndPendingApprovals().find((c) => c.id === id);
+    expect(row?.state).toBe("expired");
+    expect(row?.expiresAt).toBe(past);
+    expect(row?.expiresAt).not.toBe(future);
+  });
+
+  test("operator list does not keep the old future expiresAt after the disk card is expired", async () => {
+    const id = await park("list-expired-no-future-deadline");
+    const future = listPending().find((p) => p.id === id)!.expiresAt!;
+    expect(future).toBeGreaterThan(Date.now());
+    // Status flipped on disk; the in-memory card still has the original future expiresAt.
+    patchUnattendedCard(id, { status: "expired" });
+
+    const row = listParkedAndPendingApprovals().find((c) => c.id === id);
+    expect(row?.state).toBe("expired");
+    expect(row!.expiresAt).toBeLessThanOrEqual(Date.now());
+    expect(row?.expiresAt).not.toBe(future);
+    expect(listPending().some((p) => p.id === id)).toBe(false);
+  });
+
+  test("an elapsed disk deadline is reported expired, not as the in-memory future expiresAt", async () => {
+    const id = await park("list-elapsed-deadline");
+    const future = listPending().find((p) => p.id === id)!.expiresAt!;
+    const past = Date.now() - 3_000;
+    patchUnattendedCard(id, { expiresAt: past });
+    expect(getUnattendedCard(id)?.status).toBe("pending");
+
+    const row = listParkedAndPendingApprovals().find((c) => c.id === id);
+    expect(row?.state).toBe("expired");
+    expect(row?.expiresAt).toBe(past);
+    expect(row?.expiresAt).not.toBe(future);
+    expect(listPending().some((p) => p.id === id)).toBe(false);
+    // Listing must not change the refusal sentence for a card that is still pending when decided.
+    const fresh = await park("decide-without-listing-first");
+    patchUnattendedCard(fresh, { expiresAt: Date.now() - 50 });
+    expect(resolveApproval(fresh, true)).toEqual({ ok: false, error: APPROVAL_EXPIRED_ERROR });
   });
 });

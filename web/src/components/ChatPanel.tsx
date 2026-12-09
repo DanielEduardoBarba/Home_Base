@@ -23,7 +23,13 @@ import {
   historyBackfillTimedOut,
   type BotHistoryBackfillState,
 } from '../lib/botHistoryBackfill'
-import { applyApprovalResolved } from '../lib/approvalResolved'
+import {
+  applyApprovalResolved,
+  applyServerPendingApprovals,
+  approvalActionsLocked,
+  armApprovalNoticeClear,
+  isApprovalExpiryNotice,
+} from '../lib/approvalResolved'
 import { api, wsUrl } from '../lib/api'
 import { BrowserDock } from './BrowserDock'
 import { ChatMarkdown, copyText } from './ChatMarkdown'
@@ -1161,6 +1167,14 @@ export function ChatPanel({
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
   /** Cards taken off the list on click, so a refused resolve can put them back. */
   const removedApprovalsRef = useRef(new Map<string, PendingApproval>())
+  /** Clears the expiry error line; the card keeps its own resolveError. */
+  const expiryNoticeTimer = useRef<{ id: number | null }>({ id: null })
+  useEffect(
+    () => () => {
+      if (expiryNoticeTimer.current.id != null) window.clearTimeout(expiryNoticeTimer.current.id)
+    },
+    [],
+  )
   const [mode, setMode] = useState<ChatMode>(() => {
     try {
       return normalizeUiMode(localStorage.getItem(MODE_STORAGE_KEY) || 'agent')
@@ -1406,6 +1420,10 @@ export function ChatPanel({
     historyFlight.current = ''
     clearHistoryTimers()
     setHistoryState(createHistoryBackfillState())
+    if (expiryNoticeTimer.current.id != null) {
+      window.clearTimeout(expiryNoticeTimer.current.id)
+      expiryNoticeTimer.current.id = null
+    }
     setError('')
     setStreaming(false)
     setPhase('idle', '')
@@ -1956,7 +1974,8 @@ export function ChatPanel({
               setApprovalPolicy(msg.approvalPolicy)
             }
             if (Array.isArray(msg.pendingApprovals)) {
-              setPendingApprovals(msg.pendingApprovals as PendingApproval[])
+              const incoming = msg.pendingApprovals as PendingApproval[]
+              setPendingApprovals((prev) => applyServerPendingApprovals(prev, incoming))
             }
             if (msg.configured === false) {
               setError(
@@ -2076,7 +2095,17 @@ export function ChatPanel({
               const removed = id ? removedApprovalsRef.current.get(id) : undefined
               const applied = applyApprovalResolved(prev, msg, removed)
               if (applied.notice) setError(applied.notice)
-              else if (id) removedApprovalsRef.current.delete(id)
+              else {
+                if (id) removedApprovalsRef.current.delete(id)
+                setError((cur) => (isApprovalExpiryNotice(cur) ? '' : cur))
+              }
+              armApprovalNoticeClear(
+                applied.notice,
+                setError,
+                expiryNoticeTimer.current,
+                (fn, ms) => window.setTimeout(fn, ms),
+                (t) => window.clearTimeout(t),
+              )
               return applied.pending
             })
           } else if (msg.type === 'approval-policy') {
@@ -2929,6 +2958,7 @@ export function ChatPanel({
   }
 
   function decideApproval(id: string, decision: 'allow' | 'deny') {
+    if (approvalActionsLocked(pendingApprovals.find((p) => p.id === id))) return
     const ws = wsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       setError('Not connected — the approval was not sent. Try again.')
@@ -4378,14 +4408,16 @@ export function ChatPanel({
             <div className="flex gap-2">
               <button
                 type="button"
-                className="flex-1 rounded-lg hb-btn-primary text-xs font-semibold py-1.5 border-0"
+                className="flex-1 rounded-lg hb-btn-primary text-xs font-semibold py-1.5 border-0 disabled:opacity-40"
+                disabled={approvalActionsLocked(ap)}
                 onClick={() => decideApproval(ap.id, 'allow')}
               >
                 {modeSwitch ? 'Switch' : browserAssist ? 'Done' : 'Allow'}
               </button>
               <button
                 type="button"
-                className="flex-1 rounded-lg border border-danger/50 text-danger text-xs font-semibold py-1.5"
+                className="flex-1 rounded-lg border border-danger/50 text-danger text-xs font-semibold py-1.5 disabled:opacity-40"
+                disabled={approvalActionsLocked(ap)}
                 onClick={() => decideApproval(ap.id, 'deny')}
               >
                 {modeSwitch ? 'Stay' : browserAssist ? 'Cancel' : 'Deny'}

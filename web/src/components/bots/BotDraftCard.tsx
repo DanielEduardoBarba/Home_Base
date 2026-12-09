@@ -6,6 +6,7 @@
  * Decline is final. Stacks and wraps at 390px.
  */
 import { useState } from 'react'
+import { approvalActionsLocked } from '../../lib/approvalResolved'
 import type { PendingApproval } from '../../lib/chatTypes'
 import {
   DRAFT_APPROVE_LABEL,
@@ -28,8 +29,9 @@ export function BotDraftCard({
   const draft = approval.draft
   const [busy, setBusy] = useState(false)
   if (!draft) return null
+  const locked = approvalActionsLocked(approval)
   const decide = (allow: boolean) => {
-    if (busy) return
+    if (busy || locked) return
     setBusy(true)
     onResolve(approval.id, allow)
   }
@@ -63,7 +65,7 @@ export function BotDraftCard({
         <button
           type="button"
           className="hb-btn hb-btn-primary hb-btn-sm"
-          disabled={busy}
+          disabled={busy || locked}
           onClick={() => decide(true)}
         >
           {busy ? 'Working…' : DRAFT_APPROVE_LABEL}
@@ -71,7 +73,7 @@ export function BotDraftCard({
         <button
           type="button"
           className="hb-btn hb-btn-ghost hb-btn-sm"
-          disabled={busy}
+          disabled={busy || locked}
           onClick={() => decide(false)}
         >
           {DRAFT_DECLINE_LABEL}

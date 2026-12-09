@@ -1,7 +1,13 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { applyApprovalResolved } from '../lib/approvalResolved'
+import {
+  applyApprovalResolved,
+  applyServerPendingApprovals,
+  approvalActionsLocked,
+  armApprovalNoticeClear,
+  isApprovalExpiryNotice,
+} from '../lib/approvalResolved'
 import { api, wsUrl } from '../lib/api'
 import { parseApprovalDraft } from '../lib/botDraftCard'
 import type { ChatImage, ChatTab, PendingApproval } from '../lib/chatTypes'
@@ -91,6 +97,10 @@ export function useBotChat(opts: UseBotChatOpts) {
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([])
   /** Cards taken off the list on click, so a refused resolve can put them back. */
   const removedApprovalsRef = useRef(new Map<string, PendingApproval>())
+  const pendingApprovalsRef = useRef(pendingApprovals)
+  pendingApprovalsRef.current = pendingApprovals
+  /** Clears the expiry toast / error line; the card keeps its own resolveError. */
+  const expiryNoticeTimer = useRef<{ id: number | null }>({ id: null })
   const [draft, setDraft] = useState('')
   const [sudoPrompt, setSudoPrompt] = useState<BotSudoPrompt | null>(null)
   const [sudoBusy, setSudoBusy] = useState(false)
@@ -260,6 +270,10 @@ export function useBotChat(opts: UseBotChatOpts) {
     setHistoryError(null)
     setHistoryTries(0)
     setWorkspaceReady(false)
+    if (expiryNoticeTimer.current.id != null) {
+      window.clearTimeout(expiryNoticeTimer.current.id)
+      expiryNoticeTimer.current.id = null
+    }
     setError('')
     setPendingApprovals([])
     setDraft(projectId && chatId ? readChatDraft(projectId, chatId) : '')
@@ -276,6 +290,7 @@ export function useBotChat(opts: UseBotChatOpts) {
     () => () => {
       for (const t of ackTimersRef.current.values()) window.clearTimeout(t)
       if (idleTimerRef.current != null) window.clearTimeout(idleTimerRef.current)
+      if (expiryNoticeTimer.current.id != null) window.clearTimeout(expiryNoticeTimer.current.id)
     },
     [],
   )
@@ -371,7 +386,8 @@ export function useBotChat(opts: UseBotChatOpts) {
           if (tab) applyTab(tab)
           else setWorkspaceReady(true)
           if (Array.isArray(msg.pendingApprovals)) {
-            setPendingApprovals(msg.pendingApprovals as PendingApproval[])
+            const incoming = msg.pendingApprovals as PendingApproval[]
+            setPendingApprovals((prev) => applyServerPendingApprovals(prev, incoming))
           }
           if (msg.configured === false) setError('Cursor key missing on this server.')
           return
@@ -453,7 +469,17 @@ export function useBotChat(opts: UseBotChatOpts) {
             const removed = id ? removedApprovalsRef.current.get(id) : undefined
             const applied = applyApprovalResolved(prev, msg, removed)
             if (applied.notice) setError(applied.notice)
-            else if (id) removedApprovalsRef.current.delete(id)
+            else {
+              if (id) removedApprovalsRef.current.delete(id)
+              setError((cur) => (isApprovalExpiryNotice(cur) ? '' : cur))
+            }
+            armApprovalNoticeClear(
+              applied.notice,
+              setError,
+              expiryNoticeTimer.current,
+              (fn, ms) => window.setTimeout(fn, ms),
+              (t) => window.clearTimeout(t),
+            )
             return applied.pending
           })
           return
@@ -859,6 +885,7 @@ export function useBotChat(opts: UseBotChatOpts) {
 
   const resolveApproval = useCallback(
     (id: string, allow: boolean) => {
+      if (approvalActionsLocked(pendingApprovalsRef.current.find((p) => p.id === id))) return
       if (!sendWs({ type: 'approve', id, allow })) {
         setError('Not connected — the approval was not sent. Try again.')
         return
