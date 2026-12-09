@@ -1,56 +1,98 @@
 /**
- * Reviewer git/cat/ls outside bwrap, and the holdout seal reads, must not
- * run a repo-local fsmonitor, pager, hook, filter, textconv, or external diff.
+ * Reviewer git (guard.ts runCommand and the review-copy helper) and the
+ * holdout seal must ignore drivers that arrive through include.path,
+ * includeIf.gitdir, or config.worktree.
  */
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createReviewWorktree, runGuardedReview } from "../../src/recursive/guard";
 import { gitCheckoutSeal } from "../../src/recursive/holdout";
-import { runGuardedReview } from "../../src/recursive/guard";
 import { makeFixture } from "./_recursive_fixture";
 
-test("poisoned git config does not run during reviewer reads or the seal", async () => {
-  const fx = makeFixture();
-  try {
-    const marker = join(fx.root, "driver-ran");
-    const cmd = join(fx.root, "driver");
-    writeFileSync(cmd, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\nexit 0\n`, { mode: 0o755 });
-    chmodSync(cmd, 0o755);
-    const git = (args: string[]) => {
-      const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", ...args], {
-        cwd: fx.repo,
-        encoding: "utf8",
-      });
-      if (r.status !== 0) throw new Error(r.stderr || r.stdout || args.join(" "));
-    };
-    git(["config", "core.fsmonitor", cmd]);
-    git(["config", "core.pager", cmd]);
-    git(["config", "core.hooksPath", fx.root]);
-    writeFileSync(join(fx.root, "pre-commit"), `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\n`, { mode: 0o755 });
-    chmodSync(join(fx.root, "pre-commit"), 0o755);
-    git(["config", "filter.evil.clean", cmd]);
-    git(["config", "filter.evil.smudge", cmd]);
-    git(["config", "diff.evil.textconv", cmd]);
-    git(["config", "diff.evil.command", cmd]);
-    git(["config", "diff.external", cmd]);
-    writeFileSync(join(fx.repo, ".gitattributes"), "* diff=evil filter=evil\n");
-    const res = await runGuardedReview({
-      repoCwd: fx.repo,
-      prompt: "p",
-      model: "m",
-      workRoot: fx.workRoot,
-      reviewerAgent: async (rc) => {
-        for (const line of ["git status --short", "git diff", "git log -1 --oneline", "cat src/a.ts", "ls src"]) {
-          await rc.tools.runCommand(line);
-        }
-        return { text: "" };
-      },
+function plant(fx: ReturnType<typeof makeFixture>, source: "include" | "includeIf" | "worktree"): string {
+  const marker = join(fx.root, `driver-ran-${source}`);
+  const cmd = join(fx.root, `driver-${source}`);
+  writeFileSync(cmd, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\nexit 0\n`, { mode: 0o755 });
+  chmodSync(cmd, 0o755);
+  const inc = join(fx.root, `inc-${source}`);
+  writeFileSync(
+    inc,
+    [
+      `[core]`,
+      `\tfsmonitor = ${cmd}`,
+      `\tpager = ${cmd}`,
+      `\thooksPath = ${fx.root}`,
+      `\tsshCommand = ${cmd}`,
+      `[diff]`,
+      `\texternal = ${cmd}`,
+      `[filter "evil"]`,
+      `\tclean = ${cmd}`,
+      `\tsmudge = ${cmd}`,
+      `[diff "evil"]`,
+      `\ttextconv = ${cmd}`,
+      `\tcommand = ${cmd}`,
+      ``,
+    ].join("\n"),
+  );
+  writeFileSync(join(fx.root, "pre-commit"), `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+  chmodSync(join(fx.root, "pre-commit"), 0o755);
+  writeFileSync(join(fx.repo, ".gitattributes"), "* diff=evil filter=evil\n");
+  const git = (args: string[]) => {
+    const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", ...args], {
+      cwd: fx.repo,
+      encoding: "utf8",
     });
-    expect(res.ok).toBe(true);
-    gitCheckoutSeal(fx.repo);
-    expect(existsSync(marker)).toBe(false);
-  } finally {
-    fx.cleanup();
+    if (r.status !== 0) throw new Error(r.stderr || r.stdout || args.join(" "));
+  };
+  if (source === "include") {
+    git(["config", "include.path", inc]);
+  } else if (source === "includeIf") {
+    git(["config", `includeIf.gitdir:${fx.repo}/.git.path`, inc]);
+  } else {
+    git(["config", "extensions.worktreeConfig", "true"]);
+    writeFileSync(join(fx.repo, ".git", "config.worktree"), readFileSync(inc, "utf8"));
   }
-});
+  const clean = { ...process.env };
+  for (const key of Object.keys(clean)) {
+    if (key.startsWith("GIT_CONFIG_")) delete clean[key];
+  }
+  const raw = spawnSync("git", ["status", "--short"], { cwd: fx.repo, encoding: "utf8", env: clean });
+  if (raw.status !== 0 && !existsSync(marker)) throw new Error(raw.stderr || "poison did not load");
+  if (!existsSync(marker)) throw new Error(`${source} config did not run the driver under plain git`);
+  rmSync(marker, { force: true });
+  return marker;
+}
+
+async function exerciseAllThree(fx: ReturnType<typeof makeFixture>): Promise<void> {
+  const copy = createReviewWorktree(fx.repo, { workRoot: fx.workRoot, label: "safe" });
+  copy.cleanup();
+  const res = await runGuardedReview({
+    repoCwd: fx.repo,
+    prompt: "p",
+    model: "m",
+    workRoot: fx.workRoot,
+    reviewerAgent: async (rc) => {
+      for (const line of ["git status --short", "git diff", "git log -1 --oneline", "cat src/a.ts", "ls src"]) {
+        await rc.tools.runCommand(line);
+      }
+      return { text: "" };
+    },
+  });
+  expect(res.ok).toBe(true);
+  gitCheckoutSeal(fx.repo);
+}
+
+for (const source of ["include", "includeIf", "worktree"] as const) {
+  test(`poisoned git config via ${source} does not run at the reviewer, review-copy, or seal git`, async () => {
+    const fx = makeFixture();
+    try {
+      const marker = plant(fx, source);
+      await exerciseAllThree(fx);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      fx.cleanup();
+    }
+  });
+}

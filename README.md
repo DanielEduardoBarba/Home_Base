@@ -158,6 +158,7 @@ The floor owner repairs it with `POST /api/factory/floors/:id/claims/repair` (co
 
 ## Known limits
 
+- **1.29.4:** the SDK host sandbox has network access with no egress allow-list. It holds no secrets and sees only a throwaway project copy. An allow-list is planned next.
 - Production / WireGuard host / View (X11) are **Linux-first**
 - View/Vision: X11 on older Ubuntu; Ubuntu 26+ Wayland via XWayland (same worker)
 - Intended access: VPN or Cloudflare — not open internet without a password

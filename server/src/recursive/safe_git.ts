@@ -1,9 +1,11 @@
 /**
  * Git invocations that are not inside bwrap must not honor a repo-local
- * fsmonitor, pager, hooks path, filter, textconv, or external diff.
+ * fsmonitor, pager, hooks path, ssh command, filter, textconv, or external diff,
+ * including values pulled in by include.path, includeIf, or config.worktree.
  * GIT_CONFIG_GLOBAL is an empty file and system config is off. -c flags
- * override the repo config. diff/show/log/blame also pass --no-textconv
- * and --no-ext-diff so named diff drivers do not run.
+ * override every dangerous key discovered with
+ * `git config --show-origin --list --includes` and worktree scope.
+ * diff/show/log/blame also pass --no-textconv and --no-ext-diff.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
@@ -46,28 +48,58 @@ function gitSubcommand(args: string[]): string {
   return "";
 }
 
-function localDriverOverrides(cwd: string): string[] {
-  const listed = spawnSync(
+const DANGEROUS_KEY =
+  /^(?:core\.(?:fsmonitor|hookspath|pager|sshcommand)|diff\.external|filter\.[^.]+\.(?:clean|smudge|process)|diff\.[^.]+\.(?:command|textconv))$/i;
+
+function listGitConfig(cwd: string, extra: string[]): string {
+  const r = spawnSync(
     "git",
     [
       "-C", cwd,
       "-c", "core.fsmonitor=",
       "-c", "core.hooksPath=/dev/null",
       "-c", "core.pager=cat",
+      "-c", "core.sshCommand=",
       "-c", "diff.external=",
-      "config", "--local", "--get-regexp", "^(filter\\.|diff\\.)",
+      ...extra,
     ],
-    { cwd, encoding: "utf8", timeout: 2_000, env: safeGitEnv({ PATH: process.env.PATH, HOME: process.env.HOME }) },
+    {
+      cwd,
+      encoding: "utf8",
+      timeout: 3_000,
+      env: safeGitEnv({ PATH: process.env.PATH, HOME: process.env.HOME }),
+    },
   );
-  const extra: string[] = [];
-  const seen = new Set<string>();
-  for (const line of String(listed.stdout || "").split("\n")) {
-    const key = line.split(" ")[0] || "";
-    if (!/^(?:filter\.[^.]+\.(?:clean|smudge|process)|diff\.[^.]+\.(?:command|textconv)|diff\.external)$/.test(key)) continue;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    extra.push("-c", `${key}=`);
+  return String(r.stdout || "");
+}
+
+/** Dangerous keys from the main config, includes, includeIf, and config.worktree. */
+export function discoveredGitOverrides(cwd: string): string[] {
+  const blobs = [
+    listGitConfig(cwd, ["config", "--show-origin", "--list", "--includes"]),
+    listGitConfig(cwd, ["config", "--worktree", "--show-origin", "--list"]),
+  ];
+  const fixed = new Map<string, string>([
+    ["core.fsmonitor", "core.fsmonitor="],
+    ["core.hookspath", "core.hooksPath=/dev/null"],
+    ["core.pager", "core.pager=cat"],
+    ["core.sshcommand", "core.sshCommand="],
+    ["diff.external", "diff.external="],
+  ]);
+  for (const blob of blobs) {
+    for (const line of blob.split("\n")) {
+      const body = line.includes("\t") ? line.slice(line.indexOf("\t") + 1) : line;
+      const eq = body.indexOf("=");
+      if (eq <= 0) continue;
+      const key = body.slice(0, eq).trim();
+      if (!DANGEROUS_KEY.test(key)) continue;
+      const id = key.toLowerCase();
+      if (fixed.has(id)) continue;
+      fixed.set(id, `${key}=`);
+    }
   }
+  const extra: string[] = [];
+  for (const value of fixed.values()) extra.push("-c", value);
   return extra;
 }
 
@@ -79,11 +111,13 @@ export function safeGitArgv(argv: string[], cwd?: string): string[] {
   const sub = gitSubcommand(rest);
   const out = [
     bin,
-    "-c", "core.fsmonitor=",
-    "-c", "core.hooksPath=/dev/null",
-    "-c", "core.pager=cat",
-    "-c", "diff.external=",
-    ...(cwd ? localDriverOverrides(cwd) : []),
+    ...(cwd ? discoveredGitOverrides(cwd) : [
+      "-c", "core.fsmonitor=",
+      "-c", "core.hooksPath=/dev/null",
+      "-c", "core.pager=cat",
+      "-c", "core.sshCommand=",
+      "-c", "diff.external=",
+    ]),
     "--no-pager",
     ...rest,
   ];

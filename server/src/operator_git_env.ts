@@ -6,13 +6,16 @@
  * (default), we spawn via setpriv/runuser as the seat user with their
  * login PATH/HOME — argv arrays only, never a shell string.
  */
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "./config";
@@ -134,7 +137,8 @@ export type BuiltOperatorCmd = {
  *
  * Home Base git keeps the user's commit.gpgsign setting. core.fsmonitor is
  * forced off so a host fsmonitor program cannot stall status, commit, or push.
- * A signing program that does not finish is killed after about 10s.
+ * When signing is on, gpg.program and gpg.ssh.program are wrapped so a signer
+ * that does not finish is killed after 10s. Commit and push themselves are not.
  */
 export function pinHomebaseGitEnv(env: NodeJS.ProcessEnv): void {
   const pins: Array<[string, string]> = [["core.fsmonitor", "false"]];
@@ -244,41 +248,65 @@ export type OperatorCmdRunner = (
   opts?: { cwd?: string; timeoutMs?: number; forceLoginEnv?: boolean; extraEnv?: NodeJS.ProcessEnv },
 ) => OperatorCmdResult;
 
-const SIGNING_TIMEOUT_MS = 10_000;
+const SIGNER_TIMEOUT_SEC = 10;
 
-function gitPrimarySubcommand(args: string[]): string {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] ?? "";
-    if (a === "--") break;
-    if (a === "-c" || a === "-C" || a === "--git-dir" || a === "--work-tree" || a === "--namespace") {
-      i += 1;
-      continue;
-    }
-    if (a.startsWith("-")) continue;
-    return a;
-  }
-  return "";
+function shQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-function prePushHookExists(cwd: string | undefined): boolean {
-  if (!cwd) return false;
-  if (existsSync(join(cwd, ".git", "hooks", "pre-push"))) return true;
-  const listed = spawnSync(
-    "git",
-    ["-C", cwd, "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "config", "--get", "core.hooksPath"],
-    { encoding: "utf8", timeout: 2_000 },
-  );
-  const dir = String(listed.stdout || "").trim();
-  if (!dir) return false;
-  const abs = dir.startsWith("/") ? dir : join(cwd, dir);
-  return existsSync(join(abs, "pre-push"));
+/** Kill this signer after 10s. The real program is the user's, or gpg / ssh-keygen. */
+function signerTimeoutWrapper(realProgram: string): string {
+  const dir = join(tmpdir(), "homebase-signer-wrappers");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const id = createHash("sha256").update(realProgram).digest("hex").slice(0, 16);
+  const path = join(dir, `sign-${id}.sh`);
+  const body = `#!/bin/sh
+timeout -k 1s ${SIGNER_TIMEOUT_SEC}s ${shQuote(realProgram)} "$@"
+code=$?
+if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+  echo "commit signing timed out" >&2
+  exit 1
+fi
+exit "$code"
+`;
+  writeFileSync(path, body, { mode: 0o755 });
+  chmodSync(path, 0o755);
+  return path;
 }
 
-function commandMaySign(cmd: string, args: string[], cwd: string | undefined): boolean {
-  if (cmd !== "git") return false;
-  const sub = gitPrimarySubcommand(args);
-  if (sub === "commit") return true;
-  return sub === "push" && prePushHookExists(cwd);
+function gitConfigGet(cwd: string | undefined, key: string, env: NodeJS.ProcessEnv): string {
+  const args = ["-c", "core.fsmonitor=", "config", "--includes", "--get", key];
+  if (cwd) args.unshift("-C", cwd);
+  const r = spawnSync("git", args, { encoding: "utf8", timeout: 3_000, env });
+  return String(r.stdout || "").trim();
+}
+
+function gitBool(cwd: string | undefined, key: string, env: NodeJS.ProcessEnv): boolean {
+  const args = ["-c", "core.fsmonitor=", "config", "--includes", "--bool", "--get", key];
+  if (cwd) args.unshift("-C", cwd);
+  const r = spawnSync("git", args, { encoding: "utf8", timeout: 3_000, env });
+  return String(r.stdout || "").trim() === "true";
+}
+
+function argvRequestsSigning(args: string[]): boolean {
+  return args.some((a) => a === "-S" || a === "--gpg-sign" || a.startsWith("--gpg-sign=") || /^-[^-]*S/.test(a));
+}
+
+function appendGitConfig(env: NodeJS.ProcessEnv, key: string, value: string): void {
+  let n = Number(env.GIT_CONFIG_COUNT || "0");
+  if (!Number.isFinite(n) || n < 0) n = 0;
+  env[`GIT_CONFIG_KEY_${n}`] = key;
+  env[`GIT_CONFIG_VALUE_${n}`] = value;
+  env.GIT_CONFIG_COUNT = String(n + 1);
+}
+
+/** When this git will sign, point gpg.program and gpg.ssh.program at a 10s wrapper. */
+function wrapSignerPrograms(cwd: string | undefined, args: string[], env: NodeJS.ProcessEnv): void {
+  if (!argvRequestsSigning(args) && !gitBool(cwd, "commit.gpgsign", env)) return;
+  const gpg = gitConfigGet(cwd, "gpg.program", env) || "gpg";
+  const ssh = gitConfigGet(cwd, "gpg.ssh.program", env) || "ssh-keygen";
+  appendGitConfig(env, "gpg.program", signerTimeoutWrapper(gpg));
+  appendGitConfig(env, "gpg.ssh.program", signerTimeoutWrapper(ssh));
 }
 
 function defaultOperatorRunner(
@@ -294,22 +322,16 @@ function defaultOperatorRunner(
   if ("error" in built) {
     return { code: 1, stdout: "", stderr: built.error, argv: [cmd, ...args] };
   }
-  const signing = commandMaySign(cmd, args, opts.cwd);
-  const timeout = signing
-    ? Math.min(opts.timeoutMs ?? SIGNING_TIMEOUT_MS, SIGNING_TIMEOUT_MS)
-    : (opts.timeoutMs ?? 180_000);
+  if (cmd === "git") wrapSignerPrograms(opts.cwd, args, built.env);
   const r = spawnSync(built.file, built.args, {
     cwd: opts.cwd,
     encoding: "utf8",
-    timeout,
-    killSignal: "SIGKILL",
+    timeout: opts.timeoutMs ?? 180_000,
     maxBuffer: 8 * 1024 * 1024,
     env: built.env,
   });
-  const timedOut = (r.error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT";
   let stderr = (r.stderr || "").toString();
   if (!stderr && r.error) stderr = String(r.error.message);
-  if (signing && timedOut) stderr = `commit signing timed out\n${stderr}`.trim();
   return {
     code: r.status,
     stdout: (r.stdout || "").toString(),
