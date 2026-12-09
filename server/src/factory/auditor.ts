@@ -9,9 +9,11 @@
  * an escalation, and the mailer may deliver it when it is configured.
  */
 import { spawnSync } from "node:child_process";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeSync, closeSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "../auth";
+import { loadVaultKeyOrNull } from "../secrets_vault";
 import { RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "../config";
 import type { EvidenceRef } from "./ledger";
 import { appendEntry } from "./ledger";
@@ -344,10 +346,40 @@ export type StoredQaRun = { test: string; raw: string; commit?: string };
  * process. There is no HTTP route and no homebase_* tool that appends a row.
  * A worker commit is not read as a QA result. homebased runs as root in
  * production and `.runtime` is 0700, so a seat-user worker cannot create
- * these files. In a single-user checkout the same uid can write `.runtime`
- * from a shell; the reader trusts the file bytes and does not record the uid.
+ * these files. Each row is HMAC-SHA256 with the vault key. The key is not
+ * stored in the row. Unsigned, retampered, or wrong-key rows are ignored.
+ * With no vault key, nothing is signed and nothing verifies.
  */
 const QA_RUNS_DIR = () => join(RUNTIME_DIR, "factory", "qa_runs");
+
+function qaRunMacBody(row: { test: string; raw: string; commit?: string }): string {
+  return `homebase-qa-run-v1\n${JSON.stringify({
+    test: row.test,
+    raw: row.raw,
+    commit: row.commit || "",
+  })}`;
+}
+
+/** Hex HMAC, or null when the vault has no usable key. The key is not logged. */
+function qaRunMac(row: { test: string; raw: string; commit?: string }): string | null {
+  const key = loadVaultKeyOrNull();
+  if (!key) return null;
+  return createHmac("sha256", key).update(qaRunMacBody(row)).digest("hex");
+}
+
+/** Test-only. Signs with the given key, not the vault. */
+export function _qaRunMacForTests(row: { test: string; raw: string; commit?: string }, key: Buffer): string {
+  return createHmac("sha256", key).update(qaRunMacBody(row)).digest("hex");
+}
+
+function qaRunMacMatches(row: { test: string; raw: string; commit?: string }, mac: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(mac)) return false;
+  const expect = qaRunMac(row);
+  if (!expect) return false;
+  const left = Buffer.from(expect, "hex");
+  const right = Buffer.from(mac, "hex");
+  return left.length === right.length && timingSafeEqual(left, right);
+}
 
 function qaRunsPath(floorId: string): string | null {
   const id = String(floorId || "").trim();
@@ -370,7 +402,10 @@ export function recordStoredQaRun(floorId: string, result: StoredQaRun): void {
     /* ignore */
   }
   const commit = String(result.commit || "").trim();
-  const line = JSON.stringify({ test, raw, ...(commit ? { commit } : {}) });
+  const body = { test, raw, ...(commit ? { commit } : {}) };
+  const mac = qaRunMac(body);
+  if (!mac) return;
+  const line = JSON.stringify({ ...body, mac });
   const fd = openSync(path, "a", 0o600);
   try {
     writeSync(fd, `${line}\n`);
@@ -385,8 +420,9 @@ export function recordStoredQaRun(floorId: string, result: StoredQaRun): void {
 }
 
 /**
- * Server QA results for a Floor. [] when no file exists.
- * null when the file is present but cannot be read.
+ * Signed server QA results for a Floor. [] when no file exists or no row
+ * verifies. null when the file is present but cannot be read. A bad line,
+ * a missing mac, or a bad mac is skipped. It does not verify the others.
  */
 export function readStoredQaRuns(floorId: string): StoredQaRun[] | null {
   const path = qaRunsPath(floorId);
@@ -396,9 +432,18 @@ export function readStoredQaRuns(floorId: string): StoredQaRun[] | null {
     const out: StoredQaRun[] = [];
     for (const line of text.split("\n")) {
       if (!line) continue;
-      const row = JSON.parse(line) as StoredQaRun;
-      if (!row || typeof row.test !== "string" || typeof row.raw !== "string") return null;
-      out.push({ test: row.test, raw: row.raw, ...(row.commit ? { commit: row.commit } : {}) });
+      let row: { test?: unknown; raw?: unknown; commit?: unknown; mac?: unknown };
+      try {
+        row = JSON.parse(line) as { test?: unknown; raw?: unknown; commit?: unknown; mac?: unknown };
+      } catch {
+        continue;
+      }
+      if (!row || typeof row.test !== "string" || typeof row.raw !== "string") continue;
+      const commit = typeof row.commit === "string" ? row.commit : "";
+      const body = { test: row.test, raw: row.raw, ...(commit ? { commit } : {}) };
+      const mac = typeof row.mac === "string" ? row.mac : "";
+      if (!qaRunMacMatches(body, mac)) continue;
+      out.push(body);
     }
     return out;
   } catch {

@@ -3,6 +3,7 @@
  * The caller is the bot on the run credential, never a body role or id.
  */
 import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,6 +17,7 @@ import {
   _qaRunsPathForTests,
   _resetQaRunsForTests,
   _setAuditorRepoForTests,
+  _qaRunMacForTests,
   auditClaim,
   recordStoredQaRun,
 } from "../../src/factory/auditor";
@@ -26,6 +28,7 @@ import { createFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
 import { mintRunHookSecret } from "../../src/internal_secrets";
+import { _setVaultKeyPathForTests, ensureVaultKey, loadVaultKeyOrNull } from "../../src/secrets_vault";
 import {
   PHASE4_TARGET_BRANCH,
   planRelease,
@@ -39,6 +42,8 @@ const COMMIT = "a".repeat(40);
 const FP = "abc123def456";
 
 beforeEach(() => {
+  _setVaultKeyPathForTests(null);
+  ensureVaultKey();
   _resetFloorsForTests();
   _resetLedgerForTests();
   _resetClaimsForTests();
@@ -103,6 +108,25 @@ function floor() {
 
 function enable(floorId: string, patch: { auditorEnabled?: boolean; phase4Enabled?: boolean }) {
   return applySettingsPatch(floorId, patch, { actor: human });
+}
+
+function qaBody(sha: string, raw: string) {
+  return {
+    commit: sha,
+    step: "qa",
+    ask: "ping returns ok",
+    claim: "ping returns ok",
+    evidence: [{ type: "commit", ref: sha }, { type: "log", ref: "qa.log" }],
+    qa: {
+      criteria: [{
+        criterion: "ping returns ok",
+        test: "ping.test.ts",
+        ran: true,
+        reported: raw,
+        raw,
+      }],
+    },
+  };
 }
 
 function claimBody(over: Record<string, unknown> = {}) {
@@ -763,6 +787,74 @@ describe("auditor claim route", () => {
     }, {}, { origin: null });
     expect(backed.status).toBe(200);
     expect(((await backed.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+    const stored = readFileSync(_qaRunsPathForTests(created.id)!, "utf8");
+    const key = loadVaultKeyOrNull();
+    expect(key).toBeTruthy();
+    expect(stored.includes(key!.toString("hex")) || stored.includes(key!.toString("base64"))).toBe(false);
+    expect(stored).toContain("\"mac\"");
+  });
+
+  test("a hand-appended qa record with no signature is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "unrelated qa output");
+    const path = _qaRunsPathForTests(created.id)!;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ test: "ping.test.ts", raw: "1 passed", commit: sha })}\n`);
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const res = await postClaim(created.id, run.secret, qaBody(sha, "1 passed"), {}, { origin: null });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+  });
+
+  test("a qa record with a tampered field is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "unrelated qa output");
+    recordStoredQaRun(created.id, { test: "ping.test.ts", raw: "1 passed", commit: sha });
+    const path = _qaRunsPathForTests(created.id)!;
+    const row = JSON.parse(readFileSync(path, "utf8")) as { raw: string };
+    row.raw = "1 failed";
+    writeFileSync(path, `${JSON.stringify(row)}\n`);
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const res = await postClaim(created.id, run.secret, qaBody(sha, "1 failed"), {}, { origin: null });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+  });
+
+  test("a qa record signed with a wrong key is unverified", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "unrelated qa output");
+    const body = { test: "ping.test.ts", raw: "1 passed", commit: sha };
+    const mac = _qaRunMacForTests(body, randomBytes(32));
+    const path = _qaRunsPathForTests(created.id)!;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ ...body, mac })}\n`);
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const res = await postClaim(created.id, run.secret, qaBody(sha, "1 passed"), {}, { origin: null });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+  });
+
+  test("a missing vault key verifies nothing and does not crash", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true });
+    const sha = repoWithFeature(created.id, "unrelated qa output");
+    _setVaultKeyPathForTests(join(tmpdir(), `hb-no-vault-${created.id}`));
+    try {
+      expect(() => recordStoredQaRun(created.id, { test: "ping.test.ts", raw: "1 passed", commit: sha })).not.toThrow();
+      const auditor = getFloorAuditor(created.id)!;
+      const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+      const res = await postClaim(created.id, run.secret, qaBody(sha, "1 passed"), {}, { origin: null });
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+    } finally {
+      _setVaultKeyPathForTests(null);
+    }
   });
 
   test("QA strings planted in the dev commit stay unverified", async () => {

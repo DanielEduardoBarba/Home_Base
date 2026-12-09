@@ -138,6 +138,23 @@ export function ensureVaultKey(): Buffer {
   return key;
 }
 
+/**
+ * The vault key if the file is already a 32-byte key. Missing, unreadable,
+ * or wrong-length files return null. This does not create or rewrite the file
+ * and does not throw.
+ */
+export function loadVaultKeyOrNull(): Buffer | null {
+  const path = vaultKeyPath();
+  if (!existsSync(path)) return null;
+  try {
+    const raw = readFileSync(path);
+    if (raw.length !== VAULT_KEY_BYTES) return null;
+    return Buffer.from(raw);
+  } catch {
+    return null;
+  }
+}
+
 /** Boot check. A bad key throws VaultKeyError after a logged error. */
 export function bootSecretsVault(): void {
   ensureVaultKey();
