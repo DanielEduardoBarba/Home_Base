@@ -7,9 +7,8 @@ describe("parity health/version", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
-    expect(typeof body.passwordSet).toBe("boolean");
-    expect(typeof body.jwtTtlSec).toBe("number");
-    expect(body.runtime).toBe("bun");
+    expect(typeof body.version).toBe("string");
+    expect(Object.keys(body).sort()).toEqual(["ok", "version"]);
   });
 
   test("GET /api/version shape", async () => {

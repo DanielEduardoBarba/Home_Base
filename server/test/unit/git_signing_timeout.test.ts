@@ -9,6 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { runOperatorCmd } from "../../src/operator_git_env";
+import { PROJECTS_PATH } from "../../src/config";
+import { app } from "../../src/app";
+import { bootstrapPassword, issueJwt, passwordIsSet } from "../../src/auth";
 
 function signingEnv(cfg: string | undefined): void {
   if (cfg) {
@@ -253,6 +256,116 @@ test("a hanging push.gpgSign signer fails the push in about 10s with commit sign
     expect(elapsed).toBeLessThan(14_000);
     expect(pushed.code).not.toBe(0);
     expect(`${pushed.stderr}\n${pushed.stdout}`).toContain("commit signing timed out");
+  } finally {
+    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    if (prevNo === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+    else process.env.GIT_CONFIG_NOSYSTEM = prevNo;
+    if (prevOp === undefined) delete process.env.HOMEBASE_OPERATOR_GIT_ENV;
+    else process.env.HOMEBASE_OPERATOR_GIT_ENV = prevOp;
+  }
+}, 20_000);
+
+test("git tag -s with a hanging signer fails and leaves no tag", () => {
+  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const prevNo = process.env.GIT_CONFIG_NOSYSTEM;
+  const prevOp = process.env.HOMEBASE_OPERATOR_GIT_ENV;
+  const root = mkdtempSync(join(tmpdir(), "hb-tag-"));
+  const signer = join(root, "sign");
+  writeFileSync(signer, "#!/bin/sh\nsleep 30\nexit 1\n", { mode: 0o755 });
+  chmodSync(signer, 0o755);
+  const cfg = join(root, "gitconfig");
+  writeFileSync(
+    cfg,
+    `[commit]\n\tgpgsign = true\n[gpg]\n\tformat = openpgp\n\tprogram = ${signer}\n[user]\n\temail = t@example.invalid\n\tname = t\n`,
+  );
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  signingEnv(cfg);
+  const setup = (args: string[]) => {
+    const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", ...args], {
+      cwd: repo,
+      encoding: "utf8",
+      env: process.env,
+    });
+    if (r.status !== 0) throw new Error(r.stderr || r.stdout || "git failed");
+  };
+  try {
+    setup(["init", "-b", "main"]);
+    writeFileSync(join(repo, "README"), "hi\n");
+    setup(["add", "README"]);
+    setup(["commit", "-m", "init"]);
+    const started = Date.now();
+    const tagged = runOperatorCmd(
+      "git",
+      ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "tag", "-s", "-m", "signed", "v1"],
+      { cwd: repo, timeoutMs: 60_000 },
+    );
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThan(8_000);
+    expect(elapsed).toBeLessThan(14_000);
+    expect(tagged.code).not.toBe(0);
+    expect(`${tagged.stderr}\n${tagged.stdout}`).toContain("commit signing timed out");
+    const ref = spawnSync("git", ["rev-parse", "refs/tags/v1"], { cwd: repo, encoding: "utf8" });
+    expect(ref.status).not.toBe(0);
+  } finally {
+    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    if (prevNo === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+    else process.env.GIT_CONFIG_NOSYSTEM = prevNo;
+    if (prevOp === undefined) delete process.env.HOMEBASE_OPERATOR_GIT_ENV;
+    else process.env.HOMEBASE_OPERATOR_GIT_ENV = prevOp;
+  }
+}, 20_000);
+
+test("GUI commit with a hanging x509 signer returns 400 commit signing timed out", async () => {
+  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const prevNo = process.env.GIT_CONFIG_NOSYSTEM;
+  const prevOp = process.env.HOMEBASE_OPERATOR_GIT_ENV;
+  const root = mkdtempSync(join(tmpdir(), "hb-gui-x509-"));
+  const signer = join(root, "gpgsm");
+  writeFileSync(signer, "#!/bin/sh\nsleep 30\nexit 1\n", { mode: 0o755 });
+  chmodSync(signer, 0o755);
+  const cfg = join(root, "gitconfig");
+  writeFileSync(
+    cfg,
+    `[commit]\n\tgpgsign = true\n[gpg]\n\tformat = x509\n[gpg "x509"]\n\tprogram = ${signer}\n[user]\n\temail = t@example.invalid\n\tname = t\n`,
+  );
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  signingEnv(cfg);
+  const setup = (args: string[]) => {
+    const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", ...args], {
+      cwd: repo,
+      encoding: "utf8",
+      env: process.env,
+    });
+    if (r.status !== 0) throw new Error(r.stderr || r.stdout || "git failed");
+  };
+  try {
+    setup(["init", "-b", "main"]);
+    writeFileSync(join(repo, "README"), "hi\n");
+    setup(["add", "README"]);
+    setup(["commit", "-m", "init"]);
+    writeFileSync(join(repo, "more.txt"), "x\n");
+    writeFileSync(
+      PROJECTS_PATH,
+      JSON.stringify({ projects: [{ id: "gui-x509", name: "gui", path: repo, ports: [], actions: [] }] }) + "\n",
+    );
+    if (!passwordIsSet()) bootstrapPassword("GuiX509-test-pass-1!");
+    const session = await issueJwt({ kind: "session" });
+    const started = Date.now();
+    const res = await app.request("http://127.0.0.1/api/projects/gui-x509/git", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${session.token}` },
+      body: JSON.stringify({ action: "commit", message: "signed", stageAll: true }),
+    });
+    const elapsed = Date.now() - started;
+    const body = (await res.json()) as { detail?: string };
+    expect(res.status).toBe(400);
+    expect(body.detail).toBe("commit signing timed out");
+    expect(elapsed).toBeGreaterThan(8_000);
+    expect(elapsed).toBeLessThan(14_000);
   } finally {
     if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
     else process.env.GIT_CONFIG_GLOBAL = prevGlobal;

@@ -367,11 +367,11 @@ app.get("/api/health", async (c) => {
   const access = accessHosts(bindPort(), {
     httpsPort: https > 0 ? https : null,
   });
-  const identity = identityPublic();
   const authed = await hasSession(c);
-  // Login does not read cursorConfigured (the chip loads it after the session
-  // cookie is sent). ownerGuess, lanHost, and callbackAuthEnvSet stay off the
-  // public body. lan URLs are the same address as lanHost, so they stay off too.
+  // Login and setup read /api/auth/status and /api/legal, not /api/health.
+  // Logged-out health is only status + version. Everything else needs a session.
+  if (!authed) return c.json({ ok: true, version: readVersion() });
+  const identity = identityPublic();
   return c.json({
     ok: true,
     passwordSet: passwordIsSet(),
@@ -385,26 +385,17 @@ app.get("/api/health", async (c) => {
     advertiseHost: access.advertiseHost,
     port: access.port,
     httpsPort: access.httpsPort,
-    urls: {
-      lan: authed ? access.urls.lan : null,
-      vpn: access.urls.vpn,
-      lanHttps: authed ? access.urls.lanHttps ?? null : null,
-      vpnHttps: access.urls.vpnHttps ?? null,
-    },
+    urls: access.urls,
     wireguard: wireguardHealthSummary(),
     tools: seatToolHealth(),
     x11Auth: x11AuthorityKind(discoverX11Env().xauthority),
     sessionType: discoverSessionType(),
+    callbackAuthEnvSet: callbackAuthEnvSet(),
     botApprovalHook: getBotHookPublicStatus(),
     cloudAgents: cloudAgentsHealth(),
     cursorSdk: readCursorSdkVersion(),
-    ...(authed
-      ? {
-          cursorConfigured: cursorConfigured(),
-          callbackAuthEnvSet: callbackAuthEnvSet(),
-          lanHost: access.lanHost,
-        }
-      : {}),
+    cursorConfigured: cursorConfigured(),
+    lanHost: access.lanHost,
   });
 });
 

@@ -134,8 +134,16 @@ describe("/api/version and /api/health show hook status only", () => {
   });
   afterAll(() => server?.stop(true));
   test("no script path or problem text", async () => {
+    const loggedOut = await fetch(`http://127.0.0.1:${server.port}/api/health`);
+    const pub = (await loggedOut.json()) as Record<string, unknown>;
+    expect(pub.botApprovalHook).toBeUndefined();
+    expect(Object.keys(pub).sort()).toEqual(["ok", "version"]);
+    const { bootstrapPassword, issueJwt, passwordIsSet } = await import("../../src/auth");
+    if (!passwordIsSet()) bootstrapPassword("Health-test-pass-1!");
+    const session = await issueJwt({ kind: "session" });
     for (const path of ["/api/version", "/api/health"]) {
-      const res = await fetch(`http://127.0.0.1:${server.port}${path}`);
+      const headers = path === "/api/health" ? { authorization: `Bearer ${session.token}` } : undefined;
+      const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { headers });
       const j = (await res.json()) as { botApprovalHook?: Record<string, unknown> };
       const h = j.botApprovalHook!;
       expect(typeof h.hookScriptFound).toBe("boolean");

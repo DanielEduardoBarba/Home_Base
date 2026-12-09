@@ -31,6 +31,11 @@ type PendingTool = {
 };
 
 export async function runCursorSdkWorker(): Promise<number> {
+  const { makeProcessNonDumpable } = await import("./sdk_dumpable");
+  const nonDumpable = makeProcessNonDumpable();
+  if (!nonDumpable) {
+    console.error("sdk worker: PR_SET_DUMPABLE failed; key frames will be refused");
+  }
   const { installSdkHttpTunnel } = await import("./sdk_http_tunnel");
   installSdkHttpTunnel();
   const { stripGitDiscoveryFromProcessEnv } = await import("./bot_hook_gitroot");
@@ -137,6 +142,15 @@ export async function runCursorSdkWorker(): Promise<number> {
 
       if (type === "create") {
         const reqId = String(msg.reqId || "");
+        if (!nonDumpable && msg.apiKey) {
+          console.error("sdk worker: refusing key frame because the process is dumpable");
+          send({
+            type: "error",
+            reqId,
+            error: "refusing key frame: process is dumpable",
+          });
+          continue;
+        }
         try {
           const { Agent } = await import("@cursor/sdk");
           const apiKey = String(msg.apiKey || "");

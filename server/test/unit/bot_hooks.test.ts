@@ -210,7 +210,14 @@ describe("bot approval hook is attached to the real SDK options", () => {
     expect(h.ok).toBe(true);
     expect(h.source).toBe("boot");
     expect(h.settingSources).toEqual(["project"]);
-    const hz = (await (await fetch(`http://127.0.0.1:${server.port}/api/health`)).json()) as { botApprovalHook?: { ok: boolean } };
+    const loggedOut = (await (await fetch(`http://127.0.0.1:${server.port}/api/health`)).json()) as { botApprovalHook?: { ok: boolean } };
+    expect(loggedOut.botApprovalHook).toBeUndefined();
+    const { bootstrapPassword, issueJwt, passwordIsSet } = await import("../../src/auth");
+    if (!passwordIsSet()) bootstrapPassword("Health-test-pass-1!");
+    const session = await issueJwt({ kind: "session" });
+    const hz = (await (await fetch(`http://127.0.0.1:${server.port}/api/health`, {
+      headers: { authorization: `Bearer ${session.token}` },
+    })).json()) as { botApprovalHook?: { ok: boolean } };
     expect(hz.botApprovalHook?.ok).toBe(true);
     const v = (await (await fetch(`http://127.0.0.1:${server.port}/api/version`)).json()) as { botApprovalHook?: { ok: boolean } };
     expect(v.botApprovalHook?.ok).toBe(true);
