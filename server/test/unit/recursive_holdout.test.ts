@@ -17,6 +17,7 @@ import {
   isSecretEnvName,
   pathInsideWorktree,
   probeSandbox,
+  runIsolatedBash,
   runProjectCommandSync,
   runWorkerCommandSync,
   runWorkerProcessSync,
@@ -737,6 +738,31 @@ describe("worker and holdout sandbox", () => {
     expect(stub.sandboxUnavailable).toBeUndefined();
     expect(readFileSync(record, "utf8")).toBe(original);
     expect(existsSync(created)).toBe(false);
+  });
+
+  workerReadTest("SDK host, stub, and holdout cannot see the parent process in /proc", async () => {
+    const parentPid = process.pid;
+    expect(parentPid).toBeGreaterThan(1);
+    const cmd = [
+      `if [ -d /proc/${parentPid} ]; then echo SEARCH:found; else echo SEARCH:absent; fi`,
+      `if cat /proc/${parentPid}/environ >/dev/null 2>&1; then echo ENV:readable; else echo ENV:unreadable; fi`,
+      `if head -c 1 /proc/${parentPid}/mem >/dev/null 2>&1; then echo MEM:readable; else echo MEM:unreadable; fi`,
+    ].join("; ");
+    const host = runWorkerProcessSync(["/bin/sh", "-c", cmd], { cwd: fx.repo, timeoutMs: 20_000 });
+    const stub = runProjectCommandSync({
+      cwd: fx.repo,
+      command: cmd,
+      network: true,
+      readOnlyGit: false,
+      timeoutMs: 20_000,
+    });
+    const hold = await runIsolatedBash({ command: cmd, cwd: fx.repo, timeoutMs: 15_000 });
+    for (const ran of [host, stub, hold]) {
+      expect(ran.sandboxUnavailable).toBeUndefined();
+      expect(ran.output).toContain("SEARCH:absent");
+      expect(ran.output).toContain("ENV:unreadable");
+      expect(ran.output).toContain("MEM:unreadable");
+    }
   });
 
   workerReadTest("stub worker writes go through the sandbox and cannot read the store", () => {

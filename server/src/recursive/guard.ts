@@ -784,6 +784,7 @@ function roBindOutsideUsr(args: string[], file: string): void {
  * The parent of the project, home, and ~/.ssh are not mounted. Holdouts
  * and other isolated commands set `network: false` (`--unshare-net`).
  * `readOnlyGit` remounts `<project>/.git` read-only after the project bind.
+ * Every tight sandbox gets its own PID namespace, so the host process is not in /proc.
  */
 export function buildTightSandboxArgv(opts: {
   bwrap: string;
@@ -807,7 +808,8 @@ export function buildTightSandboxArgv(opts: {
     "--new-session",
   ];
   if (!opts.keepCaps) args.push("--cap-drop", "ALL");
-  if (!opts.network) args.push("--unshare-net", "--unshare-pid");
+  args.push("--unshare-pid");
+  if (!opts.network) args.push("--unshare-net");
   roBindOutsideUsr(args, opts.argv[0] || "");
   const parent = dirname(cwd);
   if (parent && parent !== "/" && parent !== cwd) args.push("--tmpfs", parent);
