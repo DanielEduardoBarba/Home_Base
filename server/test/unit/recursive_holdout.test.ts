@@ -16,7 +16,9 @@ import {
   pathInsideWorktree,
   probeSandbox,
   runWorkerCommandSync,
+  runWorkerProcessSync,
   sandboxExposesHostPath,
+  wrapWorkerProcess,
   scrubSandboxEnv,
   scrubbedEnv,
   writeShims,
@@ -432,16 +434,17 @@ describe("worker and holdout sandbox", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  test("bwrap missing: needs_you and the holdout command never runs", async () => {
+  test("missing bwrap is probed before the worker and the holdout, so neither runs", async () => {
     const store = join(fx.root, "holdout-store");
     const marker = join(fx.repo, "ran-missing-round.txt");
+    const workerFile = join(fx.repo, "worker-ran.txt");
     addHoldoutScenario(
       "proj_nosandbox",
       { command: `touch ${shq(marker)}`, expectedExit: 0, timeoutMs: 5_000 },
       { dir: store, checkout: fx.repo },
     );
-    const { report, workerCalls } = await run(
-      { checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] },
+    const { report, workerCalls, reviewerPrompts } = await run(
+      { checklist: CHECK3, worker: [{ writes: { "worker-ran.txt": "ran\n" } }], reviewer: [{ verdicts: { "*": "pass" } }] },
       { projectId: "proj_nosandbox", holdoutStoreDir: store, guard: { bwrapPath: "" } },
     );
     expect(report.outcome?.status).toBe("needs_you");
@@ -449,12 +452,15 @@ describe("worker and holdout sandbox", () => {
     expect(report.notes.join("\n")).toMatch(/sandbox unavailable/i);
     expect(report.rounds[0]?.holdout).toBeUndefined();
     expect(workerCalls).toEqual([]);
+    expect(reviewerPrompts).toEqual([]);
     expect(existsSync(marker)).toBe(false);
+    expect(existsSync(workerFile)).toBe(false);
   });
 
-  test("bwrap failing: needs_you and the holdout command never runs", async () => {
+  test("failing bwrap is probed before the worker and the holdout, so neither runs", async () => {
     const store = join(fx.root, "holdout-store");
     const marker = join(fx.repo, "ran-failing-round.txt");
+    const workerFile = join(fx.repo, "worker-ran.txt");
     const fake = join(fx.root, "bwrap-fail");
     writeFileSync(fake, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     chmodSync(fake, 0o755);
@@ -463,8 +469,8 @@ describe("worker and holdout sandbox", () => {
       { command: `touch ${shq(marker)}`, expectedExit: 0, timeoutMs: 5_000 },
       { dir: store, checkout: fx.repo },
     );
-    const { report, workerCalls } = await run(
-      { checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] },
+    const { report, workerCalls, reviewerPrompts } = await run(
+      { checklist: CHECK3, worker: [{ writes: { "worker-ran.txt": "ran\n" } }], reviewer: [{ verdicts: { "*": "pass" } }] },
       { projectId: "proj_bwrapfail", holdoutStoreDir: store, guard: { bwrapPath: fake } },
     );
     expect(report.outcome?.status).toBe("needs_you");
@@ -472,22 +478,82 @@ describe("worker and holdout sandbox", () => {
     expect(report.notes.join("\n")).toMatch(/sandbox unavailable/i);
     expect(report.rounds[0]?.holdout).toBeUndefined();
     expect(workerCalls).toEqual([]);
+    expect(reviewerPrompts).toEqual([]);
     expect(existsSync(marker)).toBe(false);
+    expect(existsSync(workerFile)).toBe(false);
   });
 
-  const workerReadTest = findBwrap() ? test : test.skip;
-  workerReadTest("a worker command cannot read the holdout store", () => {
+  test("SDK worker process argv hides the holdout store from file reads", () => {
     const store = join(fx.root, "holdout-store");
     mkdirSync(store, { recursive: true });
     const secretFile = join(store, "proj.json");
     writeFileSync(secretFile, OUT_MARK);
-    const ran = runWorkerCommandSync(["cat", secretFile], {
+    const argv = wrapWorkerProcess("/usr/bin/bwrap", ["cat", secretFile], [store]);
+    expect(sandboxExposesHostPath(argv, store)).toBe(false);
+    expect(sandboxExposesHostPath(argv, secretFile)).toBe(false);
+    expect(argv.join(" ")).toContain("--tmpfs");
+    expect(argv.join(" ")).not.toContain(OUT_MARK);
+  });
+
+  const workerReadTest = findBwrap() ? test : test.skip;
+  workerReadTest("worker shell cat cannot read the holdout store", () => {
+    const store = join(fx.root, "holdout-store");
+    mkdirSync(store, { recursive: true });
+    const secretFile = join(store, "proj.json");
+    writeFileSync(secretFile, OUT_MARK);
+    const strict = runWorkerCommandSync(["cat", secretFile], {
       cwd: fx.repo,
       hiddenPaths: [store],
       timeoutMs: 15_000,
     });
-    expect(ran.output).not.toContain(OUT_MARK);
-    expect(ran.code).not.toBe(0);
+    expect(strict.output).not.toContain(OUT_MARK);
+    expect(strict.code).not.toBe(0);
+    const host = runWorkerProcessSync(["cat", secretFile], {
+      cwd: fx.repo,
+      extraHidden: [store],
+      timeoutMs: 20_000,
+    });
+    expect(host.output).not.toContain(OUT_MARK);
+    expect(host.code).not.toBe(0);
+  });
+
+  workerReadTest("SDK worker file-read and list tools cannot read the holdout store", () => {
+    const store = join(fx.root, "holdout-store");
+    mkdirSync(store, { recursive: true });
+    const secretFile = join(store, "proj.json");
+    writeFileSync(secretFile, OUT_MARK);
+    const script = join(fx.root, "sdk-read.py");
+    const out = join(fx.root, "sdk-read.json");
+    writeFileSync(
+      script,
+      [
+        "import json, os, sys",
+        "store, path, dest = sys.argv[1:4]",
+        "read, listing = 'ERR', 'ERR'",
+        "try:",
+        "    read = open(path, encoding='utf-8').read()",
+        "except Exception:",
+        "    read = 'ERR'",
+        "try:",
+        "    listing = ','.join(os.listdir(store))",
+        "except Exception:",
+        "    listing = 'ERR'",
+        "open(dest, 'w', encoding='utf-8').write(json.dumps({'read': read, 'list': listing}))",
+        "",
+      ].join("\n"),
+    );
+    const py = existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
+    const ran = runWorkerProcessSync([py, script, store, secretFile, out], {
+      cwd: fx.repo,
+      extraHidden: [store],
+      timeoutMs: 20_000,
+    });
+    expect(ran.sandboxUnavailable).toBeUndefined();
+    const body = JSON.parse(readFileSync(out, "utf8")) as { read: string; list: string };
+    expect(body.read).not.toContain(OUT_MARK);
+    expect(body.read).toBe("ERR");
+    expect(body.list).not.toContain("proj.json");
+    expect(body.list === "ERR" || body.list === "").toBe(true);
   });
 
   const live = HAVE_SANDBOX ? test : test.skip;
@@ -507,27 +573,25 @@ describe("worker and holdout sandbox", () => {
     process.env.GH_TOKEN = "ghp_holdoutleak";
     process.env.SAFE_PLAIN = "plain-should-not-pass";
     try {
+      const command = [
+        "env | sort > env-dump.txt",
+        "grep -q '^PATH=' env-dump.txt",
+        "grep -q '^HOME=' env-dump.txt",
+        "grep -q '^LANG=' env-dump.txt",
+        "if grep -E 'sk-holdout-leak|hb-jwt-leak|aws-secret-leak|ghp_holdoutleak|plain-should-not-pass|HOMEBASE_|SECRET|TOKEN|PASSWORD' env-dump.txt; then exit 1; fi",
+        "if grep -E '^[^=]*(SECRET|TOKEN|KEY|PASSWORD|HOMEBASE_)' env-dump.txt; then exit 1; fi",
+      ].join(" && ");
       addHoldoutScenario(
         "proj_env",
-        { command: "env | sort > env-dump.txt", expectedExit: 0, timeoutMs: 15_000 },
+        { command, expectedExit: 0, timeoutMs: 15_000 },
         { dir: store, checkout: fx.repo },
       );
       const { report } = await run(
         { checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] },
         { projectId: "proj_env", holdoutStoreDir: store },
       );
-      expect(report.outcome).toEqual({ status: "pass" });
-      const text = readFileSync(dump, "utf8");
-      expect(text).not.toContain("sk-holdout-leak");
-      expect(text).not.toContain("hb-jwt-leak");
-      expect(text).not.toContain("aws-secret-leak");
-      expect(text).not.toContain("ghp_holdoutleak");
-      expect(text).not.toContain("plain-should-not-pass");
-      const names = text.split("\n").map((line) => line.split("=", 1)[0] || "").filter(Boolean);
-      expect(names).toContain("PATH");
-      expect(names).toContain("HOME");
-      expect(names).toContain("LANG");
-      for (const name of names) expect(name).not.toMatch(/SECRET|TOKEN|KEY|PASSWORD|HOMEBASE_/i);
+      expect(report.outcome, report.notes.join(" | ")).toEqual({ status: "pass" });
+      expect(existsSync(dump)).toBe(false);
     } finally {
       for (const [key, value] of Object.entries(prev)) {
         if (value === undefined) delete process.env[key];
@@ -567,14 +631,70 @@ describe("worker and holdout sandbox", () => {
         { projectId: "proj_iso", holdoutStoreDir: store },
       );
       expect(report.outcome, report.notes.join(" | ")).toEqual({ status: "pass" });
-      expect(existsSync(inside)).toBe(true);
+      expect(existsSync(inside)).toBe(false);
+      expect(existsSync(join(fx.repo, "read.txt"))).toBe(false);
       expect(existsSync(outside)).toBe(false);
       expect(existsSync(usrProbe)).toBe(false);
-      expect(readFileSync(join(fx.repo, "read.txt"), "utf8")).not.toContain(OUT_MARK);
     } finally {
       try { chmodSync(usrProbe, 0o644); } catch { /* none */ }
       try { require("node:fs").rmSync(usrProbe, { force: true }); } catch { /* none */ }
     }
+  });
+
+  live("a holdout write is restored before review and is not left to commit", async () => {
+    const store = join(fx.root, "holdout-store");
+    const side = join(fx.repo, "holdout-side.txt");
+    const tracked = join(fx.repo, "src", "a.ts");
+    const original = readFileSync(tracked, "utf8");
+    const lsFiles = () =>
+      spawnSync("git", ["ls-files", "-s"], { cwd: fx.repo, encoding: "utf8" }).stdout;
+    const listedBefore = lsFiles();
+    let reviewerSaw: string | undefined;
+    let reviewerSawSide = true;
+    addHoldoutScenario(
+      "proj_restore",
+      {
+        command: `printf '%s\\n' HOLDOUT_SIDE > ${shq(side)} && printf '%s\\n' HOLDOUT_EDIT >> ${shq(tracked)} && test -f ${shq(side)} && grep -q HOLDOUT_EDIT ${shq(tracked)}`,
+        expectedExit: 0,
+        timeoutMs: 15_000,
+      },
+      { dir: store, checkout: fx.repo },
+    );
+    const stub = createStubRoles(
+      { checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] },
+      { repoCwd: fx.repo },
+    );
+    const roles: EngineRoles = {
+      writeChecklist: (i) => stub.roles.writeChecklist(i),
+      runWorker: (i) => stub.roles.runWorker(i),
+      reviewerAgent: async (rc) => {
+        reviewerSaw = readFileSync(join(rc.worktree, "src", "a.ts"), "utf8");
+        reviewerSawSide = existsSync(join(rc.worktree, "holdout-side.txt"));
+        return stub.roles.reviewerAgent(rc);
+      },
+    };
+    const report = await runRecursive({
+      prompt: PROMPT,
+      options: opts(),
+      deps: {
+        roles,
+        repoCwd: fx.repo,
+        workerModel: "composer-2",
+        availableModels: async () => ["auto", "composer-2", "other-model"],
+        workRoot: fx.workRoot,
+        minBudgetMs: 3_600_000,
+        stub: true,
+        projectId: "proj_restore",
+        holdoutStoreDir: store,
+      },
+    });
+    expect(report.outcome).toEqual({ status: "pass" });
+    expect(report.rounds[0]?.holdout).toMatchObject({ ran: 1, passed: 1, failed: 0 });
+    expect(readFileSync(tracked, "utf8")).toBe(original);
+    expect(existsSync(side)).toBe(false);
+    expect(reviewerSaw).toBe(original);
+    expect(reviewerSawSide).toBe(false);
+    expect(lsFiles()).toBe(listedBefore);
   });
 });
 

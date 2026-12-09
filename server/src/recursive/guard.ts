@@ -822,6 +822,34 @@ export function wrapWorkerProcess(bwrap: string, cmd: string[], extraHidden: str
   return args;
 }
 
+/**
+ * Run a command inside the same mount namespace as the recursive SDK worker.
+ * Built-in file-read and list tools are ordinary reads in that process, so a
+ * failure here is a failure for those tools too. Never falls back unsandboxed.
+ */
+export function runWorkerProcessSync(
+  argv: string[],
+  opts: { extraHidden?: string[]; bwrapPath?: string; timeoutMs?: number; cwd?: string } = {},
+): IsolatedRun {
+  const probe = probeSandbox(opts.bwrapPath);
+  if (!probe.ok || !probe.bwrap) {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  }
+  try {
+    const full = wrapWorkerProcess(probe.bwrap, argv, opts.extraHidden || []);
+    const r = spawnSync(full[0]!, full.slice(1), {
+      cwd: opts.cwd,
+      encoding: "utf8",
+      timeout: opts.timeoutMs ?? 20_000,
+      env: process.env,
+      killSignal: "SIGKILL",
+    });
+    return { code: r.status, output: `${r.stdout || ""}\n${r.stderr || ""}`, timedOut: false };
+  } catch {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  }
+}
+
 function makeScratchDir(): string {
   const runtime = resolve(RUNTIME_DIR);
   const base = resolve(tmpdir());

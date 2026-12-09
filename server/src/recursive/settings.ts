@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RUNTIME_DIR } from "../config";
-import { clampMaxRounds, DEFAULT_MAX_ROUNDS, MAX_ROUNDS, MIN_ROUNDS } from "./engine";
+import { clampMaxRounds, DEFAULT_MAX_ROUNDS, MAX_ROUNDS, MIN_ROUNDS } from "./limits";
 import type { EvidenceType, JobBudgetSpec, RecursiveOptions, Strictness } from "./types";
 
 export const ALL_EVIDENCE: EvidenceType[] = ["tests", "build", "lint", "typecheck", "diff", "screenshot"];

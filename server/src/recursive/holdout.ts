@@ -5,7 +5,23 @@
  * Removal is not implemented.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { RUNTIME_DIR } from "../config";
 import type { HoldoutRoundResult } from "./types";
@@ -239,4 +255,61 @@ export async function runHoldoutScenario(
 
 export function holdoutFileMode(path: string): number {
   return statSync(path).mode & 0o777;
+}
+
+export type WorktreeSnap = { cwd: string; copy: string; cleanup: () => void };
+
+function copyEntry(from: string, to: string): void {
+  const st = lstatSync(from);
+  if (st.isSymbolicLink()) {
+    try { rmSync(to, { recursive: true, force: true }); } catch { /* none */ }
+    symlinkSync(readlinkSync(from), to);
+    return;
+  }
+  if (st.isDirectory()) {
+    mkdirSync(to, { recursive: true });
+    for (const name of readdirSync(from)) copyEntry(join(from, name), join(to, name));
+    return;
+  }
+  if (st.isFile()) {
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(from, to);
+  }
+}
+
+/** Copy the project tree, leaving `.git` in place on the live checkout. */
+export function snapshotWorktree(cwd: string): WorktreeSnap {
+  const root = resolve(cwd);
+  const copy = mkdtempSync(join(tmpdir(), "hb-holdout-tree-"));
+  for (const name of readdirSync(root)) {
+    if (name === ".git") continue;
+    copyEntry(join(root, name), join(copy, name));
+  }
+  return {
+    cwd: root,
+    copy,
+    cleanup: () => {
+      try { rmSync(copy, { recursive: true, force: true }); } catch { /* ignore */ }
+    },
+  };
+}
+
+/**
+ * Put the project tree back to the snapshot. `.git` is not touched, so the
+ * index, HEAD, and refs stay as they were. Returns ok: false if the tree
+ * could not be restored.
+ */
+export function restoreWorktree(snap: WorktreeSnap): { ok: boolean } {
+  try {
+    for (const name of readdirSync(snap.cwd)) {
+      if (name === ".git") continue;
+      rmSync(join(snap.cwd, name), { recursive: true, force: true });
+    }
+    for (const name of readdirSync(snap.copy)) {
+      copyEntry(join(snap.copy, name), join(snap.cwd, name));
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
 }

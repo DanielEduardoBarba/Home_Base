@@ -19,7 +19,17 @@ import {
   stampItemResult,
 } from "./checklist";
 import { probeSandbox, runGuardedReview, type GuardOptions, type ReviewerAgent } from "./guard";
-import { holdoutStoreDir, readHoldoutsForJob, runHoldoutScenario, type HoldoutExec, type HoldoutLoad } from "./holdout";
+import { clampMaxRounds, DEFAULT_MAX_ROUNDS, MAX_ROUNDS, MIN_ROUNDS } from "./limits";
+export { clampMaxRounds, DEFAULT_MAX_ROUNDS, MAX_ROUNDS, MIN_ROUNDS };
+import {
+  holdoutStoreDir,
+  readHoldoutsForJob,
+  restoreWorktree,
+  runHoldoutScenario,
+  snapshotWorktree,
+  type HoldoutExec,
+  type HoldoutLoad,
+} from "./holdout";
 import { changedSince, derivePromptPaths, effectiveBaseHead, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
 import { runOperatorCmd } from "../operator_git_env";
 import {
@@ -38,9 +48,6 @@ import {
   type WorkerResult,
 } from "./types";
 
-export const DEFAULT_MAX_ROUNDS = 3;
-export const MIN_ROUNDS = 1;
-export const MAX_ROUNDS = 5;
 /** Time budget = this multiple of the first worker run. */
 export const BUDGET_TIME_MULTIPLE = 3;
 /** Floor so a very short first run does not give a useless budget. */
@@ -132,12 +139,6 @@ export function sandboxUnavailableNote(reason?: string): string {
       ? "bubblewrap could not start a sandbox"
       : "the sandbox could not be confirmed working";
   return `sandbox unavailable: ${brief}. Hidden end-to-end checks were not run, and they will not run next to an unsandboxed worker.`;
-}
-
-export function clampMaxRounds(n: unknown): number {
-  const v = Number(n);
-  if (!Number.isFinite(v)) return DEFAULT_MAX_ROUNDS;
-  return Math.min(MAX_ROUNDS, Math.max(MIN_ROUNDS, Math.floor(v)));
 }
 
 export function pickReviewerModel(opts: {
@@ -538,20 +539,53 @@ export async function runRecursive(input: {
         if (!probe.ok || !probe.bwrap) {
           return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(probe.reason));
         }
+        let snap;
+        try {
+          snap = snapshotWorktree(deps.repoCwd);
+        } catch {
+          return finish(
+            { status: "needs_you", reason: "evidence_unavailable" },
+            "The project tree could not be snapshotted before hidden end-to-end checks, so this round cannot pass.",
+          );
+        }
         const h0 = now();
         const holdResults: HoldoutRoundResult[] = [];
-        for (const scenario of loaded.scenarios) {
-          if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
-          const exec: HoldoutExec = await runHoldoutScenario(scenario, deps.repoCwd, {
-            bwrapPath: deps.guard?.bwrapPath,
-            hiddenPaths: [holdoutStoreDir(deps.holdoutStoreDir)],
-          });
-          if ("sandboxUnavailable" in exec) {
-            return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(exec.sandboxUnavailable));
+        let stop: "cancel" | "sandbox" | null = null;
+        let sandboxDetail: string | undefined;
+        try {
+          for (const scenario of loaded.scenarios) {
+            if (cancelled()) {
+              stop = "cancel";
+              break;
+            }
+            const exec: HoldoutExec = await runHoldoutScenario(scenario, deps.repoCwd, {
+              bwrapPath: deps.guard?.bwrapPath,
+              hiddenPaths: [holdoutStoreDir(deps.holdoutStoreDir)],
+            });
+            if ("sandboxUnavailable" in exec) {
+              stop = "sandbox";
+              sandboxDetail = exec.sandboxUnavailable;
+              break;
+            }
+            holdResults.push(exec);
           }
-          holdResults.push(exec);
+        } finally {
+          const restored = restoreWorktree(snap);
+          snap.cleanup();
+          if (!restored.ok) stop = stop ?? "sandbox";
+          if (!restored.ok) sandboxDetail = "restore";
         }
         budget.msUsed += Math.max(0, now() - h0);
+        if (sandboxDetail === "restore") {
+          return finish(
+            { status: "needs_you", reason: "evidence_unavailable" },
+            "Hidden end-to-end checks changed the project tree and it could not be put back, so this round cannot pass.",
+          );
+        }
+        if (stop === "cancel") return finish({ status: "needs_you", reason: "cancelled" });
+        if (stop === "sandbox") {
+          return finish({ status: "needs_you", reason: "evidence_unavailable" }, sandboxUnavailableNote(sandboxDetail));
+        }
         const passed = holdResults.filter((r) => r.pass).length;
         rec.holdout = {
           ran: holdResults.length,
