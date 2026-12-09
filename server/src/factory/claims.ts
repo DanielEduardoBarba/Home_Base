@@ -1,7 +1,9 @@
 /**
  * Append-only claims ledger, one JSONL file per Floor.
  * Stored beside the Floor ledger under .runtime/factory/claims/.
- * No update or delete. A claim with no raw evidence cannot be a match.
+ * A claim with no raw evidence cannot be a match.
+ * Repair keeps the longest valid prefix and moves a damaged tail into a
+ * side file. It does not delete those bytes.
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -13,7 +15,9 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   writeSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -62,6 +66,24 @@ export type AppendClaimInput = {
 
 const CLAIMS_DIR = () => join(RUNTIME_DIR, "factory", "claims");
 const SAFE_FLOOR_ID = /^fl_[a-f0-9]+$/;
+
+/** A present ledger that is not a valid chain. Proving asks a person to repair it. */
+export const CLAIMS_LEDGER_DAMAGED = "claims ledger damaged";
+/** The file is there but cannot be read. Proving stays fail-closed. */
+export const CLAIMS_LEDGER_UNREADABLE = "claims ledger could not be read";
+
+export type ClaimsLedgerInspection =
+  | { ok: true; present: boolean }
+  | { ok: false; reason: "damaged" | "unreadable"; message: string };
+
+export type ClaimsRepairResult = {
+  floorId: string;
+  keptRows: number;
+  keptBytes: number;
+  tailBytes: number;
+  sideFile: string | null;
+  chain: { ok: boolean; checked: number; brokenAtSeq?: number; reason?: string };
+};
 
 function claimsPath(floorId: string): string {
   const id = String(floorId || "").trim();
@@ -212,8 +234,27 @@ export function appendClaim(input: AppendClaimInput): ClaimRecord {
     // CAP_LINUX_IMMUTABLE in the permitted set, and a non-root process
     // does not have it. Leaving the flag unset keeps later appends and
     // unlinks working across restarts.
+    // A torn last line has no trailing newline. Write that newline first
+    // so the next row is not glued onto the torn bytes.
     const fd = openSync(path, "a", 0o600);
     try {
+      let size = 0;
+      try {
+        size = statSync(path).size;
+      } catch {
+        size = 0;
+      }
+      if (size > 0) {
+        let last = 0x0a;
+        try {
+          const existing = readFileSync(path);
+          if (existing.length === 0) last = 0x0a;
+          else last = existing[existing.length - 1]!;
+        } catch {
+          throw new HttpError(409, CLAIMS_LEDGER_DAMAGED);
+        }
+        if (last !== 0x0a) writeSync(fd, "\n");
+      }
       writeSync(fd, `${JSON.stringify(row)}\n`);
       fsyncSync(fd);
     } finally {
@@ -279,6 +320,168 @@ export function verifyClaimsChain(floorId: string): {
     checked += 1;
   }
   return { ok: true, checked };
+}
+
+/**
+ * Newline-terminated rows that still hash from genesis.
+ * A torn last line, a blank-only file, or a broken row stops the prefix.
+ * Empty lines between valid rows are skipped, matching verifyClaimsChain.
+ */
+function validClaimsPrefix(buf: Buffer): { bytes: number; rows: number } {
+  let offset = 0;
+  let committed = 0;
+  let rows = 0;
+  let prevHash = GENESIS_PREV_HASH;
+  let expectedSeq = 1;
+  while (offset < buf.length) {
+    const nl = buf.indexOf(0x0a, offset);
+    if (nl < 0) break;
+    const line = buf.subarray(offset, nl).toString("utf8");
+    if (line.length === 0) {
+      offset = nl + 1;
+      continue;
+    }
+    const row = parseLine(line);
+    if (!row || row.seq !== expectedSeq || row.prevHash !== prevHash) break;
+    const { hash: _h, ...withoutHash } = row;
+    if (row.hash !== hashClaim(prevHash, withoutHash)) break;
+    prevHash = row.hash;
+    expectedSeq += 1;
+    rows += 1;
+    offset = nl + 1;
+    committed = offset;
+  }
+  return { bytes: committed, rows };
+}
+
+function chmod600(path: string): void {
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    /* ignore */
+  }
+}
+
+function damagedSidePath(ledgerPath: string, now: number): string {
+  const base = `${ledgerPath}.damaged-${now}`;
+  if (!existsSync(base)) return base;
+  for (let n = 1; n < 1000; n++) {
+    const candidate = `${base}-${n}`;
+    if (!existsSync(candidate)) return candidate;
+  }
+  throw new HttpError(500, "claims repair could not name a side file");
+}
+
+function writeMode600(path: string, bytes: Buffer): void {
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const fd = openSync(tmp, "w", 0o600);
+  try {
+    writeSync(fd, bytes);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  chmod600(tmp);
+  renameSync(tmp, path);
+  chmod600(path);
+}
+
+/**
+ * Missing file: not present. Empty, whitespace, a torn last line, garbage
+ * after valid rows, or a broken hash chain: damaged. A file that cannot
+ * be read stays unreadable so proving does not treat it as an empty ledger.
+ */
+export function inspectClaimsLedger(floorId: string): ClaimsLedgerInspection {
+  const path = claimsPath(String(floorId || "").trim());
+  try {
+    if (!existsSync(path)) return { ok: true, present: false };
+  } catch {
+    return { ok: false, reason: "unreadable", message: CLAIMS_LEDGER_UNREADABLE };
+  }
+  let buf: Buffer;
+  try {
+    if (!statSync(path).isFile()) {
+      return { ok: false, reason: "unreadable", message: CLAIMS_LEDGER_UNREADABLE };
+    }
+    buf = readFileSync(path);
+  } catch {
+    return { ok: false, reason: "unreadable", message: CLAIMS_LEDGER_UNREADABLE };
+  }
+  if (buf.length === 0 || buf.toString("utf8").trim().length === 0) {
+    return { ok: false, reason: "damaged", message: CLAIMS_LEDGER_DAMAGED };
+  }
+  if (buf[buf.length - 1] !== 0x0a) {
+    return { ok: false, reason: "damaged", message: CLAIMS_LEDGER_DAMAGED };
+  }
+  const prefix = validClaimsPrefix(buf);
+  if (prefix.bytes !== buf.length) {
+    return { ok: false, reason: "damaged", message: CLAIMS_LEDGER_DAMAGED };
+  }
+  return { ok: true, present: true };
+}
+
+/**
+ * Keep the longest valid prefix of rows. Move every byte after that prefix
+ * into `<ledger>.damaged-<timestamp>` (mode 0600). Nothing is deleted:
+ * a wholly bad file is renamed aside, and a split writes the tail before
+ * replacing the ledger with the prefix bytes.
+ */
+export function repairClaimsLedger(floorId: string, now = Date.now()): ClaimsRepairResult {
+  const id = String(floorId || "").trim();
+  const path = claimsPath(id);
+  acquireQueue();
+  try {
+    if (!existsSync(path)) throw new HttpError(409, "claims ledger is not damaged");
+    let buf: Buffer;
+    try {
+      if (!statSync(path).isFile()) throw new HttpError(409, CLAIMS_LEDGER_UNREADABLE);
+      buf = readFileSync(path);
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw new HttpError(409, CLAIMS_LEDGER_UNREADABLE);
+    }
+    const prefix = validClaimsPrefix(buf);
+    const healthy =
+      buf.length > 0 && prefix.bytes === buf.length && buf[buf.length - 1] === 0x0a;
+    if (healthy) {
+      chmod600(path);
+      return {
+        floorId: id,
+        keptRows: prefix.rows,
+        keptBytes: prefix.bytes,
+        tailBytes: 0,
+        sideFile: null,
+        chain: verifyClaimsChain(id),
+      };
+    }
+    const side = damagedSidePath(path, now);
+    if (prefix.bytes === 0) {
+      chmod600(path);
+      renameSync(path, side);
+      chmod600(side);
+      return {
+        floorId: id,
+        keptRows: 0,
+        keptBytes: 0,
+        tailBytes: buf.length,
+        sideFile: side,
+        chain: verifyClaimsChain(id),
+      };
+    }
+    const tail = buf.subarray(prefix.bytes);
+    writeMode600(side, tail);
+    writeMode600(path, buf.subarray(0, prefix.bytes));
+    return {
+      floorId: id,
+      keptRows: prefix.rows,
+      keptBytes: prefix.bytes,
+      tailBytes: tail.length,
+      sideFile: side,
+      chain: verifyClaimsChain(id),
+    };
+  } finally {
+    releaseQueue();
+  }
 }
 
 export function dropFloorClaimsFile(floorId: string): void {

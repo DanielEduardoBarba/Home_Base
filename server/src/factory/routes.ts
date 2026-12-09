@@ -26,11 +26,12 @@ import { isDevcon1Instance } from "./instance";
 import { appendEntry, readEntries, verifyChain, type EvidenceRef } from "./ledger";
 import { evaluateFloorAction } from "./policy";
 import { registerItemsFromAuditor } from "./auditor";
-import { readClaims } from "./claims";
+import { inspectClaimsLedger, readClaims } from "./claims";
 import { failItem, getProgress, registerItems, reopenItem, verifyItem } from "./progress";
 import { applySettingsPatch, type SettingsPatch } from "./settings";
 import { recordSignoff } from "./signoffs";
 import { registerFactoryPhase5Routes } from "../factory_phase5_routes";
+import { repairFloorClaimsLedger } from "../factory_proving";
 
 const STAGES = new Set<FloorStage>([
   "feasibility",
@@ -134,6 +135,7 @@ function floorView(floor: Floor) {
   const openEscalation = readEntries(floor.id).some((e) => e.kind === "escalation");
   // Spend cap is display-only. Crossing it does not mark the Floor blocked.
   const blocked = !ledgerIntegrity.ok || openEscalation;
+  const attention = claimsNeedsYou(floor.id);
   const team = listFloorBots(floor.id).map((b) => ({
     id: b.id,
     name: b.name,
@@ -146,6 +148,8 @@ function floorView(floor: Floor) {
     spend: floorSpend(floor.id),
     spendCap: floor.spendCap ?? null,
     blocked,
+    needsYou: attention.needsYou,
+    needsYouMessage: attention.needsYouMessage,
     ledgerIntegrity,
     progress,
   };
@@ -164,6 +168,18 @@ function signoffEvidence(raw: unknown): EvidenceRef[] {
   );
   if (!ok) throw new HttpError(400, "sign-off requires a QA or Ops report");
   return evidence;
+}
+
+function claimsNeedsYou(floorId: string): { needsYou: boolean; needsYouMessage: string | null } {
+  try {
+    const health = inspectClaimsLedger(floorId);
+    if (!health.ok && health.reason === "damaged") {
+      return { needsYou: true, needsYouMessage: health.message };
+    }
+  } catch {
+    /* an invalid id is not a damaged ledger */
+  }
+  return { needsYou: false, needsYouMessage: null };
 }
 
 function progressSummary(floor: Floor) {
@@ -188,12 +204,15 @@ export function registerFactoryRoutes(app: Hono): void {
     const floors = listFloors({ includeArchived }).map((floor) => {
       const chain = verifyChain(floor.id);
       const openEscalation = readEntries(floor.id).some((e) => e.kind === "escalation");
+      const attention = claimsNeedsYou(floor.id);
       return {
         ...floor,
         progress: progressSummary(floor),
         spend: floorSpend(floor.id),
         spendCap: floor.spendCap ?? null,
         blocked: !chain.ok || openEscalation,
+        needsYou: attention.needsYou,
+        needsYouMessage: attention.needsYouMessage,
       };
     });
     return c.json({ floors });
@@ -348,6 +367,15 @@ export function registerFactoryRoutes(app: Hono): void {
     if (step) rows = rows.filter((row) => row.step === step);
     if (verdict) rows = rows.filter((row) => row.verdict === verdict);
     return c.json({ floorId: floor.id, claims: rows.slice(0, limit) });
+  });
+
+  app.post("/api/factory/floors/:id/claims/repair", async (c) => {
+    const human = await mutationActor(c);
+    const repaired = repairFloorClaimsLedger({
+      floorId: c.req.param("id"),
+      actor: plainHuman(human),
+    });
+    return c.json(repaired);
   });
 
   app.get("/api/factory/floors/:id/ledger", async (c) => {

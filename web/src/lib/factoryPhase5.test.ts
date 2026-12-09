@@ -88,4 +88,26 @@ describe('phase 5 display', () => {
     expect(html).toContain('Passed')
     expect(html).not.toContain('Change lanes')
   })
+
+  test('a damaged claims ledger is needs you', () => {
+    const html = renderToStaticMarkup(
+      createElement(FactoryPhase5View, {
+        provingOn: true,
+        lanesOn: false,
+        specVersion: null,
+        runs: [
+          {
+            id: 'pv_damaged',
+            status: 'needs_you',
+            pass: false,
+            gaps: ['claims ledger damaged'],
+            journeys: [{ id: 'j1', name: 'Sign up', status: 'rerun' }],
+          },
+        ],
+        lanes: [],
+      }),
+    )
+    expect(html).toContain('Needs you')
+    expect(html).toContain('claims ledger damaged')
+  })
 })
