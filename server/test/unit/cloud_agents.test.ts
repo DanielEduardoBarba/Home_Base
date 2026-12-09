@@ -861,4 +861,26 @@ describe("cloud agents", () => {
     expect(nested).toMatchObject({ ok: false, error: "approval_denied", pending: true });
     expect(listPending().filter((p) => p.kind === "cloud_agent")).toHaveLength(2);
   });
+
+  test("remotes/ and nested head prefixes are refused and never parked", async () => {
+    await passKey();
+    openCaps();
+    calls = [];
+    const startingRefs = [
+      "heads/main",
+      "Heads/Main",
+      "remotes/origin/main",
+      "remotes/upstream/development_grok",
+      "refs/remotes/origin/MAIN",
+      "refs/remotes/origin/heads/main",
+      "origin/refs/heads/main",
+    ];
+    for (const startingRef of startingRefs) {
+      await expect(
+        launchCloudAgent({ repoUrl: REPO, startingRef, prompt: "no" }, "bot"),
+      ).rejects.toMatchObject({ code: "protected_branch" });
+      expect(listPending().some((p) => p.kind === "cloud_agent")).toBe(false);
+    }
+    expect(createPosts().length).toBe(0);
+  });
 });

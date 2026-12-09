@@ -749,45 +749,56 @@ function hasRevisionSyntax(text: string): boolean {
   return text.includes("..") || text.includes("~") || text.includes("^") || text.includes("@{");
 }
 
-/** Peel refs/heads/, refs/remotes/<remote>/, heads/, and <remote>/ (case-insensitive). */
+function looksLikeRemote(token: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(token);
+}
+
+/** One prefix layer. Tags stay put so the caller can refuse them. */
+function peelOneHeadPrefix(text: string): string {
+  const lower = text.toLowerCase();
+  if (lower.startsWith("refs/tags/")) return text;
+  if (lower.startsWith("refs/heads/")) return text.slice("refs/heads/".length).trim();
+  if (lower.startsWith("refs/remotes/") || lower.startsWith("remotes/")) {
+    const marker = lower.startsWith("refs/remotes/") ? "refs/remotes/" : "remotes/";
+    const rest = text.slice(marker.length);
+    const slash = rest.indexOf("/");
+    if (slash <= 0) return text;
+    return rest.slice(slash + 1).trim();
+  }
+  if (lower.startsWith("heads/")) return text.slice("heads/".length).trim();
+  const slash = text.indexOf("/");
+  if (slash > 0) {
+    const remote = text.slice(0, slash);
+    const rest = text.slice(slash + 1).trim();
+    if (rest && looksLikeRemote(remote)) {
+      const restLower = rest.toLowerCase();
+      const nested =
+        restLower.startsWith("refs/") || restLower.startsWith("heads/") || restLower.startsWith("remotes/");
+      if (!rest.includes("/") || nested) return rest;
+    }
+  }
+  return text;
+}
+
+/**
+ * Peel refs/heads/, refs/remotes/<remote>/, remotes/<remote>/, heads/, and
+ * <remote>/ until the string stops changing. Nested forms such as
+ * refs/remotes/origin/heads/main and origin/refs/heads/main collapse to the branch.
+ */
 function peelHeadPrefixes(raw: string): string {
   let text = raw.trim();
-  for (let i = 0; i < 6; i++) {
-    const lower = text.toLowerCase();
-    if (lower.startsWith("refs/tags/")) return text.trim();
-    if (lower.startsWith("refs/heads/")) {
-      text = text.slice("refs/heads/".length).trim();
-      continue;
-    }
-    if (lower.startsWith("refs/remotes/")) {
-      const rest = text.slice("refs/remotes/".length);
-      const slash = rest.indexOf("/");
-      if (slash <= 0) return text.trim();
-      text = rest.slice(slash + 1).trim();
-      continue;
-    }
-    if (lower.startsWith("heads/")) {
-      text = text.slice("heads/".length).trim();
-      continue;
-    }
-    const slash = text.indexOf("/");
-    if (slash > 0) {
-      const remote = text.slice(0, slash);
-      const rest = text.slice(slash + 1).trim();
-      if (rest && !rest.includes("/") && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(remote)) {
-        text = rest;
-        continue;
-      }
-    }
-    break;
+  for (let i = 0; i < 8; i++) {
+    const next = peelOneHeadPrefix(text);
+    if (next === text) break;
+    text = next;
   }
   return text.trim();
 }
 
 /**
- * Prefixes are stripped before the protected-branch check. The result is
- * trimmed and lowercased. Tags, SHAs, HEAD, and revision syntax are not
- * branch names.
+ * Prefixes, including remotes/<remote>/ and nested ref forms, are stripped
+ * before the protected-branch check. The result is trimmed and lowercased.
+ * Tags, SHAs, HEAD, and revision syntax are not branch names.
  */
 function normalizeHeadRef(raw: string): { ok: true; name: string } | { ok: false } {
   const trimmed = String(raw).trim();
