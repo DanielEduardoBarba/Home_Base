@@ -3540,7 +3540,9 @@ export async function handleCursorMessage(
       id,
       ok: result.ok,
       allow,
-      ...(result.error ? { error: result.error } : {}),
+      // Always present. A refusal with no string is `error: null` (a second
+      // approve, or a decide after the card was already expired off the list).
+      error: result.ok ? null : (result.error ?? null),
       pendingApprovals: listPending(),
     };
     send(payload);
