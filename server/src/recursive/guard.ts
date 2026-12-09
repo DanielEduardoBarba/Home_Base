@@ -773,12 +773,108 @@ function bashBin(): string {
   return "bash";
 }
 
-function roBindOutsideUsr(args: string[], file: string): void {
+function roBindOutsideUsr(args: string[], file: string, project?: string): void {
   if (!file.startsWith("/") || !existsSync(file)) return;
   if (file.startsWith("/usr/") || file.startsWith("/bin/") || file.startsWith("/lib")) return;
   let real = file;
   try { real = realpathSync(file); } catch { /* lexical */ }
+  const inside = (p: string) => !!project && (p === project || p.startsWith(`${project}/`));
+  if (inside(real)) return;
   args.push("--ro-bind", real, real);
+  // A script outside the project (the SDK worker, the egress relay) imports
+  // from the nearest directory that holds node_modules. Bind that tree
+  // read-only so bun can load it. The project bind later stays writable.
+  let dir = dirname(real);
+  for (let i = 0; i < 6; i++) {
+    if (existsSync(join(dir, "node_modules")) && dir !== "/" && !dir.startsWith("/usr/") && !inside(dir)) {
+      args.push("--ro-bind", dir, dir);
+      break;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+}
+
+/**
+ * Git metadata a worker must not rewrite. Objects, refs, and the index stay
+ * writable so the worker can commit. config, config.worktree, every
+ * worktree config*, and hooks are read-only, including paths that do not
+ * exist yet (an empty file or directory is mounted over them).
+ */
+function roBindGitMetadata(args: string[], project: string, scratch: string): void {
+  const gitEntry = join(project, ".git");
+  if (!existsSync(gitEntry)) return;
+  const dirs = new Set<string>();
+  try {
+    const st = lstatSync(gitEntry);
+    if (st.isDirectory()) dirs.add(gitEntry);
+    else if (st.isFile()) {
+      const text = readFileSync(gitEntry, "utf8");
+      const m = /^gitdir:\s*(.+)\s*$/m.exec(text);
+      if (m) dirs.add(resolve(dirname(gitEntry), m[1]!.trim()));
+    }
+  } catch {
+    return;
+  }
+  for (const dir of [...dirs]) {
+    const marker = join(dir, "commondir");
+    if (!existsSync(marker)) continue;
+    try {
+      dirs.add(resolve(dir, readFileSync(marker, "utf8").trim()));
+    } catch {
+      /* ignore */
+    }
+  }
+  for (const dir of [...dirs]) {
+    const wts = join(dir, "worktrees");
+    if (!existsSync(wts)) continue;
+    try {
+      for (const name of readdirSync(wts)) {
+        const child = join(wts, name);
+        try {
+          if (lstatSync(child).isDirectory()) dirs.add(child);
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  const hold = join(scratch, "ro-git-placeholders");
+  mkdirSync(hold, { recursive: true });
+  const emptyFile = join(hold, "empty");
+  if (!existsSync(emptyFile)) writeFileSync(emptyFile, "");
+  const emptyDir = join(hold, "empty-dir");
+  mkdirSync(emptyDir, { recursive: true });
+  const seen = new Set<string>();
+  const ro = (src: string, dest: string) => {
+    if (seen.has(dest)) return;
+    seen.add(dest);
+    args.push("--ro-bind", src, dest);
+  };
+  for (const dir of dirs) {
+    for (const name of ["config", "config.worktree"]) {
+      const dest = join(dir, name);
+      ro(existsSync(dest) ? dest : emptyFile, dest);
+    }
+    try {
+      for (const name of readdirSync(dir)) {
+        if (!name.startsWith("config")) continue;
+        const dest = join(dir, name);
+        try {
+          if (lstatSync(dest).isFile()) ro(dest, dest);
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    const hooks = join(dir, "hooks");
+    ro(existsSync(hooks) ? hooks : emptyDir, hooks);
+  }
 }
 
 /**
@@ -800,6 +896,8 @@ export function buildTightSandboxArgv(opts: {
   readOnlyGit?: boolean;
   /** Root + setpriv needs CAP_SETUID; dropping all caps makes that combination fail. */
   keepCaps?: boolean;
+  /** Host directory containing proxy.sock, bind-mounted at /run/homebase-egress. */
+  egressDir?: string;
 }): string[] {
   const cwd = resolve(opts.cwd);
   const scratch = resolve(opts.scratch);
@@ -812,7 +910,7 @@ export function buildTightSandboxArgv(opts: {
   if (!opts.keepCaps) args.push("--cap-drop", "ALL");
   args.push("--unshare-pid");
   if (!opts.network) args.push("--unshare-net");
-  roBindOutsideUsr(args, opts.argv[0] || "");
+  roBindOutsideUsr(args, opts.argv[0] || "", cwd);
   const parent = dirname(cwd);
   if (parent && parent !== "/" && parent !== cwd) args.push("--tmpfs", parent);
   const scratchParent = dirname(scratch);
@@ -823,8 +921,21 @@ export function buildTightSandboxArgv(opts: {
   if (opts.readOnlyGit) {
     const gitDir = join(cwd, ".git");
     if (existsSync(gitDir)) args.push("--ro-bind", gitDir, gitDir);
+  } else {
+    // The whole .git stays writable so commits work. Overlay config and hooks
+    // only in that case: a second ro-bind cannot create a file inside an
+    // already read-only .git.
+    roBindGitMetadata(args, cwd, scratch);
   }
   args.push("--bind", scratch, scratch);
+  if (opts.egressDir && existsSync(opts.egressDir)) {
+    args.push("--bind", opts.egressDir, "/run/homebase-egress");
+  }
+  for (const token of opts.argv) {
+    if (!token.startsWith("/") || token === opts.argv[0] || !existsSync(token)) continue;
+    if (!/\.(ts|js|mjs|cjs)$/.test(token)) continue;
+    roBindOutsideUsr(args, token, cwd);
+  }
   if (opts.clearEnv) {
     args.push("--clearenv");
     for (const [key, value] of Object.entries(opts.env || {})) {
@@ -865,10 +976,10 @@ export function buildIsolatedCommandArgv(opts: {
 }
 
 /**
- * SDK worker argv. bwrap is always the outer process. On uid 0, setpriv is
- * inside bwrap (`bwrap ... -- setpriv ... -- worker`), never instead of it.
- * network is true, so this process is not passed --unshare-net: it can open
- * a connection to any host, not only the Cursor API. There is no egress allow-list.
+ * SDK worker argv. bwrap is the outer process. On uid 0, setpriv is inside
+ * bwrap. The network namespace is unshared. The only way out is the egress
+ * socket in `egressDir` (bind-mounted at /run/homebase-egress), which the
+ * relay turns into HTTP_PROXY. No slirp and no pasta.
  */
 export function buildWorkerHostArgv(opts: {
   bwrap: string;
@@ -877,17 +988,24 @@ export function buildWorkerHostArgv(opts: {
   project: string;
   scratch: string;
   hiddenPaths?: string[];
+  egressDir?: string;
 }): string[] {
-  const inner = opts.setpriv?.length ? [...opts.setpriv, ...opts.inner] : opts.inner;
+  const relay = join(import.meta.dir, "..", "egress_relay.ts");
+  const wrapped = opts.egressDir
+    ? [process.execPath, "run", relay, "--", ...(opts.setpriv?.length ? [...opts.setpriv, ...opts.inner] : opts.inner)]
+    : opts.setpriv?.length
+      ? [...opts.setpriv, ...opts.inner]
+      : opts.inner;
   return buildTightSandboxArgv({
     bwrap: opts.bwrap,
     cwd: opts.project,
     scratch: opts.scratch,
-    argv: inner,
-    network: true,
+    argv: wrapped,
+    network: false,
     readOnlyGit: false,
     hiddenPaths: opts.hiddenPaths,
     keepCaps: Boolean(opts.setpriv?.length),
+    egressDir: opts.egressDir,
   });
 }
 

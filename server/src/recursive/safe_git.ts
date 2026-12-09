@@ -6,6 +6,8 @@
  * override every dangerous key discovered with
  * `git config --show-origin --list --includes` and worktree scope.
  * diff/show/log/blame also pass --no-textconv and --no-ext-diff.
+ * Signer programs are blanked and log.showSignature is forced off, so
+ * `git log` / `--show-signature` cannot run a repo-configured gpg program.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
@@ -85,6 +87,12 @@ export function discoveredGitOverrides(cwd: string): string[] {
     ["core.pager", "core.pager=cat"],
     ["core.sshcommand", "core.sshCommand="],
     ["diff.external", "diff.external="],
+    ["gpg.program", "gpg.program="],
+    ["gpg.openpgp.program", "gpg.openpgp.program="],
+    ["gpg.ssh.program", "gpg.ssh.program="],
+    ["gpg.x509.program", "gpg.x509.program="],
+    ["gpg.ssh.allowedsignersfile", "gpg.ssh.allowedSignersFile="],
+    ["log.showsignature", "log.showSignature=false"],
   ]);
   for (const blob of blobs) {
     for (const line of blob.split("\n")) {
@@ -117,6 +125,12 @@ export function safeGitArgv(argv: string[], cwd?: string): string[] {
       "-c", "core.pager=cat",
       "-c", "core.sshCommand=",
       "-c", "diff.external=",
+      "-c", "gpg.program=",
+      "-c", "gpg.openpgp.program=",
+      "-c", "gpg.ssh.program=",
+      "-c", "gpg.x509.program=",
+      "-c", "gpg.ssh.allowedSignersFile=",
+      "-c", "log.showSignature=false",
     ]),
     "--no-pager",
     ...rest,

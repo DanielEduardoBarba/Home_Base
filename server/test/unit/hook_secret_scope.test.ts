@@ -81,6 +81,33 @@ describe("H7 hook secret is scoped to hook-approve", () => {
     expect(verifyAdminSecret(adminSecret)).toBe(true);
   });
 
+  test("deploy-progress and notify from loopback reject a missing or wrong secret", async () => {
+    const paths = [
+      { path: "/api/internal/deploy-progress", body: { percent: 10, step: "building" } },
+      { path: "/api/internal/notify", body: { title: "deploy failed", body: "no secret" } },
+    ];
+    for (const { path, body } of paths) {
+      const missing = await fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-homebase-peer": "127.0.0.1" },
+        body: JSON.stringify(body),
+      });
+      expect(missing.status).toBe(403);
+      const wrong = await fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-homebase-peer": "127.0.0.1" },
+        body: JSON.stringify({ ...body, secret: "not-the-admin-secret" }),
+      });
+      expect(wrong.status).toBe(403);
+    }
+    const ok = await fetch(`${base}/api/internal/notify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-homebase-peer": "127.0.0.1" },
+      body: JSON.stringify({ secret: adminSecret, title: "accepted" }),
+    });
+    expect(ok.status).toBe(200);
+  });
+
   test("the hook secret is rejected by sudo-prompt, sudo-release, deploy-progress and notify", async () => {
     const paths: Array<{ path: string; body: Record<string, unknown> }> = [
       { path: "/api/internal/sudo-prompt", body: { secret: runSecret, command: "true" } },

@@ -800,8 +800,10 @@ export function runGitAction(
         }
       }
       const r = runGitRaw(cwd, ["commit", "-m", msg]);
+      const blob = `${r.stderr}\n${r.stdout}`;
+      const signingTimedOut = blob.includes("commit signing timed out");
       const ok =
-        r.code === 0 || /nothing to commit/i.test(r.stdout + r.stderr);
+        !signingTimedOut && (r.code === 0 || /nothing to commit/i.test(blob));
       let ownershipQa: Record<string, unknown> | undefined;
       if (r.code === 0) {
         try {
@@ -830,11 +832,12 @@ export function runGitAction(
         project,
         "commit",
         {
-          ok: r.code === 0,
-          error:
-            r.code === 0
+          ok: !signingTimedOut && r.code === 0,
+          error: signingTimedOut
+            ? "commit signing timed out"
+            : r.code === 0
               ? undefined
-              : /nothing to commit/i.test(r.stdout + r.stderr)
+              : /nothing to commit/i.test(blob)
                 ? "Nothing to commit"
                 : plainGitErr(r),
           stdout: r.stdout,

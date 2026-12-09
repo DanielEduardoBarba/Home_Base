@@ -158,7 +158,7 @@ The floor owner repairs it with `POST /api/factory/floors/:id/claims/repair` (co
 
 ## Known limits
 
-- **1.29.4:** the SDK host sandbox has network access with no egress allow-list. It holds no secrets and sees only a throwaway project copy. An allow-list is planned next.
+- **1.29.4:** `bindHost` defaults to `0.0.0.0` so Home Base is reachable on the LAN and VPN. The SDK host sandbox has no network of its own (`--unshare-net`, no slirp). Its only egress is a unix socket to a host proxy that allows the Cursor API hostnames and nothing else. A worker can still send Cursor API traffic through that proxy, because the SDK process holds the Cursor key, and nothing else. DNS inside the sandbox fails because `resolv.conf` is not mounted. Host loopback and the host's LAN addresses are not reachable from the sandbox.
 - Production / WireGuard host / View (X11) are **Linux-first**
 - View/Vision: X11 on older Ubuntu; Ubuntu 26+ Wayland via XWayland (same worker)
 - Intended access: VPN or Cloudflare — not open internet without a password

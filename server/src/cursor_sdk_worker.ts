@@ -31,6 +31,8 @@ type PendingTool = {
 };
 
 export async function runCursorSdkWorker(): Promise<number> {
+  const { installSdkHttpTunnel } = await import("./sdk_http_tunnel");
+  installSdkHttpTunnel();
   const { stripGitDiscoveryFromProcessEnv } = await import("./bot_hook_gitroot");
   stripGitDiscoveryFromProcessEnv();
   const uid = currentUid();

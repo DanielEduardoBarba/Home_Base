@@ -194,6 +194,11 @@ export function buildSdkWorkerEnv(
   // (it holds only a `git` symlink to the absolute system git) and tell the worker where
   // it is (the worker's HOMEBASE_RUNTIME is a scratch dir, so it can't derive it).
   delete out.HB_TRUSTED_BIN_DIR;
+  delete out.CURSOR_API_KEY;
+  for (const key of Object.keys(out)) {
+    const value = out[key] || "";
+    if (value.includes("hb_mcp_") || key === "HOMEBASE_HOOK_SECRET") delete out[key];
+  }
   try {
     const t = ensureTrustedGit();
     out.PATH = withTrustedFirst(out.PATH || "", t.dir);
@@ -213,6 +218,8 @@ async function spawnSdkWorkerSession(
 
   const prefix = setprivPrefix(seat);
   let cmd = inner;
+  let egressStop: (() => Promise<void>) | null = null;
+  let egressEnv: Record<string, string> | null = null;
   if (opts.isolateRuntime) {
     const { probeSandbox, buildWorkerHostArgv } = await import("./recursive/guard");
     const probe = probeSandbox();
@@ -225,13 +232,24 @@ async function spawnSdkWorkerSession(
     const scratch = `/tmp/homebase-sdk-${seat.uid}-${process.pid}`;
     try { mkdirSync(scratch, { recursive: true }); } catch { /* best-effort */ }
     // bwrap is the outer process. setpriv, when needed, runs inside it.
+    const { startCursorEgressProxy } = await import("./egress_proxy");
+    const egress = await startCursorEgressProxy();
     cmd = buildWorkerHostArgv({
       bwrap: probe.bwrap,
       inner,
       setpriv: prefix,
       project,
       scratch,
+      egressDir: egress.dir,
     });
+    egressStop = () => egress.stop();
+    egressEnv = {
+      HTTPS_PROXY: "http://127.0.0.1:3128",
+      HTTP_PROXY: "http://127.0.0.1:3128",
+      https_proxy: "http://127.0.0.1:3128",
+      http_proxy: "http://127.0.0.1:3128",
+      HOMEBASE_EGRESS_SOCK: egress.sandboxSock,
+    };
   } else if (prefix) {
     cmd = [...prefix, ...inner];
   } else if (typeof process.getuid === "function" && process.getuid() === 0) {
@@ -253,6 +271,11 @@ async function spawnSdkWorkerSession(
   }
 
   const env = buildSdkWorkerEnv(seat, { probe: opts.probe, extraEnv: opts.extraEnv, scratch });
+  if (egressEnv) {
+    Object.assign(env, egressEnv);
+    delete env.NO_PROXY;
+    delete env.no_proxy;
+  }
 
   // Bot runs: check the exact env the worker will get (PATH included) BEFORE spawning.
   // The worker repeats it inside itself right before Agent.create/resume.
@@ -268,6 +291,7 @@ async function spawnSdkWorkerSession(
     stderr: "pipe",
     env,
   });
+  if (egressStop) void proc.exited.finally(() => void egressStop?.());
 
   const stdout = proc.stdout as ReadableStream<Uint8Array>;
   const reader = stdout.getReader() as ByteReader;

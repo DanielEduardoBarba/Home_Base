@@ -353,15 +353,27 @@ app.use("/api/*", async (c, next) => {
   await next();
 });
 
-app.get("/api/health", (c) => {
+async function hasSession(c: import("hono").Context): Promise<boolean> {
+  try {
+    await requireAuth(c, { allowPinLocked: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+app.get("/api/health", async (c) => {
   const https = tlsMaterialPresent() ? httpsPort() : 0;
   const access = accessHosts(bindPort(), {
     httpsPort: https > 0 ? https : null,
   });
   const identity = identityPublic();
+  const authed = await hasSession(c);
+  // Login does not read cursorConfigured (the chip loads it after the session
+  // cookie is sent). ownerGuess, lanHost, and callbackAuthEnvSet stay off the
+  // public body. lan URLs are the same address as lanHost, so they stay off too.
   return c.json({
     ok: true,
-    cursorConfigured: cursorConfigured(),
     passwordSet: passwordIsSet(),
     model: (process.env.CURSOR_MODEL || "").trim() || null,
     jwtTtlSec: JWT_TTL_SEC,
@@ -369,24 +381,38 @@ app.get("/api/health", (c) => {
     backup: isBackupBinary(),
     runtime: "bun",
     displayName: identity.displayName,
+    vpnHost: access.vpnHost,
+    advertiseHost: access.advertiseHost,
+    port: access.port,
+    httpsPort: access.httpsPort,
+    urls: {
+      lan: authed ? access.urls.lan : null,
+      vpn: access.urls.vpn,
+      lanHttps: authed ? access.urls.lanHttps ?? null : null,
+      vpnHttps: access.urls.vpnHttps ?? null,
+    },
     wireguard: wireguardHealthSummary(),
     tools: seatToolHealth(),
     x11Auth: x11AuthorityKind(discoverX11Env().xauthority),
     sessionType: discoverSessionType(),
-    /** Boolean only: HOMEBASE_CALLBACK_AUTH is still set in the environment. */
-    callbackAuthEnvSet: callbackAuthEnvSet(),
-    /** 1.27: read-only; is the approval hook registered in the options bot runs get? */
     botApprovalHook: getBotHookPublicStatus(),
     cloudAgents: cloudAgentsHealth(),
-    /** @cursor/sdk package version this process actually loaded (null if unreadable). */
     cursorSdk: readCursorSdkVersion(),
-    ...access,
+    ...(authed
+      ? {
+          cursorConfigured: cursorConfigured(),
+          callbackAuthEnvSet: callbackAuthEnvSet(),
+          lanHost: access.lanHost,
+        }
+      : {}),
   });
 });
 
 app.get("/api/server/identity", async (c) => {
-  // Public enough for Login branding; POST still requires auth.
-  return c.json(identityPublic());
+  const pub = identityPublic();
+  if (await hasSession(c)) return c.json(pub);
+  const { ownerGuess: _ownerGuess, ...rest } = pub;
+  return c.json(rest);
 });
 
 app.post("/api/server/identity", async (c) => {

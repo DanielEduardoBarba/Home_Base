@@ -34,6 +34,11 @@ describe("SDK 1.3.x guards (inert on 1.4.2)", () => {
     const health = (await (await app.request("http://localhost/api/health")).json()) as { cursorSdk?: string };
     expect(version.cursorSdk).toBe("1.4.2");
     expect(health.cursorSdk).toBe("1.4.2");
+    const pub = health as Record<string, unknown>;
+    expect(pub.cursorConfigured).toBeUndefined();
+    expect(pub.callbackAuthEnvSet).toBeUndefined();
+    expect(pub.lanHost).toBeUndefined();
+    expect(pub.ok).toBe(true);
   });
 
   test("OAuth connectors fail closed on 1.3.1 and pass on 1.4.2", () => {

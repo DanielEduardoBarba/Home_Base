@@ -137,7 +137,10 @@ export type BuiltOperatorCmd = {
  *
  * Home Base git keeps the user's commit.gpgsign setting. core.fsmonitor is
  * forced off so a host fsmonitor program cannot stall status, commit, or push.
- * When signing is on, gpg.program and gpg.ssh.program are wrapped so a signer
+ * Signing programs, core.sshCommand, and core.hooksPath come from the user's
+ * global/system config (or git's defaults), never from a repo's local, include,
+ * or worktree config — a worker can write those. When this command will sign,
+ * gpg.program, gpg.ssh.program, and gpg.x509.program are wrapped so a signer
  * that does not finish is killed after 10s. Commit and push themselves are not.
  */
 export function pinHomebaseGitEnv(env: NodeJS.ProcessEnv): void {
@@ -219,6 +222,7 @@ export function buildOperatorCmd(
   }
   if (cmd === "git") pinHomebaseGitEnv(env);
   if (opts.extraEnv) Object.assign(env, opts.extraEnv);
+  if (cmd === "git") args = [...operatorGitPins(opts.cwd, args, env), ...args];
 
   const bin = resolveBin(cmd, env.PATH || process.env.PATH || "") || cmd;
   let argv = [bin, ...args];
@@ -288,25 +292,183 @@ function gitBool(cwd: string | undefined, key: string, env: NodeJS.ProcessEnv): 
   return String(r.stdout || "").trim() === "true";
 }
 
+function gitPrimarySubcommand(args: string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    if (a === "--") break;
+    if (a === "-c" || a === "-C" || a === "--git-dir" || a === "--work-tree" || a === "--namespace" || a === "--config-env") {
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("-")) continue;
+    return a;
+  }
+  return "";
+}
+
+function argvConfigValue(args: string[], key: string): string | undefined {
+  const prefix = `${key.toLowerCase()}=`;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    if (a === "-c") {
+      const next = (args[i + 1] ?? "").toLowerCase();
+      if (next.startsWith(prefix)) return args[i + 1]!.slice(prefix.length);
+    } else if (a.toLowerCase().startsWith(`-c${prefix}`)) {
+      return a.slice(2 + prefix.length);
+    }
+  }
+  return undefined;
+}
+
+/** Commit -S / --gpg-sign, tag -s / -u, and push --signed. `commit -s` is signoff, not gpg. */
 function argvRequestsSigning(args: string[]): boolean {
-  return args.some((a) => a === "-S" || a === "--gpg-sign" || a.startsWith("--gpg-sign=") || /^-[^-]*S/.test(a));
+  const sub = gitPrimarySubcommand(args);
+  let seen = false;
+  for (const a of args) {
+    if (!seen) {
+      if (a === sub) seen = true;
+      continue;
+    }
+    if (a === "--") break;
+    if (sub === "tag") {
+      if (a === "-s" || a === "-u" || a === "--sign" || a === "--local-user" || a.startsWith("--local-user=")) return true;
+      if (/^-[^-]*[su]/.test(a)) return true;
+    } else if (sub === "push") {
+      if (a === "--signed" || a === "--signed=true" || a === "--signed=yes" || a === "--signed=if-asked") return true;
+    } else if (a === "-S" || a.startsWith("-S") || a === "--gpg-sign" || a.startsWith("--gpg-sign=")) {
+      return true;
+    }
+  }
+  return false;
 }
 
-function appendGitConfig(env: NodeJS.ProcessEnv, key: string, value: string): void {
-  let n = Number(env.GIT_CONFIG_COUNT || "0");
-  if (!Number.isFinite(n) || n < 0) n = 0;
-  env[`GIT_CONFIG_KEY_${n}`] = key;
-  env[`GIT_CONFIG_VALUE_${n}`] = value;
-  env.GIT_CONFIG_COUNT = String(n + 1);
+const SIGNING_SUBCOMMANDS = new Set([
+  "commit", "merge", "rebase", "cherry-pick", "revert", "am", "pull", "tag", "push",
+]);
+
+function commandWillSign(cwd: string | undefined, args: string[], env: NodeJS.ProcessEnv): boolean {
+  if (argvRequestsSigning(args)) return true;
+  const sub = gitPrimarySubcommand(args);
+  if (!SIGNING_SUBCOMMANDS.has(sub)) return false;
+  const fromArgv = argvConfigValue(args, "commit.gpgsign");
+  if (sub !== "tag" && sub !== "push") {
+    if (fromArgv !== undefined) return fromArgv.toLowerCase() === "true";
+    if (gitBool(cwd, "commit.gpgsign", env)) return true;
+  }
+  if (sub === "tag") {
+    const tagArg = argvConfigValue(args, "tag.gpgsign");
+    if (tagArg !== undefined) return tagArg.toLowerCase() === "true";
+    if (gitBool(cwd, "tag.gpgSign", env)) return true;
+  }
+  if (sub === "push") {
+    const pushArg = argvConfigValue(args, "push.gpgsign");
+    const push = (pushArg ?? gitConfigGet(cwd, "push.gpgSign", env)).toLowerCase();
+    if (push === "true" || push === "yes" || push === "if-asked") return true;
+  }
+  return false;
 }
 
-/** When this git will sign, point gpg.program and gpg.ssh.program at a 10s wrapper. */
-function wrapSignerPrograms(cwd: string | undefined, args: string[], env: NodeJS.ProcessEnv): void {
-  if (!argvRequestsSigning(args) && !gitBool(cwd, "commit.gpgsign", env)) return;
-  const gpg = gitConfigGet(cwd, "gpg.program", env) || "gpg";
-  const ssh = gitConfigGet(cwd, "gpg.ssh.program", env) || "ssh-keygen";
-  appendGitConfig(env, "gpg.program", signerTimeoutWrapper(gpg));
-  appendGitConfig(env, "gpg.ssh.program", signerTimeoutWrapper(ssh));
+const LOCAL_DRIVER_KEY =
+  /^(?:filter\.[^.]+\.(?:clean|smudge|process)|diff\.[^.]+\.(?:command|textconv)|diff\.external)$/i;
+
+function gitProbe(args: string[], env: NodeJS.ProcessEnv): string {
+  const r = spawnSync("git", args, { encoding: "utf8", timeout: 3_000, env });
+  return r.status === 0 ? String(r.stdout || "") : "";
+}
+
+function parseConfigLines(blob: string): Array<{ key: string; value: string }> {
+  const out: Array<{ key: string; value: string }> = [];
+  for (const line of blob.split("\n")) {
+    const body = line.includes("\t") ? line.slice(line.indexOf("\t") + 1) : line;
+    const eq = body.indexOf("=");
+    if (eq <= 0) continue;
+    out.push({ key: body.slice(0, eq).trim(), value: body.slice(eq + 1) });
+  }
+  return out;
+}
+
+let trustedCache: { id: string; map: Map<string, string> } | null = null;
+
+/** Global then system. Repo-local, include, and worktree values are not trusted. */
+function trustedConfigMap(env: NodeJS.ProcessEnv): Map<string, string> {
+  const id = [env.HOME, env.GIT_CONFIG_GLOBAL, env.GIT_CONFIG_NOSYSTEM, env.GIT_CONFIG_SYSTEM].join("\0");
+  if (trustedCache?.id === id) return trustedCache.map;
+  const probe: NodeJS.ProcessEnv = { ...env };
+  for (const key of Object.keys(probe)) {
+    if (key === "GIT_CONFIG_COUNT" || key === "GIT_CONFIG_PARAMETERS" || key.startsWith("GIT_CONFIG_KEY_") || key.startsWith("GIT_CONFIG_VALUE_")) {
+      delete probe[key];
+    }
+  }
+  const map = new Map<string, string>();
+  for (const scope of ["--system", "--global"]) {
+    const blob = gitProbe(["-c", "core.fsmonitor=", "config", scope, "--show-origin", "--list", "--includes"], probe);
+    for (const row of parseConfigLines(blob)) map.set(row.key.toLowerCase(), row.value);
+  }
+  trustedCache = { id, map };
+  return map;
+}
+
+function repoCommonDir(cwd: string, env: NodeJS.ProcessEnv): string {
+  return gitProbe(
+    ["-C", cwd, "-c", "core.fsmonitor=", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    env,
+  ).trim();
+}
+
+function localDriverPins(cwd: string, env: NodeJS.ProcessEnv, trusted: Map<string, string>): string[] {
+  const guard = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "core.sshCommand=ssh", "-c", "diff.external="];
+  const blobs = [
+    gitProbe(["-C", cwd, ...guard, "config", "--show-origin", "--list", "--includes"], env),
+    gitProbe(["-C", cwd, ...guard, "config", "--worktree", "--show-origin", "--list"], env),
+  ];
+  const seen = new Set<string>();
+  const pins: string[] = [];
+  for (const blob of blobs) {
+    for (const row of parseConfigLines(blob)) {
+      if (!LOCAL_DRIVER_KEY.test(row.key)) continue;
+      const id = row.key.toLowerCase();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const trustedValue = trusted.get(id);
+      pins.push("-c", trustedValue !== undefined ? `${row.key}=${trustedValue}` : `${row.key}=`);
+    }
+  }
+  return pins;
+}
+
+/**
+ * -c pins for one git command. Signing programs, sshCommand, and hooksPath are
+ * the user's global/system values or git's defaults. Filter and textconv
+ * drivers that the repo (including includes and config.worktree) defines are
+ * blanked, unless the same key is set in global/system config.
+ */
+function operatorGitPins(cwd: string | undefined, args: string[], env: NodeJS.ProcessEnv): string[] {
+  const trusted = trustedConfigMap(env);
+  const pick = (key: string, fallback: string) => trusted.get(key.toLowerCase()) || fallback;
+  let gpg = pick("gpg.program", "gpg");
+  let openpgp = pick("gpg.openpgp.program", gpg);
+  let sshProg = pick("gpg.ssh.program", "ssh-keygen");
+  let x509 = pick("gpg.x509.program", "gpgsm");
+  if (commandWillSign(cwd, args, env)) {
+    gpg = signerTimeoutWrapper(gpg);
+    openpgp = signerTimeoutWrapper(openpgp);
+    sshProg = signerTimeoutWrapper(sshProg);
+    x509 = signerTimeoutWrapper(x509);
+  }
+  const common = cwd ? repoCommonDir(cwd, env) : "";
+  const hooks = trusted.get("core.hookspath") || (common ? join(common, "hooks") : "");
+  const sshCmd = trusted.get("core.sshcommand") || "ssh";
+  const pins = [
+    "-c", "core.fsmonitor=false",
+    "-c", `gpg.program=${gpg}`,
+    "-c", `gpg.openpgp.program=${openpgp}`,
+    "-c", `gpg.ssh.program=${sshProg}`,
+    "-c", `gpg.x509.program=${x509}`,
+    "-c", `core.sshCommand=${sshCmd}`,
+  ];
+  if (hooks) pins.push("-c", `core.hooksPath=${hooks}`);
+  if (common) pins.push(...localDriverPins(cwd!, env, trusted));
+  return pins;
 }
 
 function defaultOperatorRunner(
@@ -322,7 +484,6 @@ function defaultOperatorRunner(
   if ("error" in built) {
     return { code: 1, stdout: "", stderr: built.error, argv: [cmd, ...args] };
   }
-  if (cmd === "git") wrapSignerPrograms(opts.cwd, args, built.env);
   const r = spawnSync(built.file, built.args, {
     cwd: opts.cwd,
     encoding: "utf8",

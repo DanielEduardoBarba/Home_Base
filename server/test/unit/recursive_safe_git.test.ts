@@ -84,6 +84,62 @@ async function exerciseAllThree(fx: ReturnType<typeof makeFixture>): Promise<voi
   gitCheckoutSeal(fx.repo);
 }
 
+test("repo gpg.program and log.showSignature do not run at the reviewer, review-copy, or seal git", async () => {
+  const fx = makeFixture();
+  const marker = join(fx.root, "sig-ran");
+  const cmd = join(fx.root, "sig-driver");
+  const good = join(fx.root, "good-sign");
+  try {
+    writeFileSync(cmd, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\nexit 0\n`, { mode: 0o755 });
+    chmodSync(cmd, 0o755);
+    writeFileSync(
+      good,
+      `#!/bin/sh
+cat >/dev/null
+echo "[GNUPG:] SIG_CREATED D 1 1 00 0000000000000000" >&2
+printf '%s\\n' "-----BEGIN PGP SIGNATURE-----" "Version: test" "" "aG9tZWJhc2U=" "-----END PGP SIGNATURE-----"
+`,
+      { mode: 0o755 },
+    );
+    chmodSync(good, 0o755);
+    const signed = spawnSync(
+      "git",
+      ["-c", "commit.gpgsign=true", "-c", "gpg.format=openpgp", "-c", `gpg.program=${good}`, "commit", "--allow-empty", "-m", "signed"],
+      {
+        cwd: fx.repo,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "t",
+          GIT_AUTHOR_EMAIL: "t@example.invalid",
+          GIT_COMMITTER_NAME: "t",
+          GIT_COMMITTER_EMAIL: "t@example.invalid",
+        },
+      },
+    );
+    if (signed.status !== 0) throw new Error(signed.stderr || signed.stdout || "sign failed");
+    const local = spawnSync("git", ["config", "gpg.program", cmd], { cwd: fx.repo, encoding: "utf8" });
+    if (local.status !== 0) throw new Error(local.stderr || "config");
+    spawnSync("git", ["config", "gpg.ssh.program", cmd], { cwd: fx.repo });
+    spawnSync("git", ["config", "log.showSignature", "true"], { cwd: fx.repo });
+    const proofEnv: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1" };
+    for (const key of Object.keys(proofEnv)) {
+      if (key.startsWith("GIT_CONFIG_") && key !== "GIT_CONFIG_NOSYSTEM") delete proofEnv[key];
+    }
+    const empty = join(fx.root, "empty.gitconfig");
+    writeFileSync(empty, "");
+    proofEnv.GIT_CONFIG_GLOBAL = empty;
+    rmSync(marker, { force: true });
+    spawnSync("git", ["log", "--show-signature", "-1"], { cwd: fx.repo, encoding: "utf8", env: proofEnv });
+    if (!existsSync(marker)) throw new Error("plain git log --show-signature did not run gpg.program");
+    rmSync(marker, { force: true });
+    await exerciseAllThree(fx);
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    fx.cleanup();
+  }
+});
+
 for (const source of ["include", "includeIf", "worktree"] as const) {
   test(`poisoned git config via ${source} does not run at the reviewer, review-copy, or seal git`, async () => {
     const fx = makeFixture();
