@@ -39,8 +39,8 @@ export function FactoryPhase5View({
           {run ? (
             <>
               <p className="text-sm" data-testid="factory-proving-status">
-                {run.pass ? 'Passed' : 'Gaps'} · pass bar {run.passBar ?? 1} · vision judge{' '}
-                {run.visionJudge ? 'on' : 'off'}
+                {run.status === 'needs_you' ? 'Needs you' : run.pass ? 'Passed' : 'Gaps'} · pass bar{' '}
+                {run.passBar ?? 1} · vision judge {run.visionJudge ? 'on' : 'off'}
               </p>
               <p className="text-sm">{coverageSummary(run)}</p>
               {(run.screens || []).map((screen) => (

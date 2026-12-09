@@ -385,6 +385,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_factory_floor_get: "factory",
   homebase_factory_ledger_read: "factory",
   homebase_factory_claims_read: "factory",
+  homebase_factory_claims_repair: "factory",
 };
 
 export function normalizeMcpFeatures(
@@ -4598,7 +4599,8 @@ export function buildHomebaseTools(
     /* provider gate unavailable — omit the tools */
   }
 
-  // Operator MCP only. Read tools call the Factory store. No create/archive/sign-off tool.
+  // Operator MCP only. Reads call the Factory store. Claims repair is the one
+  // write: it quarantines a damaged tail and does not delete those bytes.
   if (surface === "mcp") {
     tools.homebase_factory_floor_list = {
       description:
@@ -4681,6 +4683,27 @@ export function buildHomebaseTools(
         );
       },
     };
+    tools.homebase_factory_claims_repair = {
+      description:
+        "Repair a damaged Factory claims ledger. Keeps the longest valid prefix of rows, moves the bad tail into a side file next to the ledger, and checks the chain again. Does not delete those bytes. Admin only, same operator gate as the other Factory tools.",
+      parameters: {
+        type: "object",
+        properties: { floorId: { type: "string" } },
+        required: ["floorId"],
+      },
+      execute: async (args) => {
+        const { repairFloorClaimsLedger } = await import("./factory_proving");
+        const { getMcpRequestContext } = await import("./mcp_context");
+        const ctx = getMcpRequestContext();
+        const id = String(ctx?.actorId || "").trim() || "mcp-admin";
+        return json(
+          repairFloorClaimsLedger({
+            floorId: String(args.floorId || ""),
+            actor: { type: "human", id },
+          }),
+        );
+      },
+    };
   }
 
   return tools;
@@ -4741,6 +4764,7 @@ const ADMIN_MCP_ONLY = new Set([
   "homebase_factory_floor_get",
   "homebase_factory_ledger_read",
   "homebase_factory_claims_read",
+  "homebase_factory_claims_repair",
 ]);
 
 export function buildMcpTools(
