@@ -6,8 +6,9 @@ import type { InlineMcpServer } from "./bot_connectors";
 import type { BotHookConfig } from "./bot_hooks";
 import type { McpAuthDecisionLike, McpAuthRequestLike } from "./bot_connector_auth";
 import { spawn, type Subprocess } from "bun";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
+import { RUNTIME_DIR } from "./config";
 import {
   loginEnvForUser,
   setprivPrefix,
@@ -69,6 +70,32 @@ type AgentHandleLike = {
   ) => Promise<AgentRunLike>;
   close?: () => Promise<void> | void;
 };
+
+/**
+ * Same-uid workers still see the host filesystem. Hide the real runtime
+ * (vault key, QA run store) behind an empty tmpfs. Network stays so the
+ * SDK can reach Cursor. No bwrap on this host means the argv is unchanged.
+ */
+export function vaultHidingArgv(cmd: string[]): string[] {
+  const bwrap = ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"].find((p) => existsSync(p));
+  const runtime = RUNTIME_DIR;
+  if (!bwrap || !runtime.startsWith("/") || runtime === "/") return cmd;
+  try {
+    mkdirSync(runtime, { recursive: true });
+  } catch {
+    /* bwrap still mounts the path when the parent exists */
+  }
+  return [
+    bwrap,
+    "--bind", "/", "/",
+    "--dev", "/dev",
+    "--proc", "/proc",
+    "--tmpfs", runtime,
+    "--die-with-parent",
+    "--",
+    ...cmd,
+  ];
+}
 
 function resolveSdkWorkerCmd(): string[] {
   const exec = process.execPath;
@@ -217,6 +244,7 @@ async function spawnSdkWorkerSession(
       "setpriv/runuser required to run Cursor SDK jobs as checkout owner",
     );
   }
+  cmd = vaultHidingArgv(cmd);
 
   const scratch = `/tmp/homebase-sdk-${seat.uid}-${process.pid}`;
   try {

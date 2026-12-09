@@ -651,6 +651,56 @@ describe("auditor claim route", () => {
     expect(((await tiny.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
   });
 
+  test("a literal-only dev match with no signed qa run is unverified overall", async () => {
+    const created = floor();
+    enable(created.id, { auditorEnabled: true, phase4Enabled: true });
+    const criterion = "A signed-in user can reset a forgotten password from the login screen";
+    const feature = "Reset a Forgotten Password";
+    const sha = repoWithFile(
+      created.id,
+      "passwordReset.ts",
+      `export const label = ${JSON.stringify(criterion)};\nexport function noop() {\n  return 1;\n}\n`,
+    );
+    const auditor = getFloorAuditor(created.id)!;
+    const run = mintRunHookSecret({ cwd: auditor.workspacePath, botId: auditor.id });
+    const dev = await postClaim(created.id, run.secret, claimBody({
+      commit: sha,
+      claim: criterion,
+      ask: criterion,
+      dev: { diff: `${feature} landed`, buildOk: true, outOfScope: [], feature },
+    }), {}, { origin: null });
+    expect(dev.status).toBe(200);
+    expect(((await dev.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("match");
+
+    const qa = await postClaim(created.id, run.secret, {
+      commit: sha,
+      step: "qa",
+      ask: criterion,
+      claim: criterion,
+      evidence: [{ type: "commit", ref: sha }],
+      qa: {
+        criteria: [{
+          criterion,
+          test: "passwordReset.test.ts",
+          ran: true,
+          reported: "1 passed",
+          raw: "1 passed",
+        }],
+      },
+    }, {}, { origin: null });
+    expect(qa.status).toBe(200);
+    expect(((await qa.json()) as { record?: { verdict?: string } }).record?.verdict).toBe("unverified");
+    expect(statusOf(() => planRelease({
+      floorId: created.id,
+      actor: human,
+      specId: "spec_1",
+      integrationBranch: "integration",
+      targetBranch: PHASE4_TARGET_BRANCH,
+      commit: sha,
+      fingerprint: { previous: FP, current: FP },
+    }))).toBe(403);
+  });
+
   test("a commit that changes a protected path is a gap even when the caller lists nothing", async () => {
     const created = floor();
     enable(created.id, { auditorEnabled: true });

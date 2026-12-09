@@ -40,6 +40,11 @@ export function _setVaultKeyPathForTests(path: string | null): void {
 function vaultKeyPath(): string {
   return keyPathForTests || KEY_PATH;
 }
+
+/** Path of the vault key file. Not the key bytes. */
+export function vaultKeyFilePath(): string {
+  return vaultKeyPath();
+}
 const CURSOR_KEY_PATH = join(RUNTIME_DIR, "cursor_api_key.enc");
 /** Non-secret display placeholder only (first/last 4). Never store the full key here. */
 const CURSOR_HINT_PATH = join(RUNTIME_DIR, "cursor_api_key.hint");
