@@ -10,6 +10,8 @@ import { app } from "../../src/app";
 import * as auth from "../../src/auth";
 import { HttpError } from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
+import { auditClaim } from "../../src/factory/auditor";
+import { _resetClaimsForTests, readClaims } from "../../src/factory/claims";
 import { createFloor, getFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
@@ -34,6 +36,7 @@ const FP = "abc123def456";
 beforeEach(() => {
   _resetFloorsForTests();
   _resetLedgerForTests();
+  _resetClaimsForTests();
   _resetBotsStoreForTests();
   _resetPhase4ForTests();
   _setFactoryInstanceForTests(false);
@@ -58,11 +61,52 @@ function body(over: Record<string, unknown> = {}) {
     integrationBranch: "integration",
     targetBranch: PHASE4_TARGET_BRANCH,
     commit: COMMIT,
-    auditor: { commit: COMMIT, verdict: "pass" },
     fingerprint: { previous: FP, current: FP },
     cost: { tokens: 3, turns: 1, usd: 0 },
     ...over,
   };
+}
+
+/** Record an Auditor claim the way auditClaim stores it: joined evidence refs, verdict on the claim. */
+async function seedAuditor(
+  floorId: string,
+  commit: string,
+  verdict: "match" | "gap" | "unverified",
+): Promise<void> {
+  applySettingsPatch(floorId, { auditorEnabled: true }, { actor });
+  const evidence = [
+    { type: "commit" as const, ref: commit },
+    { type: "file" as const, ref: "diff.txt" },
+  ];
+  const recorded =
+    verdict === "match"
+      ? await auditClaim({
+          floorId,
+          step: "dev",
+          ask: "check the integration head",
+          claim: "feature-ok",
+          evidence,
+          dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
+        })
+      : verdict === "gap"
+        ? await auditClaim({
+            floorId,
+            step: "dev",
+            ask: "check the integration head",
+            claim: "feature-ok",
+            evidence,
+            dev: { diff: "unrelated", buildOk: false, outOfScope: ["other.ts"], feature: "feature-ok" },
+          })
+        : await auditClaim({
+            floorId,
+            step: "release",
+            ask: "check the integration head",
+            claim: "feature-ok",
+            evidence,
+          });
+  expect(recorded.record?.verdict).toBe(verdict);
+  const stored = readClaims(floorId).at(-1);
+  expect(stored?.evidenceRef.toLowerCase().split(/\s+/)).toContain(commit.toLowerCase());
 }
 
 function statusOf(fn: () => void): number {
@@ -116,20 +160,89 @@ describe("fingerprint decision", () => {
 });
 
 describe("release guards", () => {
-  test("an auditor verdict other than pass is refused and writes no ledger row", () => {
+  test("a caller pass is refused when the stored verdict for the commit is a gap", async () => {
     const created = floor();
+    await seedAuditor(created.id, COMMIT, "match");
+    await seedAuditor(created.id, COMMIT, "gap");
     const before = readEntries(created.id).length;
     expect(
       statusOf(() =>
-        planRelease(body({ floorId: created.id, auditor: { commit: COMMIT, verdict: "fail" } })),
-      ),
-    ).toBe(403);
-    expect(
-      statusOf(() =>
-        planRelease(body({ floorId: created.id, auditor: { commit: OTHER, verdict: "pass" } })),
+        planRelease(body({ floorId: created.id, auditor: { commit: COMMIT, verdict: "pass" } })),
       ),
     ).toBe(403);
     expect(readEntries(created.id)).toHaveLength(before);
+    expect(readEntries(created.id).some((entry) => entry.kind === "merge" || entry.kind === "deploy")).toBe(
+      false,
+    );
+  });
+
+  test("a caller pass is refused when nothing is stored for that commit", async () => {
+    const created = floor();
+    const elsewhere = floor();
+    await seedAuditor(elsewhere.id, COMMIT, "match");
+    applySettingsPatch(created.id, { auditorEnabled: true }, { actor });
+    const recorded = await auditClaim({
+      floorId: created.id,
+      step: "dev",
+      ask: "check the integration head",
+      claim: "feature-ok",
+      evidence: [{ type: "commit", ref: `${COMMIT}aa` }],
+      dev: { diff: "feature-ok landed", buildOk: true, outOfScope: [], feature: "feature-ok" },
+    });
+    expect(recorded.record?.verdict).toBe("match");
+    expect(recorded.record?.evidenceRef).toBe(`${COMMIT}aa`);
+    expect(
+      statusOf(() =>
+        planRelease(
+          body({
+            floorId: created.id,
+            auditor: { commit: COMMIT, verdict: "pass" },
+            verdicts: { auditor: "pass" },
+          }),
+        ),
+      ),
+    ).toBe(403);
+  });
+
+  test("a stored pass for a different commit is refused", async () => {
+    const created = floor();
+    await seedAuditor(created.id, OTHER, "match");
+    expect(
+      statusOf(() =>
+        planRelease(body({ floorId: created.id, auditor: { commit: COMMIT, verdict: "pass" } })),
+      ),
+    ).toBe(403);
+    expect(readEntries(created.id).some((entry) => entry.kind === "merge")).toBe(false);
+  });
+
+  test("a stored unverified verdict is refused", async () => {
+    const created = floor();
+    await seedAuditor(created.id, COMMIT.toUpperCase(), "unverified");
+    expect(
+      statusOf(() =>
+        planRelease(body({ floorId: created.id, auditor: { verdict: "pass" } })),
+      ),
+    ).toBe(403);
+  });
+
+  test("a stored pass for that commit allows the plan when the caller sends a gap or omits the verdict", async () => {
+    const created = floor();
+    await seedAuditor(created.id, COMMIT.toUpperCase(), "match");
+    await seedAuditor(created.id, OTHER, "gap");
+    const sentGap = planRelease(
+      body({
+        floorId: created.id,
+        auditor: { commit: COMMIT, verdict: "gap" },
+        verdicts: { auditor: "gap" },
+      }),
+    );
+    expect(sentGap.plan.commit).toBe(COMMIT);
+    expect(sentGap.plan.auditorVerdict).toBe("pass");
+    expect(sentGap.plan.verdicts.auditor).toBe("pass");
+    expect(sentGap.executed).toBe(false);
+    const omitted = planRelease(body({ floorId: created.id }));
+    expect(omitted.plan.auditorVerdict).toBe("pass");
+    expect(omitted.plan.commit).toBe(COMMIT);
   });
 
   test("force-push, deletes, and history rewrites are refused", () => {
@@ -171,7 +284,7 @@ describe("release guards", () => {
 });
 
 describe("dry-run plan", () => {
-  test("records merge and deploy rows and does not mutate git", () => {
+  test("records merge and deploy rows and does not mutate git", async () => {
     const gitHome = mkdtempSync(join(tmpdir(), "hb-phase4-git-"));
     const gitConfig = join(gitHome, "gitconfig");
     writeFileSync(gitConfig, "[commit]\n\tgpgsign = false\n[core]\n\tfsmonitor = false\n");
@@ -197,6 +310,7 @@ describe("dry-run plan", () => {
     const beforeHead = git(["rev-parse", "HEAD"]);
 
     const created = floor();
+    await seedAuditor(created.id, COMMIT, "match");
     const settingsBefore = { ...getFloor(created.id)!.settings };
     const changed = planRelease(
       body({
@@ -320,6 +434,7 @@ describe("phase 4 routes", () => {
       [CSRF_HEADER]: csrf,
     };
     const created = floor();
+    await seedAuditor(created.id, COMMIT, "match");
     const posted = await app.request(
       new Request(`http://127.0.0.1/api/factory/floors/${created.id}/release-plan`, {
         method: "POST",

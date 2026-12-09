@@ -20,6 +20,7 @@ import { HttpError } from "../auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
 import type { Actor, Floor } from "./floors";
 import { getFloor, _replaceFloorRecord } from "./floors";
+import { readClaims } from "./claims";
 import { appendEntry, type LedgerEntry } from "./ledger";
 import { EVALUATE_FLOOR_ACTION_CALL_SITES, evaluateFloorAction } from "./policy";
 import { isSecretShaped, scrubText } from "./scrub";
@@ -288,14 +289,32 @@ function assertTarget(floor: Floor, input: Record<string, unknown>): void {
   }
 }
 
-function assertAuditor(commit: string, raw: unknown): void {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new HttpError(403, "auditor verdict for the integration head is not a pass");
+/**
+ * A stored Auditor claim ties to a commit when evidenceRef (space-joined
+ * evidence refs; the evidence type is not stored) has that full sha as its
+ * own token. Floor-ledger commit refs and sign-offs are not Auditor verdicts.
+ * The request body's verdict, auditor object, and verdicts field are ignored.
+ */
+function evidenceTiesCommit(evidenceRef: string, commit: string): boolean {
+  const target = commit.toLowerCase();
+  if (!COMMIT_RE.test(target)) return false;
+  return String(evidenceRef || "")
+    .toLowerCase()
+    .split(/\s+/)
+    .some((token) => token === target);
+}
+
+function latestStoredAuditorVerdict(floorId: string, commit: string): string | null {
+  let verdict: string | null = null;
+  for (const row of readClaims(floorId)) {
+    if (!evidenceTiesCommit(row.evidenceRef, commit)) continue;
+    verdict = String(row.verdict || "").trim().toLowerCase();
   }
-  const row = raw as { commit?: unknown; verdict?: unknown };
-  const audited = String(row.commit ?? "").trim().toLowerCase();
-  const verdict = String(row.verdict ?? "").trim().toLowerCase();
-  if (audited !== commit || verdict !== "pass") {
+  return verdict;
+}
+
+function assertAuditor(floorId: string, commit: string): void {
+  if (latestStoredAuditorVerdict(floorId, commit) !== "match") {
     throw new HttpError(403, "auditor verdict for the integration head is not a pass");
   }
 }
@@ -375,7 +394,7 @@ export function planRelease(input: {
   const specId = cleanSpec(input.specId);
   const integrationBranch = cleanBranch(input.integrationBranch);
   const commit = cleanCommit(input.commit);
-  assertAuditor(commit, input.auditor);
+  assertAuditor(floor.id, commit);
   const fingerprint = fingerprints(input.fingerprint);
   const cost = cleanCost(input.cost);
 
