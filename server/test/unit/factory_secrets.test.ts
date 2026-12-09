@@ -289,6 +289,102 @@ describe("factory secrets policy", () => {
     expect(store.floors[devcon.id]?.production).toBeUndefined();
   });
 
+  test("an unscoped list refuses when a DevCon1 Floor would include a production secret", async () => {
+    const product = floor({ devcon: false });
+    generateFactorySecret({
+      floorId: product.id,
+      actor,
+      name: "DB_PASSWORD",
+      environment: "test",
+      kind: "db_password",
+    });
+    generateFactorySecret({
+      floorId: product.id,
+      actor,
+      name: "WEBHOOK_SECRET",
+      environment: "staging",
+      kind: "webhook_secret",
+    });
+    generateFactorySecret({
+      floorId: product.id,
+      actor,
+      name: "SIGNING_KEY",
+      environment: "production",
+      kind: "signing_key",
+    });
+
+    const open = listFactorySecrets({ floorId: product.id, actor });
+    expect(open.secrets.map((ref) => ref.environment).sort()).toEqual([
+      "production",
+      "staging",
+      "test",
+    ]);
+
+    const flipped = applySettingsPatch(
+      product.id,
+      { isDevcon1: true, phase4Enabled: true },
+      { actor },
+    );
+    expect(flipped.isDevcon1).toBe(true);
+    expect(flipped.settings.phase4Enabled).toBe(true);
+
+    let reason = "";
+    try {
+      listFactorySecrets({ floorId: product.id, actor });
+    } catch (err) {
+      expect(err).toBeInstanceOf(HttpError);
+      expect((err as HttpError).status).toBe(403);
+      reason = (err as HttpError).message;
+    }
+    expect(reason).toMatch(/production/);
+    expect(reason).toMatch(/DevCon1/);
+
+    const headers = await cookieHeaders();
+    const denied = await app.request(
+      new Request(`http://127.0.0.1/api/factory/floors/${product.id}/secrets`, { headers }),
+    );
+    expect(denied.status).toBe(403);
+    const deniedText = await denied.text();
+    expect(deniedText).toMatch(/production/);
+    expect(deniedText).toMatch(/DevCon1/);
+
+    const testOnly = listFactorySecrets({
+      floorId: product.id,
+      actor,
+      environment: "test",
+    });
+    expect(testOnly.secrets.map((ref) => ref.environment)).toEqual(["test"]);
+    expect(testOnly.secrets.map((ref) => ref.name)).toEqual(["DB_PASSWORD"]);
+
+    const listed = await app.request(
+      new Request(
+        `http://127.0.0.1/api/factory/floors/${product.id}/secrets?environment=staging`,
+        { headers },
+      ),
+    );
+    expect(listed.status).toBe(200);
+    const listedBody = (await listed.json()) as { secrets: Array<{ environment: string; name: string }> };
+    expect(listedBody.secrets.map((ref) => ref.environment)).toEqual(["staging"]);
+    expect(listedBody.secrets.map((ref) => ref.name)).toEqual(["WEBHOOK_SECRET"]);
+
+    expect(
+      statusOf(() =>
+        listFactorySecrets({ floorId: product.id, actor, environment: "production" }),
+      ),
+    ).toBe(403);
+
+    const devcon = floor();
+    generateFactorySecret({
+      floorId: devcon.id,
+      actor,
+      name: "DB_PASSWORD",
+      environment: "test",
+      kind: "db_password",
+    });
+    const stillOpen = listFactorySecrets({ floorId: devcon.id, actor });
+    expect(stillOpen.secrets.map((ref) => ref.environment)).toEqual(["test"]);
+  });
+
   test("a bot cannot generate or inject, and reserved names are refused", () => {
     const created = floor();
     const bot = { type: "bot" as const, id: "floor-bot" };

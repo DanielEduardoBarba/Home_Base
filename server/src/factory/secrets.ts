@@ -440,6 +440,14 @@ export function listFactorySecrets(input: {
       : cleanEnv(input.environment);
   assertFactorySecretAllowed(floor, env);
   const secrets = refsFor(floor.id, env ?? undefined);
+  // No environment was named, so the DevCon1 production refusal did not run.
+  // Apply it to each row the list would return and refuse the list if any
+  // production secret would be included.
+  if (env == null) {
+    for (const ref of secrets) {
+      assertFactorySecretAllowed(floor, ref.environment);
+    }
+  }
   assertPublic({ secrets });
   return { secrets };
 }
