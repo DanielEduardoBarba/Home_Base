@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { getBotHookPublicStatus } from "./bot_hooks";
 import { readCursorSdkVersion } from "./cursor_sdk_version";
+import { registerFactoryPhase3Routes } from "./factory/phase3_routes";
 import { registerFactoryRoutes } from "./factory/routes";
 import { z } from "zod";
 import {
@@ -3970,6 +3971,7 @@ app.post("/api/contingency/execute", async (c) => {
 });
 
 registerFactoryRoutes(app);
+registerFactoryPhase3Routes(app);
 
 app.get("*", async (c) => {
   const path = new URL(c.req.url).pathname;

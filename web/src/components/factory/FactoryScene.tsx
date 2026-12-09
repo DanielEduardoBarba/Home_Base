@@ -15,6 +15,7 @@ import {
 import { FloorCreateDialog } from './FloorCreateDialog'
 import { FloorList } from './FloorList'
 import { FloorView } from './FloorView'
+import { SpecDesignPanel } from './SpecDesignPanel'
 
 export function FactoryScene({
   floorId,
@@ -134,6 +135,7 @@ export function FactoryScene({
         </p>
       ) : null}
       {floorId && detail ? (
+        <>
         <FloorView
           detail={detail}
           instanceLocked={instanceLocked}
@@ -151,6 +153,8 @@ export function FactoryScene({
           }}
           onReload={() => setReloadToken((n) => n + 1)}
         />
+        <SpecDesignPanel floorId={detail.floor.id} />
+        </>
       ) : null}
       {!floorId ? (
         <>

@@ -6372,6 +6372,14 @@ html.hb-view-max .hb-topbar {
   overscroll-behavior: contain;
 }
 
+/* The floor root uses min-height: 0 so a tall sibling (Spec and design) would
+   otherwise shrink the floor box to nothing. Its header then paints over the
+   panel, and the criteria row can sit outside the scrollport. Keep each
+   section at its content height and let this page scroll. */
+.hb-factory-page > * {
+  flex-shrink: 0;
+}
+
 @media (max-width: 420px) {
   .hb-factory-page {
     padding: 0.65rem;

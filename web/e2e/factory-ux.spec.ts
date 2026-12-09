@@ -129,6 +129,15 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
   await page.getByRole('button', { name: 'Add criterion' }).click()
   await expect(page.getByText('Login screen · Build · open')).toBeVisible()
 
+  const phase3 = page.getByTestId('phase3-panel')
+  await phase3.locator('summary').click()
+  for (const name of ['Spec stage', 'Design pack', 'Style playground', 'Screenshot judge', 'Vision model judge']) {
+    const box = phase3.getByRole('checkbox', { name })
+    await box.click()
+    await expect(box).toBeChecked()
+  }
+  await phase3.locator('summary').click()
+
   await page.getByTestId('floor-signoff-open').click()
   await expect(page.getByRole('heading', { name: /sign-off/i })).toBeVisible()
   await expect(page.getByLabel('Stage').locator('option').first()).toHaveText(/Feasibility/)
