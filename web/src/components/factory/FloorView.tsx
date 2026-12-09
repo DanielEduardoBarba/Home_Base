@@ -14,6 +14,7 @@ import { etaLabel, stageLabel } from '../../lib/factoryView'
 import { formatStoredPercent, settingsSurface, spendCapDisplay } from '../../lib/factoryProgress'
 import { FloorSettingsMenu } from './FloorSettingsMenu'
 import { FloorTeam } from './FloorTeam'
+import { FactoryPhase5Panel } from './FactoryPhase5Panel'
 import { LedgerPanel } from './LedgerPanel'
 import { ProgressView } from './ProgressView'
 import { SignoffDialog } from './SignoffDialog'
@@ -158,6 +159,11 @@ export function FloorView({
             }}
           />
           <FloorTeam team={team} onAdd={onAdd} />
+          <FactoryPhase5Panel
+            floorId={floor.id}
+            settings={floor.settings || {}}
+            reloadToken={reloadToken}
+          />
         </div>
         <div className="min-w-0">
           {ledgerError ? (

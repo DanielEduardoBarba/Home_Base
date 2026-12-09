@@ -53,6 +53,14 @@ export type FloorSettings = {
   mailerEscalations: boolean;
   diamond1Required: boolean;
   diamond2Required: boolean;
+  /** Phase 5 final proving. Default off. */
+  finalProvingEnabled: boolean;
+  /** Phase 5 change lanes. Default off. */
+  changeLanesEnabled: boolean;
+  /** Phase 5 spend cap. Stays 0. */
+  phase5SpendCap: number;
+  /** Phase 5 run cap. Stays 0. */
+  phase5RunCap: number;
   /** Fixed `["test","staging"]` for DevCon1-scoped toggles when isDevcon1. */
   environmentScope: Devcon1Environment[];
   /**
@@ -80,6 +88,8 @@ export const TOGGLE_KEYS = [
   "mailerEscalations",
   "diamond1Required",
   "diamond2Required",
+  "finalProvingEnabled",
+  "changeLanesEnabled",
 ] as const;
 
 export type ToggleKey = (typeof TOGGLE_KEYS)[number];
@@ -146,6 +156,8 @@ const KNOWN_SETTING_KEYS = new Set<string>([
   "recursiveMaxRounds",
   "environmentScope",
   "stageWeights",
+  "phase5SpendCap",
+  "phase5RunCap",
   ...TOGGLE_KEYS,
 ]);
 
@@ -170,6 +182,10 @@ function productDefaults(): FloorSettings {
     mailerEscalations: true,
     diamond1Required: true,
     diamond2Required: false,
+    finalProvingEnabled: false,
+    changeLanesEnabled: false,
+    phase5SpendCap: 0,
+    phase5RunCap: 0,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
     stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };
@@ -197,6 +213,10 @@ function devcon1Defaults(): FloorSettings {
     mailerEscalations: true,
     diamond1Required: true,
     diamond2Required: true,
+    finalProvingEnabled: false,
+    changeLanesEnabled: false,
+    phase5SpendCap: 0,
+    phase5RunCap: 0,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
     stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };
@@ -253,6 +273,9 @@ export function validateSettings(settings: FloorSettings): void {
     if (typeof settings[key] !== "boolean") {
       throw new HttpError(400, `${key} must be boolean`);
     }
+  }
+  if (settings.phase5SpendCap !== 0 || settings.phase5RunCap !== 0) {
+    throw new HttpError(400, "phase 5 caps stay 0");
   }
   if (!Array.isArray(settings.environmentScope)) {
     throw new HttpError(400, "environmentScope must be an array");
