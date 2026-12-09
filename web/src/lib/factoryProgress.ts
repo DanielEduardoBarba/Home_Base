@@ -139,6 +139,18 @@ export const SETTING_ROWS: SettingRow[] = [
     label: 'Diamond 2 required',
     risk: 'On: Diamond 2 approval is required. Turning this off on a DevCon1 Floor is restricted.',
   },
+  {
+    key: 'finalProvingEnabled',
+    group: 'Approvals',
+    label: 'Final proving',
+    risk: 'Off until a human turns it on. Starts the last acceptance run for this Floor.',
+  },
+  {
+    key: 'changeLanesEnabled',
+    group: 'Approvals',
+    label: 'Change lanes',
+    risk: 'Off until a human turns it on. Records an add, change, or remove after the lock.',
+  },
 ]
 
 export function scopeChip(key: string, floorIsDevcon1: boolean): string | null {
