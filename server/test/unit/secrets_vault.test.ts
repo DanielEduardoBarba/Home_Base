@@ -1,5 +1,10 @@
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
+  _setVaultKeyPathForTests,
+  bootSecretsVault,
   clearCursorApiKey,
   cursorApiKeyConfigured,
   decryptSecret,
@@ -133,6 +138,51 @@ describe("secrets_vault", () => {
       }
       if (prev === undefined) delete process.env.HOMEBASE_CALLBACK_AUTH;
       else process.env.HOMEBASE_CALLBACK_AUTH = prev;
+    }
+  });
+
+  test("an 8-byte vault key is refused at boot and stays byte-identical", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-vault-bad-"));
+    const path = join(dir, "secrets_vault.key");
+    const bad = Buffer.from("12345678");
+    writeFileSync(path, bad, { mode: 0o600 });
+    const before = readFileSync(path);
+    _setVaultKeyPathForTests(path);
+    const errors: string[] = [];
+    const orig = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map((part) => String(part)).join(" "));
+    };
+    try {
+      expect(() => bootSecretsVault()).toThrow(/8 bytes, not 32/);
+      expect(Buffer.compare(readFileSync(path), before)).toBe(0);
+      expect(readFileSync(path).equals(bad)).toBe(true);
+      expect(errors.some((line) => line.includes("8 bytes, not 32") && line.includes("unchanged"))).toBe(
+        true,
+      );
+    } finally {
+      console.error = orig;
+      _setVaultKeyPathForTests(null);
+    }
+  });
+
+  test("a missing vault key is created with mode 600, and a later boot decrypts with that same key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-vault-new-"));
+    const path = join(dir, "secrets_vault.key");
+    _setVaultKeyPathForTests(path);
+    try {
+      bootSecretsVault();
+      const created = readFileSync(path);
+      expect(created.length).toBe(32);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      const blob = encryptSecret("kept-across-restart");
+      const afterEncrypt = readFileSync(path);
+      expect(Buffer.compare(afterEncrypt, created)).toBe(0);
+      bootSecretsVault();
+      expect(Buffer.compare(readFileSync(path), created)).toBe(0);
+      expect(decryptSecret(blob)).toBe("kept-across-restart");
+    } finally {
+      _setVaultKeyPathForTests(null);
     }
   });
 });

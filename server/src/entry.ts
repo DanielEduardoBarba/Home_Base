@@ -57,9 +57,17 @@ ensureAskpass();
 Object.assign(process.env, sudoAskpassEnv());
 try {
   const {
+    VaultKeyError,
+    bootSecretsVault,
     hydrateCursorApiKeyFromVault,
     importCallbackAuthFromEnvIfNeeded,
   } = await import("./secrets_vault");
+  try {
+    bootSecretsVault();
+  } catch (err) {
+    if (err instanceof VaultKeyError) process.exit(1);
+    throw err;
+  }
   hydrateCursorApiKeyFromVault();
   const imported = importCallbackAuthFromEnvIfNeeded();
   if (imported.envSet) {

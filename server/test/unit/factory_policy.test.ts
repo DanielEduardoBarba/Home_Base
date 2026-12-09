@@ -31,11 +31,12 @@ afterEach(() => {
 });
 
 describe("factory policy evaluator", () => {
-  test("list-of-automation-call-sites is initially empty (later phases register)", () => {
-    // Documented registry: every future production caller of evaluateFloorAction
-    // must append an id here. Phase 1 runs none of the automations.
+  test("automation call sites register each production caller", () => {
     expect(Array.isArray(EVALUATE_FLOOR_ACTION_CALL_SITES)).toBe(true);
-    expect(EVALUATE_FLOOR_ACTION_CALL_SITES).toEqual([]);
+    expect(EVALUATE_FLOOR_ACTION_CALL_SITES).toEqual([
+      "server/src/factory/phase4.ts:planRelease",
+      "server/src/factory/secrets.ts:assertFactorySecretAllowed",
+    ]);
   });
 
   test("DevCon1 production deploy/secret/credential-setup refused", () => {

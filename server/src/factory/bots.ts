@@ -19,6 +19,7 @@ import type { Floor } from "./floors";
 import { getFloor, _replaceFloorRecord, scrubFloor } from "./floors";
 import { appendEntry } from "./ledger";
 import { evaluateStageGate } from "./signoffs";
+import { AUDITOR_CLAIM_PROMPT } from "./auditor_claim_run";
 import { isSecretShaped, REDACTED, scrubText } from "./scrub";
 
 export const FLOOR_MANAGER_ROLE = "floor_manager" as const;
@@ -134,8 +135,10 @@ export function ensureFloorAuditor(floor: Floor): BotProfile {
     name,
     slug: slugBase,
     label: "Auditor",
-    instructions:
+    instructions: [
       "You are the Floor Auditor. You may read the ask, the artifacts, and the raw evidence. You do not edit code or artifacts. A producer summary is not evidence.",
+      AUDITOR_CLAIM_PROMPT,
+    ].join("\n"),
     factoryFloorId: floor.id,
     factoryRole: AUDITOR_ROLE,
     avatar: "AU",

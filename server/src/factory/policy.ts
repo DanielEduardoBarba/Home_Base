@@ -11,11 +11,15 @@ import {
 } from "./settings";
 
 /**
- * Phase 1: no automation call sites yet.
- * Later phases MUST append every production call site of `evaluateFloorAction`
- * (file:function or route id) so the unit test can enforce registration.
+ * Production callers of `evaluateFloorAction`.
+ * Later phases append a file:function or route id here.
+ * Phase 4 release planning and the factory secrets service consult the
+ * evaluator. Planning does not run git. Secrets do not call providers.
  */
-export const EVALUATE_FLOOR_ACTION_CALL_SITES: readonly string[] = [];
+export const EVALUATE_FLOOR_ACTION_CALL_SITES: readonly string[] = [
+  "server/src/factory/phase4.ts:planRelease",
+  "server/src/factory/secrets.ts:assertFactorySecretAllowed",
+];
 
 export type FloorActionEnv = "test" | "staging" | "production" | string;
 export type FloorAccountKind = "free" | "test" | "paid" | string;

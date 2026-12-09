@@ -13,7 +13,8 @@ import type { EvidenceRef } from "./ledger";
 import { appendEntry } from "./ledger";
 import { getFloor, scrubFloor, _replaceFloorRecord, type Floor, type FloorStage } from "./floors";
 import { getFloorAuditor } from "./bots";
-import { appendClaim, readClaims, type ClaimRecord, type ClaimVerdict } from "./claims";
+import { isVerifiedFactoryBot, type VerifiedFactoryBot } from "./bot_actor";
+import { appendClaim, exactCommitSha, readClaims, type ClaimRecord, type ClaimVerdict } from "./claims";
 import { markItemEscalated, writeRegisteredItems, type ProgressItem } from "./progress";
 import type { FloorSettings } from "./settings";
 import { capText, scrubText } from "./scrub";
@@ -47,6 +48,8 @@ export type AuditClaimInput = {
   claim: string;
   evidence?: EvidenceRef[];
   producerBotId?: string;
+  /** Verified Auditor. recordAuditorClaim sets this from the run credential. */
+  auditorBotId?: string;
   itemId?: string;
   dev?: DevCheck;
   qa?: { criteria?: QaCriterion[] };
@@ -55,7 +58,33 @@ export type AuditClaimInput = {
    */
   summary?: string;
   producerSummary?: string;
+  /**
+   * Server-supplied commit. Appended to the stored evidenceRef after the
+   * Auditor's refs. Omitted from the verdict: auditClaim still judges the
+   * raw evidence.
+   */
+  commitSha?: string;
 };
+
+const FAILURE_MARKERS = /fail|not shown|missing/i;
+
+/**
+ * A match has to show this commit: one evidence ref of type commit whose ref
+ * is exactly the server-validated commit. Failure words in the evidence text
+ * (fail, not shown, missing) contradict a pass.
+ */
+function evidenceContradicts(evidence: EvidenceRef[] | undefined): boolean {
+  if (!Array.isArray(evidence)) return false;
+  for (const ev of evidence) {
+    if (FAILURE_MARKERS.test(String(ev?.ref ?? ""))) return true;
+  }
+  return false;
+}
+
+function evidenceHasCommit(evidence: EvidenceRef[] | undefined, commit: string): boolean {
+  if (!commit || !Array.isArray(evidence)) return false;
+  return evidence.some((ev) => ev?.type === "commit" && String(ev?.ref ?? "") === commit);
+}
 
 export type AuditResult = {
   skipped: boolean;
@@ -226,8 +255,16 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
   if (!step || !ask || !claim) throw new HttpError(400, "step, ask, and claim are required");
   const evidenceRef = capText(scrubText(rawEvidenceRef(input.evidence)));
   const judged = judge({ ...input, step, ask, claim }, evidenceRef);
+  const commitSha = input.commitSha == null || input.commitSha === "" ? "" : exactCommitSha(input.commitSha);
+  if (judged.verdict === "match") {
+    const commitMissing = Boolean(commitSha) && !evidenceHasCommit(input.evidence, commitSha);
+    if (commitMissing || evidenceContradicts(input.evidence)) {
+      judged.verdict = "unverified";
+    }
+  }
   const itemId = String(input.itemId || "").trim();
   const producerBotId = String(input.producerBotId || "").trim();
+  const auditorBotId = String(input.auditorBotId || "").trim();
 
   let escalated = false;
   let retryNo: number | undefined;
@@ -251,7 +288,9 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
     evidenceRef,
     evidenceShows: judged.evidenceShows,
     verdict: judged.verdict,
+    ...(commitSha ? { commit: commitSha } : {}),
     ...(producerBotId ? { producerBotId } : {}),
+    ...(auditorBotId ? { auditorBotId } : {}),
     ...(itemId ? { itemId } : {}),
     ...(retryNo != null ? { retryNo } : {}),
     ...(escalated ? { escalated: true } : {}),
@@ -308,6 +347,54 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
   }
 
   return { skipped: false, record, escalated, ...(notice ? { notice } : {}) };
+}
+
+/**
+ * Record one claim for the Floor Auditor.
+ * `caller` is the bot the server authenticated. A role, auditorId, actor, or
+ * bot id from a request body cannot satisfy this check and is not stored as
+ * the Auditor. The stored auditorBotId is caller.id.
+ * The commit is stored on the claim's commit field and as the last word of
+ * evidenceRef. The verdict is whatever auditClaim computes from the raw
+ * evidence, downgraded to unverified when that evidence does not show the commit.
+ * When the Auditor setting is off, nothing is written.
+ */
+export async function recordAuditorClaim(input: {
+  floorId: string;
+  caller: VerifiedFactoryBot;
+  commit: unknown;
+  step: string;
+  ask: string;
+  claim: string;
+  evidence?: EvidenceRef[];
+  producerBotId?: string;
+  itemId?: string;
+  dev?: unknown;
+  qa?: unknown;
+}): Promise<AuditResult> {
+  if (!isVerifiedFactoryBot(input.caller)) {
+    throw new HttpError(403, "only the Floor Auditor can record a claim");
+  }
+  const floor = getFloor(input.floorId);
+  const auditor = floor ? getFloorAuditor(floor.id) : null;
+  const callerId = input.caller.id.trim();
+  if (!floor || !auditor || !callerId || auditor.id !== callerId) {
+    throw new HttpError(403, "only the Floor Auditor can record a claim");
+  }
+  const commit = exactCommitSha(input.commit);
+  return auditClaim({
+    floorId: floor.id,
+    step: input.step,
+    ask: input.ask,
+    claim: input.claim,
+    evidence: input.evidence,
+    ...(input.producerBotId ? { producerBotId: input.producerBotId } : {}),
+    auditorBotId: callerId,
+    ...(input.itemId ? { itemId: input.itemId } : {}),
+    ...(input.dev && typeof input.dev === "object" ? { dev: input.dev as DevCheck } : {}),
+    ...(input.qa && typeof input.qa === "object" ? { qa: input.qa as { criteria?: QaCriterion[] } } : {}),
+    commitSha: commit,
+  });
 }
 
 /**

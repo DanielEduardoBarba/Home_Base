@@ -122,6 +122,12 @@ export const SETTING_ROWS: SettingRow[] = [
     risk: 'On: store submit may proceed without a new ask. Restricted on a DevCon1 Floor.',
   },
   {
+    key: 'phase4Enabled',
+    group: 'Merge and release',
+    label: 'Release plan',
+    risk: 'Off until a human turns it on. Records a dry-run plan for development_grok. Nothing is pushed, tagged, or deployed.',
+  },
+  {
     key: 'auditorEnabled',
     group: 'Approvals',
     label: 'Auditor',

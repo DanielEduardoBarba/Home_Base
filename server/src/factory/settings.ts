@@ -63,6 +63,8 @@ export type FloorSettings = {
   phase5SpendCap: number;
   /** Phase 5 run cap. Stays 0. */
   phase5RunCap: number;
+  /** Phase 4 release plan. Default off. Dry-run only while this phase is gated. */
+  phase4Enabled: boolean;
   /** Fixed `["test","staging"]` for DevCon1-scoped toggles when isDevcon1. */
   environmentScope: Devcon1Environment[];
   /**
@@ -93,6 +95,7 @@ export const TOGGLE_KEYS = [
   "diamond2Required",
   "finalProvingEnabled",
   "changeLanesEnabled",
+  "phase4Enabled",
 ] as const;
 
 export type ToggleKey = (typeof TOGGLE_KEYS)[number];
@@ -190,6 +193,7 @@ function productDefaults(): FloorSettings {
     changeLanesEnabled: false,
     phase5SpendCap: 0,
     phase5RunCap: 0,
+    phase4Enabled: false,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
     stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };
@@ -222,6 +226,7 @@ function devcon1Defaults(): FloorSettings {
     changeLanesEnabled: false,
     phase5SpendCap: 0,
     phase5RunCap: 0,
+    phase4Enabled: false,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
     stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };

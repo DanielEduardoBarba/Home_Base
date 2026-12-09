@@ -1933,6 +1933,10 @@ export async function botChatSend(input: {
     // One variable alone falls through to the real runtime for every bot.
     const { isBotRuntimeStubEnabled, stubBotRun } = await import("./bot_runtime");
     if (isBotRuntimeStubEnabled()) {
+      if (bot.factoryRole === "auditor") {
+        const { recordStubAuditorClaim } = await import("./factory/auditor_claim_run");
+        await recordStubAuditorClaim(bot, prompt);
+      }
       const stub = stubBotRun({
         prompt,
         botId: bot.id,
