@@ -23,6 +23,11 @@ import { dirname, join, resolve, sep } from "node:path";
 import { runOperatorCmd } from "../operator_git_env";
 import type { EngineRoles } from "./engine";
 import type { ReviewerContext } from "./guard";
+import { probeSandbox, runProjectCommandSync } from "./worker_sandbox";
+
+function shq(s: string): string {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
 import type { ChecklistWriterOutput, WorkerResult } from "./types";
 
 export type StubWorkerStep = {
@@ -133,14 +138,30 @@ export function createStubRoles(script: StubScript, ctx: { repoCwd: string }): S
       const step = pick(script.worker, workerCalls++) || {};
       await sleep(step.delayMs || 0);
       if (step.ok === false) return { ok: false, error: step.error || "scripted worker failure" };
-      for (const [rel, content] of Object.entries(step.writes || {})) {
-        const abs = safeJoin(ctx.repoCwd, rel);
-        mkdirSync(dirname(abs), { recursive: true });
-        writeFileSync(abs, content);
-      }
-      if (step.commitMessage) {
-        runOperatorCmd("git", ["add", "-A"], { cwd: ctx.repoCwd });
-        runOperatorCmd("git", ["-c", "user.name=stub", "-c", "user.email=stub@example.invalid", "commit", "-m", step.commitMessage, "--allow-empty"], { cwd: ctx.repoCwd });
+      const sandboxed = probeSandbox().ok;
+      if (sandboxed && (Object.keys(step.writes || {}).length || step.commitMessage)) {
+        for (const [rel, content] of Object.entries(step.writes || {})) {
+          const b64 = Buffer.from(content).toString("base64");
+          const dir = dirname(rel);
+          const cmd = `mkdir -p -- ${shq(dir)} && printf %s ${shq(b64)} | base64 -d > ${shq(rel)}`;
+          const ran = runProjectCommandSync({ cwd: ctx.repoCwd, command: cmd, network: true, readOnlyGit: false });
+          if (ran.sandboxUnavailable || ran.code !== 0) return { ok: false, error: "sandbox unavailable" };
+        }
+        if (step.commitMessage) {
+          const cmd = `git add -A && git -c user.name=stub -c user.email=stub@example.invalid commit -m ${shq(step.commitMessage)} --allow-empty`;
+          const ran = runProjectCommandSync({ cwd: ctx.repoCwd, command: cmd, network: true, readOnlyGit: false });
+          if (ran.sandboxUnavailable || ran.code !== 0) return { ok: false, error: "sandbox unavailable" };
+        }
+      } else {
+        for (const [rel, content] of Object.entries(step.writes || {})) {
+          const abs = safeJoin(ctx.repoCwd, rel);
+          mkdirSync(dirname(abs), { recursive: true });
+          writeFileSync(abs, content);
+        }
+        if (step.commitMessage) {
+          runOperatorCmd("git", ["add", "-A"], { cwd: ctx.repoCwd });
+          runOperatorCmd("git", ["-c", "user.name=stub", "-c", "user.email=stub@example.invalid", "commit", "-m", step.commitMessage, "--allow-empty"], { cwd: ctx.repoCwd });
+        }
       }
       if (step.summary) workerSummaries.push(step.summary);
       return { ok: true };

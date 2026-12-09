@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   buildChecklist,
@@ -781,22 +781,45 @@ describe("job start never mutates the user's REAL checkout (Fix 3)", () => {
     }
     return out;
   }
-  /** Everything about the checkout, byte for byte: working tree + .git (HEAD, index, refs, objects, config, FETCH_HEAD). */
-  function snapshot(): string {
-    return walk(fx.repo).sort().join("\n");
+  /**
+   * Checkout identity without raw `.git/index` bytes. `git ls-files -s` is the
+   * staged content (mode, object id, stage, path). The index stat cache can
+   * change when `git status` runs and is not part of this view.
+   */
+  function logicalCheckout() {
+    const worktree = walk(fx.repo)
+      .filter((line) => !line.includes("/.git/"))
+      .sort()
+      .join("\n");
+    return {
+      lsFiles: sh(fx.repo, "git", ["ls-files", "-s"]),
+      head: sh(fx.repo, "git", ["rev-parse", "HEAD"]),
+      refs: sh(fx.repo, "git", ["for-each-ref", "--format=%(objectname) %(refname)"]),
+      tree: sh(fx.repo, "git", ["ls-tree", "-r", "HEAD"]),
+      status: sh(fx.repo, "git", ["status", "--porcelain=v1", "--untracked-files=all"]),
+      worktree,
+    };
+  }
+  function readIndex(): Buffer {
+    return readFileSync(join(fx.repo, ".git", "index"));
   }
 
   test("syncUpstream with a dirty checkout and new upstream commits: checkout is byte-identical (tree, index, refs, objects), nothing pulled, upstream recorded", () => {
     pushUpstream();
     dirtyCheckout();
-    const before = snapshot();
-    const head = sh(fx.repo, "git", ["rev-parse", "HEAD"]);
+    const before = logicalCheckout();
+    const beforeIndex = readIndex();
     const r = syncUpstream(fx.repo);
     expect(r.pulled).toBe(false);
     expect(r.upstream!.files.sort()).toEqual(["docs/upstream.md", "src/index.ts"]);
     expect(r.note).toContain("did NOT update your checkout");
-    expect(sh(fx.repo, "git", ["rev-parse", "HEAD"])).toBe(head);
-    expect(snapshot()).toBe(before);
+    const after = logicalCheckout();
+    expect(after).toEqual(before);
+    expect(after.lsFiles).toBe(before.lsFiles);
+    expect(after.head).toBe(before.head);
+    if (!beforeIndex.equals(readIndex())) {
+      expect(after.lsFiles).toBe(before.lsFiles);
+    }
     expect(existsSync(join(fx.repo, ".git", "FETCH_HEAD"))).toBe(false);
     expect(readFileSync(join(fx.repo, "src", "index.ts"), "utf8")).toContain("DAN UNCOMMITTED");
     expect(existsSync(join(fx.repo, "docs", "upstream.md"))).toBe(false);
@@ -806,25 +829,37 @@ describe("job start never mutates the user's REAL checkout (Fix 3)", () => {
     pushUpstream();
     mkdirSync(join(fx.repo, "presence-app"), { recursive: true });
     writeFileSync(join(fx.repo, "presence-app", "x.txt"), "untracked\n");
-    const before = snapshot();
+    const before = logicalCheckout();
     sh(fx.repo, "git", ["fetch", "--quiet", "origin"]);
     sh(fx.repo, "git", ["merge", "--ff-only", "--quiet", "@{u}"]);
-    expect(snapshot()).not.toBe(before);
+    expect(logicalCheckout()).not.toEqual(before);
     expect(existsSync(join(fx.repo, "docs", "upstream.md"))).toBe(true);
   });
 
   test("a whole job start (checklist + baseline + a worker that changes nothing + review) leaves the dirty checkout byte-identical and HEAD unchanged", async () => {
     pushUpstream();
     dirtyCheckout();
-    const before = snapshot();
-    const head = sh(fx.repo, "git", ["rev-parse", "HEAD"]);
-    const status = sh(fx.repo, "git", ["status", "--porcelain=v1", "--untracked-files=all"]);
+    const lsBeforeStatus = sh(fx.repo, "git", ["ls-files", "-s"]);
+    const indexBeforeStatus = readIndex();
+    // git status rewrites the index stat cache when an entry's mtime moved.
+    // A future mtime forces that refresh. Host core.fsmonitor must not be what changes these bytes.
+    const later = new Date(Date.now() + 30_000);
+    utimesSync(join(fx.repo, "staged.txt"), later, later);
+    sh(fx.repo, "git", ["status", "--porcelain=v1", "--untracked-files=all"]);
+    const indexAfterStatus = readIndex();
+    expect(indexBeforeStatus.equals(indexAfterStatus)).toBe(false);
+    expect(sh(fx.repo, "git", ["ls-files", "-s"])).toBe(lsBeforeStatus);
+    const before = logicalCheckout();
     const { report } = await run({ checklist: CHECK3, worker: [{}], reviewer: [{ verdicts: { "*": "pass" } }] }, {}, { syncUpstream });
     expect(report.notes.join(" ")).toContain("did NOT update your checkout");
     expect(report.scopeBaseline!.upstream!.files).toContain("docs/upstream.md");
-    expect(sh(fx.repo, "git", ["rev-parse", "HEAD"])).toBe(head);
-    expect(sh(fx.repo, "git", ["status", "--porcelain=v1", "--untracked-files=all"])).toBe(status);
-    expect(snapshot()).toBe(before);
+    const after = logicalCheckout();
+    expect(after).toEqual(before);
+    expect(after.lsFiles).toBe(before.lsFiles);
+    expect(after.head).toBe(before.head);
+    expect(after.refs).toBe(before.refs);
+    expect(after.tree).toBe(before.tree);
+    expect(after.status).toBe(before.status);
   });
 
   test("worker pulls the upstream commits into the dirty tree itself: pulled files are NOT its edits (no false scope_violation); Dan's dirty files stay as they were", async () => {

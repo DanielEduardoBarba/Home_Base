@@ -44,12 +44,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { RUNTIME_DIR } from "../config";
 import { runOperatorCmd } from "../operator_git_env";
 import { resolveProjectOwner } from "../project_owner";
 import { redactSecrets } from "../redact";
+import { holdoutStoreDir } from "./holdout";
 import type { CommandLogEntry, SnapshotCompare } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -466,24 +468,25 @@ const SHIM_BLOCKED_NAMES = [
 // cannot contain them (absolute-path binaries skip PATH shims).
 // ---------------------------------------------------------------------------
 
-const sandboxProbeCache = new Map<string, { ok: boolean; reason?: string }>();
-
 export function findBwrap(explicit?: string): string | null {
   if (explicit !== undefined) return explicit && existsSync(explicit) ? explicit : null;
+  for (const dir of (process.env.PATH || "").split(":")) {
+    if (!dir) continue;
+    const candidate = join(dir, "bwrap");
+    if (existsSync(candidate)) return candidate;
+  }
   for (const p of ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"]) {
     if (existsSync(p)) return p;
   }
   return null;
 }
 
-/** Can we really start a no-network, read-only sandbox here? (cached per binary path) */
+/** Can we start a sandbox with this bwrap right now? Never cached. */
 export function probeSandbox(bwrapPath?: string): { ok: boolean; bwrap?: string; reason?: string } {
   const bwrap = findBwrap(bwrapPath);
   if (!bwrap) {
     return { ok: false, reason: "bubblewrap (bwrap) is not installed on this host, so runners cannot be sandboxed" };
   }
-  const hit = sandboxProbeCache.get(bwrap);
-  if (hit) return { ...hit, bwrap };
   let res: { ok: boolean; reason?: string };
   try {
     const r = spawnSync(
@@ -495,7 +498,6 @@ export function probeSandbox(bwrapPath?: string): { ok: boolean; bwrap?: string;
   } catch (e) {
     res = { ok: false, reason: `bubblewrap probe failed: ${e instanceof Error ? e.message : String(e)}` };
   }
-  sandboxProbeCache.set(bwrap, res);
   return { ...res, bwrap };
 }
 
@@ -569,6 +571,72 @@ export type SandboxPlan = { argv: string[] };
  *  - review root (copy, tmp, sandbox home) writable; shims read-only.
  *  - no network namespace, own PID/IPC/UTS, no capabilities, dies with parent.
  */
+const BIND_FLAGS = new Set(["--ro-bind", "--bind", "--ro-bind-try", "--bind-try"]);
+
+function canonicalPath(p: string): string {
+  let cur = resolve(p);
+  const tail: string[] = [];
+  while (!existsSync(cur) && dirname(cur) !== cur) {
+    tail.push(cur.slice(dirname(cur).length + 1));
+    cur = dirname(cur);
+  }
+  try {
+    if (existsSync(cur)) cur = realpathSync(cur);
+  } catch {
+    /* lexical */
+  }
+  return tail.length ? join(cur, ...tail.reverse()) : cur;
+}
+
+function pathCovers(parent: string, child: string): boolean {
+  const p = parent === "/" ? "/" : parent.replace(/\/+$/, "");
+  const c = child === "/" ? "/" : child.replace(/\/+$/, "");
+  if (p === "/") return c.length > 0;
+  return c === p || c.startsWith(`${p}/`);
+}
+
+/** Sandbox path that currently shows `hostPath`, after binds and tmpfs in order. */
+export function sandboxExposure(argv: string[], hostPath: string): string | null {
+  const abs = canonicalPath(hostPath);
+  let exposed: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (BIND_FLAGS.has(a)) {
+      const src = canonicalPath(argv[i + 1] || "");
+      const dst = argv[i + 2] || "";
+      const rel = relative(src, abs);
+      const inside = rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+      if (inside) exposed = rel === "" ? dst : join(dst, rel);
+      else if (exposed && pathCovers(dst, exposed)) exposed = null;
+      i += 2;
+      continue;
+    }
+    if (a === "--tmpfs") {
+      const dst = argv[i + 1] || "";
+      if (exposed && pathCovers(dst, exposed)) exposed = null;
+      i += 1;
+    }
+  }
+  return exposed;
+}
+
+export function sandboxExposesHostPath(argv: string[], hostPath: string): boolean {
+  return sandboxExposure(argv, hostPath) !== null;
+}
+
+function concealHostPaths(args: string[], hidden: string[], protect: string[]): void {
+  for (const host of hidden) {
+    for (let n = 0; n < 6; n++) {
+      const dest = sandboxExposure(args, host);
+      if (!dest || dest === "/") break;
+      if (protect.some((p) => pathCovers(dest, canonicalPath(p)))) break;
+      const chdir = args.lastIndexOf("--chdir");
+      const at = chdir >= 0 ? chdir : args.length;
+      args.splice(at, 0, "--tmpfs", dest);
+    }
+  }
+}
+
 export function buildSandboxArgv(opts: {
   bwrap: string;
   root: string;
@@ -577,9 +645,12 @@ export function buildSandboxArgv(opts: {
   linkedRoots: string[];
   env: Record<string, string>;
   argv: string[];
+  /** Extra host paths to keep out of the sandbox. The holdout store is always hidden. */
+  hiddenPaths?: string[];
 }): string[] {
   const home = homedir();
   const hideRoots = ["/tmp", home].filter((x) => x && x !== "/");
+  const hidden = [...new Set([holdoutStoreDir(), ...(opts.hiddenPaths || [])].filter(Boolean).map((p) => canonicalPath(p)))];
   const args: string[] = [
     opts.bwrap,
     ...allowListBaseArgs(),
@@ -596,6 +667,7 @@ export function buildSandboxArgv(opts: {
     if (underAny(p, ["/dev", "/proc"])) return;
     // never bind a sandbox-hidden/private tree back as a whole
     if (p === "/" || p === home) return;
+    if (hidden.some((h) => p === h || pathCovers(h, p))) return;
     seen.add(p);
     args.push("--ro-bind", p, p);
   };
@@ -624,8 +696,459 @@ export function buildSandboxArgv(opts: {
   for (const l of opts.linkedRoots) roBind(l); // real node_modules: READ-ONLY
   args.push("--bind", opts.root, opts.root);
   args.push("--ro-bind", opts.shimDir, opts.shimDir);
+  concealHostPaths(args, hidden, [opts.root, opts.tree, opts.shimDir]);
   args.push("--chdir", opts.tree, "--", join(opts.shimDir, "hb-run"), ...opts.argv);
   return args;
+}
+
+// ---------------------------------------------------------------------------
+// Worker commands and hidden holdout scenarios.
+// The whole runtime directory (and the holdout store) is covered by a tmpfs
+// so a same-uid shell cannot read it. Holdout commands also get a scrubbed
+// environment and may write only the project and a per-run scratch dir.
+// If bwrap cannot be confirmed, callers must not run the command.
+// ---------------------------------------------------------------------------
+
+const SANDBOX_MARKER = "HB_SANDBOX_OK";
+
+const SECRET_ENV_NAME =
+  /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH)(?:_|$)|API_KEY|ACCESS_KEY|SECRET_KEY/i;
+
+/** True for API keys, tokens, secrets, and every HOMEBASE_* variable. */
+export function isSecretEnvName(name: string): boolean {
+  const n = String(name || "");
+  if (!n || n.startsWith("HOMEBASE_")) return true;
+  return SECRET_ENV_NAME.test(n);
+}
+
+/**
+ * Environment a sandboxed command may see: PATH, HOME, LANG, TMPDIR, plus
+ * names the caller explicitly allows. Secret-shaped names are never copied.
+ */
+export function scrubSandboxEnv(scratch: string, allow: readonly string[] = []): Record<string, string> {
+  const home = join(scratch, "home");
+  mkdirSync(home, { recursive: true });
+  const env: Record<string, string> = {
+    PATH: "/usr/bin:/bin",
+    HOME: home,
+    LANG: "C.UTF-8",
+    TMPDIR: scratch,
+  };
+  for (const name of allow) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+    if (name in env || isSecretEnvName(name)) continue;
+    const value = process.env[name];
+    if (typeof value !== "string" || !value || value.includes("\0") || value.length > 4_000) continue;
+    env[name] = value;
+  }
+  return env;
+}
+
+/** Directories the sandbox must cover with a tmpfs. Nested paths collapse to the outermost. */
+export function runtimeHidePaths(extra: string[] = []): string[] {
+  const raw = [RUNTIME_DIR, holdoutStoreDir(), ...extra];
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  for (const r of raw) {
+    if (!r) continue;
+    let p = resolve(r);
+    try {
+      if (!lstatSync(p).isDirectory()) p = dirname(p);
+      if (!lstatSync(p).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    if (p === "/" || seen.has(p)) continue;
+    seen.add(p);
+    dirs.push(p);
+  }
+  return dirs.filter((p) => !dirs.some((o) => o !== p && (p === o || p.startsWith(`${o}/`))));
+}
+
+function bashBin(): string {
+  if (existsSync("/bin/bash")) return "/bin/bash";
+  if (existsSync("/usr/bin/bash")) return "/usr/bin/bash";
+  return "bash";
+}
+
+function roBindOutsideUsr(args: string[], file: string): void {
+  if (!file.startsWith("/") || !existsSync(file)) return;
+  if (file.startsWith("/usr/") || file.startsWith("/bin/") || file.startsWith("/lib")) return;
+  let real = file;
+  try { real = realpathSync(file); } catch { /* lexical */ }
+  args.push("--ro-bind", real, real);
+}
+
+/**
+ * Mount only the system toolchain, the project, and a scratch directory.
+ * The parent of the project, home, and ~/.ssh are not mounted. Holdouts
+ * and other isolated commands set `network: false` (`--unshare-net`).
+ * `readOnlyGit` remounts `<project>/.git` read-only after the project bind.
+ */
+export function buildTightSandboxArgv(opts: {
+  bwrap: string;
+  cwd: string;
+  scratch: string;
+  argv: string[];
+  env?: Record<string, string>;
+  clearEnv?: boolean;
+  hiddenPaths?: string[];
+  network: boolean;
+  readOnlyGit?: boolean;
+  /** Root + setpriv needs CAP_SETUID; dropping all caps makes that combination fail. */
+  keepCaps?: boolean;
+}): string[] {
+  const cwd = resolve(opts.cwd);
+  const scratch = resolve(opts.scratch);
+  const args: string[] = [
+    opts.bwrap,
+    ...allowListBaseArgs(),
+    "--die-with-parent",
+    "--new-session",
+  ];
+  if (!opts.keepCaps) args.push("--cap-drop", "ALL");
+  if (!opts.network) args.push("--unshare-net", "--unshare-pid");
+  roBindOutsideUsr(args, opts.argv[0] || "");
+  const parent = dirname(cwd);
+  if (parent && parent !== "/" && parent !== cwd) args.push("--tmpfs", parent);
+  const scratchParent = dirname(scratch);
+  if (scratchParent && scratchParent !== "/" && scratchParent !== parent && scratchParent !== cwd) {
+    args.push("--tmpfs", scratchParent);
+  }
+  args.push("--bind", cwd, cwd);
+  if (opts.readOnlyGit) {
+    const gitDir = join(cwd, ".git");
+    if (existsSync(gitDir)) args.push("--ro-bind", gitDir, gitDir);
+  }
+  args.push("--bind", scratch, scratch);
+  if (opts.clearEnv) {
+    args.push("--clearenv");
+    for (const [key, value] of Object.entries(opts.env || {})) {
+      if (!key || key.includes("=") || value.includes("\0")) continue;
+      args.push("--setenv", key, value);
+    }
+  }
+  const gitDir = join(cwd, ".git");
+  for (const hidden of runtimeHidePaths(opts.hiddenPaths || [])) {
+    if (hidden !== cwd && !hidden.startsWith(`${cwd}/`)) continue;
+    if (hidden === gitDir || hidden.startsWith(`${gitDir}/`)) continue;
+    args.push("--tmpfs", hidden);
+  }
+  args.push("--chdir", cwd, "--", ...opts.argv);
+  return args;
+}
+
+/** Holdout / isolated command: no network, scrubbed env, .git read-only. */
+export function buildIsolatedCommandArgv(opts: {
+  bwrap: string;
+  cwd: string;
+  scratch: string;
+  hiddenPaths?: string[];
+  env: Record<string, string>;
+  argv: string[];
+}): string[] {
+  return buildTightSandboxArgv({
+    bwrap: opts.bwrap,
+    cwd: opts.cwd,
+    scratch: opts.scratch,
+    hiddenPaths: opts.hiddenPaths,
+    env: opts.env,
+    argv: opts.argv,
+    clearEnv: true,
+    network: false,
+    readOnlyGit: true,
+  });
+}
+
+/**
+ * SDK worker argv. bwrap is always the outer process. On uid 0, setpriv is
+ * inside bwrap (`bwrap ... -- setpriv ... -- worker`), never instead of it.
+ */
+export function buildWorkerHostArgv(opts: {
+  bwrap: string;
+  inner: string[];
+  setpriv?: string[] | null;
+  project: string;
+  scratch: string;
+  hiddenPaths?: string[];
+}): string[] {
+  const inner = opts.setpriv?.length ? [...opts.setpriv, ...opts.inner] : opts.inner;
+  return buildTightSandboxArgv({
+    bwrap: opts.bwrap,
+    cwd: opts.project,
+    scratch: opts.scratch,
+    argv: inner,
+    network: true,
+    readOnlyGit: false,
+    hiddenPaths: opts.hiddenPaths,
+    keepCaps: Boolean(opts.setpriv?.length),
+  });
+}
+
+/** @deprecated name kept for tests; same tight mount as the SDK host. */
+export function wrapWorkerProcess(
+  bwrap: string,
+  cmd: string[],
+  extraHidden: string[] = [],
+  project?: string,
+  scratch?: string,
+): string[] {
+  const cwd = project || cmd.find((a) => a.startsWith("/")) || "/";
+  const scr = scratch || join(cwd, ".hb-scratch");
+  return buildWorkerHostArgv({ bwrap, inner: cmd, project: cwd, scratch: scr, hiddenPaths: extraHidden });
+}
+
+/**
+ * Run a command inside the same mount namespace as the recursive SDK worker.
+ * Built-in file-read and list tools are ordinary reads in that process, so a
+ * failure here is a failure for those tools too. Never falls back unsandboxed.
+ */
+export function runWorkerProcessSync(
+  argv: string[],
+  opts: { extraHidden?: string[]; bwrapPath?: string; timeoutMs?: number; cwd: string; setpriv?: string[] | null } ,
+): IsolatedRun {
+  const probe = probeSandbox(opts.bwrapPath);
+  if (!probe.ok || !probe.bwrap) {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  }
+  const scratch = makeScratchDir();
+  try {
+    const full = buildWorkerHostArgv({
+      bwrap: probe.bwrap,
+      inner: argv,
+      setpriv: opts.setpriv,
+      project: opts.cwd,
+      scratch,
+      hiddenPaths: opts.extraHidden,
+    });
+    const r = spawnSync(full[0]!, full.slice(1), {
+      cwd: opts.cwd,
+      encoding: "utf8",
+      timeout: opts.timeoutMs ?? 20_000,
+      env: process.env,
+      killSignal: "SIGKILL",
+    });
+    return { code: r.status, output: `${r.stdout || ""}\n${r.stderr || ""}`, timedOut: false };
+  } catch {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  } finally {
+    try { rmSync(scratch, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/** One project command in the worker mount (stub worker and SDK-style reads). */
+export function runProjectCommandSync(opts: {
+  cwd: string;
+  command: string;
+  bwrapPath?: string;
+  timeoutMs?: number;
+  hiddenPaths?: string[];
+  network?: boolean;
+  readOnlyGit?: boolean;
+}): IsolatedRun {
+  const probe = probeSandbox(opts.bwrapPath);
+  if (!probe.ok || !probe.bwrap) {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  }
+  const scratch = makeScratchDir();
+  try {
+    const env = {
+      ...scrubSandboxEnv(scratch),
+      GIT_AUTHOR_NAME: "stub",
+      GIT_AUTHOR_EMAIL: "stub@example.invalid",
+      GIT_COMMITTER_NAME: "stub",
+      GIT_COMMITTER_EMAIL: "stub@example.invalid",
+    };
+    const full = buildTightSandboxArgv({
+      bwrap: probe.bwrap,
+      cwd: opts.cwd,
+      scratch,
+      argv: [bashBin(), "-c", opts.command],
+      env,
+      clearEnv: true,
+      network: opts.network !== false,
+      readOnlyGit: opts.readOnlyGit === true,
+      hiddenPaths: opts.hiddenPaths,
+    });
+    const r = spawnSync(full[0]!, full.slice(1), {
+      encoding: "utf8",
+      timeout: opts.timeoutMs ?? 20_000,
+      env,
+      killSignal: "SIGKILL",
+    });
+    return { code: r.status, output: `${r.stdout || ""}\n${r.stderr || ""}`, timedOut: false };
+  } catch {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  } finally {
+    try { rmSync(scratch, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+function makeScratchDir(): string {
+  const runtime = resolve(RUNTIME_DIR);
+  const base = resolve(tmpdir());
+  const dir = mkdtempSync(join(base === runtime ? "/var/tmp" : base, "hb-iso-"));
+  if (dir === runtime || dir.startsWith(`${runtime}/`)) {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    return mkdtempSync(join("/var/tmp", "hb-iso-"));
+  }
+  return dir;
+}
+
+async function collectPipe(stream: NodeJS.ReadableStream | null, cap: number): Promise<string> {
+  return await new Promise((done) => {
+    if (!stream) return done("");
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      done(Buffer.concat(chunks).toString("utf8"));
+    };
+    stream.on("data", (b: Buffer) => {
+      if (size >= cap) return;
+      const buf = Buffer.from(b);
+      const room = cap - size;
+      chunks.push(buf.subarray(0, room));
+      size += Math.min(buf.length, room);
+    });
+    stream.on("end", finish);
+    stream.on("close", finish);
+    stream.on("error", finish);
+  });
+}
+
+function killSpawnGroup(pid: number | undefined): void {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+export type IsolatedRun = {
+  code: number | null;
+  output: string;
+  timedOut: boolean;
+  /** Set when the command was not run because the sandbox could not be confirmed. */
+  sandboxUnavailable?: string;
+};
+
+const SANDBOX_UNAVAILABLE = "sandbox unavailable";
+
+/**
+ * Run one shell command inside the holdout sandbox. Never falls back to an
+ * unsandboxed spawn. A missing marker means bwrap did not run the command.
+ */
+export async function runIsolatedBash(opts: {
+  command: string;
+  cwd: string;
+  timeoutMs: number;
+  bwrapPath?: string;
+  hiddenPaths?: string[];
+  allowEnv?: string[];
+  maxCapture?: number;
+}): Promise<IsolatedRun> {
+  const probe = probeSandbox(opts.bwrapPath);
+  if (!probe.ok || !probe.bwrap) {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  }
+  const scratch = makeScratchDir();
+  const cap = opts.maxCapture ?? 32_000;
+  try {
+    const env = scrubSandboxEnv(scratch, opts.allowEnv);
+    const bash = bashBin();
+    const argv = buildIsolatedCommandArgv({
+      bwrap: probe.bwrap,
+      cwd: opts.cwd,
+      scratch,
+      hiddenPaths: opts.hiddenPaths,
+      env,
+      argv: [bash, "-c", `printf '%s\\n' ${SANDBOX_MARKER}; exec "$0" "$@"`, bash, "-c", opts.command],
+    });
+    const child = spawn(argv[0]!, argv.slice(1), {
+      cwd: opts.cwd,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env,
+    });
+    const outputP = Promise.all([collectPipe(child.stdout, cap), collectPipe(child.stderr, cap)]).then(
+      ([out, err]) => `${out}\n${err}`,
+    );
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      killSpawnGroup(child.pid);
+    }, opts.timeoutMs);
+    const closed = await new Promise<{ code: number | null }>((done) => {
+      let finished = false;
+      const finish = (code: number | null) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        done({ code });
+      };
+      child.on("close", (code) => finish(code));
+      child.on("error", () => finish(null));
+    });
+    const output = await outputP;
+    if (killed) return { code: closed.code, output, timedOut: true };
+    if (!output.includes(SANDBOX_MARKER)) {
+      return { code: closed.code, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+    }
+    return { code: closed.code, output, timedOut: false };
+  } catch {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  } finally {
+    try { rmSync(scratch, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/** Run a worker shell/tool argv inside the same isolation. Does not run it unsandboxed. */
+export function runWorkerCommandSync(
+  argv: string[],
+  opts: { cwd: string; hiddenPaths?: string[]; bwrapPath?: string; timeoutMs?: number },
+): IsolatedRun {
+  const probe = probeSandbox(opts.bwrapPath);
+  if (!probe.ok || !probe.bwrap) {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  }
+  const scratch = makeScratchDir();
+  try {
+    const env = scrubSandboxEnv(scratch);
+    const full = buildIsolatedCommandArgv({
+      bwrap: probe.bwrap,
+      cwd: opts.cwd,
+      scratch,
+      hiddenPaths: opts.hiddenPaths,
+      env,
+      argv,
+    });
+    const r = spawnSync(full[0]!, full.slice(1), {
+      cwd: opts.cwd,
+      encoding: "utf8",
+      timeout: opts.timeoutMs ?? 15_000,
+      env,
+      killSignal: "SIGKILL",
+    });
+    const output = `${r.stdout || ""}\n${r.stderr || ""}`;
+    if (r.error && !output.trim()) {
+      return { code: r.status, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+    }
+    return { code: r.status, output, timedOut: false };
+  } catch {
+    return { code: null, output: "", timedOut: false, sandboxUnavailable: SANDBOX_UNAVAILABLE };
+  } finally {
+    try { rmSync(scratch, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
 }
 
 function realGitPath(): string {
@@ -734,6 +1257,8 @@ export type GuardOptions = {
    * binary. An empty or missing path simulates "no sandbox tool".
    */
   bwrapPath?: string;
+  /** Host paths the sandbox must not show. The holdout store is always included. */
+  hiddenPaths?: string[];
 };
 
 export type GuardedTools = {
@@ -839,6 +1364,7 @@ function makeTools(
           linkedRoots: ctx.linkedRoots || [],
           env,
           argv: d.argv,
+          hiddenPaths: opts.hiddenPaths,
         });
       }
       const r = await exec(d.argv, sandboxed ?? d.argv);

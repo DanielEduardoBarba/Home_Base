@@ -303,7 +303,7 @@ describe("AC12 human-only: no AI session or MCP tool can reach any of it", () =>
     expect(users).toEqual(["app.ts", "cursor_jobs.ts"]);
     // every such route is behind requireAuth (web session) as its first statement
     const app = readFileSync(join(srcDir, "app.ts"), "utf8");
-    for (const path of ["/recheck", "/force-done", "/checklist/edit", "/checklist/approve", "/recursive-offers/:offerId/accept", "/recursive-offers/:offerId/decline"]) {
+    for (const path of ["/recheck", "/force-done", "/checklist/edit", "/checklist/approve", "/recursive-offers/:offerId/accept", "/recursive-offers/:offerId/decline", "/recursive-holdouts"]) {
       const i = app.indexOf(`"${path.startsWith("/recursive") ? "/api/projects/:projectId" + path : "/api/projects/:projectId/cursor-jobs/:jobId" + path}"`);
       expect(i, path).toBeGreaterThan(0);
       const body = app.slice(i, i + 400);
@@ -326,6 +326,8 @@ describe("AC12 human-only: no AI session or MCP tool can reach any of it", () =>
       ["POST", "/api/projects/demo/cursor-jobs/x/checklist/approve", "{}"],
       ["POST", "/api/projects/demo/recursive-offers/o/accept", '{"target":"profile"}'],
       ["POST", "/api/projects/demo/recursive-offers/o/decline", "{}"],
+      ["GET", "/api/projects/demo/recursive-holdouts", ""],
+      ["POST", "/api/projects/demo/recursive-holdouts", "{}"],
     ] as const) {
       for (const headers of [{}, { authorization: "Bearer not-a-real-token" }] as Record<string, string>[]) {
         const res = await app.request(path, { method, body, headers: { "content-type": "application/json", ...headers } });

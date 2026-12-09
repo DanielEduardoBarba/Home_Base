@@ -29,6 +29,8 @@ export type RecursivePublic = {
     kind: string;
     verdict: string;
     evidence: string;
+    /** Set when the checklist item carries an acceptance-criterion id. */
+    criterionId?: string;
     scopeGuard?: boolean;
     verification?: {
       itemId: string;
@@ -53,6 +55,13 @@ export type RecursivePublic = {
   actionLog?: Array<{ at: number; kind: string; note: string }>;
   openItems: string[];
   notes: string[];
+  /** Latest hidden end-to-end checks: counts and pass/fail only. */
+  holdouts?: {
+    ran: number;
+    passed: number;
+    failed: number;
+    results: Array<{ id: string; pass: boolean }>;
+  };
   blockedAttempts: number;
   reviewerCommandLog: Array<CommandLogEntry & { round: number }>;
   rounds?: RecursiveReport["rounds"];
@@ -102,6 +111,7 @@ export function toPublic(
         kind: i.kind,
         verdict: r?.verdict || "unverified",
         evidence: redactSecrets(r?.evidence || ""),
+        ...(i.criterionId ? { criterionId: i.criterionId } : {}),
         ...(i.scopeGuard ? { scopeGuard: true } : {}),
       };
     }),
@@ -117,6 +127,25 @@ export function toPublic(
     blockedAttempts: blocked,
     reviewerCommandLog: log.slice(-MAX_LOG),
   };
-  if (opts.detail) out.rounds = JSON.parse(redactSecrets(JSON.stringify(report.rounds)));
+  const hold = [...report.rounds].reverse().find((r) => r.holdout)?.holdout;
+  if (hold && hold.ran > 0) {
+    out.holdouts = {
+      ran: hold.ran,
+      passed: hold.passed,
+      failed: hold.failed,
+      results: hold.results.map((r) => ({ id: r.id, pass: r.pass })),
+    };
+  }
+  if (opts.detail) {
+    const rounds = JSON.parse(redactSecrets(JSON.stringify(report.rounds))) as Array<{
+      holdout?: { results?: Array<{ id: string; pass: boolean; reason?: string }> };
+    }>;
+    for (const r of rounds) {
+      if (r.holdout?.results) {
+        r.holdout.results = r.holdout.results.map((x) => ({ id: x.id, pass: x.pass }));
+      }
+    }
+    out.rounds = rounds as RecursivePublic["rounds"];
+  }
   return out;
 }

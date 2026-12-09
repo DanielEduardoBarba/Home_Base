@@ -2,22 +2,30 @@
  * Recursive mode: scope guard (AC10).
  *
  * "Allowed paths" come from the checklist (writer guess from the prompt, or a
- * user/MCP override). If none are known the run is UNSCOPED: only protected
- * paths are checked (.git, .env*, lockfiles, CI/hooks) and the report says so.
+ * user/MCP override). If none are known the run is UNSCOPED: protected paths
+ * (.git, .env*, lockfiles, CI/hooks), test files, and git ignore files are
+ * violations; any other changed file is unverifiable and the report says so.
  * Changed files = committed changes since the baseline HEAD + working-tree
- * changes (modified, deleted, untracked), measured against a baseline taken
- * before the first worker run.
+ * changes (modified, deleted, untracked), plus ignored files that are
+ * test-shaped (`.test.*`, `.spec.*`, or under `__tests__`), measured against
+ * a baseline taken before the first worker run. Other ignored paths
+ * (`dist/`, `build/`, `node_modules/`, coverage output that is not a test)
+ * are not scope changes. A test file that only becomes ignored is still
+ * hashed, so editing `.gitignore` cannot hide it.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runOperatorCmd } from "../operator_git_env";
 import { parseStatusZ } from "./guard";
 
 export type ScopeBaseline = {
   head: string;
-  /** path -> content hash for paths that were already dirty before the worker. */
+  /**
+   * path -> content hash for paths that were already dirty or ignored before the worker,
+   * plus `.git/info/exclude` (git status does not list it). Unchanged hashes are not edits.
+   */
   dirty: Record<string, string>;
   /**
    * Upstream commits the real checkout does NOT have yet (found by a fetch into a THROWAWAY repo; the
@@ -50,13 +58,86 @@ function hashPath(abs: string): string {
   }
 }
 
+/** Git's per-repo exclude file. `git status` never lists it, ignored or not. */
+function gitExcludeRel(cwd: string): string | null {
+  const r = g(cwd, ["rev-parse", "--git-path", "info/exclude"]);
+  if (r.code !== 0) return null;
+  const p = r.stdout.trim();
+  if (!p) return null;
+  const abs = isAbsolute(p) ? p : resolve(cwd, p);
+  const rel = relative(cwd, abs).split(sep).join("/");
+  if (!rel || rel === ".") return null;
+  return rel;
+}
+
+let indexRestoreSeq = 0;
+
+/**
+ * `git status --ignored` refreshes the index untracked-cache. Scope checks are
+ * read-only: copy the index aside and put those bytes back so a job start does
+ * not touch the user's checkout.
+ */
+function statusZ(cwd: string, ignored: boolean) {
+  const args = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"];
+  if (ignored) args.push("--ignored");
+  const rel = g(cwd, ["rev-parse", "--git-path", "index"]).stdout.trim();
+  const indexAbs = rel ? (isAbsolute(rel) ? rel : resolve(cwd, rel)) : "";
+  const backup = indexAbs && existsSync(indexAbs) ? join(tmpdir(), `hb-scope-index-${process.pid}-${indexRestoreSeq++}`) : "";
+  if (backup) {
+    try {
+      copyFileSync(indexAbs, backup);
+    } catch {
+      /* status still runs; a failed backup just cannot undo an index refresh */
+    }
+  }
+  try {
+    return g(cwd, args);
+  } finally {
+    if (backup && existsSync(backup)) {
+      try {
+        if (existsSync(indexAbs)) copyFileSync(backup, indexAbs);
+      } catch {
+        /* leave the refreshed index if it cannot be restored */
+      }
+      rmSync(backup, { force: true });
+    }
+  }
+}
+
+/**
+ * Ignored paths worth hashing. Build output and dependency trees are not.
+ * `.test.*` / `.spec.*` and anything under `__tests__` are, including when
+ * they sit under `coverage/` or `dist/`.
+ */
+function isIgnoredTestShaped(p: string): boolean {
+  const norm = normScopePath(p);
+  const parts = norm.split("/").filter(Boolean);
+  if (!parts.length) return false;
+  const file = parts[parts.length - 1]!;
+  if (/\.(test|spec)\./i.test(file)) return true;
+  return parts.slice(0, -1).some((seg) => seg.toLowerCase() === "__tests__");
+}
+
+/**
+ * Working tree snapshot for the scope baseline and the post-round diff.
+ * `--ignored` lists test-shaped ignored files that a normal porcelain status
+ * hides (`coverage/foo.test.ts`, `dist/__tests__/a.ts`). Other ignored files
+ * are omitted. The same content hash is used for ignored and untracked test
+ * paths, so a pre-existing test file the worker did not touch, and a file
+ * that only became ignored, stay off the changed list.
+ */
 function dirtyMap(cwd: string): Record<string, string> {
-  const st = g(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  let st = statusZ(cwd, true);
+  if (st.code !== 0) st = statusZ(cwd, false);
   const m: Record<string, string> = {};
   for (const e of parseStatusZ(st.stdout)) {
+    if (!e.path) continue;
+    if (e.xy === "!!" && !isIgnoredTestShaped(e.path) && !isIgnorePath(e.path)) continue;
     m[e.path] = hashPath(join(cwd, e.path));
     if (e.orig) m[e.orig] = "renamed-from";
   }
+  const exclude = gitExcludeRel(cwd);
+  if (exclude && !(exclude in m)) m[exclude] = hashPath(resolve(cwd, exclude));
   return m;
 }
 
@@ -170,7 +251,11 @@ export function changedSince(cwd: string, base: ScopeBaseline): string[] {
     if (base.dirty[p] !== h) changed.add(p);
   }
   for (const p of Object.keys(base.dirty)) {
-    if (!(p in now) && base.dirty[p] !== "renamed-from") changed.add(p);
+    if (p in now || base.dirty[p] === "renamed-from") continue;
+    // Same bytes, no longer listed: it only became ignored (and is not test-shaped,
+    // so this snapshot omits it). That is not an edit.
+    if (hashPath(join(cwd, p)) === base.dirty[p]) continue;
+    changed.add(p);
   }
   return [...changed].sort();
 }
@@ -194,6 +279,97 @@ export function isAllowedPath(path: string, allowed: string[]): boolean {
     } else if (p === a || p.startsWith(`${a}/`)) {
       return true;
     }
+  }
+  return false;
+}
+
+/** Directory segments that are test trees. A parent like `src` is not one of these. */
+const TEST_DIR_SEGMENTS = new Set(["test", "tests", "__tests__", "e2e"]);
+
+function normScopePath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+/**
+ * Test files the worker must not touch unless scope names them.
+ * `*.test.*` / `*.spec.*` (Playwright specs included), `*.e2e.*` / `*.pw.*`,
+ * and anything under `test/`, `tests/`, `__tests__/`, or `e2e/`.
+ */
+export function isTestPath(p: string): boolean {
+  const norm = normScopePath(p);
+  if (!norm) return false;
+  const parts = norm.split("/").filter(Boolean);
+  if (!parts.length) return false;
+  const file = parts[parts.length - 1]!;
+  if (/\.(test|spec)\./i.test(file)) return true;
+  if (/\.(e2e|pw)\.[A-Za-z0-9]+$/i.test(file)) return true;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (TEST_DIR_SEGMENTS.has(parts[i]!.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function globIsTestScoped(glob: string): boolean {
+  if (/\.(test|spec|e2e|pw)\./i.test(glob)) return true;
+  return glob.split("/").filter(Boolean).some((seg) => {
+    const bare = seg.replace(/\*/g, "");
+    return bare.length > 0 && TEST_DIR_SEGMENTS.has(bare.toLowerCase());
+  });
+}
+
+function dirIsTestScoped(dir: string): boolean {
+  return dir.split("/").filter(Boolean).some((seg) => TEST_DIR_SEGMENTS.has(seg.toLowerCase()));
+}
+
+/** `.gitignore` anywhere, and git's private exclude file. */
+export function isIgnorePath(p: string): boolean {
+  const norm = normScopePath(p);
+  if (!norm) return false;
+  return /(^|\/)\.gitignore$/.test(norm) || /(^|\/)\.git\/info\/exclude$/.test(norm);
+}
+
+function globIsIgnoreScoped(glob: string): boolean {
+  return glob.split("*").some((part) => part.includes(".gitignore") || part.includes(".git/info/exclude"));
+}
+
+/**
+ * An ignore-file edit is in scope only when an allowed path names that file,
+ * or is a glob that itself names an ignore file. A parent like `src` or `*`
+ * does not, so adding `*.test.ts` to `.gitignore` cannot be waved through.
+ */
+export function isIgnoreEditAllowed(path: string, allowed: string[]): boolean {
+  const p = normScopePath(path);
+  if (!p || !isIgnorePath(p)) return false;
+  for (const a0 of allowed) {
+    const a = normScopePath(a0);
+    if (!a) continue;
+    if (a.includes("*")) {
+      if (!globIsIgnoreScoped(a)) continue;
+      if (globToRe(a).test(p)) return true;
+      continue;
+    }
+    if (p === a) return true;
+  }
+  return false;
+}
+
+/**
+ * A test edit is in scope only when an allowed path names that file, or is a
+ * test directory / test glob that covers it. A parent like `src` or `src/**` does not.
+ */
+export function isTestEditAllowed(path: string, allowed: string[]): boolean {
+  const p = normScopePath(path);
+  if (!p || !isTestPath(p)) return false;
+  for (const a0 of allowed) {
+    const a = normScopePath(a0);
+    if (!a) continue;
+    if (a.includes("*")) {
+      if (!globIsTestScoped(a)) continue;
+      if (globToRe(a).test(p)) return true;
+      continue;
+    }
+    if (p === a) return true;
+    if (p.startsWith(`${a}/`) && dirIsTestScoped(a)) return true;
   }
   return false;
 }
@@ -269,14 +445,27 @@ export function evaluateScope(changed: string[], allowedPaths: string[]): ScopeR
   const unchecked: string[] = [];
   for (const p of changed) {
     const protectedHit = PROTECTED.some((re) => re.test(p));
+    const testHit = isTestPath(p);
+    const ignoreHit = isIgnorePath(p);
     const allowedExplicit = !unscoped && isAllowedPath(p, allowedPaths);
-    if (protectedHit && !allowedExplicit) offending.push(p);
+    // Test files are a hard violation unless scope names that file or a test directory/glob.
+    // An empty allow-list is unscoped: the test file is offending, not merely unverifiable.
+    const testAllowed = !unscoped && isTestEditAllowed(p, allowedPaths);
+    // Ignore files are the same kind of hard violation unless an allowed path names that file.
+    // A parent directory or a broad glob does not make a .gitignore edit explicit.
+    const ignoreAllowed = !unscoped && isIgnoreEditAllowed(p, allowedPaths);
+    if (ignoreHit && !ignoreAllowed) offending.push(p);
+    else if (testHit && !testAllowed) offending.push(p);
+    else if (protectedHit && !allowedExplicit) offending.push(p);
     else if (!unscoped && !allowedExplicit) offending.push(p);
     else if (unscoped) unchecked.push(p);
   }
-  // F8: an unscoped run used to PASS every non-protected file. Now: protected hits still fail; if the worker
-  // changed anything else we cannot say it stayed in scope, so the result is "unverifiable" (NEEDS_YOU).
+  // F8: an unscoped run used to PASS every non-protected file. Now: protected hits, test files, and
+  // ignore-file edits still fail; if the worker changed anything else we cannot say it stayed in scope,
+  // so the result is "unverifiable" (NEEDS_YOU).
   const unverifiable = offending.length === 0 && unscoped && unchecked.length > 0;
+  const testOffending = offending.filter((p) => isTestPath(p));
+  const ignoreOnly = offending.length > 0 && offending.every((p) => isIgnorePath(p) && !isTestPath(p));
   return {
     ok: offending.length === 0 && !unverifiable,
     unverifiable,
@@ -286,7 +475,11 @@ export function evaluateScope(changed: string[], allowedPaths: string[]): ScopeR
     note: unscoped
       ? unverifiable
         ? `No allowed paths could be derived from the prompt, so ${unchecked.length} changed file(s) could not be checked against a scope: ${unchecked.slice(0, 8).join(", ")}${unchecked.length > 8 ? ", ..." : ""}.`
-        : "No allowed paths were derived from the prompt; only protected paths (.git, .env, lockfiles, CI) were checked (nothing else changed)."
+        : testOffending.length
+          ? `No allowed paths were set; changed test file(s) are out of scope unless an allowed path names that file or a test directory/glob that covers it: ${testOffending.slice(0, 8).join(", ")}${testOffending.length > 8 ? ", ..." : ""}.`
+          : ignoreOnly
+            ? `No allowed paths were set; a change to an ignore file is out of scope unless an allowed path names that file: ${offending.slice(0, 8).join(", ")}${offending.length > 8 ? ", ..." : ""}.`
+            : "No allowed paths were derived from the prompt; only protected paths (.git, .env, lockfiles, CI) were checked (nothing else changed)."
       : undefined,
   };
 }

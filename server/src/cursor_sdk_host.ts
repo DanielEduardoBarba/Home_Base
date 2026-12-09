@@ -203,14 +203,33 @@ export function buildSdkWorkerEnv(
 
 async function spawnSdkWorkerSession(
   seat: SeatUser,
-  opts: { probe?: boolean; extraEnv?: Record<string, string>; guardCwd?: string } = {},
+  opts: { probe?: boolean; extraEnv?: Record<string, string>; guardCwd?: string; isolateRuntime?: boolean; cwd?: string } = {},
 ): Promise<WorkerSession> {
   const inner = resolveSdkWorkerCmd();
   if (opts.probe) inner.push("--probe");
 
-  let cmd = inner;
   const prefix = setprivPrefix(seat);
-  if (prefix) {
+  let cmd = inner;
+  if (opts.isolateRuntime) {
+    const { probeSandbox, buildWorkerHostArgv } = await import("./recursive/guard");
+    const probe = probeSandbox();
+    if (!probe.ok || !probe.bwrap) throw new Error("sandbox unavailable");
+    if (typeof process.getuid === "function" && process.getuid() === 0 && !prefix) {
+      throw new Error("sandbox unavailable");
+    }
+    const project = opts.cwd || opts.guardCwd;
+    if (!project) throw new Error("sandbox unavailable");
+    const scratch = `/tmp/homebase-sdk-${seat.uid}-${process.pid}`;
+    try { mkdirSync(scratch, { recursive: true }); } catch { /* best-effort */ }
+    // bwrap is the outer process. setpriv, when needed, runs inside it.
+    cmd = buildWorkerHostArgv({
+      bwrap: probe.bwrap,
+      inner,
+      setpriv: prefix,
+      project,
+      scratch,
+    });
+  } else if (prefix) {
     cmd = [...prefix, ...inner];
   } else if (typeof process.getuid === "function" && process.getuid() === 0) {
     throw new Error(
@@ -356,6 +375,8 @@ export async function createOwnerSdkAgentHandle(opts: {
   /** 1.27: approval hook for bot runs (written into the workspace by the worker). */
   hook?: BotHookConfig;
   botRun?: boolean;
+  /** Recursive worker: hide HOMEBASE runtime (and the holdout store) from shell and tools. */
+  isolateRuntime?: boolean;
 }): Promise<{ agent: AgentHandleLike; childUid: number; childGid: number }> {
   const seat =
     opts.owner && opts.owner.uid > 0
@@ -365,12 +386,16 @@ export async function createOwnerSdkAgentHandle(opts: {
     probe: false,
     extraEnv: opts.extraEnv,
     guardCwd: opts.botRun || opts.hook ? opts.cwd : undefined,
+    isolateRuntime: opts.isolateRuntime,
+    cwd: opts.cwd,
   });
 
-  if (session.ready.uid !== seat.uid) {
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : -1;
+  const expectUid = opts.isolateRuntime && currentUid !== 0 ? currentUid : seat.uid;
+  if (session.ready.uid !== expectUid) {
     await session.kill();
     throw new Error(
-      `sdk-worker uid mismatch: got ${session.ready.uid}, expected owner ${seat.uid}`,
+      `sdk-worker uid mismatch: got ${session.ready.uid}, expected ${expectUid}`,
     );
   }
 

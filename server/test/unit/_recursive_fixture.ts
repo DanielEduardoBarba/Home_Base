@@ -6,13 +6,34 @@ import { spawnSync } from "node:child_process";
 
 process.env.HOMEBASE_OPERATOR_GIT_ENV = "0";
 
+/** Host global gitconfig must not sign or attach fsmonitor to a temp repo. */
+function pinLocalGit(cwd: string): void {
+  const probe = spawnSync("git", ["rev-parse", "--git-dir"], { cwd, encoding: "utf8" });
+  if (probe.status !== 0 || !String(probe.stdout || "").trim()) return;
+  for (const key of ["commit.gpgsign", "core.fsmonitor"] as const) {
+    const cur = spawnSync("git", ["config", "--local", "--get", key], { cwd, encoding: "utf8" });
+    if (cur.status === 0 && String(cur.stdout || "").trim() === "false") continue;
+    spawnSync("git", ["config", "--local", key, "false"], { cwd, encoding: "utf8" });
+  }
+}
+
+function gitSubcommand(args: string[]): string {
+  for (const a of args) {
+    if (a === "--") break;
+    if (!a.startsWith("-")) return a;
+  }
+  return "";
+}
+
 export function sh(cwd: string, cmd: string, args: string[]): string {
+  if (cmd === "git") pinLocalGit(cwd);
   const r = spawnSync(cmd, args, {
     cwd,
     encoding: "utf8",
     env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" },
   });
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed: ${r.stderr}`);
+  if (cmd === "git" && (gitSubcommand(args) === "init" || gitSubcommand(args) === "clone")) pinLocalGit(cwd);
   return r.stdout;
 }
 

@@ -66,7 +66,7 @@ import {
   writeFileSync as fsWrite,
 } from "node:fs";
 import { join as pathJoin } from "node:path";
-import { editChecklist, editLockedChecklist } from "./recursive/checklist";
+import { editChecklist, editLockedChecklist, stampItemResult } from "./recursive/checklist";
 import {
   addOffer,
   detectCorrection,
@@ -217,6 +217,8 @@ export type CursorJobRunOpts = {
   skipUserMessage?: boolean;
   /** Recursive follow-up after reviewer fail — highlight as cross-check. */
   recursivePhase?: "cross_check";
+  /** When the sandbox probe succeeded: run this worker inside bwrap. */
+  runtimeSandbox?: boolean;
   onStarted?: () => void;
 };
 
@@ -2197,6 +2199,8 @@ function recursiveSummary(report: RecursiveReport): string {
     `${head}: ${report.plainReason || ""}`.trim(),
     `Rounds ${report.rounds.length}/${report.maxRounds}, budget ${report.budget.percent}%.`,
   ];
+  const hold = report.rounds[report.rounds.length - 1]?.holdout;
+  if (hold && hold.ran > 0) lines.push(`Hidden end-to-end checks: ${hold.passed} passed, ${hold.failed} failed.`);
   if (report.openItems.length) lines.push(`Open: ${report.openItems.slice(0, 4).join("; ")}`);
   if (report.reviewerModelNote) lines.push(report.reviewerModelNote);
   return capSummary(lines.join("\n"));
@@ -2267,6 +2271,8 @@ function launchRecursiveJob(a: {
           try {
             const skipUser = a.plainWorker && firstWorker && prompt.trim() === String(job.prompt || "").trim();
             firstWorker = false;
+            const { probeSandbox } = await import("./recursive/guard");
+            const runtimeSandbox = probeSandbox().ok;
             await deps.runner(job.projectId, {
               chatId: job.chatId,
               prompt: a.plainWorker ? prompt : handoffPrompt(prompt, job.branch),
@@ -2282,6 +2288,7 @@ function launchRecursiveJob(a: {
               sourceLabel: a.sourceLabel || undefined,
               jobId: job.id,
               ...(kind === "failed_items" ? { recursivePhase: "cross_check" as const } : {}),
+              ...(runtimeSandbox ? { runtimeSandbox: true } : {}),
             });
           } catch (e) {
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -2327,6 +2334,7 @@ function launchRecursiveJob(a: {
           isCancelled: () => rs.cancelled,
           signal: ac.signal,
           stub: isStub,
+          projectId: job.projectId,
           onUpdate: (r) => {
             rs.report = r;
             persistRecursiveReport(job.id, r);
@@ -2413,7 +2421,7 @@ export function getRecursivePendingChecklist(jobId: string): Checklist | null {
  */
 export function approveRecursiveChecklist(
   jobId: string,
-  edits?: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+  edits?: { items: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>; allowedPaths?: string[] },
 ): { ok: boolean; error?: string } {
   const rs = recursiveByJob.get(String(jobId));
   const p = rs?.pendingApproval;
@@ -2538,7 +2546,10 @@ export function acceptCorrectionOffer(
     const existing = cl.items.filter((i) => !i.scopeGuard);
     if (existing.length >= 8) return { ok: false, error: "the checklist already has 8 items; remove one with Edit checklist first" };
     const res = editFinishedRecursiveChecklist(job.id, projectId, {
-      items: [...existing.map((i) => ({ id: i.id, text: i.text, kind: i.kind })), { text, kind: "RUNNABLE" }],
+      items: [
+        ...existing.map((i) => ({ id: i.id, text: i.text, kind: i.kind, ...(i.criterionId ? { criterionId: i.criterionId } : {}) })),
+        { text, kind: "RUNNABLE" },
+      ],
       allowedPaths: cl.allowedPaths,
     });
     if (!res.ok) return res;
@@ -2655,6 +2666,7 @@ export function recheckRecursiveJob(jobId: string, projectId?: string): { ok: bo
           isCancelled: () => rs.cancelled,
           signal: ac.signal,
           stub: rs.isStub,
+          projectId: job.projectId,
           onUpdate: (r) => {
             rs.report = r;
             persistRecursiveReport(job.id, r);
@@ -2704,7 +2716,7 @@ export function forceDoneRecursiveJob(jobId: string, projectId: string | undefin
 export function editFinishedRecursiveChecklist(
   jobId: string,
   projectId: string | undefined,
-  edits: { items: Array<{ id?: string; text: string; kind?: string }>; allowedPaths?: string[] },
+  edits: { items: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>; allowedPaths?: string[] },
 ): { ok: boolean; error?: string } {
   const g = recursiveActionGate(jobId, projectId, "editChecklist");
   if (!g.ok) return g;
@@ -2729,9 +2741,12 @@ export function editFinishedRecursiveChecklist(
     const prior = i.scopeGuard ? old.items.find((x) => x.scopeGuard) : oldByText.get(key(i.text));
     const pr = prior ? oldResults.get(prior.id) : undefined;
     const keep = pr && (!i.scopeGuard || pathsSame) && (prior!.kind === i.kind);
-    return keep
-      ? { ...pr!, id: i.id }
-      : { id: i.id, verdict: "unverified", evidence: "Checklist edited by you: not checked yet. Use Re-run check.", round: lastRound };
+    return stampItemResult(
+      i,
+      keep
+        ? { ...pr!, id: i.id }
+        : { id: i.id, verdict: "unverified", evidence: "Checklist edited by you: not checked yet. Use Re-run check.", round: lastRound },
+    );
   });
   r.checklist = next;
   r.results = results;

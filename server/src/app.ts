@@ -1639,7 +1639,7 @@ app.post("/api/projects/:projectId/cursor-jobs/:jobId/checklist/approve", async 
   const view = getRecursiveChecklistView(jobId, p.id);
   if (!view.ok) throw new HttpError(404, view.error);
   const body = (await c.req.json().catch(() => ({}))) as {
-    items?: Array<{ id?: string; text: string; kind?: string }>;
+    items?: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>;
     allowedPaths?: string[];
   };
   const res = approveRecursiveChecklist(
@@ -1678,7 +1678,7 @@ app.post("/api/projects/:projectId/cursor-jobs/:jobId/force-done", async (c) => 
 app.post("/api/projects/:projectId/cursor-jobs/:jobId/checklist/edit", async (c) => {
   const p = await recursiveJobRoute(c);
   const body = (await c.req.json().catch(() => ({}))) as {
-    items?: Array<{ id?: string; text: string; kind?: string }>;
+    items?: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>;
     allowedPaths?: string[];
   };
   if (!Array.isArray(body.items)) throw new HttpError(400, "items is required");
@@ -1709,6 +1709,30 @@ app.post("/api/projects/:projectId/recursive-offers/:offerId/decline", async (c)
   const res = declineCorrectionOffer(p.id, c.req.param("offerId"));
   if (!res.ok) throw new HttpError(400, res.error || "could not decline");
   return c.json({ ok: true });
+});
+
+// Hidden holdout scenarios. HUMAN-ONLY. Add and list only; removal is not available.
+app.get("/api/projects/:projectId/recursive-holdouts", async (c) => {
+  const p = await recursiveJobRoute(c);
+  const { listHoldoutScenarios } = await import("./recursive/holdout");
+  try {
+    const scenarios = listHoldoutScenarios(p.id, { checkout: p.path });
+    return c.json({ scenarios });
+  } catch (e) {
+    throw new HttpError(400, e instanceof Error ? e.message : String(e));
+  }
+});
+
+app.post("/api/projects/:projectId/recursive-holdouts", async (c) => {
+  const p = await recursiveJobRoute(c);
+  const body = await c.req.json().catch(() => null);
+  const { addHoldoutScenario } = await import("./recursive/holdout");
+  try {
+    const scenario = addHoldoutScenario(p.id, body, { checkout: p.path });
+    return c.json({ ok: true, scenario });
+  } catch (e) {
+    throw new HttpError(400, e instanceof Error ? e.message : String(e));
+  }
 });
 
 app.post("/api/projects/:projectId/stop", async (c) => {
