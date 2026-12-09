@@ -1,13 +1,25 @@
 /**
  * Final proving: the last acceptance run for a Floor.
  * A pass writes a report and leaves Diamond 2 for a human. It does not approve it.
- * Screen lock and open-bug reads are ports with stubs until later phases wire them.
+ * Locked screens and the spec version come from the active phase 3 design lock.
+ * Open bugs are unresolved Auditor gaps in the claims ledger.
+ * A lock or claims file that cannot be read, is corrupt, or fails its check
+ * fails the run and asks a person to look. A missing file stays empty.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "./auth";
+import { claimsLedgerPath, readClaims, verifyClaimsChain, type ClaimRecord } from "./factory/claims";
 import type { Actor } from "./factory/floors";
+import {
+  activeKit,
+  designLockPath,
+  listDesignLocks,
+  type FrozenKit,
+  type ReferenceShot,
+} from "./factory/phase3_lock";
+import { shotId } from "./factory/phase3_playground";
 import {
   assertCapsStayZero,
   assertFeatureOn,
@@ -37,7 +49,7 @@ export const PROVING_ENVIRONMENT = {
 } as const;
 
 export type DesignLockPort = {
-  lockedScreens(floorId: string): Array<{ screenId: string; mockupRef: string }>;
+  lockedScreens(floorId: string): Array<{ screenId: string; mockupRef: string; note?: string }>;
   specVersion(floorId: string): number;
 };
 
@@ -52,25 +64,256 @@ export type VisionJudgePort = {
   };
 };
 
-const stubDesignLock: DesignLockPort = {
-  lockedScreens: () => [],
-  specVersion: () => 1,
+const SCREEN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,80}$/;
+const PHASE3_SHOT_ID = /^(small|large)\/(light|dark)\/(empty|error|long-text)$/;
+
+const DESIGN_LOCK_UNREADABLE = "design lock could not be read";
+const CLAIMS_UNREADABLE = "claims ledger could not be read";
+const LOCKED_SCREEN_COLLISION = "two locked screens share an id";
+const LOCKED_SCREEN_UNNAMED = "design lock has a screen that could not be named";
+
+class ProvingSourceError extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "ProvingSourceError";
+  }
+}
+
+function isProvingSourceError(err: unknown): err is ProvingSourceError {
+  return err instanceof ProvingSourceError;
+}
+
+/** Missing path is empty. A path that exists but is not a readable file is an error. */
+function readExistingText(path: string, reason: string): { missing: true } | { missing: false; text: string } {
+  try {
+    if (!existsSync(path)) return { missing: true };
+  } catch {
+    throw new ProvingSourceError(reason);
+  }
+  try {
+    if (!statSync(path).isFile()) throw new ProvingSourceError(reason);
+  } catch (err) {
+    if (isProvingSourceError(err)) throw err;
+    throw new ProvingSourceError(reason);
+  }
+  try {
+    return { missing: false, text: readFileSync(path, "utf8") };
+  } catch {
+    throw new ProvingSourceError(reason);
+  }
+}
+
+function nonEmptyLines(text: string): boolean {
+  return text.split("\n").some((line) => line.length > 0);
+}
+
+/**
+ * The active design lock is the latest phase 3 row. Its specVersion is the
+ * frozen spec, not the append-only row index. A missing lock file stays at
+ * version 1 and contributes no screens. A lock file that exists but is
+ * empty or only whitespace is not a missing lock. A lock file that cannot
+ * be read, or a history check that throws 409 (corrupt JSON or a broken
+ * hash chain), is not an empty lock.
+ */
+function readActiveFrozenKit(floorId: string): FrozenKit | null {
+  let path: string;
+  try {
+    path = designLockPath(floorId);
+  } catch {
+    return null;
+  }
+  const read = readExistingText(path, DESIGN_LOCK_UNREADABLE);
+  if (read.missing) return null;
+  // 0 bytes and whitespace are present files. They must not pass as "no lock".
+  if (read.text.trim().length === 0) throw new ProvingSourceError(DESIGN_LOCK_UNREADABLE);
+  const hadRows = nonEmptyLines(read.text);
+  try {
+    const current = activeKit(floorId);
+    const listed = listDesignLocks(floorId);
+    const fromList = listed.length > 0 ? listed[listed.length - 1]?.record ?? null : null;
+    const kit = !current
+      ? fromList
+      : fromList?.lockId && current.lockId && fromList.lockId !== current.lockId
+        ? fromList
+        : current;
+    if (hadRows && !kit) throw new ProvingSourceError(DESIGN_LOCK_UNREADABLE);
+    return kit;
+  } catch (err) {
+    if (isProvingSourceError(err)) throw err;
+    throw new ProvingSourceError(DESIGN_LOCK_UNREADABLE);
+  }
+}
+
+function specVersionOf(kit: FrozenKit | null): number {
+  const n = Number(kit?.specVersion);
+  if (!Number.isInteger(n) || n < 1) return 1;
+  return n;
+}
+
+/**
+ * Phase 3 names a reference shot with shotId: viewport/theme/state.
+ * Proving tokens cannot contain a slash. Those three parts contain neither
+ * a slash nor a dot, so the same shot is viewport.theme.state.
+ */
+function referenceScreenId(shot: ReferenceShot): string | null {
+  const viewport = String(shot?.viewport || "").trim();
+  const theme = String(shot?.theme || "").trim();
+  const state = String(shot?.state || "").trim();
+  if (!viewport || !theme || !state) return null;
+  const id = shotId({
+    viewport: viewport as ReferenceShot["viewport"],
+    theme: theme as ReferenceShot["theme"],
+    state: state as ReferenceShot["state"],
+  }).replaceAll("/", ".");
+  if (!SCREEN_ID.test(id)) return null;
+  return id;
+}
+
+/** Phase 3 shot ids use slashes. Proving stores the dotted form of the same shot. */
+function provingScreenToken(raw: unknown, label: string): string {
+  const text = String(raw ?? "").trim();
+  if (PHASE3_SHOT_ID.test(text)) return text.replaceAll("/", ".");
+  return cleanToken(text, label);
+}
+
+function unusedScreenId(used: Set<string>, preferred: string): string {
+  let id = SCREEN_ID.test(preferred) ? preferred : "lock-shot";
+  let n = 2;
+  while (used.has(id) || !SCREEN_ID.test(id)) {
+    id = `lock-shot-${n}`;
+    n += 1;
+  }
+  used.add(id);
+  return id;
+}
+
+function lockedScreensOf(kit: FrozenKit | null): Array<{ screenId: string; mockupRef: string; note?: string }> {
+  const shots = kit?.referenceScreenshots;
+  if (!Array.isArray(shots)) return [];
+  const out: Array<{ screenId: string; mockupRef: string; note?: string }> = [];
+  const used = new Set<string>();
+  let unnamed = 0;
+  for (const shot of shots) {
+    if (!shot || typeof shot !== "object") {
+      unnamed += 1;
+      out.push({
+        screenId: unusedScreenId(used, `lock-shot-${unnamed}`),
+        mockupRef: "",
+        note: LOCKED_SCREEN_UNNAMED,
+      });
+      continue;
+    }
+    const base = referenceScreenId(shot);
+    const mockupRef = String(shot.ref || "").trim();
+    if (!base) {
+      unnamed += 1;
+      out.push({
+        screenId: unusedScreenId(used, `lock-shot-${unnamed}`),
+        mockupRef,
+        note: LOCKED_SCREEN_UNNAMED,
+      });
+      continue;
+    }
+    if (!used.has(base)) {
+      used.add(base);
+      out.push({ screenId: base, mockupRef });
+      continue;
+    }
+    const sha = String(shot.sha256 || "")
+      .toLowerCase()
+      .replace(/[^a-f0-9]/g, "")
+      .slice(0, 8);
+    out.push({
+      screenId: unusedScreenId(used, sha ? `${base}.${sha}` : `${base}.2`),
+      mockupRef,
+      note: LOCKED_SCREEN_COLLISION,
+    });
+  }
+  return out;
+}
+
+/**
+ * Open bugs are unresolved Auditor rows. The claims ledger is the record:
+ * the Auditor writes match, gap, and unverified rows there and keeps no
+ * separate bug list. The latest gap or unverified row for a step and item
+ * (or ask, when the claim has no item) stays open until a later match.
+ * An unverified row is not verified, so it blocks proving the same way a
+ * gap does. Escalated gaps stay open.
+ * A missing ledger is an empty ledger. A ledger file that exists but is
+ * empty or only whitespace is not missing: proving fails closed.
+ */
+function gapKey(row: Pick<ClaimRecord, "step" | "itemId" | "ask">): string {
+  const itemId = String(row.itemId || "").trim();
+  return `${String(row.step || "")}\n${itemId || String(row.ask || "")}`;
+}
+
+function bugIdOf(row: Pick<ClaimRecord, "id" | "itemId">): string | null {
+  const itemId = String(row.itemId || "").trim();
+  if (itemId && SCREEN_ID.test(itemId)) return itemId;
+  const id = String(row.id || "").trim();
+  if (id && SCREEN_ID.test(id)) return id;
+  return null;
+}
+
+function openBugIdsFromClaims(floorId: string): string[] {
+  let path: string;
+  try {
+    path = claimsLedgerPath(floorId);
+  } catch {
+    return [];
+  }
+  const read = readExistingText(path, CLAIMS_UNREADABLE);
+  if (read.missing) return [];
+  // Same rule as the design lock: "" , "\n" , and whitespace-only are present files.
+  if (read.text.trim().length === 0) throw new ProvingSourceError(CLAIMS_UNREADABLE);
+  const chain = verifyClaimsChain(floorId);
+  if (!chain.ok || (nonEmptyLines(read.text) && chain.checked === 0)) {
+    throw new ProvingSourceError(CLAIMS_UNREADABLE);
+  }
+  const rows = readClaims(floorId);
+  const latest = new Map<string, ClaimRecord>();
+  for (const row of rows) {
+    if (!row) continue;
+    if (row.verdict !== "gap" && row.verdict !== "match" && row.verdict !== "unverified") continue;
+    latest.set(gapKey(row), row);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const row of latest.values()) {
+    if (row.verdict === "match") continue;
+    const id = bugIdOf(row);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+const phase3DesignLock: DesignLockPort = {
+  lockedScreens(floorId) {
+    return lockedScreensOf(readActiveFrozenKit(floorId));
+  },
+  specVersion(floorId) {
+    return specVersionOf(readActiveFrozenKit(floorId));
+  },
 };
 
-const stubAuditor: AuditorPort = {
-  openBugIds: () => [],
+const phase2Auditor: AuditorPort = {
+  openBugIds(floorId) {
+    return openBugIdsFromClaims(floorId);
+  },
 };
 
-let designLock: DesignLockPort = stubDesignLock;
-let auditor: AuditorPort = stubAuditor;
+let designLock: DesignLockPort = phase3DesignLock;
+let auditor: AuditorPort = phase2Auditor;
 let visionJudge: VisionJudgePort | null = null;
 
 export function _setDesignLockPortForTests(port: DesignLockPort | null): void {
-  designLock = port ?? stubDesignLock;
+  designLock = port ?? phase3DesignLock;
 }
 
 export function _setAuditorPortForTests(port: AuditorPort | null): void {
-  auditor = port ?? stubAuditor;
+  auditor = port ?? phase2Auditor;
 }
 
 export function _setVisionJudgeForTests(port: VisionJudgePort | null): void {
@@ -78,15 +321,21 @@ export function _setVisionJudgeForTests(port: VisionJudgePort | null): void {
 }
 
 export function currentDesignSpecVersion(floorId: string): number {
-  const n = Number(designLock.specVersion(floorId));
+  let n = 1;
+  try {
+    n = Number(designLock.specVersion(floorId));
+  } catch (err) {
+    if (isProvingSourceError(err)) throw new HttpError(409, err.message);
+    return 1;
+  }
   if (!Number.isInteger(n) || n < 1) return 1;
   return n;
 }
 
 export function _resetPhase5ForTests(): void {
   _resetPhase5StoreForTests();
-  designLock = stubDesignLock;
-  auditor = stubAuditor;
+  designLock = phase3DesignLock;
+  auditor = phase2Auditor;
   visionJudge = null;
 }
 
@@ -209,6 +458,7 @@ export function evaluateProvingGate(input: {
     payment?: { mode?: string; recorded?: boolean };
     notification?: { recorded?: boolean };
   };
+  blockers?: string[];
 }): ProvingGateResult {
   const gaps: string[] = [];
   const globalGaps: string[] = [];
@@ -283,6 +533,11 @@ export function evaluateProvingGate(input: {
   if (flows.notification?.recorded !== true) globalGaps.push("notification was not recorded");
   if (flows.payment?.recorded !== true || flows.payment?.mode !== "test") {
     globalGaps.push("payment must be recorded in test mode");
+  }
+
+  for (const blocker of input.blockers || []) {
+    const text = String(blocker || "").trim();
+    if (text) globalGaps.push(text);
   }
 
   gaps.push(...globalGaps);
@@ -381,7 +636,7 @@ function cleanJourneys(raw: unknown): Array<{
       criterionIds: Array.isArray(criterionIds)
         ? criterionIds.map((id) => cleanToken(id, "criterion id"))
         : [],
-      screenIds: Array.isArray(screenIds) ? screenIds.map((id) => cleanToken(id, "screen id")) : [],
+      screenIds: Array.isArray(screenIds) ? screenIds.map((id) => provingScreenToken(id, "screen id")) : [],
     };
   });
 }
@@ -411,7 +666,7 @@ function cleanScreens(raw: unknown): Array<{
       throw new HttpError(400, "screen similarity must be between 0 and 1");
     }
     return {
-      screenId: cleanToken((row as { screenId?: unknown })?.screenId, "screen id"),
+      screenId: provingScreenToken((row as { screenId?: unknown })?.screenId, "screen id"),
       similarity,
       differences: cleanDifferences((row as { differences?: unknown }).differences),
     };
@@ -494,24 +749,39 @@ function safeBug(raw: unknown): string | null {
 function mergeLockedScreens(
   floorId: string,
   screens: Array<{ screenId: string; similarity: number; differences: string[]; mockupRef?: string }>,
-): Array<{ screenId: string; similarity: number; differences: string[]; mockupRef?: string }> {
-  const byId = new Map(screens.map((screen) => [screen.screenId, { ...screen }]));
+): {
+  screens: Array<{ screenId: string; similarity: number; differences: string[]; mockupRef?: string }>;
+  blockers: string[];
+} {
+  const byId = new Map(
+    screens.map((screen) => [screen.screenId, { ...screen, differences: [...screen.differences] }]),
+  );
+  const blockers: string[] = [];
+  const seenNotes = new Set<string>();
   for (const locked of designLock.lockedScreens(floorId) || []) {
+    const note = String(locked?.note || "").trim();
+    if (note && !seenNotes.has(note)) {
+      seenNotes.add(note);
+      blockers.push(note);
+    }
     const screenId = cleanToken(locked?.screenId, "screen id");
     const mockupRef = locked?.mockupRef ? cleanRelRef(locked.mockupRef, "mockup") : undefined;
     const existing = byId.get(screenId);
     if (existing) {
       if (mockupRef) existing.mockupRef = mockupRef;
+      if (note && !existing.differences.includes(note)) existing.differences.push(note);
       continue;
     }
+    const differences = ["no capture recorded"];
+    if (note && !differences.includes(note)) differences.push(note);
     byId.set(screenId, {
       screenId,
       similarity: 0,
-      differences: ["no capture recorded"],
+      differences,
       ...(mockupRef ? { mockupRef } : {}),
     });
   }
-  return [...byId.values()];
+  return { screens: [...byId.values()], blockers };
 }
 
 function applyVisionJudge(
@@ -570,14 +840,27 @@ export function startFinalProving(input: {
   const speed = cleanSpeed(input.speed);
   const crashes = cleanCrashes(input.crashes);
   const flows = cleanFlows(input.flows);
-  const openBugs = [
-    ...cleanBugs(input.openBugs),
-    ...(auditor.openBugIds(floor.id) || []).map((id) => safeBug(id)).filter((id): id is string => Boolean(id)),
-  ];
-  const judged = applyVisionJudge(
-    input.useVisionJudge === true,
-    mergeLockedScreens(floor.id, cleanScreens(input.screens)),
-  );
+  const blockers: string[] = [];
+  let screens = cleanScreens(input.screens);
+  try {
+    const merged = mergeLockedScreens(floor.id, screens);
+    screens = merged.screens;
+    blockers.push(...merged.blockers);
+  } catch (err) {
+    if (!isProvingSourceError(err)) throw err;
+    blockers.push(err.message);
+  }
+  let ledgerBugs: string[] = [];
+  try {
+    ledgerBugs = (auditor.openBugIds(floor.id) || [])
+      .map((id) => safeBug(id))
+      .filter((id): id is string => Boolean(id));
+  } catch (err) {
+    if (!isProvingSourceError(err)) throw err;
+    blockers.push(err.message);
+  }
+  const openBugs = [...cleanBugs(input.openBugs), ...ledgerBugs];
+  const judged = applyVisionJudge(input.useVisionJudge === true, screens);
   const gate = evaluateProvingGate({
     criteria,
     screens: judged.screens,
@@ -588,6 +871,7 @@ export function startFinalProving(input: {
     speed,
     crashes,
     flows,
+    blockers,
   });
   const rerun = new Set(gate.journeysToRerun);
   const now = Date.now();

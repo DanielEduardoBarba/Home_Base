@@ -8,7 +8,14 @@ import { HttpError } from "../auth";
 import { isVerifiedHumanActor } from "./actor";
 import { getFloor } from "./floors";
 import { checkDesignPack, designPackAt, type AssetPack, type ColorTokens, type StyleOption } from "./phase3_design";
-import { appendVersion, latestVersion, readVersions, recordPhase3Ledger, type VersionRow } from "./phase3_log";
+import {
+  appendVersion,
+  latestVersion,
+  phase3LogPath,
+  readVersions,
+  recordPhase3Ledger,
+  type VersionRow,
+} from "./phase3_log";
 import { judgeMatrix, shotId, type JudgeState, type JudgeTheme, type JudgeViewport } from "./phase3_playground";
 import { assertPhase3Flag } from "./phase3_settings";
 import { scrubText } from "./scrub";
@@ -42,6 +49,10 @@ export type FrozenKit = {
 
 const BUCKET = "design_lock";
 const SHA_RE = /^[a-f0-9]{64}$/;
+
+export function designLockPath(floorId: string): string {
+  return phase3LogPath(BUCKET, floorId);
+}
 
 function asRecord(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
