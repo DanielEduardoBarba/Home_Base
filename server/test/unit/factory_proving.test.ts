@@ -88,6 +88,7 @@ function passing(over: Record<string, unknown> = {}) {
       notification: { recorded: true, ref: "logs/note.txt" },
     },
     openBugs: [] as string[],
+    passBar: DEFAULT_SCREEN_PASS_BAR,
     ...over,
   };
 }
