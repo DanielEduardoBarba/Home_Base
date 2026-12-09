@@ -50,6 +50,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runOperatorCmd } from "../operator_git_env";
 import { resolveProjectOwner } from "../project_owner";
 import { redactSecrets } from "../redact";
+import { holdoutStoreDir } from "./holdout";
 import type { CommandLogEntry, SnapshotCompare } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -569,6 +570,72 @@ export type SandboxPlan = { argv: string[] };
  *  - review root (copy, tmp, sandbox home) writable; shims read-only.
  *  - no network namespace, own PID/IPC/UTS, no capabilities, dies with parent.
  */
+const BIND_FLAGS = new Set(["--ro-bind", "--bind", "--ro-bind-try", "--bind-try"]);
+
+function canonicalPath(p: string): string {
+  let cur = resolve(p);
+  const tail: string[] = [];
+  while (!existsSync(cur) && dirname(cur) !== cur) {
+    tail.push(cur.slice(dirname(cur).length + 1));
+    cur = dirname(cur);
+  }
+  try {
+    if (existsSync(cur)) cur = realpathSync(cur);
+  } catch {
+    /* lexical */
+  }
+  return tail.length ? join(cur, ...tail.reverse()) : cur;
+}
+
+function pathCovers(parent: string, child: string): boolean {
+  const p = parent === "/" ? "/" : parent.replace(/\/+$/, "");
+  const c = child === "/" ? "/" : child.replace(/\/+$/, "");
+  if (p === "/") return c.length > 0;
+  return c === p || c.startsWith(`${p}/`);
+}
+
+/** Sandbox path that currently shows `hostPath`, after binds and tmpfs in order. */
+export function sandboxExposure(argv: string[], hostPath: string): string | null {
+  const abs = canonicalPath(hostPath);
+  let exposed: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (BIND_FLAGS.has(a)) {
+      const src = canonicalPath(argv[i + 1] || "");
+      const dst = argv[i + 2] || "";
+      const rel = relative(src, abs);
+      const inside = rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+      if (inside) exposed = rel === "" ? dst : join(dst, rel);
+      else if (exposed && pathCovers(dst, exposed)) exposed = null;
+      i += 2;
+      continue;
+    }
+    if (a === "--tmpfs") {
+      const dst = argv[i + 1] || "";
+      if (exposed && pathCovers(dst, exposed)) exposed = null;
+      i += 1;
+    }
+  }
+  return exposed;
+}
+
+export function sandboxExposesHostPath(argv: string[], hostPath: string): boolean {
+  return sandboxExposure(argv, hostPath) !== null;
+}
+
+function concealHostPaths(args: string[], hidden: string[], protect: string[]): void {
+  for (const host of hidden) {
+    for (let n = 0; n < 6; n++) {
+      const dest = sandboxExposure(args, host);
+      if (!dest || dest === "/") break;
+      if (protect.some((p) => pathCovers(dest, canonicalPath(p)))) break;
+      const chdir = args.lastIndexOf("--chdir");
+      const at = chdir >= 0 ? chdir : args.length;
+      args.splice(at, 0, "--tmpfs", dest);
+    }
+  }
+}
+
 export function buildSandboxArgv(opts: {
   bwrap: string;
   root: string;
@@ -577,9 +644,12 @@ export function buildSandboxArgv(opts: {
   linkedRoots: string[];
   env: Record<string, string>;
   argv: string[];
+  /** Extra host paths to keep out of the sandbox. The holdout store is always hidden. */
+  hiddenPaths?: string[];
 }): string[] {
   const home = homedir();
   const hideRoots = ["/tmp", home].filter((x) => x && x !== "/");
+  const hidden = [...new Set([holdoutStoreDir(), ...(opts.hiddenPaths || [])].filter(Boolean).map((p) => canonicalPath(p)))];
   const args: string[] = [
     opts.bwrap,
     ...allowListBaseArgs(),
@@ -596,6 +666,7 @@ export function buildSandboxArgv(opts: {
     if (underAny(p, ["/dev", "/proc"])) return;
     // never bind a sandbox-hidden/private tree back as a whole
     if (p === "/" || p === home) return;
+    if (hidden.some((h) => p === h || pathCovers(h, p))) return;
     seen.add(p);
     args.push("--ro-bind", p, p);
   };
@@ -624,6 +695,7 @@ export function buildSandboxArgv(opts: {
   for (const l of opts.linkedRoots) roBind(l); // real node_modules: READ-ONLY
   args.push("--bind", opts.root, opts.root);
   args.push("--ro-bind", opts.shimDir, opts.shimDir);
+  concealHostPaths(args, hidden, [opts.root, opts.tree, opts.shimDir]);
   args.push("--chdir", opts.tree, "--", join(opts.shimDir, "hb-run"), ...opts.argv);
   return args;
 }
@@ -734,6 +806,8 @@ export type GuardOptions = {
    * binary. An empty or missing path simulates "no sandbox tool".
    */
   bwrapPath?: string;
+  /** Host paths the sandbox must not show. The holdout store is always included. */
+  hiddenPaths?: string[];
 };
 
 export type GuardedTools = {
@@ -839,6 +913,7 @@ function makeTools(
           linkedRoots: ctx.linkedRoots || [],
           env,
           argv: d.argv,
+          hiddenPaths: opts.hiddenPaths,
         });
       }
       const r = await exec(d.argv, sandboxed ?? d.argv);

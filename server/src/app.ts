@@ -1711,6 +1711,30 @@ app.post("/api/projects/:projectId/recursive-offers/:offerId/decline", async (c)
   return c.json({ ok: true });
 });
 
+// Hidden holdout scenarios. HUMAN-ONLY. Add and list only; removal is not available.
+app.get("/api/projects/:projectId/recursive-holdouts", async (c) => {
+  const p = await recursiveJobRoute(c);
+  const { listHoldoutScenarios } = await import("./recursive/holdout");
+  try {
+    const scenarios = listHoldoutScenarios(p.id, { checkout: p.path });
+    return c.json({ scenarios });
+  } catch (e) {
+    throw new HttpError(400, e instanceof Error ? e.message : String(e));
+  }
+});
+
+app.post("/api/projects/:projectId/recursive-holdouts", async (c) => {
+  const p = await recursiveJobRoute(c);
+  const body = await c.req.json().catch(() => null);
+  const { addHoldoutScenario } = await import("./recursive/holdout");
+  try {
+    const scenario = addHoldoutScenario(p.id, body, { checkout: p.path });
+    return c.json({ ok: true, scenario });
+  } catch (e) {
+    throw new HttpError(400, e instanceof Error ? e.message : String(e));
+  }
+});
+
 app.post("/api/projects/:projectId/stop", async (c) => {
   await requireAuth(c);
   const p = loadProjects().get(c.req.param("projectId"));

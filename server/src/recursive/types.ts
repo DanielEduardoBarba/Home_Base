@@ -142,6 +142,23 @@ export type RoundRecord = {
     differences: string[];
   };
   rejected: string[];
+  /** Hidden end-to-end checks for this round. Absent when none are configured. No scenario source. */
+  holdout?: HoldoutRound;
+};
+
+export type HoldoutFailReason = "timeout" | "exit" | "output" | "error";
+
+export type HoldoutRoundResult = {
+  id: string;
+  pass: boolean;
+  reason?: HoldoutFailReason;
+};
+
+export type HoldoutRound = {
+  ran: number;
+  passed: number;
+  failed: number;
+  results: HoldoutRoundResult[];
 };
 
 export type BudgetState = {

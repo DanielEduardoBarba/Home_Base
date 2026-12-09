@@ -19,6 +19,7 @@ import {
   stampItemResult,
 } from "./checklist";
 import { runGuardedReview, type GuardOptions, type ReviewerAgent } from "./guard";
+import { holdoutStoreDir, readHoldoutsForJob, runHoldoutScenario, type HoldoutLoad } from "./holdout";
 import { changedSince, derivePromptPaths, effectiveBaseHead, evaluateScope, takeScopeBaseline, type ScopeBaseline } from "./scope";
 import { runOperatorCmd } from "../operator_git_env";
 import {
@@ -32,6 +33,7 @@ import {
   type RecursiveOptions,
   type RecursiveOutcome,
   type RecursiveReport,
+  type HoldoutRoundResult,
   type RoundRecord,
   type WorkerResult,
 } from "./types";
@@ -86,6 +88,10 @@ export type EngineDeps = {
   extraIgnore?: string[];
   /** TEST SEAM (not reachable from MCP/UI/job payloads): guard options, e.g. a fake bwrap path. */
   guard?: GuardOptions;
+  /** When set, hidden holdout scenarios for this project run after each worker round. */
+  projectId?: string;
+  /** Test seam: directory of per-project holdout files. Default is the runtime holdout store. */
+  holdoutStoreDir?: string;
   /**
    * After a successful worker round: return extra checklist lines to merge in
    * (e.g. Plan-mode plan steps). Applied before scope/review.
@@ -231,9 +237,12 @@ export async function runRecursive(input: {
     report.state = "finished";
     report.outcome = outcome;
     report.finishedAt = now();
+    const hold = report.rounds[report.rounds.length - 1]?.holdout;
     report.plainReason =
       outcome.status === "pass"
-        ? "All runnable checks passed, the scope guard passed, and nothing is left for a person to verify."
+        ? hold && hold.ran > 0
+          ? `All runnable checks passed, the scope guard passed, and nothing is left for a person to verify. Hidden end-to-end checks passed (${hold.passed}/${hold.ran}).`
+          : "All runnable checks passed, the scope guard passed, and nothing is left for a person to verify."
         : plainReason(outcome.reason);
     if (extraNote) report.notes.push(extraNote);
     report.openItems = report.results
@@ -242,6 +251,10 @@ export async function runRecursive(input: {
         const it = report.checklist?.items.find((i) => i.id === r.id);
         return `${it?.text || r.id} [${r.verdict}]`;
       });
+    const holdFails = hold?.results.filter((h) => !h.pass).length || 0;
+    if (holdFails) {
+      report.openItems.push(holdFails === 1 ? "A hidden end-to-end check failed" : `${holdFails} hidden end-to-end checks failed`);
+    }
     touch();
     return report;
   };
@@ -482,6 +495,35 @@ export async function runRecursive(input: {
       return finish({ status: "needs_you", reason: "scope_violation" }, `Out-of-scope paths: ${scope.offending.join(", ")}`);
     }
 
+    if (deps.projectId) {
+      let loaded: HoldoutLoad;
+      try {
+        loaded = readHoldoutsForJob(deps.projectId, deps.holdoutStoreDir, deps.repoCwd);
+      } catch {
+        loaded = { scenarios: [], blocked: "Hidden end-to-end checks could not be read, so this round cannot pass." };
+      }
+      if (loaded.blocked) {
+        return finish({ status: "needs_you", reason: "evidence_unavailable" }, loaded.blocked);
+      }
+      if (loaded.scenarios.length) {
+        const h0 = now();
+        const holdResults: HoldoutRoundResult[] = [];
+        for (const scenario of loaded.scenarios) {
+          if (cancelled()) return finish({ status: "needs_you", reason: "cancelled" });
+          holdResults.push(await runHoldoutScenario(scenario, deps.repoCwd));
+        }
+        budget.msUsed += Math.max(0, now() - h0);
+        const passed = holdResults.filter((r) => r.pass).length;
+        rec.holdout = {
+          ran: holdResults.length,
+          passed,
+          failed: holdResults.length - passed,
+          results: holdResults.map((r) => (r.pass ? { id: r.id, pass: true } : { id: r.id, pass: false, reason: r.reason })),
+        };
+        touch();
+      }
+    }
+
     // reviewer: only open RUNNABLE items (passed items are locked, AC5)
     const openRunnable = checklist.items.filter((i) => {
       if (i.scopeGuard || i.kind === "MANUAL") return false;
@@ -527,7 +569,10 @@ export async function runRecursive(input: {
         reviewerAgent: deps.roles.reviewerAgent,
         prompt: rprompt,
         model: pick.model,
-        guard: deps.guard ?? {},
+        guard: {
+          ...(deps.guard ?? {}),
+          hiddenPaths: [holdoutStoreDir(deps.holdoutStoreDir), ...(deps.guard?.hiddenPaths || [])],
+        },
         jobId: "job",
         round,
         workRoot: deps.workRoot,
@@ -604,12 +649,13 @@ export async function runRecursive(input: {
     const failed = runnable.filter((i) => results.get(i.id)?.verdict === "fail");
     const unverifiable = runnable.filter((i) => results.get(i.id)?.verdict === "unverifiable");
     const manual = checklist.items.filter((i) => i.kind === "MANUAL");
+    const holdoutFailed = (rec.holdout?.results || []).filter((h) => !h.pass);
 
     if (unverifiable.some((i) => results.get(i.id)?.blockedNeededWrite)) {
       return finish({ status: "needs_you", reason: "guard_blocked_needed_write" });
     }
 
-    if (failed.length === 0) {
+    if (failed.length === 0 && holdoutFailed.length === 0) {
       if (unverifiable.length) {
         return o.strictness === "lenient"
           ? finish({ status: "needs_you", reason: "manual_items_open" }, "Lenient: runnable items the reviewer could not verify are left open, never counted as passed.")
@@ -620,13 +666,19 @@ export async function runRecursive(input: {
     }
 
     if (resume) {
+      const parts: string[] = [];
+      if (failed.length) parts.push(`${failed.length} item(s) still fail`);
+      if (holdoutFailed.length) parts.push(`${holdoutFailed.length} hidden end-to-end check(s) failed`);
       return finish(
         { status: "needs_you", reason: "max_rounds" },
-        `Re-run check: ${failed.length} item(s) still fail. No new worker run was started (a re-run only re-checks); edit the checklist, or send a follow-up to the agent.`,
+        `Re-run check: ${parts.join("; ")}. No new worker run was started (a re-run only re-checks); edit the checklist, or send a follow-up to the agent.`,
       );
     }
     // some failed: stuck / max rounds / go again
-    const failedIds = new Set(failed.map((i) => i.id));
+    const failedIds = new Set<string>([
+      ...failed.map((i) => i.id),
+      ...holdoutFailed.map((h) => `holdout:${h.id}`),
+    ]);
     if (o.stuckRule) {
       // Same item failing in `stuckThreshold` consecutive reviews.
       const repeat = [...failedIds].some((id) => prevFailedIds.has(id));
@@ -642,11 +694,29 @@ export async function runRecursive(input: {
       return finish({ status: "needs_you", reason: explicitRoundBudget ? "budget_exceeded" : "max_rounds" });
     }
     followUp = {
-      failed: failed.map((i) => ({ id: i.id, text: i.text, evidence: results.get(i.id)?.evidence || "" })),
+      failed: [
+        ...failed.map((i) => ({ id: i.id, text: i.text, evidence: results.get(i.id)?.evidence || "" })),
+        ...holdoutWorkerNotes(holdoutFailed),
+      ],
     };
   }
   // unreachable (the loop always returns), but never end silently
   return finish({ status: "needs_you", reason: "max_rounds" });
+}
+
+function holdoutWorkerNotes(failed: Array<{ reason?: string }>): Array<{ id: string; text: string; evidence: string }> {
+  if (!failed.length) return [];
+  const n = failed.length;
+  const timedOut = failed.some((h) => h.reason === "timeout");
+  return [
+    {
+      id: "holdout",
+      text: n === 1 ? "A hidden end-to-end check failed" : `${n} hidden end-to-end checks failed`,
+      evidence: timedOut
+        ? "At least one check timed out. The check itself is not shown."
+        : "The check did not pass. The check itself is not shown.",
+    },
+  ];
 }
 
 function failStreak(rounds: RoundRecord[], ids: string[]): number {
@@ -654,6 +724,7 @@ function failStreak(rounds: RoundRecord[], ids: string[]): number {
   for (let i = rounds.length - 1; i >= 0; i--) {
     const r = rounds[i]!;
     const failedHere = new Set(r.items.filter((x) => x.verdict === "fail").map((x) => x.id));
+    for (const h of r.holdout?.results || []) if (!h.pass) failedHere.add(`holdout:${h.id}`);
     if (ids.some((id) => failedHere.has(id))) streak++;
     else break;
   }

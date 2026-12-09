@@ -2197,6 +2197,8 @@ function recursiveSummary(report: RecursiveReport): string {
     `${head}: ${report.plainReason || ""}`.trim(),
     `Rounds ${report.rounds.length}/${report.maxRounds}, budget ${report.budget.percent}%.`,
   ];
+  const hold = report.rounds[report.rounds.length - 1]?.holdout;
+  if (hold && hold.ran > 0) lines.push(`Hidden end-to-end checks: ${hold.passed} passed, ${hold.failed} failed.`);
   if (report.openItems.length) lines.push(`Open: ${report.openItems.slice(0, 4).join("; ")}`);
   if (report.reviewerModelNote) lines.push(report.reviewerModelNote);
   return capSummary(lines.join("\n"));
@@ -2327,6 +2329,7 @@ function launchRecursiveJob(a: {
           isCancelled: () => rs.cancelled,
           signal: ac.signal,
           stub: isStub,
+          projectId: job.projectId,
           onUpdate: (r) => {
             rs.report = r;
             persistRecursiveReport(job.id, r);
@@ -2658,6 +2661,7 @@ export function recheckRecursiveJob(jobId: string, projectId?: string): { ok: bo
           isCancelled: () => rs.cancelled,
           signal: ac.signal,
           stub: rs.isStub,
+          projectId: job.projectId,
           onUpdate: (r) => {
             rs.report = r;
             persistRecursiveReport(job.id, r);
