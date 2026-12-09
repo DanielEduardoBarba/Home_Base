@@ -142,12 +142,47 @@ export function listPending(): Array<{
   );
 }
 
-export function resolveApproval(id: string, allow: boolean): boolean {
+/** Returned when a pending card is approved or dismissed after expiresAt. */
+export const APPROVAL_EXPIRED_ERROR =
+  "This approval has expired and can no longer be approved or dismissed";
+
+export type ApprovalResolveResult = { ok: true } | { ok: false; error?: string };
+
+function expiresAtElapsed(expiresAt: number | undefined, now: number): boolean {
+  return typeof expiresAt === "number" && Number.isFinite(expiresAt) && expiresAt <= now;
+}
+
+/**
+ * A pending card whose expiresAt is already past is expired at decision time.
+ * Listing, hydration, and the in-memory timer also expire cards, but a human
+ * can still send approve/dismiss in the window before those run.
+ */
+function refuseExpiredApproval(id: string, live: Pending | undefined, stored: UnattendedCard | null): void {
+  if (live) {
+    clearTimeout(live.timer);
+    pending.delete(id);
+  }
+  // Persist expiry before releasing any in-process waiter, and do not start a replay.
+  if (stored && stored.status === "pending") patchUnattendedCard(id, { status: "expired" });
+  live?.resolve({
+    permission: "deny",
+    user_message: APPROVAL_EXPIRED_ERROR,
+    agent_message: APPROVAL_EXPIRED_ERROR,
+  });
+}
+
+export function resolveApproval(id: string, allow: boolean): ApprovalResolveResult {
   ensureHydrated();
   const p = pending.get(id);
   const stored = getUnattendedCard(id);
-  if (!p && !stored) return false;
-  if (stored && stored.status !== "pending") return false;
+  if (!p && !stored) return { ok: false };
+  if (stored && stored.status !== "pending") return { ok: false };
+  // Decision time, not list time. The persisted expiresAt wins when the card is on disk.
+  const deadline = stored ? stored.expiresAt : p?.expiresAt;
+  if (expiresAtElapsed(deadline, Date.now())) {
+    refuseExpiredApproval(id, p, stored);
+    return { ok: false, error: APPROVAL_EXPIRED_ERROR };
+  }
   if (p) {
     clearTimeout(p.timer);
     pending.delete(id);
@@ -168,12 +203,12 @@ export function resolveApproval(id: string, allow: boolean): boolean {
   if (stored) {
     if (!allow) {
       patchUnattendedCard(id, { status: "declined" });
-      return true;
+      return { ok: true };
     }
     patchUnattendedCard(id, { status: "allowed" });
     void runUnattendedActionOnce(id).catch(() => undefined);
   }
-  return true;
+  return { ok: true };
 }
 
 

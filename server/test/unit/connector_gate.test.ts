@@ -140,13 +140,13 @@ describe("draft flow", () => {
   test("approve sends exactly that draft, once", async () => {
     await submitConnectorDraft({ botId, connector: "mail" }, "send_email", ARGS);
     const card = listPending()[0]!;
-    expect(resolveApproval(card.id, true)).toBe(true);
+    expect(resolveApproval(card.id, true)).toEqual({ ok: true });
     await tick();
     expect(calls).toEqual([{ name: "send_email", args: ARGS }]);
     expect(listConnectorDrafts(botId)[0]).toMatchObject({ status: "sent", result: "delivered" });
     expect(notices[0]).toContain("was sent");
     // a second click or a repeat call never sends again
-    expect(resolveApproval(card.id, true)).toBe(false);
+    expect(resolveApproval(card.id, true)).toEqual({ ok: false });
     const again = await submitConnectorDraft({ botId, connector: "mail" }, "send_email", ARGS);
     expect(again.isError).toBe(true);
     expect(again.text).toContain("not sent twice");
