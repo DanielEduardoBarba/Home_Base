@@ -130,6 +130,12 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
   if (!gate.allowed) {
     throw new HttpError(409, gate.reason || "sign-off refused");
   }
+  if (input.stage === "build" || input.stage === "qa" || input.stage === "release") {
+    const stageGate = evaluateStageGate({ ...floor, stage: input.stage });
+    if (!stageGate.allowed) {
+      throw new HttpError(409, stageGate.reason || "code quality review required");
+    }
+  }
 
   // Diamond included: a bot actor is already refused above (verified human only).
   const entry = appendEntry({
@@ -166,9 +172,9 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
 }
 
 /**
- * Diamond / stage gating for Floor Manager tests.
- * When diamond*Required is on and the Floor is on that diamond stage,
- * the matching human sign-off must exist.
+ * Diamond gating, plus the Code Quality gate when the Floor is on build, qa, or release.
+ * recordSignoff calls this with the stage being signed off. That is the live
+ * path that marks those stages done. The Floor Manager stub is not that path.
  */
 export function evaluateStageGate(floor: Floor): {
   allowed: boolean;

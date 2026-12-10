@@ -382,34 +382,34 @@ describe("factory routes mutations", () => {
     });
     const floorId = ((await created.json()) as { floor: { id: string } }).floor.id;
     const registered = await req("POST", `/api/factory/floors/${floorId}/items`, session.token, {
-      stage: "build",
+      stage: "plan",
       items: [{ label: "API", weight: 40 }],
     });
     expect(registered.status).toBe(200);
     const itemId = ((await registered.json()) as { items: Array<{ id: string }> }).items[0]!.id;
     const verified = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
-      stage: "build",
+      stage: "plan",
       itemId,
       role: "qa",
       verdict: "pass",
       evidence: report,
     });
     expect(verified.status).toBe(200);
-    expect(getProgress(floorId).percentVerified).toBe(35);
+    expect(getProgress(floorId).percentVerified).toBe(5);
 
     const bare = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
-      stage: "build",
+      stage: "plan",
       itemId,
       role: "qa",
       verdict: "fail",
       reason: "regressed",
     });
     expect(bare.status).toBe(400);
-    expect(getProgress(floorId).percentVerified).toBe(35);
+    expect(getProgress(floorId).percentVerified).toBe(5);
     expect(getProgress(floorId).drops).toHaveLength(0);
 
     const dropped = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
-      stage: "build",
+      stage: "plan",
       itemId,
       role: "qa",
       verdict: "fail",

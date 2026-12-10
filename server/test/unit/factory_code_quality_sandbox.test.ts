@@ -1,12 +1,14 @@
 /**
  * Code Quality scans a git archive inside the sandbox.
- * The gate is the Floor Manager stub. The scan runs when the claim is recorded.
+ * The scan runs when the claim is recorded. The live stage gate is the sign-off route.
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { app } from "../../src/app";
+import * as auth from "../../src/auth";
 import { verifiedFactoryBotFromCredential } from "../../src/factory/bot_actor";
 import { getFloorAuditor, runFloorManagerStub } from "../../src/factory/bots";
 import {
@@ -18,8 +20,10 @@ import {
 } from "../../src/factory/code_quality";
 import { createFloor, getFloor, _replaceFloorRecord, type FloorStage } from "../../src/factory/floors";
 import { readEntries } from "../../src/factory/ledger";
+import { getProgress } from "../../src/factory/progress";
 import { recordAuditorClaim } from "../../src/factory/auditor";
 import { applySettingsPatch } from "../../src/factory/settings";
+import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
 
 const human = { type: "human" as const, id: "dan" };
 const MARKER = "/tmp/hb-cq-marker-test";
@@ -51,6 +55,39 @@ function giant(name: string): string {
   for (let i = 0; i < 100; i++) lines.push("  n += 1;");
   lines.push("  return n;", "}", "");
   return lines.join("\n");
+}
+
+function cleanRepo(): { dir: string; head: string; diff: string } {
+  const dir = mkdtempSync(join(tmpdir(), "hb-cq-clean-"));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src", "ready.ts"), "export const ready = 1;\n");
+  git(dir, ["init", "-q"]);
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-q", "-m", "clean"]);
+  const head = git(dir, ["rev-parse", "HEAD"]).trim();
+  const diff = git(dir, ["show", "--format=", "--unified=0", head]);
+  return { dir, head, diff };
+}
+
+function signoff(token: string, floorId: string, stage: string) {
+  const csrf = "csrf-code-quality-signoff";
+  return app.request(
+    new Request(`http://127.0.0.1/api/factory/floors/${floorId}/signoffs`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: `${SESSION_COOKIE}=${token}; ${CSRF_COOKIE}=${csrf}`,
+        origin: "http://127.0.0.1",
+        [CSRF_HEADER]: csrf,
+      },
+      body: JSON.stringify({
+        role: "qa",
+        stage,
+        verdict: "pass",
+        evidence: [{ type: "report", kind: "qa_report", ref: "reports/qa.txt" }],
+      }),
+    }),
+  );
 }
 
 function fixture(): { dir: string; head: string; diff: string } {
@@ -341,4 +378,53 @@ describe("code quality sandbox", () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("a clean head has no false tsc failure, and the sign-off route enforces the gate", async () => {
+    if (!auth.passwordIsSet()) auth.bootstrapPassword("Code-quality-signoff-ok-1!");
+    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+    const repo = cleanRepo();
+    let hooked = "";
+    try {
+      const floor = createFloor({
+        name: "Clean head",
+        idea: "tsc stays quiet",
+        createdBy: human,
+        isDevcon1: false,
+      });
+      applySettingsPatch(floor.id, { auditorEnabled: true }, { actor: human });
+      hooked = floor.id;
+      _setCodeQualityRepoForTests(floor.id, repo.dir);
+
+      const blocked = await signoff(session.token, floor.id, "build");
+      expect(blocked.status).toBe(409);
+      expect(await blocked.text()).toMatch(/code quality review/);
+      expect(getProgress(floor.id).stages.find((row) => row.stage === "build")?.status).not.toBe("done");
+
+      await claim(
+        floor.id,
+        repo.head,
+        JSON.stringify({ verdict: "CLEAN", findings: [] }),
+        repo.diff,
+      );
+      const stored = readCodeQualityReview(floor.id);
+      const tsc = stored?.tools.find((tool) => tool.name === "tsc");
+      expect(tsc?.code).toBe(0);
+      expect(tsc?.failClosed).toBeNull();
+      expect(tsc?.output).not.toMatch(/error TS/);
+      expect(stored?.findings.filter((row) => row.tool === "tsc")).toEqual([]);
+      expect(stored?.blockedReason).toBeNull();
+
+      for (const stage of ["build", "qa", "release"] as const) {
+        const ok = await signoff(session.token, floor.id, stage);
+        expect(ok.status).toBe(200);
+      }
+      const progress = getProgress(floor.id);
+      expect(progress.stages.find((row) => row.stage === "build")?.status).toBe("done");
+      expect(progress.stages.find((row) => row.stage === "qa")?.status).toBe("done");
+      expect(progress.stages.find((row) => row.stage === "release")?.status).toBe("done");
+    } finally {
+      if (hooked) _setCodeQualityRepoForTests(hooked, null);
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

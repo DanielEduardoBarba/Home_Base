@@ -348,7 +348,7 @@ describe("factory progress + sign-offs", () => {
     recordSignoff({
       floorId: f.id,
       role: "stage",
-      stage: "qa",
+      stage: "plan",
       actor: human,
       evidence: opsReport,
     });
@@ -535,15 +535,17 @@ describe("factory progress + sign-offs", () => {
     expect(prog.history.at(-1)?.percent).toBe(prog.percentVerified);
     expect(JSON.stringify(prog.eta)).not.toMatch(/\d{4}-\d{2}-\d{2}/);
 
-    recordSignoff({
-      floorId: f.id,
-      role: "qa",
-      stage: "build",
-      actor: human,
-      evidence: qaReport,
-    });
+    expect(() =>
+      recordSignoff({
+        floorId: f.id,
+        role: "qa",
+        stage: "build",
+        actor: human,
+        evidence: qaReport,
+      }),
+    ).toThrow(/code quality review/);
     prog = getProgress(f.id);
-    expect(prog.stages.find((s) => s.stage === "build")?.status).toBe("done");
+    expect(prog.stages.find((s) => s.stage === "build")?.status).not.toBe("done");
     expect(prog.stages.find((s) => s.stage === "qa")?.status).toBe("not_started");
     expect(prog.percentVerified).toBe(35);
   });
