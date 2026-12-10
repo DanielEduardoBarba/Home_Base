@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   buildClientConf,
   buildServerConf,
-  dnsFromLanHost,
   lanCidrFromHost,
   nextClientAddress,
   parseCidr,
@@ -34,7 +33,6 @@ describe("wireguard helpers", () => {
       prefix: 24,
     });
     expect(lanCidrFromHost("192.168.0.201")).toBe("192.168.0.0/24");
-    expect(dnsFromLanHost("192.168.0.201")).toBe("192.168.0.1");
   });
 
   test("nextClientAddress skips used hosts", () => {
@@ -71,7 +69,6 @@ describe("wireguard helpers", () => {
     const conf = buildClientConf({
       clientPrivateKey: "CLIENTPRIV",
       clientAddress: "10.6.0.2/32",
-      dns: "192.168.0.1",
       serverPublicKey: "SERVERPUB",
       endpoint: "1.2.3.4:51820",
       vpnCidr: "10.6.0.0/24",
@@ -101,5 +98,27 @@ describe("wireguard helpers", () => {
     expect(parsed.peers).toHaveLength(2);
     expect(parsed.peers[0]?.comment).toBe("iphone");
     expect(parsed.peers[0]?.publicKey).toBe("AAA");
+  });
+});
+
+describe("client config DNS", () => {
+  const base = {
+    clientPrivateKey: "CLIENTPRIV",
+    clientAddress: "10.6.0.2/32",
+    serverPublicKey: "SERVERPUB",
+    endpoint: "1.2.3.4:51820",
+    vpnCidr: "10.6.0.0/24",
+    lanCidr: "192.168.0.0/24",
+  };
+
+  test("new peer config uses public DNS", () => {
+    expect(buildClientConf(base)).toContain("\nDNS = 1.1.1.1, 8.8.8.8\n");
+  });
+
+  test("existing peer whose stored dns is a LAN address still gets public DNS", () => {
+    const stored = { ...base, dns: "192.168.0.1" };
+    const conf = buildClientConf(stored);
+    expect(conf).toContain("\nDNS = 1.1.1.1, 8.8.8.8\n");
+    expect(conf).not.toContain("192.168.0.1");
   });
 });

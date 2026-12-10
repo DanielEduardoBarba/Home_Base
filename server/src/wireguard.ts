@@ -149,11 +149,8 @@ export function lanCidrFromHost(ip: string): string {
   return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
 }
 
-export function dnsFromLanHost(ip: string): string {
-  const parts = ip.split(".");
-  if (parts.length !== 4) return "1.1.1.1";
-  return `${parts[0]}.${parts[1]}.${parts[2]}.1`;
-}
+/** Public resolvers for client configs, so a remote device keeps internet over the VPN. */
+export const PUBLIC_CLIENT_DNS = "1.1.1.1, 8.8.8.8";
 
 /** Allocate next free host in /24 VPN (skip .0 and .1 server). */
 export function nextClientAddress(
@@ -232,7 +229,6 @@ export function buildServerConf(opts: {
 export function buildClientConf(opts: {
   clientPrivateKey: string;
   clientAddress: string;
-  dns: string;
   serverPublicKey: string;
   endpoint: string;
   vpnCidr: string;
@@ -243,7 +239,7 @@ export function buildClientConf(opts: {
     "[Interface]",
     `PrivateKey = ${opts.clientPrivateKey}`,
     `Address = ${opts.clientAddress}`,
-    `DNS = ${opts.dns}`,
+    `DNS = ${PUBLIC_CLIENT_DNS}`,
     "",
     "[Peer]",
     `PublicKey = ${opts.serverPublicKey}`,
@@ -745,7 +741,7 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
       : null,
     outboundIface: outbound?.iface ?? null,
     lanCidr: lan ? lanCidrFromHost(lan) : null,
-    dns: lan ? dnsFromLanHost(lan) : "1.1.1.1",
+    dns: PUBLIC_CLIENT_DNS,
   };
 
   const portForward = {
@@ -870,7 +866,6 @@ export async function setupWireguard(input: {
   const clientKeys = genKeypair();
   const clientAddress = nextClientAddress(vpnCidr, []);
   const lanCidr = lanCidrFromHost(lan);
-  const dns = dnsFromLanHost(lan);
 
   const now = Date.now() / 1000;
   const state: WgState = {
@@ -882,7 +877,7 @@ export async function setupWireguard(input: {
     lanCidr,
     lanHost: lan,
     outboundIface: outbound.iface,
-    dns,
+    dns: PUBLIC_CLIENT_DNS,
     managedByHomebase: true,
     createdAt: now,
     updatedAt: now,
@@ -943,7 +938,6 @@ export async function setupWireguard(input: {
   const clientConfig = buildClientConf({
     clientPrivateKey: client.privateKey,
     clientAddress: client.address,
-    dns,
     serverPublicKey: serverPub,
     endpoint,
     vpnCidr,
@@ -1003,7 +997,7 @@ export async function adoptWireguard(input: {
     lanCidr: lan ? lanCidrFromHost(lan) : "192.168.0.0/24",
     lanHost: lan,
     outboundIface: outbound?.iface || "eth0",
-    dns: lan ? dnsFromLanHost(lan) : "1.1.1.1",
+    dns: PUBLIC_CLIENT_DNS,
     managedByHomebase: true,
     createdAt: now,
     updatedAt: now,
@@ -1112,7 +1106,6 @@ export function addWireguardClient(input: {
   const config = buildClientConf({
     clientPrivateKey: rec.privateKey,
     clientAddress: rec.address,
-    dns: state.dns,
     serverPublicKey: serverPub,
     endpoint: state.endpoint,
     vpnCidr: state.vpnCidr,
@@ -1147,7 +1140,6 @@ export function getWireguardClientConfig(clientId: string): Record<string, unkno
   const config = buildClientConf({
     clientPrivateKey: rec.privateKey,
     clientAddress: rec.address,
-    dns: state.dns,
     serverPublicKey: serverPub,
     endpoint: state.endpoint,
     vpnCidr: state.vpnCidr,
