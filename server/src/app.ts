@@ -517,12 +517,12 @@ app.post("/api/wireguard/clients", async (c) => {
       rotateId: z.string().optional(),
     })
     .parse(await readJson(c));
-  return c.json(addWireguardClient(body));
+  return c.json(await addWireguardClient(body));
 });
 
 app.get("/api/wireguard/clients/:id/config", async (c) => {
   await requireAuth(c);
-  return c.json(getWireguardClientConfig(c.req.param("id")));
+  return c.json(await getWireguardClientConfig(c.req.param("id")));
 });
 
 app.delete("/api/wireguard/clients/:id", async (c) => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
@@ -23,8 +23,10 @@ const {
   parseServerConf,
   sanitizeClientId,
   sanitizeIface,
+  updateWireguardEndpoint,
 } = await import("../../src/wireguard");
 const { RUNTIME_DIR } = await import("../../src/config");
+const { listTrace, setTraceMirrorConsole } = await import("../../src/trace");
 
 const tempDirs: string[] = [];
 
@@ -137,6 +139,77 @@ describe("wireguard helpers", () => {
   });
 });
 
+function requireIsolatedRuntime(): string {
+  const root = resolve(RUNTIME_DIR);
+  const tmp = resolve(tmpdir());
+  if (!isUnderTmp(root)) {
+    throw new Error(
+      `RUNTIME_DIR ${root} is not under os.tmpdir() (${tmp}); refusing to write WireGuard state`,
+    );
+  }
+  return root;
+}
+
+function seedPeer(overrides: Record<string, unknown> = {}): void {
+  const root = requireIsolatedRuntime();
+  const wgDir = mkdtempSync(join(tmpdir(), "hb-wg-conf-"));
+  const dir = join(root, "wireguard");
+  tempDirs.push(wgDir, dir);
+  process.env.HB_WG_DIR = wgDir;
+  // Fixed test key; getWireguardClientConfig derives the server public key from it via wg pubkey.
+  writeFileSync(
+    join(wgDir, "wg0.conf"),
+    "[Interface]\nPrivateKey = wM8Zkf+oRlp9wa5/HDSRIOMfy2ojFf0FA5DGm5SKAEc=\n",
+  );
+  mkdirSync(join(dir, "clients"), { recursive: true });
+  writeFileSync(
+    join(dir, "state.json"),
+    JSON.stringify({
+      iface: "wg0",
+      listenPort: 51820,
+      vpnCidr: "10.6.0.0/24",
+      serverAddress: "10.6.0.1/24",
+      endpoint: "174.176.86.199:51820",
+      lanCidr: "192.168.0.0/24",
+      lanHost: "192.168.0.201",
+      outboundIface: "eth0",
+      managedByHomebase: true,
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    }),
+  );
+  writeFileSync(
+    join(dir, "clients", "phone.json"),
+    JSON.stringify({
+      id: "phone",
+      name: "phone",
+      address: "10.6.0.2/32",
+      publicKey: "CPUB",
+      privateKey: "CPRIV",
+      createdAt: 1,
+    }),
+  );
+}
+
+function readSavedState(): {
+  endpoint: string;
+  lanCidr: string;
+  lanHost: string;
+  endpointPinned?: boolean;
+} {
+  return JSON.parse(
+    readFileSync(join(requireIsolatedRuntime(), "wireguard", "state.json"), "utf8"),
+  ) as {
+    endpoint: string;
+    lanCidr: string;
+    lanHost: string;
+    endpointPinned?: boolean;
+  };
+}
+
+const currentNet = { publicIp: "73.205.67.111", lanIp: "192.168.1.201" };
+
 describe("client config DNS", () => {
   const base = {
     clientPrivateKey: "CLIENTPRIV",
@@ -151,58 +224,102 @@ describe("client config DNS", () => {
     expect(buildClientConf(base)).toContain("\nDNS = 1.1.1.1, 8.8.8.8\n");
   });
 
-  test("existing peer whose stored dns is a LAN address still gets public DNS", () => {
-    const root = resolve(RUNTIME_DIR);
-    const tmp = resolve(tmpdir());
-    const underTmp = isUnderTmp(root);
-    if (!underTmp) {
-      throw new Error(
-        `RUNTIME_DIR ${root} is not under os.tmpdir() (${tmp}); refusing to write WireGuard state`,
-      );
-    }
-    expect(underTmp).toBe(true);
-
-    const wgDir = mkdtempSync(join(tmpdir(), "hb-wg-conf-"));
-    const dir = join(root, "wireguard");
-    tempDirs.push(wgDir, dir);
-    process.env.HB_WG_DIR = wgDir;
-    // Fixed test key; getWireguardClientConfig derives the server public key from it via wg pubkey.
-    writeFileSync(
-      join(wgDir, "wg0.conf"),
-      "[Interface]\nPrivateKey = wM8Zkf+oRlp9wa5/HDSRIOMfy2ojFf0FA5DGm5SKAEc=\n",
-    );
-    mkdirSync(join(dir, "clients"), { recursive: true });
-    writeFileSync(
-      join(dir, "state.json"),
-      JSON.stringify({
-        iface: "wg0",
-        listenPort: 51820,
-        vpnCidr: "10.6.0.0/24",
-        serverAddress: "10.6.0.1/24",
-        endpoint: "203.0.113.5:51820",
-        lanCidr: "192.168.0.0/24",
-        lanHost: "192.168.0.201",
-        outboundIface: "eth0",
-        dns: "172.30.0.1",
-        managedByHomebase: true,
-        createdAt: 1,
-        updatedAt: 1,
-      }),
-    );
-    writeFileSync(
-      join(dir, "clients", "phone.json"),
-      JSON.stringify({
-        id: "phone",
-        name: "phone",
-        address: "10.6.0.2/32",
-        publicKey: "CPUB",
-        privateKey: "CPRIV",
-        createdAt: 1,
-      }),
-    );
-
-    const result = getWireguardClientConfig("phone") as { client: { config: string } };
+  test("existing peer whose stored dns is a LAN address still gets public DNS", async () => {
+    seedPeer({
+      endpoint: "203.0.113.5:51820",
+      dns: "172.30.0.1",
+    });
+    const result = (await getWireguardClientConfig("phone", {
+      publicIp: "203.0.113.5",
+      lanIp: "192.168.0.201",
+    })) as { client: { config: string } };
     expect(result.client.config).toContain("\nDNS = 1.1.1.1, 8.8.8.8\n");
     expect(result.client.config).not.toContain("172.30.0.1");
+  });
+});
+
+describe("client config refreshes endpoint and LAN", () => {
+  test("download replaces a stored public IP and LAN CIDR", async () => {
+    seedPeer();
+    const result = (await getWireguardClientConfig("phone", currentNet)) as {
+      client: { config: string };
+    };
+    const config = result.client.config;
+    expect(config).toContain("Endpoint = 73.205.67.111:51820");
+    expect(config).toContain("AllowedIPs = 10.6.0.0/24, 192.168.1.0/24");
+    expect(config).not.toContain("174.176.86.199");
+    expect(config).not.toContain("192.168.0.0/24");
+    const saved = readSavedState();
+    expect(saved.endpoint).toBe("73.205.67.111:51820");
+    expect(saved.lanCidr).toBe("192.168.1.0/24");
+    expect(saved.lanHost).toBe("192.168.1.201");
+    expect(saved.endpointPinned).toBeUndefined();
+  });
+
+  test("explicit hostname override wins over the current public IP", async () => {
+    seedPeer({ endpoint: "vpn.example.net:51820" });
+    const result = (await getWireguardClientConfig("phone", currentNet)) as {
+      client: { config: string };
+    };
+    const config = result.client.config;
+    expect(config).toContain("Endpoint = vpn.example.net:51820");
+    expect(config).not.toContain("73.205.67.111");
+    expect(config).not.toContain("174.176.86.199");
+    expect(config).toContain("192.168.1.0/24");
+    expect(config).not.toContain("192.168.0.0/24");
+    const saved = readSavedState();
+    expect(saved.endpoint).toBe("vpn.example.net:51820");
+    expect(saved.lanCidr).toBe("192.168.1.0/24");
+    expect(saved.lanHost).toBe("192.168.1.201");
+  });
+
+  test("updateWireguardEndpoint pins an address against later public-IP refresh", async () => {
+    seedPeer();
+    updateWireguardEndpoint("198.51.100.9");
+    const result = (await getWireguardClientConfig("phone", currentNet)) as {
+      client: { config: string };
+    };
+    expect(result.client.config).toContain("Endpoint = 198.51.100.9:51820");
+    expect(result.client.config).not.toContain("73.205.67.111");
+    expect(result.client.config).not.toContain("174.176.86.199");
+    expect(result.client.config).toContain("192.168.1.0/24");
+    const saved = readSavedState();
+    expect(saved.endpoint).toBe("198.51.100.9:51820");
+    expect(saved.endpointPinned).toBe(true);
+    expect(saved.lanCidr).toBe("192.168.1.0/24");
+  });
+
+  test("public IP lookup failure keeps the stored endpoint and warns once", async () => {
+    seedPeer();
+    setTraceMirrorConsole(false);
+    let first = "";
+    let second = "";
+    try {
+      first = (
+        (await getWireguardClientConfig("phone", {
+          publicIp: null,
+          lanIp: "192.168.1.201",
+        })) as { client: { config: string } }
+      ).client.config;
+      second = (
+        (await getWireguardClientConfig("phone", {
+          publicIp: null,
+          lanIp: "192.168.1.201",
+        })) as { client: { config: string } }
+      ).client.config;
+    } finally {
+      setTraceMirrorConsole(true);
+    }
+    expect(first).toContain("Endpoint = 174.176.86.199:51820");
+    expect(first).toContain("192.168.1.0/24");
+    expect(first).not.toContain("192.168.0.0/24");
+    expect(second).toContain("Endpoint = 174.176.86.199:51820");
+    const warns = listTrace(300).items.filter((line) =>
+      line.message.includes("public IP lookup failed"),
+    );
+    expect(warns).toHaveLength(1);
+    const saved = readSavedState();
+    expect(saved.endpoint).toBe("174.176.86.199:51820");
+    expect(saved.lanCidr).toBe("192.168.1.0/24");
   });
 });
