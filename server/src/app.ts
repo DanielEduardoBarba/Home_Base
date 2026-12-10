@@ -38,6 +38,7 @@ import {
   isBackupBinary,
   listPresets,
   loadProjects,
+  projectsListError,
   readVersion,
   readBuildInfo,
   upsertProjectFromInput,
@@ -147,7 +148,6 @@ import {
   botChatSend,
   createBot,
   createBotGroup,
-  deleteBot,
   deleteBotGroup,
   deleteBotSection,
   forgetBotMemory,
@@ -1355,7 +1355,7 @@ app.post("/api/cloudflare/clear", async (c) => {
 app.get("/api/tls/status", (c) => c.json(tlsStatusPublic()));
 
 /** Download Home Base Local CA over HTTP so iOS can trust before opening HTTPS. */
-app.get("/api/tls/ca.crt", (c) => {
+app.get("/api/tls/ca.crt", () => {
   const pem = readCaCertPem();
   if (!pem) {
     throw new HttpError(404, {
@@ -1788,6 +1788,8 @@ app.get("/api/projects/:projectId/git/branches", async (c) => {
 
 app.post("/api/projects/:projectId/git", async (c) => {
   await requireAuth(c);
+  const unread = projectsListError();
+  if (unread) throw new HttpError(409, unread);
   const p = loadProjects().get(c.req.param("projectId"));
   if (!p) throw new HttpError(404, "Project not found");
   const body = z
@@ -2554,7 +2556,6 @@ app.get("/api/cursor/:projectId", async (c) => {
 });
 
 app.post("/api/cursor/:projectId/reset", async (c) => {
-  const projectId = c.req.param("projectId");
   await requireAuth(c);
   return c.json({ ok: true });
 });
@@ -3241,7 +3242,7 @@ app.post("/api/activity", async (c) => {
     .object({
       kind: z.string().min(1).max(64),
       summary: z.string().min(1).max(400),
-      detail: z.record(z.unknown()).optional(),
+      detail: z.record(z.string(), z.unknown()).optional(),
     })
     .parse(await readJson(c));
   recordActivity({

@@ -42,7 +42,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { RUNTIME_DIR } from "./config";
-import { ensureTrustedGit, gitResolutionProblems, whichIn, withTrustedFirst } from "./trusted_git";
+import { ensureTrustedGit, whichIn, withTrustedFirst } from "./trusted_git";
 
 export const GITROOT_MODE = "gitroot";
 

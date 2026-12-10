@@ -929,7 +929,6 @@ export function createGithubRepoFromWorkspace(opts: {
     };
   }
 
-  let developmentCreated = false;
   let grokCreated = false;
   const binding = classifyRepoBinding(project.id, cwd);
   if (binding.kind === "unresolved") return plainError(binding.reason);
@@ -944,7 +943,6 @@ export function createGithubRepoFromWorkspace(opts: {
         return plainError((mk.stderr || mk.stdout || `could not create ${branch}`).slice(0, 400));
       }
       if (branch === DEV_BRANCH) grokCreated = true;
-      else developmentCreated = true;
     }
     const plan = explicitPushPlan(branch, { allowProtected: true });
     if ("error" in plan) return plainError(plan.error);

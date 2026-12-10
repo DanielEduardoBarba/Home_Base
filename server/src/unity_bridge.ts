@@ -51,7 +51,7 @@ class SocketBuffer {
   }[] = [];
   private closed = false;
 
-  constructor(private sock: Socket) {
+  constructor(sock: Socket) {
     sock.on("data", (chunk: Buffer | string) => {
       const piece = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
       this.buf = Buffer.concat([this.buf, piece]);

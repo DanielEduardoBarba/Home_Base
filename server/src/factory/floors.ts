@@ -87,6 +87,12 @@ export type Floor = {
   settings: FloorSettings;
   spendCap?: { period?: string; value?: number; unit?: string };
   workspaceProjectId?: string;
+  /**
+   * Declared promote branch. Records written from 1.29.15 always store a
+   * string (empty when the floor declares no extra branch). A record that
+   * lacks the field was written before that and cannot classify branches.
+   */
+  promoteBranch?: string;
   createdBy: Actor;
   createdAt: number;
   updatedAt: number;
@@ -199,8 +205,11 @@ export function scrubSettings(settings: unknown): FloorSettings {
 
 /** Scrub user-supplied Floor strings on store and on return (F1-AC16). */
 export function scrubFloor(floor: Floor): Floor {
+  const { promoteBranch: rawPromote, ...rest } = floor;
+  const promoteBranch = typeof rawPromote === "string" ? scrubText(rawPromote).trim() : undefined;
   return {
-    ...floor,
+    ...rest,
+    ...(promoteBranch !== undefined ? { promoteBranch } : {}),
     name: scrubText(String(floor.name || "")),
     idea: scrubText(String(floor.idea || "")),
     settings: scrubSettings(floor.settings),
@@ -225,6 +234,24 @@ function scrubSpendCap(cap: NonNullable<Floor["spendCap"]>): NonNullable<Floor["
     out.value = n;
   }
   return out;
+}
+
+function cleanPromoteBranch(raw: unknown): string {
+  const name = scrubText(String(raw ?? "").trim());
+  if (!name) return "";
+  if (name.length > 250) throw new HttpError(400, "promote branch name is too long");
+  if (
+    /^(?:head|@)$/i.test(name) ||
+    name.includes("..") ||
+    name.startsWith("-") ||
+    name.startsWith("/") ||
+    name.endsWith("/") ||
+    name.includes("//")
+  ) {
+    throw new HttpError(400, "promote branch name is invalid");
+  }
+  if (!/^[A-Za-z0-9._/-]+$/.test(name)) throw new HttpError(400, "promote branch name is invalid");
+  return name;
 }
 
 function cleanWorkspaceProjectId(raw: string): string {
@@ -367,6 +394,8 @@ export type CreateFloorInput = {
   workspaceRemoteUrl?: string;
   workspaceName?: string;
   slug?: string;
+  /** Declared promote branch. Empty means no extra branch. Omitted on legacy records. */
+  promoteBranch?: string;
 };
 
 export function createFloor(input: CreateFloorInput): Floor {
@@ -433,6 +462,7 @@ export function createFloor(input: CreateFloorInput): Floor {
     ...(input.workspaceProjectId
       ? { workspaceProjectId: cleanWorkspaceProjectId(String(input.workspaceProjectId)) }
       : {}),
+    promoteBranch: cleanPromoteBranch(input.promoteBranch),
     createdBy,
     createdAt: now,
     updatedAt: now,

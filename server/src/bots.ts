@@ -19,7 +19,6 @@ import { randomBytes } from "node:crypto";
 import {
   RUNTIME_DIR,
   ensureRuntimeDirs,
-  loadProjects,
   slugId,
   upsertProjectFromInput,
   deleteProject,

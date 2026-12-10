@@ -325,6 +325,20 @@ test("an unreadable floor list blocks writes and leaves reads working", () => {
   }
 });
 
+test("HTTP push reports an unreadable project list", async () => {
+  const fx = pair("http-unreadable");
+  const saved = existsSync(PROJECTS_PATH) ? readFileSync(PROJECTS_PATH) : null;
+  try {
+    writeFileSync(PROJECTS_PATH, "{");
+    const res = await postGit(fx.project.id, { action: "push", branch: "feature" });
+    expect(res.status).toBe(409);
+    expect(await res.text()).toContain("project list is unreadable");
+  } finally {
+    if (saved) writeFileSync(PROJECTS_PATH, saved);
+    else rmSync(PROJECTS_PATH, { force: true });
+  }
+});
+
 test("an unreadable project list is reported as unreadable", () => {
   const fx = pair("proj-list");
   signCleanCommit(fx.repo, fx.x, "proj-list");

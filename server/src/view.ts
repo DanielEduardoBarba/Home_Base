@@ -256,7 +256,6 @@ class X11Bridge {
   private stdout: ReadableStream<Uint8Array> | null = null;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private buf = new Uint8Array(0);
-  private queue = -1;
   lastError = "";
   screenW = 0;
   screenH = 0;
@@ -522,8 +521,6 @@ class ViewHub {
   private nextId = 1;
   private slowGrabs = 0;
   private failGrabs = 0;
-  /** Highest tier currently allowed (0=ultra … 3=low). Raised only by user config. */
-  private maxAllowedTier = 0;
   /** While Home Base is driving the pointer, suppress native-cursor echo that fights it. */
   private remoteControlUntil = 0;
   /** Last Home Base abs target (monitor-local px/py + monitor). Re-parked while owning. */
@@ -846,7 +843,6 @@ class ViewHub {
           }
         }
         // User explicitly picked a tier — allow retry (safety may force down again).
-        this.maxAllowedTier = tierFromSettings(client.maxWidth, client.quality);
         this.slowGrabs = 0;
         this.failGrabs = 0;
         // Prefer geometry for the selected monitor — stale bridge.screenW/H from the
@@ -1124,7 +1120,6 @@ class ViewHub {
         ? QUALITY_LADDER[tierFromSettings(prev.maxWidth, prev.quality)]!.preset
         : "?";
     if (from === t.preset) return;
-    this.maxAllowedTier = tier;
     for (const c of this.clients.values()) {
       c.maxWidth = t.maxWidth;
       c.quality = t.quality;

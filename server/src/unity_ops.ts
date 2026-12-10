@@ -6,7 +6,6 @@ import {
   readdirSync,
   readFileSync,
   statSync,
-  writeFileSync,
   mkdirSync,
 } from "node:fs";
 import { join } from "node:path";

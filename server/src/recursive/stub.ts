@@ -19,7 +19,7 @@
  *  - Reports from stub runs carry `stub: true`.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import type { EngineRoles } from "./engine";
 import type { ReviewerContext } from "./guard";
 import { probeSandbox, runProjectCommandSync } from "./worker_sandbox";

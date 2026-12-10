@@ -91,7 +91,7 @@ export function triggerSummary(t: {
 }): string {
   if (t.kind === 'git') return `${t.remote || ''} ${t.ref || ''}`.trim()
   if (t.kind === 'email') return `${t.imapUser || ''} @ ${t.imapHost || ''}`
-  const parts = []
+  const parts: string[] = []
   if (t.events?.length) parts.push(`events: ${t.events.join(', ')}`)
   if (t.branches?.length) parts.push(`branches: ${t.branches.join(', ')}`)
   return parts.join(' · ') || 'any signed POST'

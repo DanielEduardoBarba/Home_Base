@@ -127,15 +127,6 @@ function which(bin: string): string | null {
   return line || null;
 }
 
-function readJsonFile(path: string): unknown | null {
-  try {
-    if (!existsSync(path)) return null;
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
 function redactEmail(s: string): string {
   return s.replace(
     /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,

@@ -10,7 +10,6 @@ import { SignJWT, jwtVerify, errors as JoseErrors } from "jose";
 import {
   AUTH_PATH,
   JWT_SECRET_PATH,
-  LOCKOUT_PATH,
   MCP_LOCKOUT_PATH,
   ensureRuntimeDirs,
 } from "./config";

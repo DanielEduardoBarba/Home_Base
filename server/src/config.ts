@@ -677,6 +677,18 @@ export function upsertProject(raw: Record<string, unknown>): Project {
   };
 }
 
+/** Null when the project file is absent. A present file that is not a JSON object is unreadable. */
+export function projectsListError(): string | null {
+  if (!existsSync(PROJECTS_PATH)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(PROJECTS_PATH, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "project list is unreadable";
+    return null;
+  } catch {
+    return "project list is unreadable";
+  }
+}
+
 export function loadProjects(): Map<string, Project> {
   const map = new Map<string, Project>();
   if (!existsSync(PROJECTS_PATH)) return map;

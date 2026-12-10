@@ -222,23 +222,8 @@ export function configureCloudflareToken(input: {
     // cloudflared service install with token
     const r = run(bin, ["service", "install", token], { timeoutMs: 60_000 });
     if (!r.ok) {
-      // Fallback: write a simple unit that runs tunnel run --token
+      // Fallback: a unit that reads the token from an EnvironmentFile, not the unit text.
       ensureRuntimeDirs();
-      const unit = `[Unit]
-Description=Cloudflare Tunnel (Home Base)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=${bin} tunnel run --token ${token}
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-`;
-      // Don't embed token in unit if service install failed — use EnvironmentFile
       const envPath = "/etc/cloudflared/homebase.env";
       try {
         mkdirSync("/etc/cloudflared", { recursive: true });

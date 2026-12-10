@@ -534,8 +534,6 @@ export function exportSecurityLog(
   q: SecurityQuery,
   format: "json" | "csv",
 ): { body: string; contentType: string; filename: string } {
-  const { events } = querySecurityLog({ ...q, offset: 0, limit: 200 });
-  // Re-query all matching (cap 5000)
   const all = querySecurityLog({ ...q, offset: 0, limit: 5000 }).events;
   const safe = all.map((ev) => ({
     time: ev.ts,

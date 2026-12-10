@@ -341,7 +341,7 @@ function findLatestCycleReport(
   }
 }
 
-function readSummaryJson(projectPath: string, summaryMdPath?: string): unknown {
+function readSummaryJson(summaryMdPath?: string): unknown {
   if (!summaryMdPath) return undefined;
   try {
     const dir = summaryMdPath.replace(/\/SUMMARY\.md$/i, "");
@@ -359,7 +359,7 @@ async function deliverWebhook(rec: SelfQaRecord): Promise<void> {
   const auth = authById.get(rec.id);
   const project = deps.getProject(rec.projectId);
   const summaryJson = project
-    ? readSummaryJson(project.path, rec.summaryPath)
+    ? readSummaryJson(rec.summaryPath)
     : undefined;
   try {
     const headers: Record<string, string> = {

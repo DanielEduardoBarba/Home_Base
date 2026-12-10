@@ -2852,7 +2852,7 @@ export function buildHomebaseTools(
         type: "object",
         properties: {},
       },
-      execute: async (args) => {
+      execute: async () => {
         const { listParkedAndPendingApprovals } = await import("./approvals");
         return jsonBot({ ok: true, cards: listParkedAndPendingApprovals() });
       },

@@ -42,7 +42,6 @@ export function mintWsTicket(
   const nowMs = opts?.nowMs ?? Date.now();
   const ttlMs = Math.max(1, Math.min(WS_TICKET_TTL_SEC * 1000, opts?.ttlMs ?? WS_TICKET_TTL_SEC * 1000));
   const nowSec = Math.floor(nowMs / 1000);
-  const expiresAt = Math.floor((nowMs + ttlMs) / 1000) || nowSec + 1;
   // Keep sub-second TTLs for tests: store exp in ms internally via a side field?
   // Redeem compares rec.expMs. Use expMs for precision.
   sweep(nowSec);

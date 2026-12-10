@@ -98,7 +98,7 @@ export function listDir(
       if (ad !== bd) return ad - bd;
       return basename(a).toLowerCase().localeCompare(basename(b).toLowerCase());
     });
-  const items = [];
+  const items: { name: string; path: string; type: string; size: number; ignored: boolean }[] = [];
   for (const child of children) {
     const name = basename(child);
     if (!includeIgnored && SKIP_DIRS.has(name)) continue;

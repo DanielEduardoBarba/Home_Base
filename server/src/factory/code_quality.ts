@@ -33,7 +33,6 @@ export type { QualityCommand, QualityDeps, QualityToolRun, ToolFinding } from ".
 
 export {
   assertCommitPromotable,
-  assertRepoCommitPromotable,
   loadCodeQualityGate,
   readCodeQualityReview,
   resolvePromotedCommit,

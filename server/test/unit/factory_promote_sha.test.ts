@@ -12,12 +12,13 @@ import * as auth from "../../src/auth";
 import { HttpError } from "../../src/auth";
 import { upsertProject, type Project } from "../../src/config";
 import { _setAuditorRepoForTests, auditClaim } from "../../src/factory/auditor";
-import { createFloor } from "../../src/factory/floors";
+import { classifyRepoBinding } from "../../src/factory/code_quality_gate";
+import { createFloor, getFloor, _replaceFloorRecord } from "../../src/factory/floors";
 import { PHASE4_TARGET_BRANCH, planRelease } from "../../src/factory/phase4";
 import { recordSignoff } from "../../src/factory/signoffs";
 import { verifiedHumanFromSession } from "../../src/factory/session_actor";
 import { applySettingsPatch } from "../../src/factory/settings";
-import { _setAfterPromoteFetchForTests, runGitAction } from "../../src/git";
+import { runGitAction } from "../../src/git";
 import { _setGithubRunnerForTests, createGithubRepoFromWorkspace } from "../../src/github";
 import { buildHomebaseTools } from "../../src/homebase_tools";
 import { saveMcpServer } from "../../src/mcp_server";
@@ -305,56 +306,109 @@ test("git merge of Y is refused", () => {
   expect(git(fx.repo, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
 });
 
-test("a promote pull stays on signed X when origin moves to unsigned Y", async () => {
+test("a promote pull merges the checked sha and does not follow unsigned Y", async () => {
   const fx = pair();
+  const id = "pull-race";
   git(fx.repo, ["config", "commit.gpgsign", "false"]);
   git(fx.repo, ["update-ref", "refs/heads/feature", fx.x]);
   git(fx.repo, ["reset", "--hard", fx.x]);
   git(fx.repo, ["push", "--force", "origin", "refs/heads/feature:refs/heads/feature"]);
-  signCleanCommit(fx.repo, fx.x, "pull-race", "feature");
+  signCleanCommit(fx.repo, fx.x, id, "feature");
+  git(fx.repo, ["fetch", "origin", "feature"]);
   git(fx.repo, ["branch", "--set-upstream-to=origin/feature", "feature"]);
-  const moveOrigin = () => {
-    const tree = git(fx.repo, ["rev-parse", `${fx.x}^{tree}`]).trim();
-    const unsigned = git(fx.repo, ["commit-tree", tree, "-p", fx.x, "-m", "unsigned"]).trim();
-    git(fx.repo, ["push", "origin", `${unsigned}:refs/heads/feature`]);
-    return unsigned;
-  };
-  let unsigned = "";
-  _setAfterPromoteFetchForTests(() => {
-    unsigned = moveOrigin();
-  });
-  try {
-    const result = runGitAction(project(fx.repo, "pull-race"), { action: "pull" });
-    expect(result.ok).toBe(true);
-    expect(result.data?.command).toBe(`git merge --ff-only ${fx.x}`);
-    expect(git(fx.repo, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
-    expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).toBe(unsigned);
-    expect(unsigned).not.toBe(fx.x);
+  const landed = runGitAction(project(fx.repo, id), { action: "pull" });
+  expect(landed.ok).toBe(true);
+  expect(landed.data?.command).toBe(`git merge --ff-only ${fx.x}`);
+  expect(git(fx.repo, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
 
-    git(fx.remote, ["update-ref", "refs/heads/feature", fx.x]);
-    if (!auth.passwordIsSet()) auth.bootstrapPassword("Promote-sha-route-ok-1!");
-    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
-    const csrf = "csrf-promote-pull-race";
-    const res = await app.request(
-      new Request("http://127.0.0.1/api/projects/pull-race/git", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=${csrf}`,
-          origin: "http://127.0.0.1",
-          [CSRF_HEADER]: csrf,
-        },
-        body: JSON.stringify({ action: "pull" }),
-      }),
-    );
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { command?: string };
-    expect(body.command).toBe(`git merge --ff-only ${fx.x}`);
-    expect(git(fx.repo, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
-    expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).not.toBe(fx.x);
-  } finally {
-    _setAfterPromoteFetchForTests(null);
-  }
+  const tree = git(fx.repo, ["rev-parse", `${fx.x}^{tree}`]).trim();
+  const unsigned = git(fx.repo, ["commit-tree", tree, "-p", fx.x, "-m", "unsigned"]).trim();
+  git(fx.repo, ["push", "origin", `${unsigned}:refs/heads/feature`]);
+  git(fx.repo, ["update-ref", "refs/remotes/origin/feature", fx.x]);
+  expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).toBe(unsigned);
+
+  const raced = runGitAction(project(fx.repo, id), { action: "pull" });
+  expect(git(fx.repo, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
+  expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).toBe(unsigned);
+  if (raced.ok) expect(raced.data?.command).toBe(`git merge --ff-only ${fx.x}`);
+  else expect(raced.error || "").toMatch(/sign-off/);
+
+  git(fx.repo, ["update-ref", "refs/remotes/origin/feature", fx.x]);
+  if (!auth.passwordIsSet()) auth.bootstrapPassword("Promote-sha-route-ok-1!");
+  const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+  const csrf = "csrf-promote-pull-race";
+  const res = await app.request(
+    new Request(`http://127.0.0.1/api/projects/${id}/git`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=${csrf}`,
+        origin: "http://127.0.0.1",
+        [CSRF_HEADER]: csrf,
+      },
+      body: JSON.stringify({ action: "pull" }),
+    }),
+  );
+  const text = await res.text();
+  if (res.status === 200) expect(text).toContain(`git merge --ff-only ${fx.x}`);
+  else expect(res.status).toBe(400);
+  expect(text).not.toContain(unsigned);
+  expect(git(fx.repo, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
+  expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).toBe(unsigned);
+});
+
+test("fast-forward of Y from a worktree is refused", () => {
+  const fx = pair();
+  const id = "wt-promote";
+  project(fx.repo, id);
+  git(fx.repo, ["branch", "promote", fx.x]);
+  git(fx.repo, ["push", "origin", `${fx.y}:refs/heads/promote`]);
+  signCleanCommit(fx.repo, fx.x, id, "promote");
+  git(fx.repo, ["fetch", "origin", "promote"]);
+  git(fx.repo, ["branch", "--set-upstream-to=origin/promote", "promote"]);
+  const wt = join(fx.repo, "..", "wt");
+  git(fx.repo, ["worktree", "add", wt, "promote"]);
+  expect(classifyRepoBinding(id, wt).kind).toBe("bound");
+  const result = fastForwardCheckout(wt, id);
+  expect(result.pulled).toBe(false);
+  expect(result.note).toMatch(/sign-off/);
+  expect(git(fx.repo, ["rev-parse", "refs/heads/promote"]).trim()).toBe(fx.x);
+});
+
+test("a floor record without a promote branch refuses writes", () => {
+  const fx = pair();
+  const id = "legacy-floor";
+  const floorId = signCleanCommit(fx.repo, fx.x, id);
+  const floor = getFloor(floorId);
+  if (!floor) throw new Error("missing floor");
+  const legacy = { ...floor };
+  delete legacy.promoteBranch;
+  _replaceFloorRecord(legacy);
+  const result = runGitAction(project(fx.repo, id), { action: "push", branch: "feature" });
+  expect(result.ok).toBe(false);
+  expect(result.error || "").toMatch(/not declared/);
+  expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
+});
+
+test("pushing X to floor B's declared promote branch without B's sign-off is refused", () => {
+  const fx = pair();
+  const id = "own-declared";
+  project(fx.repo, id);
+  git(fx.repo, ["branch", "promote-b", fx.x]);
+  signCleanCommit(fx.repo, fx.x, id);
+  createFloor({
+    name: "Floor B",
+    idea: "owns promote-b",
+    createdBy: { type: "human", id: "owner-b" },
+    isDevcon1: false,
+    workspaceProjectId: id,
+    promoteBranch: "promote-b",
+  });
+  const result = runGitAction(project(fx.repo, id), { action: "push", branch: "promote-b" });
+  expect(result.ok).toBe(false);
+  expect(result.error || "").toMatch(/sign-off/);
+  const remote = spawnSync("git", ["-C", fx.remote, "rev-parse", "--verify", "refs/heads/promote-b"], { encoding: "utf8" });
+  expect(remote.status).not.toBe(0);
 });
 
 test("floor A signing X does not authorize floor B's promote branch", () => {

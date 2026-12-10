@@ -206,7 +206,7 @@ export function syncUpstream(cwd: string): { pulled: boolean; note?: string; ups
  * and it refuses unless the tree is completely clean: any modified, staged or UNTRACKED file means it
  * does nothing and says why.
  */
-export function fastForwardCheckout(cwd: string): { pulled: boolean; note: string } {
+export function fastForwardCheckout(cwd: string, projectId = ""): { pulled: boolean; note: string } {
   const st = g(cwd, ["status", "--porcelain=v1", "--untracked-files=all"]);
   if (st.code !== 0) return { pulled: false, note: "Not updated: could not read the working tree state." };
   if (st.stdout.trim()) return { pulled: false, note: "Not updated: the working tree has uncommitted or untracked files; nothing was changed." };
@@ -226,7 +226,7 @@ export function fastForwardCheckout(cwd: string): { pulled: boolean; note: strin
     return { pulled: false, note: "Not updated: explicit branch does not resolve." };
   }
   const local = g(cwd, ["symbolic-ref", "--short", "HEAD"]);
-  const gate = assertRefPromotable(classifyRepoBinding("", cwd), cwd, local.stdout.trim(), sha);
+  const gate = assertRefPromotable(classifyRepoBinding(projectId, cwd), cwd, local.stdout.trim(), sha);
   if (!gate.ok) return { pulled: false, note: `Not updated: ${gate.error}` };
   const merged = g(cwd, ["merge", "--ff-only", "--quiet", sha]);
   if (merged.code !== 0) return { pulled: false, note: `Not updated: fast-forward refused (${(merged.stderr || "").trim().slice(0, 160)}).` };

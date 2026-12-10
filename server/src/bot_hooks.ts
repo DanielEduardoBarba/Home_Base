@@ -18,7 +18,7 @@
  * hooks.json mid-run. The file is rewritten before every run, and editing it
  * is itself a shell action that goes through the shell hook.
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { mintRunHookSecret } from "./internal_secrets";
@@ -173,11 +173,9 @@ export function installBotHooks(cwd: string, cfg: BotHookConfig): { hooksPath: s
   mkdirSync(dir, { recursive: true });
   const abs = resolve(cwd);
   let secretFile = cfg.secretFile ? resolve(cfg.secretFile) : "";
-  let secret = cfg.secret;
   if (!secretFile) {
     const minted = mintRunHookSecret({ cwd: abs, botId: cfg.botId });
     secretFile = minted.file;
-    secret = minted.secret;
   }
   if (secretFile === abs || secretFile.startsWith(`${abs}/`)) {
     throw new BotHookError("the hook secret must not be stored inside the bot workspace");

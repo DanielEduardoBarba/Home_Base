@@ -504,13 +504,6 @@ export type GitAction =
       message?: string;
     };
 
-/** Test seam: runs after the promote fetch is checked and before merge --ff-only. */
-let afterPromoteFetchForTests: (() => void) | null = null;
-
-export function _setAfterPromoteFetchForTests(fn: (() => void) | null): void {
-  afterPromoteFetchForTests = fn;
-}
-
 function readOnlyGit(action: GitAction): boolean {
   if (action.action === "stash") return action.mode === "list";
   return (
@@ -548,7 +541,6 @@ function landPromotePull(binding: RepoBinding, project: Project, cwd: string): G
   if (tip.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) return plainError("explicit branch does not resolve");
   const gate = assertRefPromotable(binding, cwd, `refs/heads/${branch}`, sha);
   if (!gate.ok) return plainError(gate.error);
-  if (afterPromoteFetchForTests) afterPromoteFetchForTests();
   const command = `git merge --ff-only ${sha}`;
   const merged = runGitRaw(cwd, ["merge", "--ff-only", sha], { timeoutMs: 180_000 });
   return finishWrite(

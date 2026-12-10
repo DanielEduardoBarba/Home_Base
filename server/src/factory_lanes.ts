@@ -21,7 +21,6 @@ import {
   recordPhase5Note,
   requireActiveFloor,
   writePrivateJson,
-  type EvidenceItem,
 } from "./factory_phase5";
 
 export const RECORDED_INTEGRATION_BRANCH = "integration";

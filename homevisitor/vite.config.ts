@@ -2,7 +2,8 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-const host = process.env.TAURI_DEV_HOST;
+const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+const host = env?.TAURI_DEV_HOST;
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -19,7 +20,7 @@ export default defineConfig({
   envPrefix: ["VITE_", "TAURI_"],
   build: {
     target: "esnext",
-    minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
-    sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    minify: !env?.TAURI_ENV_DEBUG ? "esbuild" : false,
+    sourcemap: !!env?.TAURI_ENV_DEBUG,
   },
 });

@@ -32,10 +32,10 @@ import type { Hono } from "hono";
 import type { Context } from "hono";
 import { assertSameOrigin, readJson, requireAuth } from "./http";
 import { assertCsrf } from "./session_cookie";
+import { BASE_PROTECTED } from "./protected_branches";
 
 const API = "https://api.cursor.com";
 const STORE_PATH = () => join(RUNTIME_DIR, "cloud_agents.json");
-const BASE_PROTECTED = ["development", "development_grok", "main", "master"] as const;
 const MAX_CONCURRENT_LIMIT = 10;
 const MAX_PER_DAY_LIMIT = 50;
 

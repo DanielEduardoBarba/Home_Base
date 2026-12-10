@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import {
@@ -12,7 +12,6 @@ import {
   releaseParkedRun,
   runUnattendedActionOnce,
   saveUnattendedCard,
-  unattendedHoldMs,
   type UnattendedCard,
 } from "./unattended_approvals";
 import { consumeApprovalToken } from "./approval_tokens";

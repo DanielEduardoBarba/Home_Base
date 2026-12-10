@@ -9,14 +9,13 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RUNTIME_DIR } from "./config";
-
-const BASE_PROTECTED = ["development", "development_grok", "main", "master"];
+import { BASE_PROTECTED } from "./protected_branches";
 
 /** allowProtected never covers main or master. Only these two names. */
 const FRESH_PUBLISH_BRANCHES = new Set(["development", "development_grok"]);
 
 export function protectedPushBranches(): Set<string> {
-  const out = new Set(BASE_PROTECTED);
+  const out = new Set<string>(BASE_PROTECTED);
   try {
     const raw = JSON.parse(readFileSync(join(RUNTIME_DIR, "cloud_agents.json"), "utf8")) as {
       settings?: { protectedExtras?: unknown };

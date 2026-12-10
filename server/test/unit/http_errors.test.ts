@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ZodError } from "zod";
+import { z } from "zod";
 import { HttpError } from "../../src/auth";
 import { jsonError } from "../../src/http";
 
@@ -30,20 +30,12 @@ describe("jsonError", () => {
   });
 
   test("ZodError for blocked/unknown git action is 400 not 500", async () => {
-    const err = new ZodError([
-      {
-        code: "invalid_enum_value",
-        options: ["fetch", "pull", "status"],
-        path: ["action"],
-        message:
-          "Invalid enum value. Expected 'fetch' | 'pull' | …, received 'reset'",
-        received: "reset",
-      },
-    ]);
-    const res = jsonError(fakeContext(), err);
+    const parsed = z.enum(["fetch", "pull", "status"]).safeParse("reset");
+    if (parsed.success) throw new Error("expected an invalid enum");
+    const res = jsonError(fakeContext(), parsed.error);
     expect(res.status).toBe(400);
     const body = (await res.json()) as { detail: string };
-    expect(body.detail).toMatch(/action|Invalid enum|reset/i);
+    expect(body.detail).toMatch(/Invalid option|expected one of/i);
     expect(res.status).not.toBe(500);
   });
 

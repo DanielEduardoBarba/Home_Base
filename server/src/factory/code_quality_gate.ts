@@ -5,7 +5,9 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { HttpError } from "../auth";
-import { PROJECTS_PATH, RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "../config";
+import { RUNTIME_DIR, ensureRuntimeDirs, loadProjects, projectsListError } from "../config";
+import { runOperatorCmd } from "../operator_git_env";
+import { BASE_PROTECTED as BASE_PROTECTED_NAMES } from "../protected_branches";
 import type { Floor } from "./floors";
 import { readFloorList } from "./floors";
 import { readEntries } from "./ledger";
@@ -216,25 +218,47 @@ function resolveStoredPath(path: string): { ok: true; real: string } | { ok: fal
   }
 }
 
+function gitCommonDir(cwd: string): string | null {
+  const ran = runOperatorCmd("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd,
+    timeoutMs: 5_000,
+  });
+  if (ran.code !== 0) return null;
+  const dir = String(ran.stdout || "").trim();
+  if (!dir || dir.includes("\n") || dir.startsWith("-")) return null;
+  try {
+    return realpathSync(dir);
+  } catch {
+    return null;
+  }
+}
+
+/** A worktree shares the floor checkout's refs when both resolve to the same git common dir. */
+function sharesFloorRefs(repoPath: string, floorReal: string): boolean {
+  const repoGit = gitCommonDir(repoPath);
+  if (!repoGit) return false;
+  try {
+    if (realpathSync(join(floorReal, ".git")) === repoGit) return true;
+  } catch {
+    /* the floor checkout may itself be a worktree */
+  }
+  const floorGit = gitCommonDir(floorReal);
+  return Boolean(floorGit) && floorGit === repoGit;
+}
+
 /**
  * Binding comes from floor records and the server project path.
- * Nothing inside the checkout (.git/config, remotes, worktree, symlinks) is consulted.
+ * A checkout that shares a floor repo's git common dir is the same ref store
+ * (the checkout itself, or a worktree of it) and is bound.
+ * Remotes, branch config, and a symlink used as the project path are not a binding.
  * No floor record for this project id or path means the repo is not a Factory repo.
  * A floor that references it, with a path that cannot be resolved, is a refusal.
  */
 export function classifyRepoBinding(projectId: string, repoPath: string): RepoBinding {
   const listed = readFloorList();
   if (!listed.ok) return { kind: "unresolved", reason: listed.reason };
-  if (existsSync(PROJECTS_PATH)) {
-    try {
-      const parsed = JSON.parse(readFileSync(PROJECTS_PATH, "utf8")) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return { kind: "unresolved", reason: "project list is unreadable" };
-      }
-    } catch {
-      return { kind: "unresolved", reason: "project list is unreadable" };
-    }
-  }
+  const unread = projectsListError();
+  if (unread) return { kind: "unresolved", reason: unread };
   let projects: ReturnType<typeof loadProjects>;
   try {
     projects = loadProjects();
@@ -250,17 +274,18 @@ export function classifyRepoBinding(projectId: string, repoPath: string): RepoBi
     const stored = String(projects.get(pid)?.path || "").trim();
     const referencesId = Boolean(id) && pid === id;
     const referencesPath = Boolean(stored) && sameStoredPath(stored, repoPath);
-    if (!referencesId && !referencesPath) {
-      if (!stored) continue;
-      const other = resolveStoredPath(stored);
-      if (!other.ok || !repoResolved.ok) continue;
-      if (other.real !== repoResolved.real) continue;
-    }
+    const storedResolved = stored ? resolveStoredPath(stored) : null;
+    const sameTree = Boolean(
+      storedResolved?.ok && repoResolved.ok && storedResolved.real === repoResolved.real,
+    );
+    const sharedRefs = Boolean(storedResolved?.ok && !sameTree && sharesFloorRefs(repoPath, storedResolved.real));
+    if (!referencesId && !referencesPath && !sameTree && !sharedRefs) continue;
     if (!stored) return { kind: "unresolved", reason: "floor project path is missing" };
-    const resolved = resolveStoredPath(stored);
-    if (!resolved.ok) return { kind: "unresolved", reason: resolved.reason };
+    if (!storedResolved || !storedResolved.ok) {
+      return { kind: "unresolved", reason: storedResolved?.reason || "floor project path cannot be resolved" };
+    }
     if (!repoResolved.ok) return { kind: "unresolved", reason: repoResolved.reason };
-    if (resolved.real !== repoResolved.real) {
+    if (!sameTree && !sharedRefs) {
       return { kind: "unresolved", reason: "floor project path does not match this checkout" };
     }
     bound.push(floor);
@@ -284,14 +309,29 @@ export function signedPromoteBranches(floors: Floor[]): Set<string> {
   return names;
 }
 
-/** Same four names as operator_push BASE_PROTECTED. */
-const BASE_PROTECTED = new Set(["development", "development_grok", "main", "master"]);
+const BASE_PROTECTED = new Set<string>(BASE_PROTECTED_NAMES.map((name) => name.toLowerCase()));
 
-export function branchIsPromote(binding: RepoBinding, branch: string): boolean {
-  if (binding.kind !== "bound") return false;
+function promoteDeclared(floor: Floor): boolean {
+  return typeof floor.promoteBranch === "string";
+}
+
+/**
+ * A floor written before 1.29.15 has no promoteBranch field. Its repo cannot
+ * tell a feature branch from a promote branch, so every branch is unclassified.
+ */
+function branchClass(binding: RepoBinding, branch: string): "promote" | "feature" | "unclassified" {
+  if (binding.kind !== "bound") return "feature";
   const name = String(branch || "").trim();
-  if (!name) return false;
-  return signedPromoteBranches(binding.floors).has(name) || BASE_PROTECTED.has(name.toLowerCase());
+  if (!name || name.toLowerCase() === "head") return "unclassified";
+  if (binding.floors.some((floor) => !promoteDeclared(floor))) return "unclassified";
+  if (signedPromoteBranches(binding.floors).has(name) || BASE_PROTECTED.has(name.toLowerCase())) return "promote";
+  if (binding.floors.some((floor) => floor.promoteBranch === name)) return "promote";
+  return "feature";
+}
+
+/** Promote targets, and unclassified branches on a legacy floor, are writes the gate must see. */
+export function branchIsPromote(binding: RepoBinding, branch: string): boolean {
+  return branchClass(binding, branch) !== "feature";
 }
 
 function branchOfRef(ref: string): string {
@@ -299,22 +339,38 @@ function branchOfRef(ref: string): string {
   return name.startsWith("refs/heads/") ? name.slice("refs/heads/".length) : name;
 }
 
-/** Floors whose gated sign-off named this branch. Another floor on the repo is not an owner. */
+/**
+ * The floor that declared this branch owns it. A floor whose gated sign-off
+ * named the branch owns it too. Another floor's CLEAN sign-off does not.
+ */
 function ownersOf(floors: Floor[], branch: string): Floor[] {
-  return floors.filter((floor) =>
-    readEntries(floor.id).some((entry) => {
+  const seen = new Set<string>();
+  const out: Floor[] = [];
+  const add = (floor: Floor) => {
+    if (seen.has(floor.id)) return;
+    seen.add(floor.id);
+    out.push(floor);
+  };
+  for (const floor of floors) {
+    if (floor.promoteBranch && floor.promoteBranch === branch) add(floor);
+  }
+  for (const floor of floors) {
+    const named = readEntries(floor.id).some((entry) => {
       if (entry.kind !== "signoff") return false;
       if (!entry.stage || !GATED_STAGES.has(entry.stage)) return false;
-      const named = String((entry.data as { branch?: string } | undefined)?.branch || "").trim();
-      return named === branch;
-    }),
-  );
+      const branchName = String((entry.data as { branch?: string } | undefined)?.branch || "").trim();
+      return branchName === branch;
+    });
+    if (named) add(floor);
+  }
+  return out;
 }
 
 /**
  * The sha is promotable only when every floor that owns this promote branch signed it.
- * A CLEAN sign-off on a different floor bound to the same repo does not count.
- * A protected branch with no owning sign-off is refused.
+ * The owner is the floor that declared the branch, and any floor whose gated sign-off named it.
+ * A CLEAN sign-off on a different floor that did not declare or name the branch does not count.
+ * A promote branch with no owning sign-off is refused.
  */
 function assertOwnedSha(floors: Floor[], branch: string, sha: string): void {
   const owners = ownersOf(floors, branch);
@@ -339,7 +395,9 @@ export function assertRefPromotable(
   if (!branch || branch.toLowerCase() === "head") {
     return { ok: false, error: "explicit branch does not resolve" };
   }
-  if (!branchIsPromote(binding, branch)) return { ok: true, sha: sha || "" };
+  const kind = branchClass(binding, branch);
+  if (kind === "unclassified") return { ok: false, error: "promote branch is not declared" };
+  if (kind === "feature") return { ok: true, sha: sha || "" };
   let tip = String(sha || "").trim();
   if (!/^[0-9a-f]{40}$/.test(tip)) {
     const read = branchCommit(cwd, branch);
@@ -355,20 +413,4 @@ export function assertRefPromotable(
     };
   }
   return { ok: true, sha: tip };
-}
-
-/**
- * Exact-sha check for a floor-bound repo. A repo with no floor record is not checked.
- * The sha must be signed by the floor that owns `branch`, not by whichever bound floor passes first.
- * An unresolvable floor mapping throws.
- */
-export function assertRepoCommitPromotable(
-  projectId: string,
-  repo: string,
-  sha: string,
-  branch = "",
-): void {
-  const binding = classifyRepoBinding(projectId, repo);
-  const gate = assertRefPromotable(binding, repo, branch ? `refs/heads/${branch}` : "refs/heads/", sha);
-  if (!gate.ok) throw new HttpError(409, gate.error);
 }
