@@ -4,6 +4,11 @@ import { clearSession, getExpiresAt } from '../lib/auth'
 import { useNotify } from '../lib/NotifyContext'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import {
+  readSettingsScene,
+  writeSettingsScene,
+  type SettingsScene,
+} from '../lib/settingsScene'
+import {
   clearAppCache,
   getMobileSafeTop,
   getStoredTheme,
@@ -46,39 +51,6 @@ import { fetchFormaStatus, hubRowCopy, type FormaStatus } from '../lib/formaApi'
 import { WebhookHealthPanel } from './WebhookHealthPanel'
 import type { PresentRequest } from '../lib/chatTypes'
 import { fetchWebhookHealth } from '../lib/webhookHealthApi'
-
-type SettingsScene =
-  | 'hub'
-  | 'appearance'
-  | 'server'
-  | 'pin'
-  | 'sudo'
-  | 'cursor'
-  | 'callbackAuth'
-  | 'webhooks'
-  | 'usage'
-  | 'notifications'
-  | 'email'
-  | 'setup'
-  | 'unity'
-  | 'wireguard'
-  | 'cloudflare'
-  | 'mcp'
-  | 'git'
-  | 'activity'
-  | 'security'
-  | 'services'
-  | 'storage'
-  | 'session'
-  | 'share'
-  | 'voice'
-  | 'recursive'
-  | 'bots'
-  | 'clearChats'
-  | 'clearBotChats'
-  | 'forma'
-  | 'about'
-  | 'cloudAgents'
 
 type HubRow = {
   id: SettingsScene
@@ -170,7 +142,10 @@ export function SettingsTab({
   onOpenUsage?: () => void
   onPresent?: (req: PresentRequest) => void
 }) {
-  const [scene, setScene] = useState<SettingsScene>('hub')
+  const [scene, setScene] = useState<SettingsScene>(() => readSettingsScene())
+  useEffect(() => {
+    writeSettingsScene(scene)
+  }, [scene])
   const [theme, setThemeState] = useState<ThemeMode>(() => getStoredTheme())
   const [safeTop, setSafeTopState] = useState(() => getMobileSafeTop())
   const [showAccess, setShowAccessState] = useState(() => readShowAccess())
