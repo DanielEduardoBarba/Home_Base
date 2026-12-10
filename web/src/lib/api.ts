@@ -701,7 +701,6 @@ export const api = {
         endpoint: string
         lanHost: string
         lanCidr: string
-        dns: string
         vpnCidr: string
         serverAddress: string
       } | null

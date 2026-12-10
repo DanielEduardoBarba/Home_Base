@@ -14,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { HttpError } from "./auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { listIpv4Interfaces, lanHost, vpnHost } from "./network";
@@ -31,10 +31,6 @@ function wgDir(): string {
   return process.env.HB_WG_DIR?.trim() || "/etc/wireguard";
 }
 
-/** WireGuard state root; read at call time so a test can point HOMEBASE_RUNTIME at a temp dir. */
-function runtimeRoot(): string {
-  return resolve(process.env.HOMEBASE_RUNTIME?.trim() || RUNTIME_DIR);
-}
 const SYSCTL_FORWARD = "/etc/sysctl.d/99-homebase-wireguard.conf";
 const SYSCTL_VPN = "/etc/sysctl.d/99-homebase-vpn.conf";
 
@@ -62,7 +58,7 @@ export type WgState = {
 };
 
 function stateDir(): string {
-  return join(runtimeRoot(), "wireguard");
+  return join(RUNTIME_DIR, "wireguard");
 }
 
 function clientsDir(): string {

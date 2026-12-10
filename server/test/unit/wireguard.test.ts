@@ -1,8 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import {
+import { join, resolve, sep } from "node:path";
+
+// RUNTIME_DIR is fixed when config is first imported, and static imports are
+// hoisted above env assignments. Set a temp runtime before the dynamic import
+// so this file cannot bind the live checkout when it is the first importer.
+const isolatedRuntime = mkdtempSync(join(tmpdir(), "hb-wg-runtime-"));
+const savedEnv = {
+  HB_WG_DIR: process.env.HB_WG_DIR,
+  HOMEBASE_RUNTIME: process.env.HOMEBASE_RUNTIME,
+};
+process.env.HOMEBASE_RUNTIME = isolatedRuntime;
+
+const {
   buildClientConf,
   buildServerConf,
   getWireguardClientConfig,
@@ -12,13 +23,16 @@ import {
   parseServerConf,
   sanitizeClientId,
   sanitizeIface,
-} from "../../src/wireguard";
+} = await import("../../src/wireguard");
+const { RUNTIME_DIR } = await import("../../src/config");
 
 const tempDirs: string[] = [];
-const savedEnv = {
-  HB_WG_DIR: process.env.HB_WG_DIR,
-  HOMEBASE_RUNTIME: process.env.HOMEBASE_RUNTIME,
-};
+
+function isUnderTmp(path: string): boolean {
+  const root = resolve(path);
+  const tmp = resolve(tmpdir());
+  return root === tmp || root.startsWith(`${tmp}${sep}`);
+}
 
 afterEach(() => {
   for (const key of ["HB_WG_DIR", "HOMEBASE_RUNTIME"] as const) {
@@ -26,6 +40,10 @@ afterEach(() => {
     else process.env[key] = savedEnv[key];
   }
   for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  rmSync(isolatedRuntime, { recursive: true, force: true });
+  if (resolve(RUNTIME_DIR) !== resolve(isolatedRuntime) && isUnderTmp(RUNTIME_DIR)) {
+    rmSync(join(RUNTIME_DIR, "wireguard"), { recursive: true, force: true });
+  }
 });
 
 describe("wireguard helpers", () => {
@@ -134,17 +152,25 @@ describe("client config DNS", () => {
   });
 
   test("existing peer whose stored dns is a LAN address still gets public DNS", () => {
+    const root = resolve(RUNTIME_DIR);
+    const tmp = resolve(tmpdir());
+    const underTmp = isUnderTmp(root);
+    if (!underTmp) {
+      throw new Error(
+        `RUNTIME_DIR ${root} is not under os.tmpdir() (${tmp}); refusing to write WireGuard state`,
+      );
+    }
+    expect(underTmp).toBe(true);
+
     const wgDir = mkdtempSync(join(tmpdir(), "hb-wg-conf-"));
-    const runtime = mkdtempSync(join(tmpdir(), "hb-wg-runtime-"));
-    tempDirs.push(wgDir, runtime);
+    const dir = join(root, "wireguard");
+    tempDirs.push(wgDir, dir);
     process.env.HB_WG_DIR = wgDir;
-    process.env.HOMEBASE_RUNTIME = runtime;
     // Fixed test key; getWireguardClientConfig derives the server public key from it via wg pubkey.
     writeFileSync(
       join(wgDir, "wg0.conf"),
       "[Interface]\nPrivateKey = wM8Zkf+oRlp9wa5/HDSRIOMfy2ojFf0FA5DGm5SKAEc=\n",
     );
-    const dir = join(runtime, "wireguard");
     mkdirSync(join(dir, "clients"), { recursive: true });
     writeFileSync(
       join(dir, "state.json"),
