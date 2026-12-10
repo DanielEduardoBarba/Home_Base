@@ -22,10 +22,9 @@
   "devDependencies": {
     "@types/bun": "latest",
     "@types/jpeg-js": "^0.3.7",
-    "@typescript-eslint/parser": "7.18.0",
-    "eslint": "8.57.1",
+    "@typescript-eslint/parser": "8.75.0",
+    "eslint": "9.39.5",
     "jscpd": "4.0.5",
-    "knip": "5.61.3",
     "typescript": "^5.8.2"
   }
 }

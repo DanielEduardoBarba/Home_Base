@@ -60,7 +60,7 @@ export function isSecretShaped(text: string): boolean {
  */
 export function scrubEvidenceRef(
   ref: string,
-  source: "human" | "bot" = "human",
+  source: "human" | "bot" | "system" = "human",
 ): string {
   const t = String(ref || "");
   if (!isSecretShaped(t)) return scrubText(t);

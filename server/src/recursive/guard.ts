@@ -901,6 +901,12 @@ export function buildTightSandboxArgv(opts: {
   hiddenPaths?: string[];
   network: boolean;
   readOnlyGit?: boolean;
+  /** Mount the project read-only. Quality scans use this so repo config cannot write. */
+  readOnlyRepo?: boolean;
+  /** Extra host paths mounted read-only at the same path (node, the tool dir). */
+  extraRoBind?: string[];
+  /** Names removed after --clearenv so the runtime does not keep them. */
+  unsetEnv?: string[];
   /** Root + setpriv needs CAP_SETUID; dropping all caps makes that combination fail. */
   keepCaps?: boolean;
   /** Host directory containing proxy.sock, bind-mounted at /run/homebase-egress. */
@@ -924,17 +930,28 @@ export function buildTightSandboxArgv(opts: {
   if (scratchParent && scratchParent !== "/" && scratchParent !== parent && scratchParent !== cwd) {
     args.push("--tmpfs", scratchParent);
   }
-  args.push("--bind", cwd, cwd);
-  if (opts.readOnlyGit) {
-    const gitDir = join(cwd, ".git");
-    if (existsSync(gitDir)) args.push("--ro-bind", gitDir, gitDir);
+  if (opts.readOnlyRepo) {
+    args.push("--ro-bind", cwd, cwd);
   } else {
-    // The whole .git stays writable so commits work. Overlay config and hooks
-    // only in that case: a second ro-bind cannot create a file inside an
-    // already read-only .git.
-    roBindGitMetadata(args, cwd, scratch);
+    args.push("--bind", cwd, cwd);
+    if (opts.readOnlyGit) {
+      const gitDir = join(cwd, ".git");
+      if (existsSync(gitDir)) args.push("--ro-bind", gitDir, gitDir);
+    } else {
+      // The whole .git stays writable so commits work. Overlay config and hooks
+      // only in that case: a second ro-bind cannot create a file inside an
+      // already read-only .git.
+      roBindGitMetadata(args, cwd, scratch);
+    }
   }
   args.push("--bind", scratch, scratch);
+  for (const extra of opts.extraRoBind || []) {
+    const target = resolve(extra);
+    if (!target || target === "/" || !existsSync(target)) continue;
+    if (target === cwd || target.startsWith(`${cwd}/`)) continue;
+    if (target === scratch || target.startsWith(`${scratch}/`)) continue;
+    args.push("--ro-bind", target, target);
+  }
   if (opts.egressDir && existsSync(opts.egressDir)) {
     args.push("--bind", opts.egressDir, "/run/homebase-egress");
   }
@@ -948,6 +965,9 @@ export function buildTightSandboxArgv(opts: {
     for (const [key, value] of Object.entries(opts.env || {})) {
       if (!key || key.includes("=") || value.includes("\0")) continue;
       args.push("--setenv", key, value);
+    }
+    for (const name of opts.unsetEnv || []) {
+      if (name && !name.includes("=")) args.push("--unsetenv", name);
     }
   }
   const gitDir = join(cwd, ".git");

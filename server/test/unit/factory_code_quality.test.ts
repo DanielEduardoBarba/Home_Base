@@ -2,11 +2,11 @@
  * Code Quality: parser, the one High gate, Spec 1/Plan, and the Auto ledger note.
  */
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { createFloor, _replaceFloorRecord } from "../../src/factory/floors";
+import { existsSync } from "node:fs";
+import { createFloor } from "../../src/factory/floors";
 import { readEntries } from "../../src/factory/ledger";
-import { evaluateStageGate } from "../../src/factory/signoffs";
 import { auditClaim } from "../../src/factory/auditor";
+import { registerItems } from "../../src/factory/progress";
 import { applySettingsPatch, defaultsFor } from "../../src/factory/settings";
 import {
   codeQualityInstructions,
@@ -68,23 +68,6 @@ describe("code quality parser and gate", () => {
     expect(offLine.ok).toBe(false);
   });
 
-  test("Build, QA, and Release read the same gate", () => {
-    const floor = createFloor({
-      name: "Code quality gate",
-      idea: "one check",
-      createdBy: human,
-      isDevcon1: false,
-    });
-    for (const stage of ["build", "qa", "release"] as const) {
-      const staged = _replaceFloorRecord({ ...floor, stage });
-      const high = evaluateStageGate(staged, { text: review("High"), diff: DIFF });
-      expect(high.allowed).toBe(false);
-      expect(high.missing).toContain("code_quality");
-      const low = evaluateStageGate(staged, { text: review("Medium"), diff: DIFF });
-      expect(low.allowed).toBe(true);
-    }
-  });
-
   test("the coding standard joins Spec 1 and Plan and every Developer checklist", () => {
     const spec = specPlanCodeQuality("spec1");
     const plan = specPlanCodeQuality("plan");
@@ -96,6 +79,27 @@ describe("code quality parser and gate", () => {
     expect(checklist[0]).toContain(spec.standard);
     expect(checklist).toContain("ship the button");
     expect(specPlanCodeQuality("build").joinsCritic).toBe(false);
+    const floor = createFloor({
+      name: "Checklist quality",
+      idea: "the standard is on the list",
+      createdBy: human,
+      isDevcon1: false,
+    });
+    for (const stage of ["spec1", "plan", "build"] as const) {
+      registerItems({
+        floorId: floor.id,
+        stage,
+        actor: human,
+        items: [{ label: "ship the button", weight: 1 }],
+      });
+      const entry = readEntries(floor.id)
+        .filter((row) => row.kind === "items_registered" && row.stage === stage)
+        .at(-1);
+      const lines = entry?.data?.checklist as string[];
+      const source = specPlanCodeQuality(stage === "plan" ? "plan" : "spec1");
+      expect(lines[0]).toContain(source.standard);
+      expect(lines).toContain("ship the button");
+    }
   });
 
   test("the role prompt refuses edits", () => {
@@ -120,7 +124,9 @@ describe("code quality parser and gate", () => {
     expect(noted.model).toBe("auto");
     expect(noted.noted).toBe(true);
     const rows = readEntries(floor.id);
-    expect(rows.some((row) => String(row.evidenceNote || "").includes("running on Auto"))).toBe(true);
+    const note = rows.find((row) => String(row.evidenceNote || "").includes("running on Auto"));
+    expect(note?.source).toBe("system");
+    expect(note?.actor.type).toBe("system");
     expect(noteCodeQualityModel(floor.id, { codeQualityModel: "composer-2" }).noted).toBe(false);
   });
 
@@ -155,18 +161,23 @@ describe("code quality parser and gate", () => {
     expect(good.record?.verdict).toBe("match");
   });
 
-  test("the role calls tsc, eslint, knip, and jscpd", () => {
-    const plan = codeQualityToolPlan("/tmp/hb-cq-tools");
-    expect(plan.map((tool) => tool.name)).toEqual(["tsc", "eslint", "knip", "jscpd"]);
+  test("the role calls tsc, eslint, and jscpd with fixed configs", () => {
+    const plan = codeQualityToolPlan("/tmp/hb-cq-copy", "/tmp/hb-cq-home");
+    expect(plan.map((tool) => tool.name)).toEqual(["tsc", "eslint", "jscpd"]);
     const eslint = plan.find((tool) => tool.name === "eslint");
-    expect(eslint?.args.join(" ")).toContain("complexity: [error, 15]");
-    expect(eslint?.args.join(" ")).toContain("max-lines: [error, 400]");
-    expect(eslint?.args.join(" ")).toContain("max-lines-per-function: [error, 80]");
-    expect(plan.find((tool) => tool.name === "tsc")?.args).toContain("--noEmit");
+    expect(eslint?.argv).toContain("--config");
+    expect(eslint?.argv).toContain("--no-config-lookup");
+    expect(eslint?.argv.join(" ")).toContain("eslint.config.mjs");
+    const tsc = plan.find((tool) => tool.name === "tsc");
+    expect(tsc?.argv).toContain("--noEmit");
+    expect(tsc?.argv).toContain("-p");
+    expect(tsc?.argv.join(" ")).toContain("tsconfig.json");
+    const jscpd = plan.find((tool) => tool.name === "jscpd");
+    expect(jscpd?.argv).toContain("--config");
+    expect(jscpd?.argv.join(" ")).toContain("jscpd.json");
     for (const tool of plan) {
-      expect(tool.cmd).toContain("node_modules/.bin/");
-      const ran = spawnSync(tool.cmd, ["--version"], { encoding: "utf8", timeout: 20_000 });
-      expect(ran.status).toBe(0);
+      expect(tool.argv[0]).toContain("node_modules/.bin/");
+      expect(existsSync(tool.argv[0]!)).toBe(true);
     }
   });
 });

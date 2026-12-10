@@ -19,6 +19,7 @@ import type { Actor, FloorStage } from "./floors";
 import { getFloor, _replaceFloorRecord, scrubFloor } from "./floors";
 import { appendEntry, readEntries, verifyChain, type EvidenceRef, type LedgerEntry } from "./ledger";
 import { isSecretShaped, scrubText } from "./scrub";
+import { developerChecklist, specPlanCodeQuality } from "./code_quality";
 import { DEFAULT_STAGE_WEIGHTS } from "./settings";
 
 export type ProgressItemStatus = "open" | "verified" | "failed";
@@ -210,6 +211,16 @@ export function registerItems(input: RegisterItemsInput): ProgressItem[] {
   return writeRegisteredItems(input);
 }
 
+/** Spec 1 and Plan copy the coding standard onto the Developer checklist. */
+function qualityChecklist(stage: FloorStage, labels: string[]): string[] | null {
+  if (stage !== "spec1" && stage !== "plan" && stage !== "build") return null;
+  const spec = specPlanCodeQuality("spec1");
+  const plan = specPlanCodeQuality("plan");
+  const source = stage === "plan" ? plan : spec;
+  if (!source.standard) return null;
+  return developerChecklist(labels);
+}
+
 /** Shared writer. Callers enforce who may register. */
 export function writeRegisteredItems(input: RegisterItemsInput): ProgressItem[] {
   const floor = getFloor(input.floorId);
@@ -262,6 +273,7 @@ export function writeRegisteredItems(input: RegisterItemsInput): ProgressItem[] 
   }
   writeStore(store);
 
+  const checklist = qualityChecklist(input.stage, created.map((item) => item.label));
   const entry = appendEntry({
     floorId: floor.id,
     kind: "items_registered",
@@ -272,6 +284,7 @@ export function writeRegisteredItems(input: RegisterItemsInput): ProgressItem[] 
     data: {
       itemIds: created.map((i) => i.id),
       weights: created.map((i) => i.weight),
+      ...(checklist ? { checklist } : {}),
     },
     source: who.type === "bot" ? "bot" : "human",
   });

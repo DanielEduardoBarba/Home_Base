@@ -10,7 +10,7 @@ import { appendEntry, readEntries, verifyChain, type EvidenceRef } from "./ledge
 import { getProgress } from "./progress";
 import type { FloorSettings } from "./settings";
 import { scrubText } from "./scrub";
-import { stageReadsCodeQuality } from "./code_quality";
+import { loadCodeQualityGate } from "./code_quality";
 
 export type SignoffRole =
   | "diamond1"
@@ -170,10 +170,7 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
  * When diamond*Required is on and the Floor is on that diamond stage,
  * the matching human sign-off must exist.
  */
-export function evaluateStageGate(
-  floor: Floor,
-  review?: { text: string; diff: string },
-): {
+export function evaluateStageGate(floor: Floor): {
   allowed: boolean;
   reason?: string;
   missing?: string[];
@@ -192,12 +189,10 @@ export function evaluateStageGate(
   if (floor.stage === "diamond2" && settings.diamond2Required && !roles.has("diamond2")) {
     missing.push("diamond2");
   }
-  if (review) {
-    const quality = stageReadsCodeQuality(floor.stage, review.text, review.diff);
-    if (quality.blocked) {
-      missing.push("code_quality");
-      return { allowed: false, reason: quality.reason, missing };
-    }
+  const quality = loadCodeQualityGate(floor);
+  if (quality.blocked) {
+    missing.push("code_quality");
+    return { allowed: false, reason: quality.reason, missing };
   }
 
   if (missing.length) {

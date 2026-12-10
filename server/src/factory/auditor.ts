@@ -24,7 +24,7 @@ import { appendClaim, exactCommitSha, readClaims, type ClaimRecord, type ClaimVe
 import { markItemEscalated, writeRegisteredItems, type ProgressItem } from "./progress";
 import type { FloorSettings } from "./settings";
 import { capText, scrubText } from "./scrub";
-import { parseCodeQualityReview } from "./code_quality";
+import { openHighBlocks, reviewBuildLoop } from "./code_quality";
 
 /** Fix-and-retry notices after a gap. The next gap escalates. */
 export const GAP_RETRY_LIMIT = 2;
@@ -507,12 +507,10 @@ function assessStoredQa(floor: Floor, commitSha: string, input: AuditClaimInput)
 }
 
 function judgeCodeQuality(input: AuditClaimInput): { verdict: ClaimVerdict; evidenceShows: string } {
-  const parsed = parseCodeQualityReview(String(input.claim || ""), String(input.dev?.diff || ""));
-  if (!parsed.ok) return { verdict: "unverified", evidenceShows: parsed.reason };
-  if (parsed.findings.some((row) => row.severity === "High")) {
-    return { verdict: "gap", evidenceShows: "open High code-quality finding" };
-  }
-  return { verdict: "match", evidenceShows: parsed.verdict };
+  const gate = openHighBlocks(String(input.claim || ""), String(input.dev?.diff || ""));
+  if (gate.verdict == null) return { verdict: "unverified", evidenceShows: gate.reason };
+  if (gate.blocked) return { verdict: "gap", evidenceShows: gate.reason };
+  return { verdict: "match", evidenceShows: gate.verdict };
 }
 
 function judgeQa(input: AuditClaimInput): { verdict: ClaimVerdict; evidenceShows: string } {
@@ -624,6 +622,13 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
   const evidenceRef = capText(scrubText(rawEvidenceRef(input.evidence)));
   const judged = judge({ ...input, step, ask, claim }, evidenceRef);
   const commitSha = input.commitSha == null || input.commitSha === "" ? "" : exactCommitSha(input.commitSha);
+  if (CODE_QUALITY_STEPS.has(step)) {
+    reviewBuildLoop(floor, {
+      head: commitSha,
+      text: String(input.claim || ""),
+      diff: input.dev && typeof input.dev.diff === "string" ? input.dev.diff : "",
+    });
+  }
   if (!commitSha) {
     if (judged.verdict === "match") {
       judged.verdict = "unverified";

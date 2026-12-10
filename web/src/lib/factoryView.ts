@@ -142,15 +142,6 @@ export const FACTORY_ADD_ROLES = [
 
 const REPEATABLE_ROLES = new Set(['developer', 'qa_tester'])
 
-/** Where Code Quality sits beside the existing roles. Not a second runner. */
-export const FACTORY_FLOW = [
-  { stage: 'spec1', roles: ['spec_writer', 'code_quality'] },
-  { stage: 'plan', roles: ['planner', 'code_quality'] },
-  { stage: 'build', roles: ['developer', 'qa_tester', 'code_quality'] },
-  { stage: 'qa', roles: ['qa_manager', 'qa_tester', 'code_quality'] },
-  { stage: 'release', roles: ['release', 'code_quality'] },
-] as const
-
 export function roleLabel(role: string): string {
   const key = String(role || '').trim()
   if (ROLE_TITLES[key]) return ROLE_TITLES[key]

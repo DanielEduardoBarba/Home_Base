@@ -97,6 +97,8 @@ export type LedgerEntry = {
   crossCheck?: LedgerCrossCheck;
   prevHash: string;
   hash: string;
+  /** Set when a system actor wrote the row. Human and bot rows omit it. */
+  source?: "system";
 };
 
 export type AppendEntryInput = {
@@ -115,7 +117,7 @@ export type AppendEntryInput = {
   /** Phase 2 reserves; phase 1 never self-fills. Pass-through only. */
   crossCheck?: LedgerCrossCheck;
   /** Affects secret-shaped evidence refs: human → 400, bot → [redacted]. */
-  source?: "human" | "bot";
+  source?: "human" | "bot" | "system";
   ts?: number;
 };
 
@@ -193,7 +195,7 @@ function scrubEntryFields(
   LedgerEntry,
   "ask" | "claim" | "evidence" | "evidenceNote" | "data" | "step"
 > {
-  const source = input.source === "bot" ? "bot" : "human";
+  const source = input.source === "bot" || input.source === "system" ? input.source : "human";
   const evidence: EvidenceRef[] = [];
   for (const ev of input.evidence || []) {
     let ref: string;
@@ -326,6 +328,7 @@ export function appendEntry(input: AppendEntryInput): LedgerEntry {
       prevHash,
       ...scrubbed,
       ...(input.stage ? { stage: input.stage } : {}),
+      ...(input.source === "system" ? { source: "system" as const } : {}),
       ...(input.cost ? { cost: input.cost } : {}),
       ...(input.retries != null ? { retries: input.retries } : {}),
       // Phase 1 reserves crossCheck; never self-fill — only persist if caller passed it.

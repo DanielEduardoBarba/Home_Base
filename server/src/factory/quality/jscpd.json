@@ -1,0 +1,7 @@
+{
+  "minLines": 5,
+  "reporters": ["console"],
+  "absolute": false,
+  "gitignore": false,
+  "blame": false
+}
