@@ -10,7 +10,7 @@ import { appendEntry, readEntries, verifyChain, type EvidenceRef } from "./ledge
 import { getProgress } from "./progress";
 import type { FloorSettings } from "./settings";
 import { scrubText } from "./scrub";
-import { loadCodeQualityGate } from "./code_quality";
+import { loadCodeQualityGate, resolvePromotedCommit } from "./code_quality";
 
 export type SignoffRole =
   | "diamond1"
@@ -113,6 +113,10 @@ export type RecordSignoffInput = {
   evidence?: EvidenceRef[];
   /** pass fills an empty stage. fail and reopen do not. */
   verdict?: "pass" | "fail" | "reopen";
+  /** Commit being promoted. Not the working tree HEAD. */
+  commit?: string;
+  /** refs/heads name. Not HEAD. Used when commit is omitted. */
+  branch?: string;
 };
 
 /** Append a signoff ledger entry when the gate allows it. */
@@ -131,7 +135,9 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
     throw new HttpError(409, gate.reason || "sign-off refused");
   }
   if (input.stage === "build" || input.stage === "qa" || input.stage === "release") {
-    const stageGate = evaluateStageGate({ ...floor, stage: input.stage });
+    const promoted = resolvePromotedCommit(floor, { commit: input.commit, branch: input.branch });
+    if (!promoted.ok) throw new HttpError(409, promoted.reason);
+    const stageGate = evaluateStageGate({ ...floor, stage: input.stage }, promoted.sha);
     if (!stageGate.allowed) {
       throw new HttpError(409, stageGate.reason || "code quality review required");
     }
@@ -176,7 +182,7 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
  * recordSignoff calls this with the stage being signed off. That is the live
  * path that marks those stages done. The Floor Manager stub is not that path.
  */
-export function evaluateStageGate(floor: Floor): {
+export function evaluateStageGate(floor: Floor, promoted = ""): {
   allowed: boolean;
   reason?: string;
   missing?: string[];
@@ -195,7 +201,7 @@ export function evaluateStageGate(floor: Floor): {
   if (floor.stage === "diamond2" && settings.diamond2Required && !roles.has("diamond2")) {
     missing.push("diamond2");
   }
-  const quality = loadCodeQualityGate(floor);
+  const quality = loadCodeQualityGate(floor, promoted);
   if (quality.blocked) {
     missing.push("code_quality");
     return { allowed: false, reason: quality.reason, missing };

@@ -116,6 +116,13 @@ function requireFloor(id: string): Floor {
   return floor;
 }
 
+function promoted(body: Record<string, unknown>): { commit?: string; branch?: string } {
+  return {
+    ...(body.commit != null ? { commit: String(body.commit) } : {}),
+    ...(body.branch != null ? { branch: String(body.branch) } : {}),
+  };
+}
+
 function stageOf(raw: unknown): FloorStage {
   const stage = String(raw || "").trim() as FloorStage;
   if (!STAGES.has(stage)) throw new HttpError(400, "stage required");
@@ -602,6 +609,7 @@ export function registerFactoryRoutes(app: Hono): void {
           evidence,
           evidenceNote: reason,
           verdict: verdict === "reopen" ? "reopen" : "fail",
+          ...promoted(body),
         });
         return c.json({ ...signed, verdict, item });
       }
@@ -621,6 +629,7 @@ export function registerFactoryRoutes(app: Hono): void {
           evidence,
           verdict: "pass",
           ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
+          ...promoted(body),
         });
         return c.json({ ...signed, verdict: "pass", item });
       }
@@ -632,6 +641,7 @@ export function registerFactoryRoutes(app: Hono): void {
         evidence,
         verdict: "pass",
         ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
+        ...promoted(body),
       });
       return c.json({ ...signed, verdict: "pass" });
     }
@@ -642,6 +652,7 @@ export function registerFactoryRoutes(app: Hono): void {
       ...(body.stage ? { stage: stageOf(body.stage) } : {}),
       ...(Array.isArray(body.evidence) ? { evidence: body.evidence as never } : {}),
       ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
+      ...promoted(body),
     });
     return c.json(result);
   });

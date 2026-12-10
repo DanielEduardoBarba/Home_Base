@@ -10,12 +10,44 @@ import { listFloorBots } from "../../src/factory/bots";
 import { createFloor, getFloor, listFloors, _resetFloorsForTests } from "../../src/factory/floors";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { _setCodeQualityRepoForTests, reviewBuildLoop } from "../../src/factory/code_quality";
 import { getProgress, _resetProgressForTests } from "../../src/factory/progress";
 import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
 
 const PASSWORD = "Factory-routes-auth-ok-1!";
 const SECRET = "sk-abcdefghijklmnopqrstuvwx";
 const report = [{ type: "report", kind: "qa_report", ref: "reports/qa.txt" }];
+
+function seedCleanReview(floorId: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "hb-cq-seed-"));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src", "ready.ts"), "export const ready = 1;\n");
+  const git = (args: string[]) => {
+    const ran = spawnSync(
+      "git",
+      ["-C", dir, "-c", "commit.gpgsign=false", "-c", "user.email=t@example.com", "-c", "user.name=Test", ...args],
+      { encoding: "utf8" },
+    );
+    if (ran.status !== 0) throw new Error(ran.stderr || ran.stdout);
+  };
+  git(["init", "-q"]);
+  git(["add", "."]);
+  git(["commit", "-q", "-m", "clean"]);
+  const sha = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+  _setCodeQualityRepoForTests(floorId, dir);
+  const floor = getFloor(floorId);
+  if (!floor) throw new Error("missing floor");
+  reviewBuildLoop(floor, {
+    head: sha,
+    text: JSON.stringify({ verdict: "CLEAN", findings: [] }),
+    diff: "",
+  });
+  return sha;
+}
 
 beforeEach(() => {
   _resetFloorsForTests();
@@ -381,38 +413,42 @@ describe("factory routes mutations", () => {
       isDevcon1: false,
     });
     const floorId = ((await created.json()) as { floor: { id: string } }).floor.id;
+    const sha = seedCleanReview(floorId);
     const registered = await req("POST", `/api/factory/floors/${floorId}/items`, session.token, {
-      stage: "plan",
+      stage: "build",
       items: [{ label: "API", weight: 40 }],
     });
     expect(registered.status).toBe(200);
     const itemId = ((await registered.json()) as { items: Array<{ id: string }> }).items[0]!.id;
     const verified = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
-      stage: "plan",
+      stage: "build",
       itemId,
       role: "qa",
       verdict: "pass",
+      commit: sha,
       evidence: report,
     });
     expect(verified.status).toBe(200);
-    expect(getProgress(floorId).percentVerified).toBe(5);
+    expect(getProgress(floorId).percentVerified).toBe(35);
 
     const bare = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
-      stage: "plan",
+      stage: "build",
       itemId,
       role: "qa",
       verdict: "fail",
+      commit: sha,
       reason: "regressed",
     });
     expect(bare.status).toBe(400);
-    expect(getProgress(floorId).percentVerified).toBe(5);
+    expect(getProgress(floorId).percentVerified).toBe(35);
     expect(getProgress(floorId).drops).toHaveLength(0);
 
     const dropped = await req("POST", `/api/factory/floors/${floorId}/signoffs`, session.token, {
-      stage: "plan",
+      stage: "build",
       itemId,
       role: "qa",
       verdict: "fail",
+      commit: sha,
       reason: "API regression",
       evidence: report,
     });

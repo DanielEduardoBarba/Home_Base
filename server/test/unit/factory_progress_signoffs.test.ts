@@ -29,7 +29,12 @@ import {
   recordSignoff,
   evaluateStageGate,
 } from "../../src/factory/signoffs";
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getFloor } from "../../src/factory/floors";
+import { _setCodeQualityRepoForTests, reviewBuildLoop } from "../../src/factory/code_quality";
 
 const actor = { type: "human" as const, id: "dan" };
 const human = verifiedHumanFromSession({ sub: "dan" });
@@ -37,6 +42,33 @@ const evidence = [{ type: "file" as const, ref: "evidence/check.txt" }];
 const qaReport = [
   { type: "report" as const, kind: "qa_report" as const, ref: "reports/qa.txt" },
 ];
+function seedCleanReview(floorId: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "hb-cq-seed-"));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src", "ready.ts"), "export const ready = 1;\n");
+  const git = (args: string[]) => {
+    const ran = spawnSync(
+      "git",
+      ["-C", dir, "-c", "commit.gpgsign=false", "-c", "user.email=t@example.com", "-c", "user.name=Test", ...args],
+      { encoding: "utf8" },
+    );
+    if (ran.status !== 0) throw new Error(ran.stderr || ran.stdout);
+  };
+  git(["init", "-q"]);
+  git(["add", "."]);
+  git(["commit", "-q", "-m", "clean"]);
+  const sha = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+  _setCodeQualityRepoForTests(floorId, dir);
+  const floor = getFloor(floorId);
+  if (!floor) throw new Error("missing floor");
+  reviewBuildLoop(floor, {
+    head: sha,
+    text: JSON.stringify({ verdict: "CLEAN", findings: [] }),
+    diff: "",
+  });
+  return sha;
+}
+
 const opsReport = [
   { type: "report" as const, kind: "ops_report" as const, ref: "reports/ops.txt" },
 ];
@@ -345,12 +377,14 @@ describe("factory progress + sign-offs", () => {
     ).toThrow(/QA or Ops report/);
     expect(readEntries(f.id).filter((e) => e.kind === "signoff")).toHaveLength(0);
 
+    const sha = seedCleanReview(f.id);
     recordSignoff({
       floorId: f.id,
       role: "stage",
-      stage: "plan",
+      stage: "qa",
       actor: human,
       evidence: opsReport,
+      commit: sha,
     });
     const signoffs = readEntries(f.id).filter((e) => e.kind === "signoff");
     expect(signoffs).toHaveLength(1);
