@@ -14,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { HttpError } from "./auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { listIpv4Interfaces, lanHost, vpnHost } from "./network";
@@ -26,7 +26,15 @@ export const DEFAULT_LISTEN_PORT = 51820;
 export const DEFAULT_VPN_CIDR = "10.6.0.0/24";
 export const DEFAULT_SERVER_ADDR = "10.6.0.1/24";
 
-const WG_DIR = "/etc/wireguard";
+/** Server conf dir; HB_WG_DIR overrides it (tests point it at a temp dir). */
+function wgDir(): string {
+  return process.env.HB_WG_DIR?.trim() || "/etc/wireguard";
+}
+
+/** WireGuard state root; read at call time so a test can point HOMEBASE_RUNTIME at a temp dir. */
+function runtimeRoot(): string {
+  return resolve(process.env.HOMEBASE_RUNTIME?.trim() || RUNTIME_DIR);
+}
 const SYSCTL_FORWARD = "/etc/sysctl.d/99-homebase-wireguard.conf";
 const SYSCTL_VPN = "/etc/sysctl.d/99-homebase-vpn.conf";
 
@@ -54,7 +62,7 @@ export type WgState = {
 };
 
 function stateDir(): string {
-  return join(RUNTIME_DIR, "wireguard");
+  return join(runtimeRoot(), "wireguard");
 }
 
 function clientsDir(): string {
@@ -66,7 +74,7 @@ function statePath(): string {
 }
 
 function confPath(iface: string): string {
-  return join(WG_DIR, `${iface}.conf`);
+  return join(wgDir(), `${iface}.conf`);
 }
 
 function unitName(iface: string): string {
@@ -558,9 +566,9 @@ function serverPublicKeyFromConf(iface: string): string | null {
 }
 
 function writeServerConf(iface: string, text: string): void {
-  mkdirSync(WG_DIR, { recursive: true, mode: 0o700 });
+  mkdirSync(wgDir(), { recursive: true, mode: 0o700 });
   try {
-    chmodSync(WG_DIR, 0o700);
+    chmodSync(wgDir(), 0o700);
   } catch {
     /* ignore */
   }
@@ -670,9 +678,9 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
   const state = loadState();
   const ifaceCandidates = new Set<string>();
   if (state?.iface) ifaceCandidates.add(state.iface);
-  if (existsSync(WG_DIR)) {
+  if (existsSync(wgDir())) {
     try {
-      for (const name of readdirSync(WG_DIR)) {
+      for (const name of readdirSync(wgDir())) {
         if (name.endsWith(".conf"))
           ifaceCandidates.add(name.replace(/\.conf$/, ""));
       }

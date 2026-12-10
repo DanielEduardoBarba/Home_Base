@@ -1,5 +1,4 @@
-import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +13,20 @@ import {
   sanitizeClientId,
   sanitizeIface,
 } from "../../src/wireguard";
+
+const tempDirs: string[] = [];
+const savedEnv = {
+  HB_WG_DIR: process.env.HB_WG_DIR,
+  HOMEBASE_RUNTIME: process.env.HOMEBASE_RUNTIME,
+};
+
+afterEach(() => {
+  for (const key of ["HB_WG_DIR", "HOMEBASE_RUNTIME"] as const) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
+  for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
 
 describe("wireguard helpers", () => {
   test("sanitizeIface accepts wg0", () => {
@@ -121,36 +134,17 @@ describe("client config DNS", () => {
   });
 
   test("existing peer whose stored dns is a LAN address still gets public DNS", () => {
-    // The server public key comes from root-only /etc/wireguard, so re-run in a user namespace
-    // with a fake server conf bound over it.
-    if (process.env.HB_WG_TEST_FAKE_ETC !== "1") {
-      const fakeEtc = mkdtempSync(join(tmpdir(), "hb-wg-etc-"));
-      const key = spawnSync("wg", ["genkey"], { encoding: "utf8" });
-      expect(key.status).toBe(0);
-      writeFileSync(join(fakeEtc, "wg0.conf"), `[Interface]\nPrivateKey = ${key.stdout.trim()}\n`);
-      const r = spawnSync(
-        "unshare",
-        [
-          "-rm",
-          "bash",
-          "-c",
-          'mount --bind "$1" /etc/wireguard && shift && exec "$@"',
-          "bash",
-          fakeEtc,
-          process.execPath,
-          "test",
-          import.meta.path,
-        ],
-        { encoding: "utf8", env: { ...process.env, HB_WG_TEST_FAKE_ETC: "1" } },
-      );
-      expect(r.status, r.stdout + r.stderr).toBe(0);
-      expect(r.stdout + r.stderr).toMatch(/\(pass\) client config DNS > existing peer whose stored dns/);
-      expect(r.stdout + r.stderr).not.toContain("(fail)");
-      rmSync(fakeEtc, { recursive: true, force: true });
-      return;
-    }
-
-    const dir = join(process.env.HOMEBASE_RUNTIME!, "wireguard");
+    const wgDir = mkdtempSync(join(tmpdir(), "hb-wg-conf-"));
+    const runtime = mkdtempSync(join(tmpdir(), "hb-wg-runtime-"));
+    tempDirs.push(wgDir, runtime);
+    process.env.HB_WG_DIR = wgDir;
+    process.env.HOMEBASE_RUNTIME = runtime;
+    // Fixed test key; getWireguardClientConfig derives the server public key from it via wg pubkey.
+    writeFileSync(
+      join(wgDir, "wg0.conf"),
+      "[Interface]\nPrivateKey = wM8Zkf+oRlp9wa5/HDSRIOMfy2ojFf0FA5DGm5SKAEc=\n",
+    );
+    const dir = join(runtime, "wireguard");
     mkdirSync(join(dir, "clients"), { recursive: true });
     writeFileSync(
       join(dir, "state.json"),
