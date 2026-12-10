@@ -8,7 +8,9 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { HttpError } from "./auth";
 import { RUNTIME_DIR } from "./config";
+import { assertRepoCommitPromotable } from "./factory/code_quality_gate";
 
 const BASE_PROTECTED = ["development", "development_grok", "main", "master"];
 
@@ -72,4 +74,28 @@ export function explicitPushPlan(
   const remote = opts.remote || "origin";
   const refspec = `refs/heads/${dest}:refs/heads/${dest}`;
   return { args: ["push", "-u", remote, refspec], dest, refspec };
+}
+
+/** The branch tip, never HEAD, must be the signed CLEAN commit for this checkout. */
+export function assertBranchTipPromotable(
+  cwd: string,
+  branch: string,
+): { ok: true; sha: string } | { ok: false; error: string } {
+  const tip = spawnSync("git", ["-C", cwd, "rev-parse", "--verify", `refs/heads/${branch}`], {
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  const sha = String(tip.stdout || "").trim();
+  if (tip.status !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
+    return { ok: false, error: "explicit branch does not resolve" };
+  }
+  try {
+    assertRepoCommitPromotable(cwd, sha);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof HttpError ? err.message : "no gated sign-off for this commit",
+    };
+  }
+  return { ok: true, sha };
 }

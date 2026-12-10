@@ -15,7 +15,9 @@ import { join } from "node:path";
 import { HttpError } from "../auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
 import { isVerifiedHumanActor } from "./actor";
-import type { Actor, FloorStage } from "./floors";
+import type { Actor, Floor, FloorStage } from "./floors";
+import { floorRepo } from "./code_quality_gate";
+import { branchCommit } from "./code_quality_sandbox";
 import { getFloor, _replaceFloorRecord, scrubFloor } from "./floors";
 import { appendEntry, readEntries, verifyChain, type EvidenceRef, type LedgerEntry } from "./ledger";
 import { isSecretShaped, scrubText } from "./scrub";
@@ -651,12 +653,27 @@ function buildHistory(
   });
 }
 
+/** A branch sign-off is done only while refs/heads/<name> is still that commit. */
+function signoffCoversTip(floor: Floor | null, entry: LedgerEntry): boolean {
+  const stage = entry.stage;
+  if (stage !== "build" && stage !== "qa" && stage !== "release") return true;
+  const data = entry.data as { commit?: string; branch?: string } | undefined;
+  const branch = String(data?.branch || "").trim();
+  if (!branch) return true;
+  const commit = String(data?.commit || "").trim();
+  if (!commit || !floor) return false;
+  const repo = floorRepo(floor);
+  if (!repo) return false;
+  return branchCommit(repo, branch) === commit;
+}
+
 function buildStages(
   stages: FloorStage[],
   items: ProgressItem[],
   drops: ProgressDrop[],
   entries: ReturnType<typeof readEntries>,
   computed: ComputeProgressResult,
+  floor: Floor | null,
 ): StageProgress[] {
   return stages.map((stage) => {
     const stageItems = items.filter((i) => i.stage === stage);
@@ -677,7 +694,12 @@ function buildStages(
       stageItems.length > 0 && stageItems.every((i) => i.status === "verified");
     let status: StageStatus = "not_started";
     if (stageItems.length > 0) status = "in_progress";
-    if (latest && !laterDrop && (stageItems.length === 0 || allVerified)) {
+    if (
+      latest &&
+      !laterDrop &&
+      signoffCoversTip(floor, latest) &&
+      (stageItems.length === 0 || allVerified)
+    ) {
       status = "done";
     }
     const role = latest
@@ -784,7 +806,7 @@ export function getProgress(
     items: items.map((i) => ({ ...i })),
     drops,
     eta: computeEta(etaEvents, verifiedWeight, totalWeight),
-    stages: buildStages(stageList, allItems, drops, entries, computed),
+    stages: buildStages(stageList, allItems, drops, entries, computed, floor),
     history: buildHistory(
       allItems,
       events,

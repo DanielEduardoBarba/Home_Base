@@ -134,9 +134,13 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
   if (!gate.allowed) {
     throw new HttpError(409, gate.reason || "sign-off refused");
   }
+  let promotedSha = "";
+  let promotedBranch = "";
   if (input.stage === "build" || input.stage === "qa" || input.stage === "release") {
     const promoted = resolvePromotedCommit(floor, { commit: input.commit, branch: input.branch });
     if (!promoted.ok) throw new HttpError(409, promoted.reason);
+    promotedSha = promoted.sha;
+    promotedBranch = promoted.branch;
     const stageGate = evaluateStageGate({ ...floor, stage: input.stage }, promoted.sha);
     if (!stageGate.allowed) {
       throw new HttpError(409, stageGate.reason || "code quality review required");
@@ -149,7 +153,9 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
     kind: "signoff",
     actor: who,
     ...(input.stage ? { stage: input.stage } : {}),
-    evidence,
+    evidence: promotedSha
+      ? [...evidence, { type: "commit", ref: promotedSha }]
+      : evidence,
     evidenceNote:
       input.evidenceNote != null
         ? scrubText(String(input.evidenceNote))
@@ -157,6 +163,8 @@ export function recordSignoff(input: RecordSignoffInput): SignoffResult {
     data: {
       role: String(input.role),
       ...(input.verdict ? { verdict: input.verdict } : {}),
+      ...(promotedSha ? { commit: promotedSha } : {}),
+      ...(promotedBranch ? { branch: promotedBranch } : {}),
     },
     source: "human",
   });

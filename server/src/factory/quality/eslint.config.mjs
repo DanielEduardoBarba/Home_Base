@@ -2,6 +2,7 @@ import tsParser from "@typescript-eslint/parser";
 
 /** Fixed Code Quality config. Scans pass this file with --config and --no-config-lookup. */
 export default [
+  { ignores: ["**/node_modules/**", "**/.git/**"] },
   {
     files: ["**/*.{js,mjs,cjs,ts,tsx,jsx}"],
     languageOptions: {

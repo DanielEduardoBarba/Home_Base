@@ -34,7 +34,7 @@ import {
 } from "./workspace";
 import { validateBranchName } from "./git";
 import { gitEnvCheck, runOperatorCmd } from "./operator_git_env";
-import { explicitPushPlan } from "./operator_push";
+import { assertBranchTipPromotable, explicitPushPlan } from "./operator_push";
 import { repairProjectOwnership } from "./project_owner";
 
 /** Unity-oriented .gitignore for fresh MCP workspaces (HB-U-04). */
@@ -945,6 +945,8 @@ export function createGithubRepoFromWorkspace(opts: {
     }
     const plan = explicitPushPlan(branch, { allowProtected: true });
     if ("error" in plan) return plainError(plan.error);
+    const signed = assertBranchTipPromotable(cwd, plan.dest);
+    if (!signed.ok) return plainError(signed.error);
     const pushed = run("git", plan.args, { cwd, timeoutMs: 300_000 });
     if (pushed.code !== 0) {
       return {

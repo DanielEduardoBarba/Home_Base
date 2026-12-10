@@ -21,6 +21,7 @@ import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
 import type { Actor, Floor } from "./floors";
 import { getFloor, _replaceFloorRecord } from "./floors";
 import { readClaims } from "./claims";
+import { assertCommitPromotable } from "./code_quality_gate";
 import { appendEntry, type LedgerEntry } from "./ledger";
 import { EVALUATE_FLOOR_ACTION_CALL_SITES, evaluateFloorAction } from "./policy";
 import { isSecretShaped, scrubText } from "./scrub";
@@ -231,7 +232,11 @@ function flagOn(raw: unknown): boolean {
   return raw === true || raw === "true";
 }
 
-function assertNoMutation(input: Record<string, unknown>): void {
+function executionRequested(input: Record<string, unknown>): boolean {
+  return flagOn(input.execute) || input.dryRun === false;
+}
+
+function assertNoMutation(input: Record<string, unknown>, holdExecute = false): void {
   if (
     flagOn(input.force) ||
     flagOn(input.forcePush) ||
@@ -242,7 +247,10 @@ function assertNoMutation(input: Record<string, unknown>): void {
   ) {
     throw new HttpError(403, "force-push, deletes, and history rewrites are refused");
   }
-  if (flagOn(input.execute) || input.dryRun === false || flagOn(input.push)) {
+  if (!holdExecute && (flagOn(input.execute) || input.dryRun === false || flagOn(input.push))) {
+    throw new HttpError(403, "phase 4 is dry-run only");
+  }
+  if (holdExecute && flagOn(input.push)) {
     throw new HttpError(403, "phase 4 is dry-run only");
   }
   const git = input.git;
@@ -378,7 +386,8 @@ export function planRelease(input: {
   const floor = loadFloor(String(input.floorId || ""));
   const actor = assertHuman(input.actor);
   const body = input as Record<string, unknown>;
-  assertNoMutation(body);
+  const executing = executionRequested(body);
+  assertNoMutation(body, executing);
   assertTarget(floor, body);
   if (input.rollbackTag != null && String(input.rollbackTag).trim() !== "") {
     throw new HttpError(400, "rollback tag is chosen by the server");
@@ -388,6 +397,8 @@ export function planRelease(input: {
   const integrationBranch = cleanBranch(input.integrationBranch);
   const commit = cleanCommit(input.commit);
   assertAuditor(floor.id, commit);
+  assertCommitPromotable(floor, commit);
+  if (executing) throw new HttpError(403, "phase 4 is dry-run only");
   const fingerprint = fingerprints(input.fingerprint);
   const cost = cleanCost(input.cost);
 

@@ -17,6 +17,7 @@ import { createStubRoles, type StubScript } from "../../src/recursive/stub";
 import { DEFAULT_SETTINGS, resolveRecursiveOptions } from "../../src/recursive/settings";
 import { SCOPE_ITEM_ID, type RecursiveOptions } from "../../src/recursive/types";
 import { makeFixture, sh, type Fixture } from "./_recursive_fixture";
+import { signCleanCommit } from "../helpers/floor_repo";
 
 let fx: Fixture;
 beforeEach(() => {
@@ -913,6 +914,9 @@ describe("job start never mutates the user's REAL checkout (Fix 3)", () => {
     expect(existsSync(join(fx.repo, "docs", "upstream.md"))).toBe(false);
     expect(readFileSync(join(fx.repo, "presence-app.txt"), "utf8")).toBe("untracked only\n");
     sh(fx.repo, "rm", ["presence-app.txt"]);
+    sh(fx.repo, "git", ["fetch", "origin"]);
+    const upstream = sh(fx.repo, "git", ["rev-parse", "refs/remotes/origin/main"]).trim();
+    signCleanCommit(fx.repo, upstream);
     const ok = fastForwardCheckout(fx.repo);
     expect(ok.pulled).toBe(true);
     expect(existsSync(join(fx.repo, "docs", "upstream.md"))).toBe(true);

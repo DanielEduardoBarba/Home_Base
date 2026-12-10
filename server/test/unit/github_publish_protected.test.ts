@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import { PROJECTS_PATH } from "../../src/config";
 import { _setGithubRunnerForTests, createGithubRepoFromWorkspace } from "../../src/github";
 import { runOperatorCmd } from "../../src/operator_git_env";
+import { signCleanCommit } from "../helpers/floor_repo";
 
 function git(cwd: string, args: string[]): void {
   const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", ...args], {
@@ -67,6 +68,8 @@ test("HEAD planted at main publishes development branches and does not push main
     writeFileSync(join(repo, "README"), "hi\n");
     git(repo, ["add", "README"]);
     git(repo, ["commit", "-m", "init"]);
+    const sha = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    signCleanCommit(repo, sha, "pub-main");
     git(repo, ["symbolic-ref", "HEAD", "refs/heads/main"]);
     const result = publish(repo, remote, "pub-main");
     expect(result.ok).toBe(true);
@@ -133,6 +136,8 @@ test("a fresh empty remote allows development and development_grok", () => {
     writeFileSync(join(repo, "README"), "hi\n");
     git(repo, ["add", "README"]);
     git(repo, ["commit", "-m", "init"]);
+    const sha = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    signCleanCommit(repo, sha, "pub-empty");
     expect(ls(remote)).toBe("");
     const result = publish(repo, remote, "pub-empty");
     expect(result.ok).toBe(true);

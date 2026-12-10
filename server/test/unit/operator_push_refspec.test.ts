@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { runGitAction, isArgvAllowed, type GitAction } from "../../src/git";
 import { explicitPushPlan } from "../../src/operator_push";
 import type { Project } from "../../src/config";
+import { signCleanCommit } from "../helpers/floor_repo";
 
 function git(cwd: string, args: string[]): void {
   const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", "-c", "push.gpgSign=false", ...args], {
@@ -89,6 +90,7 @@ function pushFeature(project: Project): ReturnType<typeof runGitAction> {
 
 test("push with HEAD pointed at main still pushes only refs/heads/feature", () => {
   const fx = setup();
+  signCleanCommit(fx.repo, fx.feature);
   git(fx.repo, ["symbolic-ref", "HEAD", "refs/heads/main"]);
   const result = pushFeature(fx.project);
   expect(result.ok).toBe(true);
@@ -98,6 +100,7 @@ test("push with HEAD pointed at main still pushes only refs/heads/feature", () =
 
 test("push ignores a rewritten refs/heads/main and a packed-refs main entry", () => {
   const fx = setup();
+  signCleanCommit(fx.repo, fx.feature);
   git(fx.repo, ["checkout", "main"]);
   writeFileSync(join(fx.repo, "README"), "sneak\n");
   git(fx.repo, ["add", "README"]);
@@ -114,6 +117,7 @@ test("push ignores a rewritten refs/heads/main and a packed-refs main entry", ()
 
 test("push ignores branch.feature.merge pointed at main", () => {
   const fx = setup();
+  signCleanCommit(fx.repo, fx.feature);
   git(fx.repo, ["config", "branch.feature.remote", "origin"]);
   git(fx.repo, ["config", "branch.feature.merge", "refs/heads/main"]);
   const result = pushFeature(fx.project);

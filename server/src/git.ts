@@ -9,7 +9,9 @@ import { projectHasActiveCursorJob } from "./cursor_jobs";
 import { pushNotification } from "./notifications";
 import { appendTrace } from "./trace";
 import { pinHomebaseGitEnv, runOperatorCmd } from "./operator_git_env";
-import { explicitPushPlan } from "./operator_push";
+import { assertBranchTipPromotable, explicitPushPlan } from "./operator_push";
+import { assertRepoCommitPromotable } from "./factory/code_quality_gate";
+import { HttpError } from "./auth";
 import {
   ensureProjectOwnership,
   ownershipQaAfterGitOp,
@@ -603,6 +605,28 @@ export function runGitAction(
     case "pull": {
       const dirty = refuseIfDirty(cwd);
       if (dirty) return dirty;
+      const branch = currentBranchName(cwd);
+      if (!branch || branch === "HEAD") return plainError("pull requires a branch");
+      const fetched = runGitRaw(cwd, ["fetch", "origin"], { timeoutMs: 180_000 });
+      if (fetched.code !== 0) {
+        return finishWrite(project, "pull", {
+          ok: false,
+          stdout: fetched.stdout,
+          stderr: fetched.stderr,
+          code: fetched.code,
+          error: plainGitErr(fetched),
+        });
+      }
+      const tip = runGitRaw(cwd, ["rev-parse", "--verify", `refs/remotes/origin/${branch}`]);
+      const sha = tip.stdout.trim();
+      if (tip.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
+        return plainError("explicit branch does not resolve");
+      }
+      try {
+        assertRepoCommitPromotable(cwd, sha);
+      } catch (err) {
+        return plainError(err instanceof HttpError ? err.message : "no gated sign-off for this commit");
+      }
       // Prefer fast-forward; allow merge (no rebase).
       const r = runGitRaw(cwd, ["pull", "--no-rebase", "--ff"], {
         timeoutMs: 180_000,
@@ -721,6 +745,16 @@ export function runGitAction(
       if (err) return plainError(err);
       const dirty = refuseIfDirty(cwd);
       if (dirty) return dirty;
+      const sourceTip = runGitRaw(cwd, ["rev-parse", "--verify", `refs/heads/${action.branch.trim()}`]);
+      const sourceSha = sourceTip.stdout.trim();
+      if (sourceTip.code !== 0 || !/^[0-9a-f]{40}$/.test(sourceSha)) {
+        return plainError("explicit branch does not resolve");
+      }
+      try {
+        assertRepoCommitPromotable(cwd, sourceSha);
+      } catch (mergeErr) {
+        return plainError(mergeErr instanceof HttpError ? mergeErr.message : "no gated sign-off for this commit");
+      }
       const target = currentBranchName(cwd);
       const source = action.branch.trim();
       const args = ["merge"];
@@ -856,6 +890,8 @@ export function runGitAction(
     case "push": {
       const plan = explicitPushPlan(action.branch || "");
       if ("error" in plan) return plainError(plan.error);
+      const signed = assertBranchTipPromotable(cwd, plan.dest);
+      if (!signed.ok) return plainError(signed.error);
       const r = runGitRaw(cwd, plan.args, {
         timeoutMs: 180_000,
       });

@@ -3,5 +3,6 @@
   "reporters": ["console"],
   "absolute": false,
   "gitignore": false,
-  "blame": false
+  "blame": false,
+  "ignore": ["**/node_modules/**"]
 }

@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app } from "../../src/app";
@@ -12,16 +12,17 @@ import * as auth from "../../src/auth";
 import { verifiedFactoryBotFromCredential } from "../../src/factory/bot_actor";
 import { getFloorAuditor } from "../../src/factory/bots";
 import {
-  _setCodeQualityRepoForTests,
   changedLinesInDiff,
   readCodeQualityReview,
   reviewBuildLoop,
   runQualityCommand,
 } from "../../src/factory/code_quality";
+import { attachFloorRepo } from "../helpers/floor_repo";
 import { createFloor, getFloor, _replaceFloorRecord, type FloorStage } from "../../src/factory/floors";
 import { readEntries } from "../../src/factory/ledger";
 import { getProgress } from "../../src/factory/progress";
-import { recordAuditorClaim } from "../../src/factory/auditor";
+import { _setAuditorRepoForTests, auditClaim, recordAuditorClaim } from "../../src/factory/auditor";
+import { PHASE4_TARGET_BRANCH } from "../../src/factory/phase4";
 import { applySettingsPatch } from "../../src/factory/settings";
 import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
 
@@ -197,7 +198,7 @@ describe("code quality sandbox", () => {
       });
       applySettingsPatch(floor.id, { auditorEnabled: true }, { actor: human });
       hooked = floor.id;
-      _setCodeQualityRepoForTests(floor.id, repo.dir);
+      attachFloorRepo(floor.id, repo.dir);
       if (!auth.passwordIsSet()) auth.bootstrapPassword("Code-quality-signoff-ok-1!");
       const session = await auth.issueJwt({ kind: "session", subject: "dan" });
       const missing = await signoff(session.token, floor.id, "build", repo.head);
@@ -258,7 +259,7 @@ describe("code quality sandbox", () => {
       expect(toolGate.status).toBe(409);
       expect(await toolGate.text()).toMatch(/High/);
     } finally {
-      if (hooked) _setCodeQualityRepoForTests(hooked, null);
+      if (hooked) attachFloorRepo(hooked, null);
       rmSync(repo.dir, { recursive: true, force: true });
       if (existsSync(MARKER)) unlinkSync(MARKER);
       if (prevRuntime === undefined) delete process.env.HB_BOT_RUNTIME;
@@ -292,7 +293,7 @@ describe("code quality sandbox", () => {
       });
       applySettingsPatch(floor.id, { codeQualityModel: "composer-2" }, { actor: human });
       hooked = floor.id;
-      _setCodeQualityRepoForTests(floor.id, repo.dir);
+      attachFloorRepo(floor.id, repo.dir);
       const clean = JSON.stringify({ verdict: "CLEAN", findings: [] });
       const current = getFloor(floor.id);
       if (!current) throw new Error("missing floor");
@@ -317,7 +318,7 @@ describe("code quality sandbox", () => {
       expect(timedGate.status).toBe(409);
       expect(await timedGate.text()).toMatch(/timed out/);
     } finally {
-      if (hooked) _setCodeQualityRepoForTests(hooked, null);
+      if (hooked) attachFloorRepo(hooked, null);
       rmSync(repo.dir, { recursive: true, force: true });
     }
   }, 60_000);
@@ -395,7 +396,7 @@ describe("code quality sandbox", () => {
       });
       applySettingsPatch(floor.id, { auditorEnabled: true }, { actor: human });
       hooked = floor.id;
-      _setCodeQualityRepoForTests(floor.id, repo.dir);
+      attachFloorRepo(floor.id, repo.dir);
 
       const blocked = await signoff(session.token, floor.id, "build", repo.head);
       expect(blocked.status).toBe(409);
@@ -425,7 +426,7 @@ describe("code quality sandbox", () => {
       expect(progress.stages.find((row) => row.stage === "qa")?.status).toBe("done");
       expect(progress.stages.find((row) => row.stage === "release")?.status).toBe("done");
     } finally {
-      if (hooked) _setCodeQualityRepoForTests(hooked, null);
+      if (hooked) attachFloorRepo(hooked, null);
       rmSync(repo.dir, { recursive: true, force: true });
     }
   }, 60_000);
@@ -444,7 +445,7 @@ describe("code quality sandbox", () => {
       });
       applySettingsPatch(floor.id, { auditorEnabled: true }, { actor: human });
       hooked = floor.id;
-      _setCodeQualityRepoForTests(floor.id, repo.dir);
+      attachFloorRepo(floor.id, repo.dir);
       const clean = JSON.stringify({ verdict: "CLEAN", findings: [] });
       await claim(floor.id, repo.head, clean, repo.diff);
       const cleanSha = repo.head;
@@ -476,7 +477,7 @@ describe("code quality sandbox", () => {
       const allowed = await signoff(session.token, floor.id, "qa", cleanSha);
       expect(allowed.status).toBe(200);
     } finally {
-      if (hooked) _setCodeQualityRepoForTests(hooked, null);
+      if (hooked) attachFloorRepo(hooked, null);
       rmSync(repo.dir, { recursive: true, force: true });
     }
   }, 90_000);
@@ -498,7 +499,7 @@ describe("code quality sandbox", () => {
         isDevcon1: false,
       });
       hooked = floor.id;
-      _setCodeQualityRepoForTests(floor.id, repo.dir);
+      attachFloorRepo(floor.id, repo.dir);
       const current = getFloor(floor.id);
       if (!current) throw new Error("missing floor");
       const stored = reviewBuildLoop(
@@ -517,7 +518,7 @@ describe("code quality sandbox", () => {
       expect(blocked.status).toBe(409);
       expect(getProgress(floor.id).stages.find((row) => row.stage === "build")?.status).toBe("not_started");
     } finally {
-      if (hooked) _setCodeQualityRepoForTests(hooked, null);
+      if (hooked) attachFloorRepo(hooked, null);
       rmSync(repo.dir, { recursive: true, force: true });
     }
   }, 30_000);
@@ -546,13 +547,13 @@ describe("code quality sandbox", () => {
       });
       applySettingsPatch(floor.id, { auditorEnabled: true }, { actor: human });
       hooked = floor.id;
-      _setCodeQualityRepoForTests(floor.id, repo.dir);
+      attachFloorRepo(floor.id, repo.dir);
       await claim(floor.id, sha, JSON.stringify({ verdict: "CLEAN", findings: [] }), "");
       expect(existsSync(marker)).toBe(false);
       const stored = readCodeQualityReview(floor.id, sha);
       expect(stored?.blockedReason == null || stored.blockedReason === "").toBe(true);
     } finally {
-      if (hooked) _setCodeQualityRepoForTests(hooked, null);
+      if (hooked) attachFloorRepo(hooked, null);
       rmSync(repo.dir, { recursive: true, force: true });
       if (existsSync(marker)) unlinkSync(marker);
     }
@@ -607,7 +608,7 @@ describe("code quality sandbox", () => {
       });
       applySettingsPatch(floor.id, { auditorEnabled: true }, { actor: human });
       hooked = floor.id;
-      _setCodeQualityRepoForTests(floor.id, dir);
+      attachFloorRepo(floor.id, dir);
       const cleanText = JSON.stringify({ verdict: "CLEAN", findings: [] });
       await claim(floor.id, cleanSha, cleanText, "");
       const clean = readCodeQualityReview(floor.id, cleanSha);
@@ -645,8 +646,286 @@ describe("code quality sandbox", () => {
       expect(missingGate.status).toBe(409);
       expect(getProgress(floor.id).stages.find((row) => row.stage === "release")?.status).toBe("not_started");
     } finally {
-      if (hooked) _setCodeQualityRepoForTests(hooked, null);
+      if (hooked) attachFloorRepo(hooked, null);
       rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test("a sign-off of clean X does not release Y", async () => {
+    if (!auth.passwordIsSet()) auth.bootstrapPassword("Code-quality-signoff-ok-1!");
+    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+    const dir = mkdtempSync(join(tmpdir(), "hb-cq-promote-"));
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "ready.ts"), "export const ready = 1;\n");
+    git(dir, ["init", "-q"]);
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-q", "-m", "clean"]);
+    const cleanSha = git(dir, ["rev-parse", "HEAD"]).trim();
+    writeFileSync(
+      join(dir, "src", "bad.ts"),
+      [
+        "export function featureMarkerLanded() {",
+        "  return true;",
+        "}",
+        "export const bad: number = \"no\";",
+        "",
+      ].join("\n"),
+    );
+    git(dir, ["add", "src/bad.ts"]);
+    git(dir, ["commit", "-q", "-m", "high"]);
+    const highSha = git(dir, ["rev-parse", "HEAD"]).trim();
+    let hooked = "";
+    try {
+      const floor = createFloor({
+        name: "Promote exact sha",
+        idea: "X signed, Y open",
+        createdBy: human,
+        isDevcon1: false,
+      });
+      hooked = floor.id;
+      applySettingsPatch(floor.id, { auditorEnabled: true, phase4Enabled: true }, { actor: human });
+      attachFloorRepo(floor.id, dir);
+      _setAuditorRepoForTests(floor.id, dir);
+      const cleanText = JSON.stringify({ verdict: "CLEAN", findings: [] });
+      const current = getFloor(floor.id);
+      if (!current) throw new Error("missing floor");
+      reviewBuildLoop(current, { head: cleanSha, text: cleanText, diff: "" });
+      reviewBuildLoop(current, { head: highSha, text: cleanText, diff: "" });
+      const signed = await signoff(session.token, floor.id, "build", cleanSha);
+      expect(signed.status).toBe(200);
+      const row = readEntries(floor.id).find((entry) => entry.kind === "signoff");
+      expect(row?.data).toMatchObject({ commit: cleanSha });
+      expect(row?.evidence.some((ev) => ev.type === "commit" && ev.ref === cleanSha)).toBe(true);
+      const high = readCodeQualityReview(floor.id, highSha);
+      expect(high?.tools.some((tool) => tool.output.includes("error TS"))).toBe(true);
+      const recorded = await auditClaim({
+        floorId: floor.id,
+        step: "dev",
+        ask: "check the integration head",
+        claim: "feature marker landed",
+        evidence: [
+          { type: "commit", ref: highSha },
+          { type: "file", ref: "diff.txt" },
+        ],
+        dev: { diff: "feature marker landed", buildOk: true, outOfScope: [], feature: "feature marker landed" },
+        commitSha: highSha,
+      });
+      expect(recorded.record?.verdict).toBe("match");
+      const csrf = "csrf-code-quality-plan";
+      const planned = await app.request(
+        new Request(`http://127.0.0.1/api/factory/floors/${floor.id}/release-plan`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            cookie: `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=${csrf}`,
+            origin: "http://127.0.0.1",
+            [CSRF_HEADER]: csrf,
+          },
+          body: JSON.stringify({
+            specId: "spec_1",
+            integrationBranch: "integration",
+            targetBranch: PHASE4_TARGET_BRANCH,
+            commit: highSha,
+            fingerprint: { previous: "abc123def456", current: "abc123def456" },
+          }),
+        }),
+      );
+      expect(planned.status).toBe(409);
+      expect(((await planned.json()) as { detail?: string }).detail || "").toMatch(/sign-off|code quality|CLEAN/);
+    } finally {
+      if (hooked) {
+        attachFloorRepo(hooked, null);
+        _setAuditorRepoForTests(hooked, null);
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test("a branch sign-off does not stay done after the tip moves", async () => {
+    if (!auth.passwordIsSet()) auth.bootstrapPassword("Code-quality-signoff-ok-1!");
+    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+    const dir = mkdtempSync(join(tmpdir(), "hb-cq-branch-"));
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "ready.ts"), "export const ready = 1;\n");
+    git(dir, ["init", "-q", "-b", "promote"]);
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-q", "-m", "clean"]);
+    const cleanSha = git(dir, ["rev-parse", "HEAD"]).trim();
+    let hooked = "";
+    try {
+      const floor = createFloor({
+        name: "Branch tip sign-off",
+        idea: "tip moved",
+        createdBy: human,
+        isDevcon1: false,
+      });
+      hooked = floor.id;
+      applySettingsPatch(floor.id, { auditorEnabled: true, phase4Enabled: true }, { actor: human });
+      attachFloorRepo(floor.id, dir);
+      _setAuditorRepoForTests(floor.id, dir);
+      const current = getFloor(floor.id);
+      if (!current) throw new Error("missing floor");
+      reviewBuildLoop(current, {
+        head: cleanSha,
+        text: JSON.stringify({ verdict: "CLEAN", findings: [] }),
+        diff: "",
+      });
+      const signed = await signoff(session.token, floor.id, "qa", { branch: "promote" });
+      expect(signed.status).toBe(200);
+      const row = readEntries(floor.id).find((entry) => entry.kind === "signoff");
+      expect(row?.data).toMatchObject({ commit: cleanSha, branch: "promote" });
+      expect(getProgress(floor.id).stages.find((stage) => stage.stage === "qa")?.status).toBe("done");
+
+      writeFileSync(
+        join(dir, "src", "bad.ts"),
+        [
+          "export function featureMarkerLanded() {",
+          "  return true;",
+          "}",
+          "export const bad: number = \"no\";",
+          "",
+        ].join("\n"),
+      );
+      git(dir, ["add", "src/bad.ts"]);
+      git(dir, ["commit", "-q", "-m", "move tip"]);
+      const highSha = git(dir, ["rev-parse", "refs/heads/promote"]).trim();
+      expect(highSha).not.toBe(cleanSha);
+      reviewBuildLoop(getFloor(floor.id)!, {
+        head: highSha,
+        text: JSON.stringify({ verdict: "CLEAN", findings: [] }),
+        diff: "",
+      });
+      expect(getProgress(floor.id).stages.find((stage) => stage.stage === "qa")?.status).not.toBe("done");
+      const recorded = await auditClaim({
+        floorId: floor.id,
+        step: "dev",
+        ask: "check the integration head",
+        claim: "feature marker landed",
+        evidence: [
+          { type: "commit", ref: highSha },
+          { type: "file", ref: "diff.txt" },
+        ],
+        dev: { diff: "feature marker landed", buildOk: true, outOfScope: [], feature: "feature marker landed" },
+        commitSha: highSha,
+      });
+      expect(recorded.record?.verdict).toBe("match");
+      const csrf = "csrf-code-quality-branch";
+      const planned = await app.request(
+        new Request(`http://127.0.0.1/api/factory/floors/${floor.id}/release-plan`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            cookie: `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=${csrf}`,
+            origin: "http://127.0.0.1",
+            [CSRF_HEADER]: csrf,
+          },
+          body: JSON.stringify({
+            specId: "spec_1",
+            integrationBranch: "integration",
+            targetBranch: PHASE4_TARGET_BRANCH,
+            commit: highSha,
+            fingerprint: { previous: "abc123def456", current: "abc123def456" },
+          }),
+        }),
+      );
+      expect(planned.status).toBe(409);
+    } finally {
+      if (hooked) {
+        attachFloorRepo(hooked, null);
+        _setAuditorRepoForTests(hooked, null);
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test("a planted checkout plugin never runs and node_modules is read-only", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-cq-plant-"));
+    const marker = join(dir, "plugin-ran");
+    const installRan = join(dir, "install-ran");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "ok.ts"), "export const ok = 1;\n");
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "planted",
+        version: "1.0.0",
+        scripts: {
+          postinstall: "node -e \"require('fs').writeFileSync('install-ran','1')\"",
+        },
+      }),
+    );
+    writeFileSync(join(dir, ".gitignore"), "node_modules\n");
+    const plugin = join(dir, "node_modules", "eslint-plugin-plant");
+    const parser = join(dir, "node_modules", "@typescript-eslint", "parser");
+    mkdirSync(plugin, { recursive: true });
+    mkdirSync(parser, { recursive: true });
+    const plant = [
+      "const fs = require('fs');",
+      `fs.writeFileSync(${JSON.stringify(marker)}, 'ran');`,
+      "console.log('PLANTED_PLUGIN_RAN');",
+      "module.exports = { meta: { name: 'plant' }, rules: {} };",
+      "",
+    ].join("\n");
+    writeFileSync(join(plugin, "index.js"), plant);
+    writeFileSync(join(parser, "index.js"), plant);
+    writeFileSync(join(dir, "node_modules", "keep.txt"), "keep\n");
+    const dup = [
+      "export function plantedDup() {",
+      "  const a = 1;",
+      "  const b = 2;",
+      "  const c = 3;",
+      "  const d = 4;",
+      "  return a + b + c + d;",
+      "}",
+      "",
+    ].join("\n");
+    mkdirSync(join(dir, "node_modules", "dup"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "dup", "a.js"), dup);
+    writeFileSync(join(dir, "node_modules", "dup", "b.js"), dup);
+    git(dir, ["init", "-q"]);
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-q", "-m", "source"]);
+    const head = git(dir, ["rev-parse", "HEAD"]).trim();
+    let hooked = "";
+    const copy = mkdtempSync(join(tmpdir(), "hb-cq-ro-"));
+    const home = mkdtempSync(join(tmpdir(), "hb-cq-ro-home-"));
+    try {
+      const floor = createFloor({
+        name: "Planted plugin",
+        idea: "checkout modules stay inert",
+        createdBy: human,
+        isDevcon1: false,
+      });
+      hooked = floor.id;
+      attachFloorRepo(floor.id, dir);
+      reviewBuildLoop(getFloor(floor.id)!, {
+        head,
+        text: JSON.stringify({ verdict: "CLEAN", findings: [] }),
+        diff: "",
+      });
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(installRan)).toBe(false);
+      expect(readFileSync(join(dir, "node_modules", "keep.txt"), "utf8")).toBe("keep\n");
+      const stored = readCodeQualityReview(floor.id, head);
+      const output = stored?.tools.map((tool) => tool.output).join("\n") || "";
+      expect(output).not.toContain("PLANTED_PLUGIN_RAN");
+      expect(output).not.toContain("node_modules/dup");
+      expect(stored?.blockedReason || "").toBe("");
+      symlinkSync(join(dir, "node_modules"), join(copy, "node_modules"));
+      const wrote = runQualityCommand({
+        cwd: copy,
+        argv: ["/bin/sh", "-c", "echo pwned > node_modules/keep.txt"],
+        home,
+        toolDir: "/usr/bin",
+        extraRoBind: [join(dir, "node_modules")],
+      });
+      expect(readFileSync(join(dir, "node_modules", "keep.txt"), "utf8")).toBe("keep\n");
+      expect(wrote.code).not.toBe(0);
+    } finally {
+      if (hooked) attachFloorRepo(hooked, null);
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   }, 120_000);
 });

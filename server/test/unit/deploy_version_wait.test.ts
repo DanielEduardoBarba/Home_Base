@@ -387,8 +387,8 @@ describe("failure notice tells the truth", () => {
 });
 
 describe("VERSION", () => {
-  test("is 1.29.11", () => {
-    expect(readFileSync(join(REPO, "VERSION"), "utf8").trim()).toBe("1.29.11");
+  test("is 1.29.12", () => {
+    expect(readFileSync(join(REPO, "VERSION"), "utf8").trim()).toBe("1.29.12");
   });
 });
 

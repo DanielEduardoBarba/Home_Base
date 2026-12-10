@@ -32,7 +32,8 @@ export {
 export type { QualityCommand, QualityDeps, QualityToolRun, ToolFinding } from "./code_quality_sandbox";
 
 export {
-  _setCodeQualityRepoForTests,
+  assertCommitPromotable,
+  assertRepoCommitPromotable,
   loadCodeQualityGate,
   readCodeQualityReview,
   resolvePromotedCommit,

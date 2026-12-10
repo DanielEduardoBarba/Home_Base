@@ -11,6 +11,10 @@ import * as auth from "../../src/auth";
 import { HttpError } from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
 import { _setAuditorRepoForTests, auditClaim } from "../../src/factory/auditor";
+import { reviewBuildLoop } from "../../src/factory/code_quality";
+import { attachFloorRepo } from "../helpers/floor_repo";
+import { recordSignoff } from "../../src/factory/signoffs";
+import { verifiedHumanFromSession } from "../../src/factory/session_actor";
 import { _resetClaimsForTests, readClaims } from "../../src/factory/claims";
 import { createFloor, getFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
@@ -105,7 +109,10 @@ async function seedAuditor(
   applySettingsPatch(floorId, { auditorEnabled: true }, { actor });
   const requested = String(commit || "").trim().toLowerCase();
   const real = verdict === "match" ? repoWithFeature("feature-ok") : null;
-  if (real) _setAuditorRepoForTests(floorId, real.repo);
+  if (real) {
+    _setAuditorRepoForTests(floorId, real.repo);
+    attachFloorRepo(floorId, real.repo);
+  }
   const sha = real?.sha || requested;
   const evidence = [
     { type: "commit" as const, ref: sha },
@@ -145,6 +152,24 @@ async function seedAuditor(
   expect(stored?.commit).toBe(sha);
   expect(stored?.evidenceRef.toLowerCase().split(/\s+/)).toContain(sha);
   return sha;
+}
+
+function promoteReady(floorId: string, sha: string): void {
+  const floor = getFloor(floorId);
+  if (!floor) throw new Error("missing floor");
+  reviewBuildLoop(floor, {
+    head: sha,
+    text: JSON.stringify({ verdict: "CLEAN", findings: [] }),
+    diff: "",
+  });
+  recordSignoff({
+    floorId,
+    role: "qa",
+    stage: "release",
+    actor: verifiedHumanFromSession({ sub: "owner" }),
+    evidence: [{ type: "report", kind: "qa_report", ref: "reports/qa.txt" }],
+    commit: sha,
+  });
 }
 
 function statusOf(fn: () => void): number {
@@ -266,6 +291,7 @@ describe("release guards", () => {
   test("a stored pass for that commit allows the plan when the caller sends a gap or omits the verdict", async () => {
     const created = floor();
     const sha = await seedAuditor(created.id, COMMIT.toUpperCase(), "match");
+    promoteReady(created.id, sha);
     await seedAuditor(created.id, OTHER, "gap");
     const sentGap = planRelease(
       body({
@@ -350,6 +376,7 @@ describe("dry-run plan", () => {
 
     const created = floor();
     const sha = await seedAuditor(created.id, COMMIT, "match");
+    promoteReady(created.id, sha);
     const settingsBefore = { ...getFloor(created.id)!.settings };
     const changed = planRelease(
       body({
@@ -475,6 +502,7 @@ describe("phase 4 routes", () => {
     };
     const created = floor();
     const sha = await seedAuditor(created.id, COMMIT, "match");
+    promoteReady(created.id, sha);
     const posted = await app.request(
       new Request(`http://127.0.0.1/api/factory/floors/${created.id}/release-plan`, {
         method: "POST",

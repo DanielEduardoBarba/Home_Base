@@ -17,6 +17,8 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { HttpError } from "../auth";
+import { assertRepoCommitPromotable } from "../factory/code_quality_gate";
 import { runOperatorCmd } from "../operator_git_env";
 import { parseStatusZ } from "./guard";
 
@@ -218,7 +220,19 @@ export function fastForwardCheckout(cwd: string): { pulled: boolean; note: strin
   const ahead = g(cwd, ["rev-list", "--count", "@{u}..HEAD"]).stdout.trim();
   if (!behind || behind === "0") return { pulled: false, note: "Already up to date." };
   if (ahead && ahead !== "0") return { pulled: false, note: `Not updated: the branch has diverged (${ahead} ahead, ${behind} behind).` };
-  const merged = g(cwd, ["merge", "--ff-only", "--quiet", "@{u}"]);
+  const upstream = up.stdout.trim();
+  const tip = g(cwd, ["rev-parse", "--verify", upstream]);
+  const sha = tip.stdout.trim();
+  if (tip.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
+    return { pulled: false, note: "Not updated: explicit branch does not resolve." };
+  }
+  try {
+    assertRepoCommitPromotable(cwd, sha);
+  } catch (err) {
+    const message = err instanceof HttpError ? err.message : "no gated sign-off for this commit";
+    return { pulled: false, note: `Not updated: ${message}` };
+  }
+  const merged = g(cwd, ["merge", "--ff-only", "--quiet", sha]);
   if (merged.code !== 0) return { pulled: false, note: `Not updated: fast-forward refused (${(merged.stderr || "").trim().slice(0, 160)}).` };
   return { pulled: true, note: `Fast-forwarded ${behind} commit(s) from ${up.stdout.trim()}.` };
 }

@@ -24,7 +24,11 @@ import {
 import { resolveAuditorClaimScript } from "../../src/factory/auditor_claim_run";
 import { addFactoryBot, getFloorAuditor } from "../../src/factory/bots";
 import { _resetClaimsForTests, readClaims } from "../../src/factory/claims";
-import { createFloor, _resetFloorsForTests } from "../../src/factory/floors";
+import { reviewBuildLoop } from "../../src/factory/code_quality";
+import { attachFloorRepo } from "../helpers/floor_repo";
+import { createFloor, getFloor, _resetFloorsForTests } from "../../src/factory/floors";
+import { recordSignoff } from "../../src/factory/signoffs";
+import { verifiedHumanFromSession } from "../../src/factory/session_actor";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
 import { mintRunHookSecret } from "../../src/internal_secrets";
@@ -76,6 +80,7 @@ function repoWithFile(floorId: string, name: string, body: string): string {
   gitQuiet(repo, ["add", name]);
   gitQuiet(repo, ["commit", "-m", "show the feature"]);
   _setAuditorRepoForTests(floorId, repo);
+  attachFloorRepo(floorId, repo);
   return gitQuiet(repo, ["rev-parse", "HEAD"]).trim();
 }
 
@@ -94,7 +99,26 @@ function repoWithFiles(floorId: string, files: Record<string, string>): string {
   gitQuiet(repo, ["add", "-A", "-f"]);
   gitQuiet(repo, ["commit", "-m", "show the feature"]);
   _setAuditorRepoForTests(floorId, repo);
+  attachFloorRepo(floorId, repo);
   return gitQuiet(repo, ["rev-parse", "HEAD"]).trim();
+}
+
+function promoteReady(floorId: string, sha: string): void {
+  const floor = getFloor(floorId);
+  if (!floor) throw new Error("missing floor");
+  reviewBuildLoop(floor, {
+    head: sha,
+    text: JSON.stringify({ verdict: "CLEAN", findings: [] }),
+    diff: "",
+  });
+  recordSignoff({
+    floorId,
+    role: "qa",
+    stage: "release",
+    actor: verifiedHumanFromSession({ sub: "owner" }),
+    evidence: [{ type: "report", kind: "qa_report", ref: "reports/qa.txt" }],
+    commit: sha,
+  });
 }
 
 function floor() {
@@ -211,6 +235,7 @@ describe("auditor claim route", () => {
     expect(stored[0]!.verdict).toBe("match");
     expect(stored[0]!.commit).toBe(sha);
 
+    promoteReady(created.id, sha);
     const planned = planRelease({
       floorId: created.id,
       actor: human,
@@ -441,6 +466,7 @@ describe("auditor claim route", () => {
     expect(words).toContain(`ref:${injected}`);
     expect(words.filter((word) => word === named || word === injected || word === bodyCommit)).toEqual([bodyCommit]);
 
+    promoteReady(created.id, bodyCommit);
     const planned = planRelease({
       floorId: created.id,
       actor: human,

@@ -14,7 +14,8 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { _setCodeQualityRepoForTests, reviewBuildLoop } from "../../src/factory/code_quality";
+import { reviewBuildLoop } from "../../src/factory/code_quality";
+import { attachFloorRepo } from "../helpers/floor_repo";
 import { getProgress, _resetProgressForTests } from "../../src/factory/progress";
 import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
 
@@ -38,7 +39,7 @@ function seedCleanReview(floorId: string): string {
   git(["add", "."]);
   git(["commit", "-q", "-m", "clean"]);
   const sha = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-  _setCodeQualityRepoForTests(floorId, dir);
+  attachFloorRepo(floorId, dir);
   const floor = getFloor(floorId);
   if (!floor) throw new Error("missing floor");
   reviewBuildLoop(floor, {

@@ -2,10 +2,13 @@
  * Stored Code Quality reviews and the Build / QA / Release gate.
  * The promoted commit is the sign-off's explicit sha or branch tip, never HEAD.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { HttpError } from "../auth";
 import { RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "../config";
 import type { Floor } from "./floors";
+import { listFloors } from "./floors";
+import { readEntries } from "./ledger";
 import { noteCodeQualityModel, openHighBlocks, toolHighText } from "./code_quality_parse";
 import {
   branchCommit,
@@ -32,16 +35,7 @@ export type StoredCodeQuality = {
 
 type ReviewBook = { latest: string; reviews: Record<string, StoredCodeQuality> };
 
-const repoForTests = new Map<string, string>();
-
-export function _setCodeQualityRepoForTests(floorId: string, repo: string | null): void {
-  if (repo) repoForTests.set(floorId, repo);
-  else repoForTests.delete(floorId);
-}
-
 export function floorRepo(floor: { id: string; workspaceProjectId?: string }): string | null {
-  const hooked = repoForTests.get(floor.id);
-  if (hooked) return hooked;
   const projectId = String(floor.workspaceProjectId || "").trim();
   if (!projectId) return null;
   try {
@@ -139,7 +133,7 @@ export function reviewBuildLoop(
 export function resolvePromotedCommit(
   floor: Floor,
   input: { commit?: string; branch?: string },
-): { ok: true; sha: string } | { ok: false; reason: string } {
+): { ok: true; sha: string; branch: string } | { ok: false; reason: string } {
   const repo = floorRepo(floor);
   if (!repo) return { ok: false, reason: "no code quality review for this commit" };
   const commit = String(input.commit || "").trim();
@@ -148,12 +142,12 @@ export function resolvePromotedCommit(
   if (commit) {
     if (!/^[0-9a-f]{40}$/.test(commit)) return { ok: false, reason: "commit must be 40 lowercase hex characters" };
     if (!commitObject(repo, commit)) return { ok: false, reason: "promoted commit is not in the repository" };
-    return { ok: true, sha: commit };
+    return { ok: true, sha: commit, branch: "" };
   }
   if (!branch || !branchNameOk(repo, branch)) return { ok: false, reason: "sign-off requires an explicit commit" };
   const sha = branchCommit(repo, branch);
   if (!sha) return { ok: false, reason: "explicit branch does not resolve" };
-  return { ok: true, sha };
+  return { ok: true, sha, branch };
 }
 
 /**
@@ -179,4 +173,54 @@ export function loadCodeQualityGate(floor: Floor, promoted: string): { blocked: 
     if (tools.blocked) return { blocked: true, reason: tools.reason };
   }
   return { blocked: false, reason: "" };
+}
+
+/**
+ * A later promotion may act only on a sha that was signed off and stored CLEAN.
+ * A branch tip that moved after the sign-off is a different sha and is refused.
+ */
+export function assertCommitPromotable(floor: Floor, sha: string): void {
+  const signed = readEntries(floor.id).some((entry) => {
+    if (entry.kind !== "signoff") return false;
+    if (!entry.stage || !GATED_STAGES.has(entry.stage)) return false;
+    const data = entry.data as { commit?: string } | undefined;
+    if (data?.commit === sha) return true;
+    return (entry.evidence || []).some((ev) => ev.type === "commit" && ev.ref === sha);
+  });
+  if (!signed) throw new HttpError(409, "no gated sign-off for this commit");
+  const quality = loadCodeQualityGate({ ...floor, stage: "release" }, sha);
+  if (quality.blocked) throw new HttpError(409, quality.reason || "code quality review required");
+  const stored = readCodeQualityReview(floor.id, sha);
+  const parsed = openHighBlocks(stored?.text || "", stored?.diff || "");
+  if (parsed.verdict !== "CLEAN") throw new HttpError(409, "code quality review is not CLEAN");
+}
+
+/** The repo being pushed must have a floor whose sign-off and CLEAN review name this sha. */
+export function assertRepoCommitPromotable(repo: string, sha: string): void {
+  let root = "";
+  try {
+    root = realpathSync(repo);
+  } catch {
+    throw new HttpError(409, "no gated sign-off for this commit");
+  }
+  const floors = listFloors().filter((floor) => {
+    const path = floorRepo(floor);
+    if (!path) return false;
+    try {
+      return realpathSync(path) === root;
+    } catch {
+      return false;
+    }
+  });
+  if (!floors.length) throw new HttpError(409, "no gated sign-off for this commit");
+  let reason = "no gated sign-off for this commit";
+  for (const floor of floors) {
+    try {
+      assertCommitPromotable(floor, sha);
+      return;
+    } catch (err) {
+      reason = err instanceof HttpError ? err.message : reason;
+    }
+  }
+  throw new HttpError(409, reason);
 }

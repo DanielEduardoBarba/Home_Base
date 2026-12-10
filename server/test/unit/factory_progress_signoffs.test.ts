@@ -34,7 +34,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getFloor } from "../../src/factory/floors";
-import { _setCodeQualityRepoForTests, reviewBuildLoop } from "../../src/factory/code_quality";
+import { reviewBuildLoop } from "../../src/factory/code_quality";
+import { attachFloorRepo } from "../helpers/floor_repo";
 
 const actor = { type: "human" as const, id: "dan" };
 const human = verifiedHumanFromSession({ sub: "dan" });
@@ -58,7 +59,7 @@ function seedCleanReview(floorId: string): string {
   git(["add", "."]);
   git(["commit", "-q", "-m", "clean"]);
   const sha = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-  _setCodeQualityRepoForTests(floorId, dir);
+  attachFloorRepo(floorId, dir);
   const floor = getFloor(floorId);
   if (!floor) throw new Error("missing floor");
   reviewBuildLoop(floor, {
