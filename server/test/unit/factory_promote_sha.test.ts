@@ -17,7 +17,7 @@ import { PHASE4_TARGET_BRANCH, planRelease } from "../../src/factory/phase4";
 import { recordSignoff } from "../../src/factory/signoffs";
 import { verifiedHumanFromSession } from "../../src/factory/session_actor";
 import { applySettingsPatch } from "../../src/factory/settings";
-import { runGitAction } from "../../src/git";
+import { _setAfterPromoteFetchForTests, runGitAction } from "../../src/git";
 import { _setGithubRunnerForTests, createGithubRepoFromWorkspace } from "../../src/github";
 import { buildHomebaseTools } from "../../src/homebase_tools";
 import { saveMcpServer } from "../../src/mcp_server";
@@ -84,9 +84,15 @@ function project(repo: string, id: string): Project {
   return { id, name: id, path: repo, ports: [], actions: [], stateDir: "" };
 }
 
+function ownFeature(repo: string, x: string, y: string, projectId?: string): void {
+  git(repo, ["update-ref", "refs/heads/feature", x]);
+  signCleanCommit(repo, x, projectId, "feature");
+  git(repo, ["update-ref", "refs/heads/feature", y]);
+}
+
 test("operator push of Y is refused after sign-off of X", () => {
   const fx = pair();
-  signCleanCommit(fx.repo, fx.x);
+  ownFeature(fx.repo, fx.x, fx.y);
   const result = runGitAction(project(fx.repo, "push-y"), { action: "push", branch: "feature" });
   expect(result.ok).toBe(false);
   expect(result.error || "").toMatch(/sign-off/);
@@ -98,7 +104,7 @@ test("the git push route refuses Y", async () => {
   if (!auth.passwordIsSet()) auth.bootstrapPassword("Promote-sha-route-ok-1!");
   const session = await auth.issueJwt({ kind: "session", subject: "dan" });
   const fx = pair();
-  signCleanCommit(fx.repo, fx.x);
+  ownFeature(fx.repo, fx.x, fx.y, "push-route-y");
   const id = "push-route-y";
   project(fx.repo, id);
   const csrf = "csrf-promote-push";
@@ -122,7 +128,7 @@ test("the git push route refuses Y", async () => {
 test("MCP homebase_git_push refuses Y", async () => {
   saveMcpServer({ allowMcpGitWrite: true });
   const fx = pair();
-  signCleanCommit(fx.repo, fx.x);
+  ownFeature(fx.repo, fx.x, fx.y, "push-mcp-y");
   const id = "push-mcp-y";
   project(fx.repo, id);
   const tools = buildHomebaseTools("", false, {}, "mcp") as Record<
@@ -250,7 +256,7 @@ test("fast-forward of Y is refused", () => {
   git(fx.repo, ["push", "origin", "refs/heads/feature:refs/heads/feature"]);
   git(fx.repo, ["reset", "--hard", fx.x]);
   git(fx.repo, ["branch", "--set-upstream-to=origin/feature", "feature"]);
-  signCleanCommit(fx.repo, fx.x);
+  signCleanCommit(fx.repo, fx.x, undefined, "feature");
   const result = fastForwardCheckout(fx.repo);
   expect(result.pulled).toBe(false);
   expect(result.note).toMatch(/sign-off/);
@@ -292,11 +298,75 @@ test("git merge of Y is refused", () => {
   const fx = pair();
   git(fx.repo, ["branch", "other", fx.y]);
   git(fx.repo, ["reset", "--hard", fx.x]);
-  signCleanCommit(fx.repo, fx.x);
+  signCleanCommit(fx.repo, fx.x, "merge-y", "feature");
   const result = runGitAction(project(fx.repo, "merge-y"), { action: "merge", branch: "other" });
   expect(result.ok).toBe(false);
   expect(result.error || "").toMatch(/sign-off/);
   expect(git(fx.repo, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
+});
+
+test("a promote pull stays on signed X when origin moves to unsigned Y", async () => {
+  const fx = pair();
+  git(fx.repo, ["config", "commit.gpgsign", "false"]);
+  git(fx.repo, ["update-ref", "refs/heads/feature", fx.x]);
+  git(fx.repo, ["reset", "--hard", fx.x]);
+  git(fx.repo, ["push", "--force", "origin", "refs/heads/feature:refs/heads/feature"]);
+  signCleanCommit(fx.repo, fx.x, "pull-race", "feature");
+  git(fx.repo, ["branch", "--set-upstream-to=origin/feature", "feature"]);
+  const moveOrigin = () => {
+    const tree = git(fx.repo, ["rev-parse", `${fx.x}^{tree}`]).trim();
+    const unsigned = git(fx.repo, ["commit-tree", tree, "-p", fx.x, "-m", "unsigned"]).trim();
+    git(fx.repo, ["push", "origin", `${unsigned}:refs/heads/feature`]);
+    return unsigned;
+  };
+  let unsigned = "";
+  _setAfterPromoteFetchForTests(() => {
+    unsigned = moveOrigin();
+  });
+  try {
+    const result = runGitAction(project(fx.repo, "pull-race"), { action: "pull" });
+    expect(result.ok).toBe(true);
+    expect(result.data?.command).toBe(`git merge --ff-only ${fx.x}`);
+    expect(git(fx.repo, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
+    expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).toBe(unsigned);
+    expect(unsigned).not.toBe(fx.x);
+
+    git(fx.remote, ["update-ref", "refs/heads/feature", fx.x]);
+    if (!auth.passwordIsSet()) auth.bootstrapPassword("Promote-sha-route-ok-1!");
+    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+    const csrf = "csrf-promote-pull-race";
+    const res = await app.request(
+      new Request("http://127.0.0.1/api/projects/pull-race/git", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: `${SESSION_COOKIE}=${session.token}; ${CSRF_COOKIE}=${csrf}`,
+          origin: "http://127.0.0.1",
+          [CSRF_HEADER]: csrf,
+        },
+        body: JSON.stringify({ action: "pull" }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { command?: string };
+    expect(body.command).toBe(`git merge --ff-only ${fx.x}`);
+    expect(git(fx.repo, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
+    expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).not.toBe(fx.x);
+  } finally {
+    _setAfterPromoteFetchForTests(null);
+  }
+});
+
+test("floor A signing X does not authorize floor B's promote branch", () => {
+  const fx = pair();
+  signCleanCommit(fx.repo, fx.y, "own-b", "feature");
+  git(fx.repo, ["update-ref", "refs/heads/feature", fx.x]);
+  git(fx.repo, ["reset", "--hard", fx.x]);
+  signCleanCommit(fx.repo, fx.x, "own-b");
+  const result = runGitAction(project(fx.repo, "own-b"), { action: "push", branch: "feature" });
+  expect(result.ok).toBe(false);
+  expect(result.error || "").toMatch(/sign-off/);
+  expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.x);
 });
 
 function statusOf(fn: () => void): number {

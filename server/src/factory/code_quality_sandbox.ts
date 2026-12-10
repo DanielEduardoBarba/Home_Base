@@ -369,7 +369,11 @@ export function scanCommit(repo: string, sha: string, deps: QualityDeps = {}): S
         extraRoBind: tool.name === "tsc" ? [node, toolDir, ...modulePaths] : [node, toolDir],
         timeoutMs,
       });
-      const failClosed = ran.failClosed ? `${tool.name} ${ran.failClosed}` : fatalToolExit(tool.name, ran.code, ran.output);
+      let failClosed = ran.failClosed ? `${tool.name} ${ran.failClosed}` : fatalToolExit(tool.name, ran.code, ran.output);
+      const mapped = failClosed ? [] : mapToolFindings(tool.name, ran.output, copy, out.diff);
+      if (!failClosed && tool.name === "tsc" && ran.code !== 0 && mapped.length === 0) {
+        failClosed = `tsc exited ${ran.code}`;
+      }
       out.tools.push({
         name: tool.name,
         code: ran.code,
@@ -378,7 +382,7 @@ export function scanCommit(repo: string, sha: string, deps: QualityDeps = {}): S
         failClosed,
         env: ran.env,
       });
-      if (!failClosed) out.findings.push(...mapToolFindings(tool.name, ran.output, copy, out.diff));
+      if (!failClosed) out.findings.push(...mapped);
       if (failClosed) {
         out.blockedReason = failClosed;
         break;

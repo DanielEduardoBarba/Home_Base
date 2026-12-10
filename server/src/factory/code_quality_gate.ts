@@ -5,7 +5,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { HttpError } from "../auth";
-import { RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "../config";
+import { PROJECTS_PATH, RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "../config";
 import type { Floor } from "./floors";
 import { readFloorList } from "./floors";
 import { readEntries } from "./ledger";
@@ -225,6 +225,16 @@ function resolveStoredPath(path: string): { ok: true; real: string } | { ok: fal
 export function classifyRepoBinding(projectId: string, repoPath: string): RepoBinding {
   const listed = readFloorList();
   if (!listed.ok) return { kind: "unresolved", reason: listed.reason };
+  if (existsSync(PROJECTS_PATH)) {
+    try {
+      const parsed = JSON.parse(readFileSync(PROJECTS_PATH, "utf8")) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { kind: "unresolved", reason: "project list is unreadable" };
+      }
+    } catch {
+      return { kind: "unresolved", reason: "project list is unreadable" };
+    }
+  }
   let projects: ReturnType<typeof loadProjects>;
   try {
     projects = loadProjects();
@@ -274,22 +284,91 @@ export function signedPromoteBranches(floors: Floor[]): Set<string> {
   return names;
 }
 
+/** Same four names as operator_push BASE_PROTECTED. */
+const BASE_PROTECTED = new Set(["development", "development_grok", "main", "master"]);
+
+export function branchIsPromote(binding: RepoBinding, branch: string): boolean {
+  if (binding.kind !== "bound") return false;
+  const name = String(branch || "").trim();
+  if (!name) return false;
+  return signedPromoteBranches(binding.floors).has(name) || BASE_PROTECTED.has(name.toLowerCase());
+}
+
+function branchOfRef(ref: string): string {
+  const name = String(ref || "").trim();
+  return name.startsWith("refs/heads/") ? name.slice("refs/heads/".length) : name;
+}
+
+/** Floors whose gated sign-off named this branch. Another floor on the repo is not an owner. */
+function ownersOf(floors: Floor[], branch: string): Floor[] {
+  return floors.filter((floor) =>
+    readEntries(floor.id).some((entry) => {
+      if (entry.kind !== "signoff") return false;
+      if (!entry.stage || !GATED_STAGES.has(entry.stage)) return false;
+      const named = String((entry.data as { branch?: string } | undefined)?.branch || "").trim();
+      return named === branch;
+    }),
+  );
+}
+
+/**
+ * The sha is promotable only when every floor that owns this promote branch signed it.
+ * A CLEAN sign-off on a different floor bound to the same repo does not count.
+ * A protected branch with no owning sign-off is refused.
+ */
+function assertOwnedSha(floors: Floor[], branch: string, sha: string): void {
+  const owners = ownersOf(floors, branch);
+  if (!owners.length) throw new HttpError(409, "no gated sign-off for this commit");
+  for (const floor of owners) assertCommitPromotable(floor, sha);
+}
+
+/**
+ * Gate one ref on an already-classified binding. The floor list is not read again.
+ * `sha`, when passed, is the commit that will land. It is not re-read from the remote.
+ * A branch that is not a promote target is not checked.
+ */
+export function assertRefPromotable(
+  binding: RepoBinding,
+  cwd: string,
+  ref: string,
+  sha?: string,
+): { ok: true; sha: string } | { ok: false; error: string } {
+  if (binding.kind === "unbound") return { ok: true, sha: sha || "" };
+  if (binding.kind === "unresolved") return { ok: false, error: binding.reason };
+  const branch = branchOfRef(ref);
+  if (!branch || branch.toLowerCase() === "head") {
+    return { ok: false, error: "explicit branch does not resolve" };
+  }
+  if (!branchIsPromote(binding, branch)) return { ok: true, sha: sha || "" };
+  let tip = String(sha || "").trim();
+  if (!/^[0-9a-f]{40}$/.test(tip)) {
+    const read = branchCommit(cwd, branch);
+    if (!read) return { ok: false, error: "explicit branch does not resolve" };
+    tip = read;
+  }
+  try {
+    assertOwnedSha(binding.floors, branch, tip);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof HttpError ? err.message : "no gated sign-off for this commit",
+    };
+  }
+  return { ok: true, sha: tip };
+}
+
 /**
  * Exact-sha check for a floor-bound repo. A repo with no floor record is not checked.
+ * The sha must be signed by the floor that owns `branch`, not by whichever bound floor passes first.
  * An unresolvable floor mapping throws.
  */
-export function assertRepoCommitPromotable(projectId: string, repo: string, sha: string): void {
+export function assertRepoCommitPromotable(
+  projectId: string,
+  repo: string,
+  sha: string,
+  branch = "",
+): void {
   const binding = classifyRepoBinding(projectId, repo);
-  if (binding.kind === "unbound") return;
-  if (binding.kind === "unresolved") throw new HttpError(409, binding.reason);
-  let reason = "no gated sign-off for this commit";
-  for (const floor of binding.floors) {
-    try {
-      assertCommitPromotable(floor, sha);
-      return;
-    } catch (err) {
-      reason = err instanceof HttpError ? err.message : reason;
-    }
-  }
-  throw new HttpError(409, reason);
+  const gate = assertRefPromotable(binding, repo, branch ? `refs/heads/${branch}` : "refs/heads/", sha);
+  if (!gate.ok) throw new HttpError(409, gate.error);
 }

@@ -4,12 +4,12 @@
  */
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { app } from "../../src/app";
 import * as auth from "../../src/auth";
-import { RUNTIME_DIR, upsertProject, type Project } from "../../src/config";
+import { PROJECTS_PATH, RUNTIME_DIR, upsertProject, type Project } from "../../src/config";
 import { classifyRepoBinding } from "../../src/factory/code_quality_gate";
 import { runGitAction } from "../../src/git";
 import { _setGithubRunnerForTests, connectWorkspaceToGithub, createGithubRepoFromWorkspace } from "../../src/github";
@@ -152,7 +152,9 @@ test("a floor repo still pulls a branch that is not the promote target", () => {
 
 test("a worker cannot unbind a floor repo from inside the checkout", () => {
   const fx = pair("open-unbind");
-  signCleanCommit(fx.repo, fx.x, "open-unbind");
+  git(fx.repo, ["update-ref", "refs/heads/feature", fx.x]);
+  signCleanCommit(fx.repo, fx.x, "open-unbind", "feature");
+  git(fx.repo, ["update-ref", "refs/heads/feature", fx.y]);
   git(fx.repo, ["config", "core.commentChar", ";"]);
   git(fx.repo, ["remote", "rename", "origin", "elsewhere"]);
   git(fx.repo, ["config", "core.worktree", fx.repo]);
@@ -201,6 +203,9 @@ test("an unreadable floor list, a missing path, a symlink, and a renamed remote 
   expect(viaLink.ok).toBe(false);
   expect(viaLink.error || "").toMatch(/symlink/);
 
+  git(fx.repo, ["update-ref", "refs/heads/feature", fx.x]);
+  signCleanCommit(fx.repo, fx.x, "open-closed", "feature");
+  git(fx.repo, ["update-ref", "refs/heads/feature", fx.y]);
   git(fx.repo, ["remote", "set-url", "origin", "https://example.invalid/other.git"]);
   const remote = runGitAction(fx.project, { action: "push", branch: "feature" });
   expect(remote.ok).toBe(false);
@@ -277,6 +282,62 @@ test("connect and both update-ref paths leave the promote branch in place", asyn
   const commitRoute = await postGit("open-noref", { action: "commit", message: "route should not land", stageAll: false });
   expect(commitRoute.status).toBeGreaterThanOrEqual(400);
   expect(tip(fx.repo)).toBe(fx.x);
+});
+
+test("an unsigned feature branch push and merge on a floor repo succeed", () => {
+  const fx = pair("feat-open");
+  git(fx.repo, ["config", "commit.gpgsign", "false"]);
+  signCleanCommit(fx.repo, fx.x, "feat-open");
+  const pushed = runGitAction(fx.project, { action: "push", branch: "feature" });
+  expect(pushed.ok).toBe(true);
+  expect(git(fx.remote, ["rev-parse", "refs/heads/feature"]).trim()).toBe(fx.y);
+  git(fx.repo, ["branch", "side", fx.y]);
+  git(fx.repo, ["reset", "--hard", fx.x]);
+  const merged = runGitAction(fx.project, { action: "merge", branch: "side" });
+  expect(merged.ok).toBe(true);
+  expect(tip(fx.repo)).toBe(fx.y);
+});
+
+test("an unreadable floor list blocks writes and leaves reads working", () => {
+  const fx = pair("read-write");
+  const saved = existsSync(FLOORS) ? readFileSync(FLOORS) : null;
+  mkdirSync(dirname(FLOORS), { recursive: true });
+  writeFileSync(FLOORS, "{");
+  try {
+    expect(runGitAction(fx.project, { action: "status" }).ok).toBe(true);
+    expect(runGitAction(fx.project, { action: "log" }).ok).toBe(true);
+    expect(runGitAction(fx.project, { action: "diff" }).ok).toBe(true);
+    expect(runGitAction(fx.project, { action: "branches" }).ok).toBe(true);
+    const fetched = runGitAction(fx.project, { action: "fetch" });
+    expect(fetched.error || "").not.toMatch(/unreadable/);
+    for (const action of [
+      { action: "push" as const, branch: "feature" },
+      { action: "pull" as const },
+      { action: "merge" as const, branch: "feature" },
+    ]) {
+      const refused = runGitAction(fx.project, action);
+      expect(refused.ok).toBe(false);
+      expect(refused.error || "").toMatch(/unreadable/);
+    }
+  } finally {
+    if (saved) writeFileSync(FLOORS, saved);
+    else rmSync(FLOORS, { force: true });
+  }
+});
+
+test("an unreadable project list is reported as unreadable", () => {
+  const fx = pair("proj-list");
+  signCleanCommit(fx.repo, fx.x, "proj-list");
+  const saved = existsSync(PROJECTS_PATH) ? readFileSync(PROJECTS_PATH) : null;
+  try {
+    writeFileSync(PROJECTS_PATH, "{");
+    const pushed = runGitAction(fx.project, { action: "push", branch: "feature" });
+    expect(pushed.ok).toBe(false);
+    expect(pushed.error || "").toBe("project list is unreadable");
+  } finally {
+    if (saved) writeFileSync(PROJECTS_PATH, saved);
+    else rmSync(PROJECTS_PATH, { force: true });
+  }
 });
 
 test("a non-Factory publish is not held for a sign-off", () => {

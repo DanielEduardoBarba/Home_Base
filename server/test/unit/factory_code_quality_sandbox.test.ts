@@ -928,4 +928,86 @@ describe("code quality sandbox", () => {
       rmSync(home, { recursive: true, force: true });
     }
   }, 120_000);
+
+  test("a nonzero tsc exit with no parsed finding blocks and reports the code", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-cq-tsc-"));
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "bad.ts"), "export const bad: number = \"no\";\n");
+    writeFileSync(join(dir, "src", "ok.ts"), "export const ok = 1;\n");
+    git(dir, ["init", "-q"]);
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-q", "-m", "bad"]);
+    writeFileSync(join(dir, "src", "ok.ts"), "export const ok = 2;\n");
+    git(dir, ["add", "src/ok.ts"]);
+    git(dir, ["commit", "-q", "-m", "touch ok"]);
+    const head = git(dir, ["rev-parse", "HEAD"]).trim();
+    let hooked = "";
+    try {
+      const floor = createFloor({
+        name: "Tsc exit",
+        idea: "nonzero tsc must not pass silently",
+        createdBy: human,
+        isDevcon1: false,
+      });
+      hooked = floor.id;
+      attachFloorRepo(floor.id, dir);
+      reviewBuildLoop(getFloor(floor.id)!, {
+        head,
+        text: JSON.stringify({ verdict: "CLEAN", findings: [] }),
+        diff: "",
+      });
+      const stored = readCodeQualityReview(floor.id, head);
+      const tsc = stored?.tools.find((tool) => tool.name === "tsc");
+      expect(tsc?.code).toBe(2);
+      expect(stored?.blockedReason).toBe("tsc exited 2");
+      expect(stored?.findings.some((row) => row.rule.startsWith("TS"))).toBe(false);
+    } finally {
+      if (hooked) attachFloorRepo(hooked, null);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test("bun-types and a css module resolve instead of being filtered", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-cq-types-"));
+    mkdirSync(join(dir, "src"), { recursive: true });
+    mkdirSync(join(dir, "node_modules", "bun-types"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "bun-types", "index.d.ts"), "export {}\n");
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "types-fix" }));
+    writeFileSync(
+      join(dir, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { types: ["bun-types"], strict: false } }),
+    );
+    writeFileSync(join(dir, "src", "css.d.ts"), "declare module \"*.css\" { const css: string; export default css; }\n");
+    writeFileSync(join(dir, "src", "globals.css"), "body { color: black; }\n");
+    writeFileSync(join(dir, "src", "app.ts"), "import \"./globals.css\";\nexport const ready = 1;\n");
+    git(dir, ["init", "-q"]);
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-q", "-m", "types"]);
+    const head = git(dir, ["rev-parse", "HEAD"]).trim();
+    let hooked = "";
+    try {
+      const floor = createFloor({
+        name: "Types resolve",
+        idea: "bun-types and css",
+        createdBy: human,
+        isDevcon1: false,
+      });
+      hooked = floor.id;
+      attachFloorRepo(floor.id, dir);
+      reviewBuildLoop(getFloor(floor.id)!, {
+        head,
+        text: JSON.stringify({ verdict: "CLEAN", findings: [] }),
+        diff: "",
+      });
+      const stored = readCodeQualityReview(floor.id, head);
+      const tsc = stored?.tools.find((tool) => tool.name === "tsc");
+      expect(tsc?.code).toBe(0);
+      expect(tsc?.output || "").not.toContain("TS2688");
+      expect(tsc?.output || "").not.toContain("TS2307");
+      expect(stored?.blockedReason || "").toBe("");
+    } finally {
+      if (hooked) attachFloorRepo(hooked, null);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

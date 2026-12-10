@@ -916,7 +916,11 @@ describe("job start never mutates the user's REAL checkout (Fix 3)", () => {
     sh(fx.repo, "rm", ["presence-app.txt"]);
     sh(fx.repo, "git", ["fetch", "origin"]);
     const upstream = sh(fx.repo, "git", ["rev-parse", "refs/remotes/origin/main"]).trim();
-    signCleanCommit(fx.repo, upstream);
+    const localMain = sh(fx.repo, "git", ["rev-parse", "refs/heads/main"]).trim();
+    sh(fx.repo, "git", ["update-ref", "refs/heads/main", upstream]);
+    signCleanCommit(fx.repo, upstream, undefined, "main");
+    sh(fx.repo, "git", ["update-ref", "refs/heads/main", localMain]);
+    sh(fx.repo, "git", ["reset", "--hard", localMain]);
     const ok = fastForwardCheckout(fx.repo);
     expect(ok.pulled).toBe(true);
     expect(existsSync(join(fx.repo, "docs", "upstream.md"))).toBe(true);

@@ -8,9 +8,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HttpError } from "./auth";
 import { RUNTIME_DIR } from "./config";
-import { assertRepoCommitPromotable, classifyRepoBinding } from "./factory/code_quality_gate";
 
 const BASE_PROTECTED = ["development", "development_grok", "main", "master"];
 
@@ -74,35 +72,4 @@ export function explicitPushPlan(
   const remote = opts.remote || "origin";
   const refspec = `refs/heads/${dest}:refs/heads/${dest}`;
   return { args: ["push", "-u", remote, refspec], dest, refspec };
-}
-
-/**
- * Floor-bound repos must push the signed CLEAN tip. A repo with no floor record
- * is not checked. The branch ref is read from the server path, never from HEAD.
- */
-export function assertBranchTipPromotable(
-  projectId: string,
-  cwd: string,
-  branch: string,
-): { ok: true; sha: string } | { ok: false; error: string } {
-  const binding = classifyRepoBinding(projectId, cwd);
-  if (binding.kind === "unbound") return { ok: true, sha: "" };
-  if (binding.kind === "unresolved") return { ok: false, error: binding.reason };
-  const tip = spawnSync("git", ["-C", cwd, "rev-parse", "--verify", `refs/heads/${branch}`], {
-    encoding: "utf8",
-    timeout: 5_000,
-  });
-  const sha = String(tip.stdout || "").trim();
-  if (tip.status !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
-    return { ok: false, error: "explicit branch does not resolve" };
-  }
-  try {
-    assertRepoCommitPromotable(projectId, cwd, sha);
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof HttpError ? err.message : "no gated sign-off for this commit",
-    };
-  }
-  return { ok: true, sha };
 }

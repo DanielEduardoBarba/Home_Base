@@ -34,7 +34,8 @@ import {
 } from "./workspace";
 import { validateBranchName } from "./git";
 import { gitEnvCheck, runOperatorCmd } from "./operator_git_env";
-import { assertBranchTipPromotable, explicitPushPlan } from "./operator_push";
+import { explicitPushPlan } from "./operator_push";
+import { assertRefPromotable, classifyRepoBinding } from "./factory/code_quality_gate";
 import { repairProjectOwnership } from "./project_owner";
 
 /** Unity-oriented .gitignore for fresh MCP workspaces (HB-U-04). */
@@ -930,6 +931,8 @@ export function createGithubRepoFromWorkspace(opts: {
 
   let developmentCreated = false;
   let grokCreated = false;
+  const binding = classifyRepoBinding(project.id, cwd);
+  if (binding.kind === "unresolved") return plainError(binding.reason);
   for (const branch of [DEV_BRANCH, "development"] as const) {
     const has = run("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
       cwd,
@@ -945,7 +948,7 @@ export function createGithubRepoFromWorkspace(opts: {
     }
     const plan = explicitPushPlan(branch, { allowProtected: true });
     if ("error" in plan) return plainError(plan.error);
-    const signed = assertBranchTipPromotable(project.id, cwd, plan.dest);
+    const signed = assertRefPromotable(binding, cwd, `refs/heads/${plan.dest}`);
     if (!signed.ok) return plainError(signed.error);
     const pushed = run("git", plan.args, { cwd, timeoutMs: 300_000 });
     if (pushed.code !== 0) {

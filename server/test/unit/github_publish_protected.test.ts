@@ -69,7 +69,10 @@ test("HEAD planted at main publishes development branches and does not push main
     git(repo, ["add", "README"]);
     git(repo, ["commit", "-m", "init"]);
     const sha = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-    signCleanCommit(repo, sha, "pub-main");
+    git(repo, ["branch", "development", sha]);
+    git(repo, ["branch", "development_grok", sha]);
+    signCleanCommit(repo, sha, "pub-main", "development");
+    signCleanCommit(repo, sha, "pub-main", "development_grok");
     git(repo, ["symbolic-ref", "HEAD", "refs/heads/main"]);
     const result = publish(repo, remote, "pub-main");
     expect(result.ok).toBe(true);
@@ -137,7 +140,10 @@ test("a fresh empty remote allows development and development_grok", () => {
     git(repo, ["add", "README"]);
     git(repo, ["commit", "-m", "init"]);
     const sha = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-    signCleanCommit(repo, sha, "pub-empty");
+    git(repo, ["branch", "development", sha]);
+    git(repo, ["branch", "development_grok", sha]);
+    signCleanCommit(repo, sha, "pub-empty", "development");
+    signCleanCommit(repo, sha, "pub-empty", "development_grok");
     expect(ls(remote)).toBe("");
     const result = publish(repo, remote, "pub-empty");
     expect(result.ok).toBe(true);

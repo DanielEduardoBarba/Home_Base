@@ -172,6 +172,12 @@ export function writeTsconfig(home: string, copy: string, project: PackageProjec
   if (!files.length) return null;
   const options: Record<string, unknown> = { ...base.compilerOptions, ...project.options, baseUrl: dir, noEmit: true };
   if (files.some((file) => file.endsWith(".tsx")) && options.jsx == null) options.jsx = "react-jsx";
+  const modules = join(dir, "node_modules");
+  if (existsSync(modules)) {
+    const roots = [modules];
+    if (existsSync(join(modules, "@types"))) roots.push(join(modules, "@types"));
+    options.typeRoots = roots;
+  }
   const file = join(home, `tsconfig-${index}.json`);
   writeFileSync(file, JSON.stringify({ compilerOptions: options, files }));
   return file;
