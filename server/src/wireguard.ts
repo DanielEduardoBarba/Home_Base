@@ -48,7 +48,6 @@ export type WgState = {
   lanCidr: string;
   lanHost: string;
   outboundIface: string;
-  dns: string;
   managedByHomebase: boolean;
   createdAt: number;
   updatedAt: number;
@@ -877,7 +876,6 @@ export async function setupWireguard(input: {
     lanCidr,
     lanHost: lan,
     outboundIface: outbound.iface,
-    dns: PUBLIC_CLIENT_DNS,
     managedByHomebase: true,
     createdAt: now,
     updatedAt: now,
@@ -997,7 +995,6 @@ export async function adoptWireguard(input: {
     lanCidr: lan ? lanCidrFromHost(lan) : "192.168.0.0/24",
     lanHost: lan,
     outboundIface: outbound?.iface || "eth0",
-    dns: PUBLIC_CLIENT_DNS,
     managedByHomebase: true,
     createdAt: now,
     updatedAt: now,
