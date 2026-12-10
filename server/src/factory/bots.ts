@@ -20,6 +20,7 @@ import { getFloor, _replaceFloorRecord, scrubFloor } from "./floors";
 import { appendEntry } from "./ledger";
 import { evaluateStageGate } from "./signoffs";
 import { AUDITOR_CLAIM_PROMPT } from "./auditor_claim_run";
+import { CODE_QUALITY_ROLE, codeQualityInstructions } from "./code_quality";
 import { isSecretShaped, REDACTED, scrubText } from "./scrub";
 
 export const FLOOR_MANAGER_ROLE = "floor_manager" as const;
@@ -219,7 +220,10 @@ export function addFactoryBot(
       label: roleSlug.slice(0, 48),
       factoryFloorId: floorId,
       factoryRole: roleSlug,
-      instructions: `Factory ${roleSlug} for this Floor.`,
+      instructions:
+        roleSlug === CODE_QUALITY_ROLE
+          ? codeQualityInstructions()
+          : `Factory ${roleSlug} for this Floor.`,
       side: floorBotSide(floor),
     });
   });

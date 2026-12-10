@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   addableFactoryRoles,
+  FACTORY_FLOW,
   canAddFactoryBot,
   defaultsBlurb,
   devcon1CreateFlag,
@@ -85,6 +86,11 @@ describe('factory view helpers', () => {
     expect(stageCountLabel('build')).toBe('6 of 11')
     expect(roleLabel('floor_manager')).toBe('Floor Manager')
     expect(roleLabel('qa_tester')).toBe('QA tester')
+    expect(roleLabel('code_quality')).toBe('Code Quality')
+    const build = FACTORY_FLOW.find((row) => row.stage === 'build')
+    expect(build?.roles).toContain('code_quality')
+    expect(build?.roles).toContain('qa_tester')
+    expect(addableFactoryRoles(['code_quality'])).not.toContain('code_quality')
     expect(nameAlreadyHasRole('Floor Manager · Notes app', 'Floor Manager')).toBe(true)
     expect(nameAlreadyHasRole('developer', 'Developer')).toBe(true)
     expect(nameAlreadyHasRole('Dev 1', 'Developer')).toBe(false)

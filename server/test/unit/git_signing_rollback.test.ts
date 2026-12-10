@@ -449,3 +449,29 @@ test("hanging signer push leaves ls-remote byte-identical and deletes nothing", 
     restoreEnv(prev);
   }
 }, 20_000);
+
+test("a failed ssh re-sign of an existing tag does not print Updated tag", () => {
+  const prev = captureEnv();
+  const root = mkdtempSync(join(tmpdir(), "hb-retag-"));
+  const signer = join(root, "sign");
+  writeSigner(signer, "#!/bin/sh\necho 'commit signing timed out' >&2\nexit 1\n");
+  const cfg = join(root, "gitconfig");
+  writeFileSync(cfg, configText("ssh", signer, "tag", join(root, "missing-key")));
+  const repo = join(root, "repo");
+  signingEnv(cfg);
+  try {
+    initRepo(repo);
+    const before = spawnSync("git", ["-C", repo, "rev-parse", "refs/tags/keep-me"], { encoding: "utf8" }).stdout.trim();
+    const tagged = runOperatorCmd(
+      "git",
+      ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "tag", "-f", "-s", "-m", "again", "keep-me"],
+      { cwd: repo, timeoutMs: 20_000 },
+    );
+    expect(tagged.code).not.toBe(0);
+    expect(`${tagged.stdout}\n${tagged.stderr}`).not.toContain("Updated tag");
+    const after = spawnSync("git", ["-C", repo, "rev-parse", "refs/tags/keep-me"], { encoding: "utf8" }).stdout.trim();
+    expect(after).toBe(before);
+  } finally {
+    restoreEnv(prev);
+  }
+});

@@ -35,6 +35,8 @@ export const DEFAULT_STAGE_WEIGHTS: Record<FloorStage, number> = {
 
 export type FloorSettings = {
   defaultModel: string;
+  /** Code Quality role model. Missing or "auto" runs on Auto. */
+  codeQualityModel?: string;
   auditorRetries: number;
   /** Per-Floor Auditor. Off until a human turns it on. */
   auditorEnabled: boolean;
@@ -158,6 +160,7 @@ const RECURSIVE_ROUNDS_MAX = 20;
 
 const KNOWN_SETTING_KEYS = new Set<string>([
   "defaultModel",
+  "codeQualityModel",
   "auditorRetries",
   "recursiveMaxRounds",
   "environmentScope",
@@ -170,6 +173,7 @@ const KNOWN_SETTING_KEYS = new Set<string>([
 function productDefaults(): FloorSettings {
   return {
     defaultModel: "auto",
+    codeQualityModel: "auto",
     auditorRetries: 2,
     auditorEnabled: false,
     recursiveMaxRounds: 3,
@@ -202,6 +206,7 @@ function productDefaults(): FloorSettings {
 function devcon1Defaults(): FloorSettings {
   return {
     defaultModel: "auto",
+    codeQualityModel: "auto",
     auditorRetries: 2,
     auditorEnabled: false,
     recursiveMaxRounds: 3,
@@ -254,6 +259,12 @@ export function resolveCreateIsDevcon1(inputFlag: boolean | undefined): boolean 
 export function validateSettings(settings: FloorSettings): void {
   if (typeof settings.defaultModel !== "string" || !settings.defaultModel.trim()) {
     throw new HttpError(400, "defaultModel must be a non-empty string");
+  }
+  if (
+    settings.codeQualityModel != null &&
+    (typeof settings.codeQualityModel !== "string" || !settings.codeQualityModel.trim())
+  ) {
+    throw new HttpError(400, "codeQualityModel must be a non-empty string");
   }
   if (
     typeof settings.auditorRetries !== "number" ||

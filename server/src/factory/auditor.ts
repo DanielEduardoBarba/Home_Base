@@ -24,12 +24,14 @@ import { appendClaim, exactCommitSha, readClaims, type ClaimRecord, type ClaimVe
 import { markItemEscalated, writeRegisteredItems, type ProgressItem } from "./progress";
 import type { FloorSettings } from "./settings";
 import { capText, scrubText } from "./scrub";
+import { parseCodeQualityReview } from "./code_quality";
 
 /** Fix-and-retry notices after a gap. The next gap escalates. */
 export const GAP_RETRY_LIMIT = 2;
 
 const DEV_STEPS = new Set(["dev", "build"]);
 const QA_STEPS = new Set(["qa"]);
+const CODE_QUALITY_STEPS = new Set(["code_quality"]);
 
 /** A one-character token such as "x" is not a feature. */
 export const MIN_FEATURE_LENGTH = 8;
@@ -183,6 +185,7 @@ function judge(input: AuditClaimInput, evidenceRef: string): { verdict: ClaimVer
   const step = String(input.step || "").trim().toLowerCase();
   if (DEV_STEPS.has(step)) return judgeDev(input, evidenceRef);
   if (QA_STEPS.has(step)) return judgeQa(input);
+  if (CODE_QUALITY_STEPS.has(step)) return judgeCodeQuality(input);
   return { verdict: "unverified", evidenceShows: "" };
 }
 
@@ -501,6 +504,15 @@ function assessStoredQa(floor: Floor, commitSha: string, input: AuditClaimInput)
     backed.push(test);
   }
   return { verdict: "match", evidenceShows: `stored qa run ${backed.join(", ")}` };
+}
+
+function judgeCodeQuality(input: AuditClaimInput): { verdict: ClaimVerdict; evidenceShows: string } {
+  const parsed = parseCodeQualityReview(String(input.claim || ""), String(input.dev?.diff || ""));
+  if (!parsed.ok) return { verdict: "unverified", evidenceShows: parsed.reason };
+  if (parsed.findings.some((row) => row.severity === "High")) {
+    return { verdict: "gap", evidenceShows: "open High code-quality finding" };
+  }
+  return { verdict: "match", evidenceShows: parsed.verdict };
 }
 
 function judgeQa(input: AuditClaimInput): { verdict: ClaimVerdict; evidenceShows: string } {

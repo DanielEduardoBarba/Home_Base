@@ -628,7 +628,7 @@ function defaultOperatorRunner(
   });
   let stderr = (r.stderr || "").toString();
   if (!stderr && r.error) stderr = String(r.error.message);
-  const stdout = (r.stdout || "").toString();
+  let stdout = (r.stdout || "").toString();
   let code = r.status;
   if (willSign && opts.cwd && before) {
     const removed = rollbackUnsignedObjects(opts.cwd, before, built.env);
@@ -640,6 +640,15 @@ function defaultOperatorRunner(
       } else if (!timedOut && !stderr.includes("commit signing timed out")) {
         stderr += `${stderr.endsWith("\n") || !stderr ? "" : "\n"}commit signing timed out\n`;
       }
+    }
+    // git tag -f prints "Updated tag" after a positive ssh signer status even
+    // when the new object has no signature. Once we put the old tag back, that
+    // line is not true.
+    if (gitPrimarySubcommand(args) === "tag" && (removed || code !== 0)) {
+      stdout = stdout
+        .split("\n")
+        .filter((line) => !/^Updated tag ['"]/.test(line.trim()))
+        .join("\n");
     }
   }
   return {
