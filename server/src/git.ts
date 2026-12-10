@@ -10,7 +10,7 @@ import { pushNotification } from "./notifications";
 import { appendTrace } from "./trace";
 import { pinHomebaseGitEnv, runOperatorCmd } from "./operator_git_env";
 import { assertBranchTipPromotable, explicitPushPlan } from "./operator_push";
-import { assertRepoCommitPromotable } from "./factory/code_quality_gate";
+import { assertRepoCommitPromotable, classifyRepoBinding, signedPromoteBranches } from "./factory/code_quality_gate";
 import { HttpError } from "./auth";
 import {
   ensureProjectOwnership,
@@ -500,6 +500,47 @@ export type GitAction =
       message?: string;
     };
 
+/**
+ * Pull is not a publish. It stays the plain `git pull --no-rebase --ff` unless
+ * the current branch is a signed promote branch on a floor-bound repo. That
+ * pull would move refs/heads/<branch>, so the upstream sha must be the signed
+ * CLEAN commit. An unresolvable floor mapping is refused.
+ */
+function pullOfPromoteBranch(projectId: string, cwd: string): string | null {
+  const binding = classifyRepoBinding(projectId, cwd);
+  if (binding.kind === "unbound") return null;
+  if (binding.kind === "unresolved") return binding.reason;
+  const branch = currentBranchName(cwd);
+  if (!branch || branch === "HEAD" || !signedPromoteBranches(binding.floors).has(branch)) return null;
+  const fetched = runGitRaw(cwd, ["fetch", "origin", branch], { timeoutMs: 180_000 });
+  if (fetched.code !== 0) return plainGitErr(fetched);
+  const tip = runGitRaw(cwd, ["rev-parse", "--verify", `refs/remotes/origin/${branch}`]);
+  const sha = tip.stdout.trim();
+  if (tip.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) return "explicit branch does not resolve";
+  try {
+    assertRepoCommitPromotable(projectId, cwd, sha);
+  } catch (err) {
+    return err instanceof HttpError ? err.message : "no gated sign-off for this commit";
+  }
+  return null;
+}
+
+/** Merge into a floor-bound repo requires the source tip to be the signed commit. */
+function mergeSourcePromotable(projectId: string, cwd: string, source: string): string | null {
+  const binding = classifyRepoBinding(projectId, cwd);
+  if (binding.kind === "unbound") return null;
+  if (binding.kind === "unresolved") return binding.reason;
+  const sourceTip = runGitRaw(cwd, ["rev-parse", "--verify", `refs/heads/${source}`]);
+  const sourceSha = sourceTip.stdout.trim();
+  if (sourceTip.code !== 0 || !/^[0-9a-f]{40}$/.test(sourceSha)) return "explicit branch does not resolve";
+  try {
+    assertRepoCommitPromotable(projectId, cwd, sourceSha);
+  } catch (err) {
+    return err instanceof HttpError ? err.message : "no gated sign-off for this commit";
+  }
+  return null;
+}
+
 export function runGitAction(
   project: Project,
   action: GitAction,
@@ -507,6 +548,8 @@ export function runGitAction(
 ): GitResult {
   const surface: GitSurface = opts.surface || "gui";
   const cwd = projectRoot(project);
+  const binding = classifyRepoBinding(project.id, cwd);
+  if (binding.kind === "unresolved") return plainError(binding.reason);
   if (!existsSync(cwd)) return plainError("Project path does not exist");
   if (!isGitRepo(cwd)) return notGitRepoError(cwd);
 
@@ -605,28 +648,8 @@ export function runGitAction(
     case "pull": {
       const dirty = refuseIfDirty(cwd);
       if (dirty) return dirty;
-      const branch = currentBranchName(cwd);
-      if (!branch || branch === "HEAD") return plainError("pull requires a branch");
-      const fetched = runGitRaw(cwd, ["fetch", "origin"], { timeoutMs: 180_000 });
-      if (fetched.code !== 0) {
-        return finishWrite(project, "pull", {
-          ok: false,
-          stdout: fetched.stdout,
-          stderr: fetched.stderr,
-          code: fetched.code,
-          error: plainGitErr(fetched),
-        });
-      }
-      const tip = runGitRaw(cwd, ["rev-parse", "--verify", `refs/remotes/origin/${branch}`]);
-      const sha = tip.stdout.trim();
-      if (tip.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
-        return plainError("explicit branch does not resolve");
-      }
-      try {
-        assertRepoCommitPromotable(cwd, sha);
-      } catch (err) {
-        return plainError(err instanceof HttpError ? err.message : "no gated sign-off for this commit");
-      }
+      const promote = pullOfPromoteBranch(project.id, cwd);
+      if (promote) return plainError(promote);
       // Prefer fast-forward; allow merge (no rebase).
       const r = runGitRaw(cwd, ["pull", "--no-rebase", "--ff"], {
         timeoutMs: 180_000,
@@ -745,16 +768,8 @@ export function runGitAction(
       if (err) return plainError(err);
       const dirty = refuseIfDirty(cwd);
       if (dirty) return dirty;
-      const sourceTip = runGitRaw(cwd, ["rev-parse", "--verify", `refs/heads/${action.branch.trim()}`]);
-      const sourceSha = sourceTip.stdout.trim();
-      if (sourceTip.code !== 0 || !/^[0-9a-f]{40}$/.test(sourceSha)) {
-        return plainError("explicit branch does not resolve");
-      }
-      try {
-        assertRepoCommitPromotable(cwd, sourceSha);
-      } catch (mergeErr) {
-        return plainError(mergeErr instanceof HttpError ? mergeErr.message : "no gated sign-off for this commit");
-      }
+      const mergeGate = mergeSourcePromotable(project.id, cwd, action.branch.trim());
+      if (mergeGate) return plainError(mergeGate);
       const target = currentBranchName(cwd);
       const source = action.branch.trim();
       const args = ["merge"];
@@ -890,7 +905,7 @@ export function runGitAction(
     case "push": {
       const plan = explicitPushPlan(action.branch || "");
       if ("error" in plan) return plainError(plan.error);
-      const signed = assertBranchTipPromotable(cwd, plan.dest);
+      const signed = assertBranchTipPromotable(project.id, cwd, plan.dest);
       if (!signed.ok) return plainError(signed.error);
       const r = runGitRaw(cwd, plan.args, {
         timeoutMs: 180_000,

@@ -262,7 +262,7 @@ test("MCP homebase_git_pull refuses Y", async () => {
   const fx = pair();
   git(fx.repo, ["push", "origin", "refs/heads/feature:refs/heads/feature"]);
   git(fx.repo, ["reset", "--hard", fx.x]);
-  signCleanCommit(fx.repo, fx.x);
+  signCleanCommit(fx.repo, fx.x, undefined, "feature");
   const id = "pull-mcp-y";
   project(fx.repo, id);
   const tools = buildHomebaseTools("", false, {}, "mcp") as Record<
@@ -280,7 +280,8 @@ test("git pull of Y is refused", () => {
   const fx = pair();
   git(fx.repo, ["push", "origin", "refs/heads/feature:refs/heads/feature"]);
   git(fx.repo, ["reset", "--hard", fx.x]);
-  signCleanCommit(fx.repo, fx.x);
+  git(fx.repo, ["branch", "--set-upstream-to=origin/feature", "feature"]);
+  signCleanCommit(fx.repo, fx.x, undefined, "feature");
   const result = runGitAction(project(fx.repo, "pull-y"), { action: "pull" });
   expect(result.ok).toBe(false);
   expect(result.error || "").toMatch(/sign-off/);

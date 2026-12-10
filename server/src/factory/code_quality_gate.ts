@@ -2,12 +2,12 @@
  * Stored Code Quality reviews and the Build / QA / Release gate.
  * The promoted commit is the sign-off's explicit sha or branch tip, never HEAD.
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { HttpError } from "../auth";
 import { RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "../config";
 import type { Floor } from "./floors";
-import { listFloors } from "./floors";
+import { readFloorList } from "./floors";
 import { readEntries } from "./ledger";
 import { noteCodeQualityModel, openHighBlocks, toolHighText } from "./code_quality_parse";
 import {
@@ -195,26 +195,95 @@ export function assertCommitPromotable(floor: Floor, sha: string): void {
   if (parsed.verdict !== "CLEAN") throw new HttpError(409, "code quality review is not CLEAN");
 }
 
-/** The repo being pushed must have a floor whose sign-off and CLEAN review name this sha. */
-export function assertRepoCommitPromotable(repo: string, sha: string): void {
-  let root = "";
+export type RepoBinding =
+  | { kind: "unbound" }
+  | { kind: "bound"; floors: Floor[] }
+  | { kind: "unresolved"; reason: string };
+
+function sameStoredPath(stored: string, repoPath: string): boolean {
+  return resolve(stored) === resolve(repoPath);
+}
+
+/** Server path only. A symlink is unresolved: the worker can retarget it. */
+function resolveStoredPath(path: string): { ok: true; real: string } | { ok: false; reason: string } {
   try {
-    root = realpathSync(repo);
+    const st = lstatSync(path);
+    if (st.isSymbolicLink()) return { ok: false, reason: "floor project path is a symlink" };
+    if (!st.isDirectory()) return { ok: false, reason: "floor project path is not a directory" };
+    return { ok: true, real: realpathSync(path) };
   } catch {
-    throw new HttpError(409, "no gated sign-off for this commit");
+    return { ok: false, reason: "floor project path cannot be resolved" };
   }
-  const floors = listFloors().filter((floor) => {
-    const path = floorRepo(floor);
-    if (!path) return false;
-    try {
-      return realpathSync(path) === root;
-    } catch {
-      return false;
+}
+
+/**
+ * Binding comes from floor records and the server project path.
+ * Nothing inside the checkout (.git/config, remotes, worktree, symlinks) is consulted.
+ * No floor record for this project id or path means the repo is not a Factory repo.
+ * A floor that references it, with a path that cannot be resolved, is a refusal.
+ */
+export function classifyRepoBinding(projectId: string, repoPath: string): RepoBinding {
+  const listed = readFloorList();
+  if (!listed.ok) return { kind: "unresolved", reason: listed.reason };
+  let projects: ReturnType<typeof loadProjects>;
+  try {
+    projects = loadProjects();
+  } catch {
+    return { kind: "unresolved", reason: "project list is unreadable" };
+  }
+  const id = String(projectId || "").trim();
+  const repoResolved = resolveStoredPath(repoPath);
+  const bound: Floor[] = [];
+  for (const floor of listed.floors) {
+    const pid = String(floor.workspaceProjectId || "").trim();
+    if (!pid) continue;
+    const stored = String(projects.get(pid)?.path || "").trim();
+    const referencesId = Boolean(id) && pid === id;
+    const referencesPath = Boolean(stored) && sameStoredPath(stored, repoPath);
+    if (!referencesId && !referencesPath) {
+      if (!stored) continue;
+      const other = resolveStoredPath(stored);
+      if (!other.ok || !repoResolved.ok) continue;
+      if (other.real !== repoResolved.real) continue;
     }
-  });
-  if (!floors.length) throw new HttpError(409, "no gated sign-off for this commit");
-  let reason = "no gated sign-off for this commit";
+    if (!stored) return { kind: "unresolved", reason: "floor project path is missing" };
+    const resolved = resolveStoredPath(stored);
+    if (!resolved.ok) return { kind: "unresolved", reason: resolved.reason };
+    if (!repoResolved.ok) return { kind: "unresolved", reason: repoResolved.reason };
+    if (resolved.real !== repoResolved.real) {
+      return { kind: "unresolved", reason: "floor project path does not match this checkout" };
+    }
+    bound.push(floor);
+  }
+  if (!bound.length) return { kind: "unbound" };
+  return { kind: "bound", floors: bound };
+}
+
+/** Branch names stored on gated sign-offs. Those refs are the promote targets. */
+export function signedPromoteBranches(floors: Floor[]): Set<string> {
+  const names = new Set<string>();
   for (const floor of floors) {
+    for (const entry of readEntries(floor.id)) {
+      if (entry.kind !== "signoff") continue;
+      if (!entry.stage || !GATED_STAGES.has(entry.stage)) continue;
+      const branch = String((entry.data as { branch?: string } | undefined)?.branch || "").trim();
+      if (!branch || branch.toLowerCase() === "head") continue;
+      names.add(branch);
+    }
+  }
+  return names;
+}
+
+/**
+ * Exact-sha check for a floor-bound repo. A repo with no floor record is not checked.
+ * An unresolvable floor mapping throws.
+ */
+export function assertRepoCommitPromotable(projectId: string, repo: string, sha: string): void {
+  const binding = classifyRepoBinding(projectId, repo);
+  if (binding.kind === "unbound") return;
+  if (binding.kind === "unresolved") throw new HttpError(409, binding.reason);
+  let reason = "no gated sign-off for this commit";
+  for (const floor of binding.floors) {
     try {
       assertCommitPromotable(floor, sha);
       return;

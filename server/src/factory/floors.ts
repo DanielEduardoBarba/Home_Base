@@ -514,6 +514,25 @@ export function listFloors(opts: { includeArchived?: boolean } = {}): Floor[] {
   return floors.map((f) => scrubFloor(f));
 }
 
+/**
+ * Floor list for promotion binding. A corrupt or unreadable store is a failure,
+ * not an empty list, so a broken record cannot look unbound.
+ */
+export function readFloorList(): { ok: true; floors: Floor[] } | { ok: false; reason: string } {
+  const path = STORE_PATH();
+  try {
+    if (!existsSync(path)) return { ok: true, floors: [] };
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<Store>;
+    if (!raw || !Array.isArray(raw.floors)) return { ok: false, reason: "floor list is unreadable" };
+    const floors = raw.floors
+      .filter((floor) => floor && floor.status !== "archived")
+      .map((floor) => scrubFloor(floor));
+    return { ok: true, floors };
+  } catch {
+    return { ok: false, reason: "floor list is unreadable" };
+  }
+}
+
 export function archiveFloor(idOrSlug: string, actor: Actor): Floor {
   const store = readStore();
   const idx = store.floors.findIndex(

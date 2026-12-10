@@ -50,7 +50,7 @@ export function storeCleanReview(floorId: string, sha: string): void {
 }
 
 /** Sign the exact sha on a floor whose workspace project is this checkout. */
-export function signCleanCommit(repo: string, sha: string, projectId?: string): string {
+export function signCleanCommit(repo: string, sha: string, projectId?: string, branch?: string): string {
   const floor = createFloor({
     name: "Exact sha",
     idea: "sign the commit being promoted",
@@ -70,7 +70,7 @@ export function signCleanCommit(repo: string, sha: string, projectId?: string): 
     stage: "release",
     actor: verifiedHumanFromSession({ sub: "owner" }),
     evidence: [{ type: "report", kind: "qa_report", ref: "reports/qa.txt" }],
-    commit: sha,
+    ...(branch ? { branch } : { commit: sha }),
   });
   return floor.id;
 }

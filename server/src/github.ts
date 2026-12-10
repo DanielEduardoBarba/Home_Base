@@ -945,7 +945,7 @@ export function createGithubRepoFromWorkspace(opts: {
     }
     const plan = explicitPushPlan(branch, { allowProtected: true });
     if ("error" in plan) return plainError(plan.error);
-    const signed = assertBranchTipPromotable(cwd, plan.dest);
+    const signed = assertBranchTipPromotable(project.id, cwd, plan.dest);
     if (!signed.ok) return plainError(signed.error);
     const pushed = run("git", plan.args, { cwd, timeoutMs: 300_000 });
     if (pushed.code !== 0) {

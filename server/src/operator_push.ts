@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "./auth";
 import { RUNTIME_DIR } from "./config";
-import { assertRepoCommitPromotable } from "./factory/code_quality_gate";
+import { assertRepoCommitPromotable, classifyRepoBinding } from "./factory/code_quality_gate";
 
 const BASE_PROTECTED = ["development", "development_grok", "main", "master"];
 
@@ -76,11 +76,18 @@ export function explicitPushPlan(
   return { args: ["push", "-u", remote, refspec], dest, refspec };
 }
 
-/** The branch tip, never HEAD, must be the signed CLEAN commit for this checkout. */
+/**
+ * Floor-bound repos must push the signed CLEAN tip. A repo with no floor record
+ * is not checked. The branch ref is read from the server path, never from HEAD.
+ */
 export function assertBranchTipPromotable(
+  projectId: string,
   cwd: string,
   branch: string,
 ): { ok: true; sha: string } | { ok: false; error: string } {
+  const binding = classifyRepoBinding(projectId, cwd);
+  if (binding.kind === "unbound") return { ok: true, sha: "" };
+  if (binding.kind === "unresolved") return { ok: false, error: binding.reason };
   const tip = spawnSync("git", ["-C", cwd, "rev-parse", "--verify", `refs/heads/${branch}`], {
     encoding: "utf8",
     timeout: 5_000,
@@ -90,7 +97,7 @@ export function assertBranchTipPromotable(
     return { ok: false, error: "explicit branch does not resolve" };
   }
   try {
-    assertRepoCommitPromotable(cwd, sha);
+    assertRepoCommitPromotable(projectId, cwd, sha);
   } catch (err) {
     return {
       ok: false,

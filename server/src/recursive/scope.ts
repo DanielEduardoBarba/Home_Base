@@ -227,7 +227,7 @@ export function fastForwardCheckout(cwd: string): { pulled: boolean; note: strin
     return { pulled: false, note: "Not updated: explicit branch does not resolve." };
   }
   try {
-    assertRepoCommitPromotable(cwd, sha);
+    assertRepoCommitPromotable("", cwd, sha);
   } catch (err) {
     const message = err instanceof HttpError ? err.message : "no gated sign-off for this commit";
     return { pulled: false, note: `Not updated: ${message}` };
