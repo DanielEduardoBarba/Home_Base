@@ -18,13 +18,13 @@ test("policy refuses literals, other names, and forbidden addresses", () => {
   expect(CURSOR_EGRESS_HOSTS).toContain("api2.cursor.sh");
   expect(decideEgress("1.1.1.1:443").ok).toBe(false);
   expect(decideEgress("127.0.0.1:8080").ok).toBe(false);
-  expect(decideEgress("example.com:443", { answers: ["93.184.216.34"] }).ok).toBe(false);
+  expect(decideEgress("example.com:443", { answers: ["192.0.2.20"] }).ok).toBe(false);
   expect(decideEgress("api2.cursor.sh:443", { answers: ["127.0.0.1"] }).ok).toBe(false);
   expect(decideEgress("api2.cursor.sh:443", { answers: ["10.1.2.3"] }).ok).toBe(false);
   expect(decideEgress("api2.cursor.sh:443", { answers: ["100.64.1.1"] }).ok).toBe(false);
   const own = new Set(["203.0.113.9"]);
   expect(decideEgress("api2.cursor.sh:443", { answers: ["203.0.113.9"], ownIps: own }).ok).toBe(false);
-  const ok = decideEgress("api2.cursor.sh:443", { answers: ["1.2.3.4"], ownIps: own });
+  const ok = decideEgress("api2.cursor.sh:443", { answers: ["192.0.2.21"], ownIps: own });
   expect(ok.ok).toBe(true);
 });
 

@@ -108,12 +108,12 @@ describe("wireguard helpers", () => {
       clientPrivateKey: "CLIENTPRIV",
       clientAddress: "10.6.0.2/32",
       serverPublicKey: "SERVERPUB",
-      endpoint: "1.2.3.4:51820",
+      endpoint: "192.0.2.1:51820",
       vpnCidr: "10.6.0.0/24",
       lanCidr: "192.168.0.0/24",
     });
     expect(conf).toContain("PrivateKey = CLIENTPRIV");
-    expect(conf).toContain("Endpoint = 1.2.3.4:51820");
+    expect(conf).toContain("Endpoint = 192.0.2.1:51820");
     expect(conf).toContain("AllowedIPs = 10.6.0.0/24, 192.168.0.0/24");
     expect(conf).toContain("PersistentKeepalive = 25");
   });
@@ -169,7 +169,7 @@ function seedPeer(overrides: Record<string, unknown> = {}): void {
       listenPort: 51820,
       vpnCidr: "10.6.0.0/24",
       serverAddress: "10.6.0.1/24",
-      endpoint: "174.176.86.199:51820",
+      endpoint: "192.0.2.10:51820",
       lanCidr: "192.168.0.0/24",
       lanHost: "192.168.0.201",
       outboundIface: "eth0",
@@ -208,14 +208,14 @@ function readSavedState(): {
   };
 }
 
-const currentNet = { publicIp: "73.205.67.111", lanIp: "192.168.1.201" };
+const currentNet = { publicIp: "203.0.113.10", lanIp: "192.168.1.201" };
 
 describe("client config DNS", () => {
   const base = {
     clientPrivateKey: "CLIENTPRIV",
     clientAddress: "10.6.0.2/32",
     serverPublicKey: "SERVERPUB",
-    endpoint: "1.2.3.4:51820",
+    endpoint: "192.0.2.1:51820",
     vpnCidr: "10.6.0.0/24",
     lanCidr: "192.168.0.0/24",
   };
@@ -245,12 +245,12 @@ describe("client config refreshes endpoint and LAN", () => {
       client: { config: string };
     };
     const config = result.client.config;
-    expect(config).toContain("Endpoint = 73.205.67.111:51820");
+    expect(config).toContain("Endpoint = 203.0.113.10:51820");
     expect(config).toContain("AllowedIPs = 10.6.0.0/24, 192.168.1.0/24");
-    expect(config).not.toContain("174.176.86.199");
+    expect(config).not.toContain("192.0.2.10");
     expect(config).not.toContain("192.168.0.0/24");
     const saved = readSavedState();
-    expect(saved.endpoint).toBe("73.205.67.111:51820");
+    expect(saved.endpoint).toBe("203.0.113.10:51820");
     expect(saved.lanCidr).toBe("192.168.1.0/24");
     expect(saved.lanHost).toBe("192.168.1.201");
     expect(saved.endpointPinned).toBeUndefined();
@@ -263,8 +263,8 @@ describe("client config refreshes endpoint and LAN", () => {
     };
     const config = result.client.config;
     expect(config).toContain("Endpoint = vpn.example.net:51820");
-    expect(config).not.toContain("73.205.67.111");
-    expect(config).not.toContain("174.176.86.199");
+    expect(config).not.toContain("203.0.113.10");
+    expect(config).not.toContain("192.0.2.10");
     expect(config).toContain("192.168.1.0/24");
     expect(config).not.toContain("192.168.0.0/24");
     const saved = readSavedState();
@@ -280,8 +280,8 @@ describe("client config refreshes endpoint and LAN", () => {
       client: { config: string };
     };
     expect(result.client.config).toContain("Endpoint = 198.51.100.9:51820");
-    expect(result.client.config).not.toContain("73.205.67.111");
-    expect(result.client.config).not.toContain("174.176.86.199");
+    expect(result.client.config).not.toContain("203.0.113.10");
+    expect(result.client.config).not.toContain("192.0.2.10");
     expect(result.client.config).toContain("192.168.1.0/24");
     const saved = readSavedState();
     expect(saved.endpoint).toBe("198.51.100.9:51820");
@@ -310,16 +310,16 @@ describe("client config refreshes endpoint and LAN", () => {
     } finally {
       setTraceMirrorConsole(true);
     }
-    expect(first).toContain("Endpoint = 174.176.86.199:51820");
+    expect(first).toContain("Endpoint = 192.0.2.10:51820");
     expect(first).toContain("192.168.1.0/24");
     expect(first).not.toContain("192.168.0.0/24");
-    expect(second).toContain("Endpoint = 174.176.86.199:51820");
+    expect(second).toContain("Endpoint = 192.0.2.10:51820");
     const warns = listTrace(300).items.filter((line) =>
       line.message.includes("public IP lookup failed"),
     );
     expect(warns).toHaveLength(1);
     const saved = readSavedState();
-    expect(saved.endpoint).toBe("174.176.86.199:51820");
+    expect(saved.endpoint).toBe("192.0.2.10:51820");
     expect(saved.lanCidr).toBe("192.168.1.0/24");
   });
 });
