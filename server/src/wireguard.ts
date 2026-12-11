@@ -125,6 +125,15 @@ function run(
   return { ok: r.status === 0, out, code: r.status ?? 1 };
 }
 
+function chmodTraced(path: string, mode: number, label: string): void {
+  try {
+    chmodSync(path, mode);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    appendTrace("warn", `WireGuard could not set ${label} mode: ${detail}`, "wireguard");
+  }
+}
+
 function systemctl(...args: string[]): { ok: boolean; out: string } {
   const r = run("systemctl", args, { timeoutMs: 60_000 });
   return { ok: r.ok, out: r.out };
@@ -273,7 +282,13 @@ export async function tunnelResolver(serverAddress: string): Promise<string | nu
 }
 
 export function clientDnsValue(tunnelDns: string | null): string {
-  return tunnelDns || PUBLIC_CLIENT_DNS;
+  if (tunnelDns) return tunnelDns;
+  appendTrace(
+    "warn",
+    "WireGuard client DNS fell back to public resolvers",
+    "wireguard",
+  );
+  return PUBLIC_CLIENT_DNS;
 }
 
 /** Allocate next free host in /24 VPN (skip .0 and .1 server). */
@@ -443,12 +458,8 @@ export function parseServerConf(text: string): {
 function ensureStateDirs(): void {
   ensureRuntimeDirs();
   mkdirSync(clientsDir(), { recursive: true, mode: 0o700 });
-  try {
-    chmodSync(stateDir(), 0o700);
-    chmodSync(clientsDir(), 0o700);
-  } catch {
-    /* ignore */
-  }
+  chmodTraced(stateDir(), 0o700, "the state directory");
+  chmodTraced(clientsDir(), 0o700, "the client directory");
 }
 
 export function loadState(): WgState | null {
@@ -671,11 +682,7 @@ function serverPublicKeyFromConf(iface: string): string | null {
 function writeServerConf(iface: string, text: string): void {
   text = stripInterfaceDns(text).text;
   mkdirSync(wgDir(), { recursive: true, mode: 0o700 });
-  try {
-    chmodSync(wgDir(), 0o700);
-  } catch {
-    /* ignore */
-  }
+  chmodTraced(wgDir(), 0o700, "the config directory");
   const path = confPath(iface);
   writeFileSync(path, text, { mode: 0o600 });
   chmodSync(path, 0o600);
@@ -1109,9 +1116,17 @@ export function reconcileWireguardPeers(): WgReconcile {
 
 /** Undo wg-quick's resolvconf / systemd-resolved DNS for this interface. Does not restart homebased. */
 function clearResolverHook(iface: string): void {
-  run("resolvconf", ["-d", iface], { timeoutMs: 5_000 });
-  run("resolvectl", ["revert", iface], { timeoutMs: 5_000 });
-  run("systemd-resolve", ["--revert", iface], { timeoutMs: 5_000 });
+  const removed = [
+    run("resolvconf", ["-d", iface], { timeoutMs: 5_000 }),
+    run("resolvectl", ["revert", iface], { timeoutMs: 5_000 }),
+    run("systemd-resolve", ["--revert", iface], { timeoutMs: 5_000 }),
+  ];
+  if (removed.some((result) => result.ok)) return;
+  appendTrace(
+    "warn",
+    `WireGuard ${iface} resolver hook was not cleared; resolvconf, resolvectl, and systemd-resolve did not succeed`,
+    "wireguard",
+  );
 }
 
 /**
@@ -1127,11 +1142,7 @@ export function repairServerDns(iface?: string): { stripped: boolean } {
   if (!stripped.stripped) return { stripped: false };
   clearResolverHook(id);
   writeFileSync(path, stripped.text, { mode: 0o600 });
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    /* ignore */
-  }
+  chmodTraced(path, 0o600, "the server config");
   appendTrace("info", `WireGuard ${id} DNS line removed from the server interface`, "wireguard");
   return { stripped: true };
 }

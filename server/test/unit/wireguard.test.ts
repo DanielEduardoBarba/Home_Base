@@ -28,6 +28,14 @@ const {
   stripInterfaceDns,
 } = await import("../../src/wireguard");
 const { RUNTIME_DIR } = await import("../../src/config");
+const { listTrace } = await import("../../src/trace");
+
+const PUBLIC_DNS_FALLBACK = "WireGuard client DNS fell back to public resolvers";
+const HOOK_NOT_CLEARED = "resolver hook was not cleared";
+
+function traceMessages(): string[] {
+  return listTrace(300).items.map((line) => line.message);
+}
 
 const tempDirs: string[] = [];
 let savedPath: string | undefined;
@@ -251,12 +259,15 @@ describe("server interface DNS", () => {
   test("a client uses the tunnel address only when port 53 is open there", async () => {
     _setTunnelDnsProbeForTests(async () => false);
     seedPeer();
+    const beforeFallback = traceMessages().filter((line) => line === PUBLIC_DNS_FALLBACK).length;
     const closed = (await getWireguardClientConfig("phone", currentLan)) as {
       client: { config: string };
     };
     const closedDns = closed.client.config.split("\n").find((line) => line.startsWith("DNS ="));
     expect(closedDns).toBe("DNS = 1.1.1.1, 8.8.8.8");
     expect(closed.client.config).not.toContain("DNS = 10.6.0.1");
+    const afterFallback = traceMessages().filter((line) => line === PUBLIC_DNS_FALLBACK).length;
+    expect(afterFallback).toBe(beforeFallback + 1);
 
     _setTunnelDnsProbeForTests(async () => true);
     const open = (await getWireguardClientConfig("phone", currentLan)) as {
@@ -265,6 +276,7 @@ describe("server interface DNS", () => {
     expect(open.client.config.split("\n").find((line) => line.startsWith("DNS ="))).toBe(
       "DNS = 10.6.0.1",
     );
+    expect(traceMessages().filter((line) => line === PUBLIC_DNS_FALLBACK).length).toBe(afterFallback);
 
     const omitted = buildClientConf({
       clientPrivateKey: "client-test-key",
@@ -305,6 +317,7 @@ describe("server interface DNS", () => {
         "",
       ].join("\n"),
     );
+    const hooksBefore = traceMessages().filter((line) => line.includes(HOOK_NOT_CLEARED)).length;
     const result = repairServerDns("wg0");
     expect(result.stripped).toBe(true);
     const written = readFileSync(join(dir, "wg0.conf"), "utf8");
@@ -317,6 +330,30 @@ describe("server interface DNS", () => {
     expect(hooks).toContain("systemd-resolve --revert wg0");
     expect(hooks).not.toContain("systemctl");
     expect(hooks).not.toContain("homebased");
+    expect(traceMessages().filter((line) => line.includes(HOOK_NOT_CLEARED)).length).toBe(hooksBefore);
+  });
+
+  test("a failed resolver hook cleanup is traced", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-wg-dns-fail-"));
+    tempDirs.push(dir);
+    process.env.HB_WG_DIR = dir;
+    const fail = "#!/bin/sh\nexit 1\n";
+    for (const name of ["resolvconf", "resolvectl", "systemd-resolve"]) {
+      writeFileSync(join(dir, name), fail, { mode: 0o755 });
+      chmodSync(join(dir, name), 0o755);
+    }
+    if (savedPath === undefined) savedPath = process.env.PATH;
+    process.env.PATH = dir;
+    writeFileSync(
+      join(dir, "wg0.conf"),
+      "[Interface]\nPrivateKey = server-test-key\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = peer-test-key\nAllowedIPs = 10.6.0.2/32\n",
+    );
+    const before = traceMessages().filter((line) => line.includes(HOOK_NOT_CLEARED)).length;
+    expect(repairServerDns("wg0").stripped).toBe(true);
+    expect(readFileSync(join(dir, "wg0.conf"), "utf8")).not.toMatch(/^DNS\s*=/im);
+    const warnings = traceMessages().filter((line) => line.includes(HOOK_NOT_CLEARED));
+    expect(warnings.length).toBe(before + 1);
+    expect(warnings.at(-1)).toContain("wg0");
   });
 });
 
