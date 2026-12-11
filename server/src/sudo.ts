@@ -19,6 +19,10 @@ import {
 import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs, bindPort } from "./config";
 import { ensureHookSecret } from "./approvals";
+import { appendTrace } from "./trace";
+
+/** Final askpass mode after the seat grant: owner rwx, group rx, nothing for other. */
+export const ASKPASS_MODE = 0o750;
 
 const PASS_PATH = join(RUNTIME_DIR, "sudo_askpass.pass");
 const META_PATH = join(RUNTIME_DIR, "sudo_askpass.meta");
@@ -173,6 +177,50 @@ function readSessionPassword(): string | null {
   }
 }
 
+function chmodWarned(path: string, mode: number, label: string): void {
+  try {
+    chmodSync(path, mode);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    appendTrace("warn", `could not set ${label} mode: ${detail}`, "sudo");
+  }
+}
+
+function seatAskpassIdentity(): { user: string; gid: number } | null {
+  const user = seatLoginName();
+  if (!user || user === "root") return null;
+  const idBin = Bun.which("id") || "/usr/bin/id";
+  const id = spawnSync(idBin, ["-g", user], { encoding: "utf8" });
+  const gid = Number(String(id.stdout || "").trim());
+  if (id.status !== 0 || !Number.isInteger(gid)) return null;
+  return { user, gid };
+}
+
+function aclGrantsUserRx(path: string, user: string): boolean {
+  const bin = Bun.which("getfacl") || "/usr/bin/getfacl";
+  const listed = spawnSync(bin, ["-c", path], { encoding: "utf8" });
+  if (listed.status !== 0) return false;
+  return new RegExp(`^user:${user}:r-?x\\b`, "m").test(listed.stdout || "");
+}
+
+/**
+ * True when the askpass file matches the writer: this process owns it, the
+ * group is the seat's group, and the mode is 0750 or 0700 plus an ACL rx
+ * for that seat. Group/other write, setuid/setgid/sticky, or any other bit fails.
+ */
+export function askpassMatchesIntent(st: { mode: number; uid: number; gid: number }): boolean {
+  if (st.mode & 0o7000) return false;
+  const mode = st.mode & 0o777;
+  if (mode & 0o022) return false;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  if (st.uid !== uid) return false;
+  const seat = seatAskpassIdentity();
+  if (!seat) return mode === 0o700;
+  if (st.gid !== seat.gid) return false;
+  if (mode === ASKPASS_MODE) return true;
+  return mode === 0o700 && aclGrantsUserRx(ASKPASS_PATH, seat.user);
+}
+
 /** Resolve seat login without importing shell_env (avoids circular sudo import). */
 function seatLoginName(): string {
   const envName = (process.env.SUDO_USER || process.env.HOMEBASE_SEAT_USER || "").trim();
@@ -238,7 +286,7 @@ function grantSeatAskpassAccess(paths: string[]): void {
         spawnSync(chgrpBin, [grp, path], { encoding: "utf8" });
         spawnSync(
           chmodBin,
-          [isSecret ? "640" : "750", path],
+          [isSecret ? "640" : (ASKPASS_MODE & 0o777).toString(8), path],
           { encoding: "utf8" },
         );
       } else if (!aclOk) {
@@ -326,11 +374,7 @@ raise SystemExit(1)
 PY
 `;
   writeFileSync(ASKPASS_PATH, script, { mode: 0o700 });
-  try {
-    chmodSync(ASKPASS_PATH, 0o700);
-  } catch {
-    /* ignore */
-  }
+  chmodWarned(ASKPASS_PATH, 0o700, "sudo-askpass");
   grantSeatAskpassAccess([ASKPASS_PATH, secretPath]);
   return ASKPASS_PATH;
 }

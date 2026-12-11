@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { pushNotification } from "./notifications";
-import { sudoVaultFingerprint } from "./sudo";
+import { askpassMatchesIntent, sudoVaultFingerprint } from "./sudo";
 import { lockoutStatus } from "./auth";
 
 const STATE_PATH = join(RUNTIME_DIR, "security_monitor.json");
@@ -17,6 +17,7 @@ type SecurityState = {
   vaultFp?: string;
   askpassMode?: number;
   askpassSize?: number;
+  askpassHash?: string;
   lastLockoutFail?: number;
   lastAuthBurstAt?: number;
   authBurstCount?: number;
@@ -98,35 +99,35 @@ function checkAskpass(state: SecurityState): SecurityState {
     );
     return state;
   }
-  let meta: { mode: number; size: number };
+  let st: ReturnType<typeof statSync>;
   try {
-    const st = statSync(path);
-    meta = { mode: st.mode & 0o777, size: st.size };
+    st = statSync(path);
   } catch {
     return state;
   }
-  // Expect owner rwx only (0700). World/group readable is a red flag.
-  if (meta.mode & 0o077) {
+  const mode = st.mode & 0o777;
+  const hash = hashFile(path);
+  if (!askpassMatchesIntent(st)) {
     notifyOnce(
-      `askpass-mode:${meta.mode.toString(8)}`,
+      `askpass-mode:${mode.toString(8)}:${st.uid}:${st.gid}`,
       "Askpass permissions unsafe",
-      `sudo-askpass mode is 0o${meta.mode.toString(8)} (expected 0700). Possible tampering.`,
+      `sudo-askpass is mode 0o${mode.toString(8)}, owner ${st.uid}, group ${st.gid}. Expected the seat grant (0750 or an ACL rx) with no extra bits.`,
       "error",
     );
   }
   if (
     state.askpassSize != null &&
-    state.askpassMode != null &&
-    (state.askpassSize !== meta.size || state.askpassMode !== meta.mode)
+    state.askpassHash != null &&
+    (state.askpassSize !== st.size || state.askpassHash !== hash)
   ) {
     notifyOnce(
-      `askpass-meta:${meta.size}:${meta.mode}`,
+      `askpass-meta:${st.size}:${hash?.slice(0, 12) || "unread"}`,
       "Askpass helper altered",
-      "The SUDO_ASKPASS script size or mode changed without a normal Home Base rewrite.",
+      "The SUDO_ASKPASS script size or content changed without a normal Home Base rewrite.",
       "warn",
     );
   }
-  return { ...state, askpassMode: meta.mode, askpassSize: meta.size };
+  return { ...state, askpassMode: mode, askpassSize: st.size, askpassHash: hash ?? undefined };
 }
 
 function checkAuthPressure(state: SecurityState): SecurityState {
@@ -180,6 +181,7 @@ export function startSecurityMonitor(): void {
       vaultFp: fp,
       askpassMode: meta?.mode,
       askpassSize: meta?.size,
+      askpassHash: hashFile(join(RUNTIME_DIR, "sudo-askpass")) ?? undefined,
       lastLockoutFail: Number(lockoutStatus().failCount || 0),
     });
   }
