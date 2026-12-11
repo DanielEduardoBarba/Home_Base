@@ -2,12 +2,13 @@
  * Package installs through the HTTP routes. apt/dnf and pkexec are fakes.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app } from "../../src/app";
 import { bootstrapPassword, issueJwt, passwordIsSet } from "../../src/auth";
 import { buildInstallScript, familyFromOs, parseOsRelease } from "../../src/distro_install";
+import { useIsolatedPath } from "./isolated_path";
 
 const bins: string[] = [];
 const savedPath = process.env.PATH;
@@ -37,23 +38,9 @@ exit 0
   chmodSync(join(dir, "pkexec"), 0o755);
 }
 
-/** Tools the fakes and `command -v` actually exec. Never wg, tailscale, or cloudflared. */
-const SYSTEM_TOOLS = ["sh", "bash", "cat", "chmod", "grep", "mkdir", "rm", "sleep", "touch", "which"];
-
-function linkSystemTools(dir: string): void {
-  for (const name of SYSTEM_TOOLS) {
-    const dest = join(dir, name);
-    if (existsSync(dest)) continue;
-    const src = ["/bin", "/usr/bin"].map((root) => join(root, name)).find((path) => existsSync(path));
-    if (src) symlinkSync(src, dest);
-  }
-}
-
 function useBin(dir: string): void {
   bins.push(dir);
-  linkSystemTools(dir);
-  // Only this directory. `/bin` is `/usr/bin` on merged systems, so a real wg would win.
-  process.env.PATH = dir;
+  useIsolatedPath(dir);
 }
 
 async function session(): Promise<Record<string, string>> {

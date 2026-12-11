@@ -87,7 +87,7 @@ describe("requestOriginAllowed", () => {
       ["ws://host.example.ts.net:8080/ws/cursor", "http://host.example.ts.net:8080"],
       ["http://100.64.1.2:8080/api/login", "http://100.64.1.2:8080"],
       ["http://100.127.255.254:8080/api/health", "http://100.127.255.254:8080"],
-      ["http://192.168.1.201:8080/api/login", "http://192.168.1.201:8080"],
+      ["http://192.0.2.10:8080/api/login", "http://192.0.2.10:8080"],
       ["http://10.6.0.1:8080/api/login", "http://10.6.0.1:8080"],
       ["http://10.6.0.4:8080/api/login", "http://10.6.0.4:8080"],
     ];

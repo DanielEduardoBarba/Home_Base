@@ -14,6 +14,7 @@ const savedEnv = {
 process.env.HOMEBASE_RUNTIME = isolatedRuntime;
 
 const {
+  _setTunnelDnsProbeForTests,
   buildClientConf,
   buildServerConf,
   getWireguardClientConfig,
@@ -21,8 +22,10 @@ const {
   nextClientAddress,
   parseCidr,
   parseServerConf,
+  repairServerDns,
   sanitizeClientId,
   sanitizeIface,
+  stripInterfaceDns,
 } = await import("../../src/wireguard");
 const { RUNTIME_DIR } = await import("../../src/config");
 
@@ -52,6 +55,7 @@ function isUnderTmp(path: string): boolean {
 }
 
 afterEach(() => {
+  _setTunnelDnsProbeForTests(null);
   if (savedPath !== undefined) {
     process.env.PATH = savedPath;
     savedPath = undefined;
@@ -228,7 +232,93 @@ function readSavedState(): {
   };
 }
 
-const currentLan = { lanIp: "192.168.1.201" };
+const currentLan = { lanIp: "192.0.2.20" };
+
+describe("server interface DNS", () => {
+  test("the generator never emits DNS=", () => {
+    const text = buildServerConf({
+      serverPrivateKey: "server-test-key",
+      serverAddress: "10.6.0.1/24",
+      listenPort: 51820,
+      outboundIface: "eth0",
+      iface: "wg0",
+      peers: [{ publicKey: "peer-test-key", address: "10.6.0.2/32", name: "phone" }],
+    });
+    expect(text).not.toMatch(/^DNS\s*=/im);
+    expect(stripInterfaceDns(text).stripped).toBe(false);
+  });
+
+  test("a client uses the tunnel address only when port 53 is open there", async () => {
+    _setTunnelDnsProbeForTests(async () => false);
+    seedPeer();
+    const closed = (await getWireguardClientConfig("phone", currentLan)) as {
+      client: { config: string };
+    };
+    const closedDns = closed.client.config.split("\n").find((line) => line.startsWith("DNS ="));
+    expect(closedDns).toBe("DNS = 1.1.1.1, 8.8.8.8");
+    expect(closed.client.config).not.toContain("DNS = 10.6.0.1");
+
+    _setTunnelDnsProbeForTests(async () => true);
+    const open = (await getWireguardClientConfig("phone", currentLan)) as {
+      client: { config: string };
+    };
+    expect(open.client.config.split("\n").find((line) => line.startsWith("DNS ="))).toBe(
+      "DNS = 10.6.0.1",
+    );
+
+    const omitted = buildClientConf({
+      clientPrivateKey: "client-test-key",
+      clientAddress: "10.6.0.2/32",
+      serverPublicKey: "server-public",
+      endpoint: "192.0.2.20:51820",
+      vpnCidr: "10.6.0.0/24",
+      lanCidr: "192.0.2.0/24",
+      dns: null,
+    });
+    expect(omitted).not.toMatch(/^DNS\s*=/im);
+  });
+
+  test("enable repair strips DNS= from the server interface and drops the resolver hook", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-wg-dns-"));
+    tempDirs.push(dir);
+    process.env.HB_WG_DIR = dir;
+    const log = join(dir, "hook.log");
+    const hook = `#!/bin/sh\nprintf '%s\\n' "$0 $*" >> ${JSON.stringify(log)}\nexit 0\n`;
+    for (const name of ["resolvconf", "resolvectl", "systemd-resolve", "systemctl"]) {
+      writeFileSync(join(dir, name), hook, { mode: 0o755 });
+      chmodSync(join(dir, name), 0o755);
+    }
+    if (savedPath === undefined) savedPath = process.env.PATH;
+    process.env.PATH = dir;
+    writeFileSync(
+      join(dir, "wg0.conf"),
+      [
+        "[Interface]",
+        "PrivateKey = server-test-key",
+        "Address = 10.6.0.1/24",
+        "DNS = 1.1.1.1",
+        "ListenPort = 51820",
+        "",
+        "[Peer]",
+        "PublicKey = peer-test-key",
+        "AllowedIPs = 10.6.0.2/32",
+        "",
+      ].join("\n"),
+    );
+    const result = repairServerDns("wg0");
+    expect(result.stripped).toBe(true);
+    const written = readFileSync(join(dir, "wg0.conf"), "utf8");
+    expect(written).not.toMatch(/^DNS\s*=/im);
+    expect(written).toContain("PrivateKey = server-test-key");
+    expect(written).toContain("PublicKey = peer-test-key");
+    const hooks = readFileSync(log, "utf8");
+    expect(hooks).toContain("resolvconf -d wg0");
+    expect(hooks).toContain("resolvectl revert wg0");
+    expect(hooks).toContain("systemd-resolve --revert wg0");
+    expect(hooks).not.toContain("systemctl");
+    expect(hooks).not.toContain("homebased");
+  });
+});
 
 describe("client config DNS", () => {
   const base = {
@@ -265,8 +355,8 @@ describe("client config endpoint", () => {
       client: { config: string };
     };
     const config = result.client.config;
-    expect(config).toContain("Endpoint = 192.168.1.201:51820");
-    expect(config).toContain("AllowedIPs = 10.6.0.0/24, 192.168.1.0/24");
+    expect(config).toContain("Endpoint = 192.0.2.20:51820");
+    expect(config).toContain("AllowedIPs = 10.6.0.0/24, 192.0.2.0/24");
     expect(config).not.toContain("192.0.2.10");
     const saved = readSavedState();
     expect(saved.endpoint).toBe(before.endpoint);
@@ -305,6 +395,6 @@ exit 0
     const dns = result.client.config.split("\n").find((line) => line.startsWith("DNS ="));
     expect(dns).toBe("DNS = 1.1.1.1, 8.8.8.8");
     expect(dns).not.toContain("ts.net");
-    expect(result.client.config).toContain("Endpoint = 192.168.1.201:51820");
+    expect(result.client.config).toContain("Endpoint = 192.0.2.20:51820");
   });
 });

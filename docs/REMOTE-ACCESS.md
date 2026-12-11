@@ -44,6 +44,8 @@ Home Base owns `wg0` only.
 - Listen port is UDP **51820**. A leftover 51821 is rewritten to 51820 on reconcile.
 - A client config's Endpoint is the Tailscale MagicDNS name while Tailscale is up, and the home LAN address otherwise. Home Base does not look up the public IP.
 - The health panel shows the server key fingerprint, the port, and each peer's last handshake and rx/tx, plus a mismatch when conf, state, and the live interface disagree.
+- The server `wg0` `[Interface]` never contains `DNS=`. `wg-quick` would replace the laptop's resolver. On enable or repair, a leftover `DNS=` line is deleted and the resolvconf / systemd-resolved hook for that interface is removed. homebased is not restarted.
+- A client config sets `DNS` to the WireGuard address only when something accepts port 53 there. Otherwise it uses `1.1.1.1, 8.8.8.8`. The line is omitted only when the caller passes no resolvers.
 
 Peers that are already in `wg0.conf` are imported into state. They are not dropped, and the server private key is not replaced, when Home Base starts.
 
@@ -59,7 +61,7 @@ Tailscale is the VPN from outside the house. Do not add a port forward. Do not t
 
 `wg0` is `10.6.0.0/24`. `tailscale0` is `100.64.0.0/10`. Those prefixes do not overlap.
 
-`tailscale up` always passes `--accept-dns=false`, `--accept-routes=false`, `--advertise-exit-node=false`, `--exit-node=`, and `--netfilter-mode=off`. MagicDNS stays available to tailnet clients and is not written into the laptop resolver or into a WireGuard client's `DNS` line. That line stays `1.1.1.1, 8.8.8.8`.
+`tailscale up` always passes `--accept-dns=false`, `--accept-routes=false`, `--advertise-exit-node=false`, `--exit-node=`, and `--netfilter-mode=off`. MagicDNS stays available to tailnet clients and is not written into the laptop resolver. A WireGuard client `DNS` line is the tunnel address only when a DNS service listens there, and `1.1.1.1, 8.8.8.8` otherwise. The server interface has no `DNS=` line.
 
 Advertising the laptop's own LAN does not advertise `10.6.0.0/24` or the Tailscale range, and it does not make this node an exit node. Turning one tool on or off does not start or stop the others. Cloudflare is a hostname for HTTP only; it does not carry WireGuard UDP and it does not change tailnet DNS.
 

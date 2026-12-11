@@ -7,6 +7,8 @@
  */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { createConnection } from "node:net";
+import { networkInterfaces } from "node:os";
 import {
   chmodSync,
   existsSync,
@@ -198,8 +200,81 @@ function endpointListenPort(endpoint: string, fallback: number): number {
   return fallback;
 }
 
-/** Public resolvers for client configs, so a remote device keeps internet over the VPN. */
+/**
+ * Public resolvers for a client when nothing is listening on the tunnel.
+ * Never written into the server wg0 [Interface]: wg-quick would replace the laptop resolver.
+ */
 export const PUBLIC_CLIENT_DNS = "1.1.1.1, 8.8.8.8";
+
+/** Drop `DNS=` from a server [Interface] only. Peer sections are left as they are. */
+export function stripInterfaceDns(text: string): { text: string; stripped: boolean } {
+  let section = "";
+  let stripped = false;
+  const kept: string[] = [];
+  for (const raw of text.split("\n")) {
+    const trimmed = raw.trim();
+    if (trimmed === "[Interface]") section = "interface";
+    else if (trimmed.startsWith("[") && trimmed.endsWith("]")) section = trimmed;
+    if (section === "interface" && /^DNS\s*=/i.test(trimmed)) {
+      stripped = true;
+      continue;
+    }
+    kept.push(raw);
+  }
+  if (!stripped) return { text, stripped: false };
+  const next = kept.join("\n");
+  return { text: next.endsWith("\n") ? next : `${next}\n`, stripped: true };
+}
+
+function hostIsLocal(host: string): boolean {
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries || []) {
+      if (entry.family === "IPv4" && entry.address === host) return true;
+    }
+  }
+  return false;
+}
+
+function dnsPortOpen(host: string): Promise<boolean> {
+  // A connect that leaves via the default route is not a resolver on the tunnel.
+  if (!hostIsLocal(host)) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (open: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(open);
+    };
+    const socket = createConnection({ host, port: 53 });
+    socket.setTimeout(300);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
+let tunnelDnsProbe: (host: string) => Promise<boolean> = dnsPortOpen;
+
+/** Tests substitute the port-53 check. Production uses a short TCP connect. */
+export function _setTunnelDnsProbeForTests(probe: ((host: string) => Promise<boolean>) | null): void {
+  tunnelDnsProbe = probe || dnsPortOpen;
+}
+
+/**
+ * The WireGuard address when something accepts port 53 there.
+ * Otherwise null, and the client config uses the public resolvers.
+ */
+export async function tunnelResolver(serverAddress: string): Promise<string | null> {
+  const host = serverAddress.split("/")[0]?.trim() || "";
+  if (!host) return null;
+  if (await tunnelDnsProbe(host)) return host;
+  return null;
+}
+
+export function clientDnsValue(tunnelDns: string | null): string {
+  return tunnelDns || PUBLIC_CLIENT_DNS;
+}
 
 /** Allocate next free host in /24 VPN (skip .0 and .1 server). */
 export function nextClientAddress(
@@ -272,7 +347,11 @@ export function buildServerConf(opts: {
     lines.push(`AllowedIPs = ${p.address.includes("/") ? p.address : `${p.address}/32`}`);
     lines.push("");
   }
-  return `${lines.join("\n").trim()}\n`;
+  const text = `${lines.join("\n").trim()}\n`;
+  if (stripInterfaceDns(text).stripped) {
+    throw new HttpError(500, "server WireGuard config must not set DNS");
+  }
+  return text;
 }
 
 export function buildClientConf(opts: {
@@ -282,13 +361,18 @@ export function buildClientConf(opts: {
   endpoint: string;
   vpnCidr: string;
   lanCidr: string;
+  /** Null omits DNS. Omit the field to use the public resolvers. */
+  dns?: string | null;
 }): string {
   const allowed = [opts.vpnCidr, opts.lanCidr].filter(Boolean).join(", ");
-  return [
+  const dns = opts.dns === undefined ? PUBLIC_CLIENT_DNS : opts.dns;
+  const lines = [
     "[Interface]",
     `PrivateKey = ${opts.clientPrivateKey}`,
     `Address = ${opts.clientAddress}`,
-    `DNS = ${PUBLIC_CLIENT_DNS}`,
+  ];
+  if (dns) lines.push(`DNS = ${dns}`);
+  lines.push(
     "",
     "[Peer]",
     `PublicKey = ${opts.serverPublicKey}`,
@@ -296,7 +380,8 @@ export function buildClientConf(opts: {
     `AllowedIPs = ${allowed}`,
     "PersistentKeepalive = 25",
     "",
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 export function parseServerConf(text: string): {
@@ -584,6 +669,7 @@ function serverPublicKeyFromConf(iface: string): string | null {
 }
 
 function writeServerConf(iface: string, text: string): void {
+  text = stripInterfaceDns(text).text;
   mkdirSync(wgDir(), { recursive: true, mode: 0o700 });
   try {
     chmodSync(wgDir(), 0o700);
@@ -904,6 +990,7 @@ export function reconcileWireguardPeers(): WgReconcile {
       portNormalized: false,
     };
   }
+  repairServerDns(iface);
   const original = readFileSync(path, "utf8");
   const parsed = parseServerConf(original);
   const originalKey = parsed.privateKey;
@@ -1018,6 +1105,35 @@ export function reconcileWireguardPeers(): WgReconcile {
     portNormalized,
     error: error || health.error,
   };
+}
+
+/** Undo wg-quick's resolvconf / systemd-resolved DNS for this interface. Does not restart homebased. */
+function clearResolverHook(iface: string): void {
+  run("resolvconf", ["-d", iface], { timeoutMs: 5_000 });
+  run("resolvectl", ["revert", iface], { timeoutMs: 5_000 });
+  run("systemd-resolve", ["--revert", iface], { timeoutMs: 5_000 });
+}
+
+/**
+ * If wg0.conf [Interface] has DNS=, delete those lines and drop the live resolver hook.
+ * The rest of the file stays. homebased is not restarted.
+ */
+export function repairServerDns(iface?: string): { stripped: boolean } {
+  const id = assertWg0(iface || DEFAULT_IFACE);
+  const path = confPath(id);
+  if (!existsSync(path)) return { stripped: false };
+  const original = readFileSync(path, "utf8");
+  const stripped = stripInterfaceDns(original);
+  if (!stripped.stripped) return { stripped: false };
+  clearResolverHook(id);
+  writeFileSync(path, stripped.text, { mode: 0o600 });
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    /* ignore */
+  }
+  appendTrace("info", `WireGuard ${id} DNS line removed from the server interface`, "wireguard");
+  return { stripped: true };
 }
 
 function enableIpForward(): void {
@@ -1369,6 +1485,7 @@ export async function setupWireguard(input: {
   });
 
   enableIpForward();
+  repairServerDns(iface);
   ufwAllowUdp(listenPort);
   const previousConf = existsSync(confPath(iface))
     ? readFileSync(confPath(iface), "utf8")
@@ -1406,6 +1523,7 @@ export async function setupWireguard(input: {
         endpoint,
         vpnCidr,
         lanCidr,
+        dns: clientDnsValue(await tunnelResolver(serverAddress)),
       })
     : null;
 
@@ -1492,6 +1610,7 @@ export function startWireguard(iface?: string): Record<string, unknown> {
   if (!existsSync(confPath(id))) {
     throw new HttpError(404, `${id}.conf not found — run setup first`);
   }
+  repairServerDns(id);
   const r = systemctl("enable", "--now", unitName(id));
   applyVpnAccessHelper();
   const active = unitActive(id);
@@ -1522,6 +1641,7 @@ export function restartWireguardIface(iface?: string): Record<string, unknown> {
   if (!existsSync(confPath(id))) {
     throw new HttpError(404, `${id}.conf not found`);
   }
+  repairServerDns(id);
   const r = systemctl("restart", unitName(id));
   applyVpnAccessHelper();
   const active = unitActive(id);
@@ -1611,6 +1731,7 @@ export async function addWireguardClient(
     endpoint: tunnel.endpoint,
     vpnCidr: stamped.vpnCidr,
     lanCidr: tunnel.lanCidr,
+    dns: clientDnsValue(await tunnelResolver(stamped.serverAddress)),
   });
   appendTrace("info", `WireGuard client added: ${rec.id}`, "wireguard");
   return {
@@ -1650,6 +1771,7 @@ export async function getWireguardClientConfig(
     endpoint: tunnel.endpoint,
     vpnCidr: loaded.vpnCidr,
     lanCidr: tunnel.lanCidr,
+    dns: clientDnsValue(await tunnelResolver(loaded.serverAddress)),
   });
   return {
     ok: true,
@@ -1820,8 +1942,10 @@ export async function clientConfig(clientId?: string): Promise<RouteClientConfig
     };
     const text = result.client.config;
     const dnsLine = text.split("\n").find((line) => line.startsWith("DNS =")) || "";
+    const publicDns = dnsLine === `DNS = ${PUBLIC_CLIENT_DNS}`;
+    const tunnelDns = /^DNS = \d{1,3}(?:\.\d{1,3}){3}$/.test(dnsLine);
     if (
-      dnsLine !== `DNS = ${PUBLIC_CLIENT_DNS}` ||
+      (!publicDns && !tunnelDns) ||
       dnsLine.includes("100.100.100.100") ||
       dnsLine.toLowerCase().includes("ts.net")
     ) {

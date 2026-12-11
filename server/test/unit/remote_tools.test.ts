@@ -3,13 +3,14 @@
  * Fakes stand in for tailscale, cloudflared, wg, and systemctl.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app } from "../../src/app";
 import { bootstrapPassword, issueJwt, passwordIsSet } from "../../src/auth";
 import { bindPort, RUNTIME_DIR } from "../../src/config";
 import { reconcileWireguardPeers } from "../../src/wireguard";
+import { useIsolatedPath } from "./isolated_path";
 
 const bins: string[] = [];
 const saved = {
@@ -36,18 +37,8 @@ function writeBin(dir: string, name: string, body: string): void {
   chmodSync(path, 0o755);
 }
 
-/** Tools the fakes and `command -v` actually exec. Never wg, tailscale, or cloudflared. */
-const SYSTEM_TOOLS = ["sh", "bash", "cat", "chmod", "grep", "mkdir", "rm", "sleep", "touch", "which"];
-
 function usePath(dir: string): void {
-  for (const name of SYSTEM_TOOLS) {
-    const dest = join(dir, name);
-    if (existsSync(dest)) continue;
-    const src = ["/bin", "/usr/bin"].map((root) => join(root, name)).find((path) => existsSync(path));
-    if (src) symlinkSync(src, dest);
-  }
-  // Only this directory. `/bin` is `/usr/bin` on merged systems, so a real wg would win.
-  process.env.PATH = dir;
+  useIsolatedPath(dir);
 }
 
 async function session(): Promise<Record<string, string>> {
@@ -143,7 +134,7 @@ function seedWg(): void {
       endpoint: "vpn.example.net:51820",
       endpointPinned: true,
       lanCidr: "192.168.1.0/24",
-      lanHost: "192.168.1.201",
+      lanHost: "192.0.2.10",
       outboundIface: "eth0",
       managedByHomebase: true,
       createdAt: 1,
