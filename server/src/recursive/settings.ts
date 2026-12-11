@@ -32,7 +32,11 @@ export type RecursiveSettings = {
   checklistApprovalTimeoutHours: number;
   evidence: Partial<Record<EvidenceType, boolean>>;
   profile: { default: string[]; projects: Record<string, string[]> };
-  /** New chats start in Recursive mode (UI preference; the server never forces it on MCP jobs). */
+  /**
+   * App-wide Recursive overlay default for every job entry point
+   * (Work, AI Agents, Factory, Bots, MCP, presets). Fresh install is off.
+   * An explicit true or false in the saved file is kept.
+   */
   defaultForNewChats: boolean;
   /** Optional, OFF by default: mine past follow-ups for suggested "What Dan checks" items. Stored only; no miner is built yet. */
   suggestChecksFromFollowUps: boolean;
@@ -57,7 +61,33 @@ export const DEFAULT_SETTINGS: RecursiveSettings = {
 
 export const SETTINGS_PATH = join(RUNTIME_DIR, "recursive_settings.json");
 
+/** Test-only: replace the on-disk settings reader. Custom paths still hit disk. */
+let settingsLoaderForTests: (() => RecursiveSettings) | null = null;
+export function _setRecursiveSettingsLoaderForTests(fn: (() => RecursiveSettings) | null): void {
+  settingsLoaderForTests = fn;
+}
+
+/**
+ * Whether this job should run the Recursive overlay.
+ * `mode: "recursive"` and an explicit recursive true/false win.
+ * A missing flag uses `defaultForNewChats` when that is a boolean,
+ * otherwise the fresh-install default (off).
+ */
+export function resolveRecursiveEnabled(input: {
+  mode?: unknown;
+  recursive?: unknown;
+  defaultForNewChats?: unknown;
+} = {}): boolean {
+  const mode = String(input.mode ?? "").trim().toLowerCase();
+  if (mode === "recursive") return true;
+  if (input.recursive === false || input.recursive === "false") return false;
+  if (input.recursive === true || input.recursive === "true") return true;
+  if (typeof input.defaultForNewChats === "boolean") return input.defaultForNewChats;
+  return DEFAULT_SETTINGS.defaultForNewChats;
+}
+
 export function loadRecursiveSettings(path = SETTINGS_PATH): RecursiveSettings {
+  if (settingsLoaderForTests && path === SETTINGS_PATH) return structuredClone(settingsLoaderForTests());
   if (!existsSync(path)) return structuredClone(DEFAULT_SETTINGS);
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<RecursiveSettings>;
@@ -71,6 +101,11 @@ export function loadRecursiveSettings(path = SETTINGS_PATH): RecursiveSettings {
         default: raw.profile?.default ?? DEFAULT_PROFILE_CHECKS,
         projects: raw.profile?.projects ?? {},
       },
+      // Missing, null, or a non-boolean must not wipe the app-wide default.
+      defaultForNewChats:
+        typeof raw.defaultForNewChats === "boolean"
+          ? raw.defaultForNewChats
+          : DEFAULT_SETTINGS.defaultForNewChats,
     };
   } catch {
     return structuredClone(DEFAULT_SETTINGS);

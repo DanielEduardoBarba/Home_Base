@@ -203,7 +203,18 @@ export function loadPreset(name: string): Record<string, unknown> {
   if (!existsSync(path)) {
     throw new Error(`Unknown preset: ${name}`);
   }
-  return JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  return applyPresetRecursiveDefault(raw);
+}
+
+/**
+ * Preset/template Recursive flag. An explicit boolean is kept.
+ * Missing or non-boolean becomes off (same value as the app-wide fresh-install default).
+ * settings.ts imports this module, so the constant is not imported back.
+ */
+export function applyPresetRecursiveDefault(raw: Record<string, unknown>): Record<string, unknown> {
+  if (typeof raw.recursive === "boolean") return raw;
+  return { ...raw, recursive: false };
 }
 
 export function listPresets(): { id: string; name: string }[] {

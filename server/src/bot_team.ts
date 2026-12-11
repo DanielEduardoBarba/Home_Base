@@ -2452,6 +2452,7 @@ export async function handleBotChatMessage(
     model,
     modelParams,
     mode: String(msg.mode || resolveBotChatMode(bot)),
+    ...(typeof msg.recursive === "boolean" ? { recursive: msg.recursive } : {}),
     cwd: msg.cwd != null ? String(msg.cwd) : bot.workspacePath,
     images,
     queueIfBusy: msg.queueIfBusy !== false,

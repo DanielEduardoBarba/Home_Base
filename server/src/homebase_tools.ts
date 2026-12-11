@@ -1625,7 +1625,7 @@ export function buildHomebaseTools(
           recursive: {
             type: "boolean",
             description:
-              "Overlay: checklist + read-only checker + fix rounds on top of mode (agent|ask|plan|debug). Prefer this over mode:\"recursive\".",
+              "Overlay: checklist + read-only checker + fix rounds on top of mode (agent|ask|plan|debug). Prefer this over mode:\"recursive\". Omit to use the app-wide Recursive setting (fresh install: off). Pass false to force it off.",
           },
           maxRounds: {
             type: "number",
@@ -1693,10 +1693,16 @@ export function buildHomebaseTools(
       execute: async (args) => {
         try {
           const { startCursorJob } = await import("./cursor_jobs");
+          const { loadRecursiveSettings, resolveRecursiveEnabled } = await import("./recursive/settings");
           const { getMcpRequestContext } = await import("./mcp_context");
           const mcpCtx = getMcpRequestContext();
-          const rawMode = String(args.mode ?? "agent").trim().toLowerCase();
-          const wantsRecursive = rawMode === "recursive" || args.recursive === true;
+          const rawMode = args.mode == null ? "" : String(args.mode).trim().toLowerCase();
+          const appDefault = loadRecursiveSettings().defaultForNewChats;
+          const wantsRecursive = resolveRecursiveEnabled({
+            mode: rawMode,
+            recursive: args.recursive,
+            defaultForNewChats: appDefault,
+          });
           const workerMode =
             rawMode === "ask" || rawMode === "plan" || rawMode === "debug" || rawMode === "agent"
               ? rawMode

@@ -83,6 +83,7 @@ import { makeRealChecklistWriter, realReviewerAgent } from "./recursive/roles_re
 import {
   appendProfileCheck,
   loadRecursiveSettings,
+  resolveRecursiveEnabled,
   resolveRecursiveOptions,
   type RecursiveMcpParams,
 } from "./recursive/settings";
@@ -1167,7 +1168,12 @@ export async function startCursorJob(opts: {
 
   const cwd = String(opts.cwd || project.path || "").trim() || project.path;
   const model = String(opts.model || defaultModel()).trim() || defaultModel();
-  const mode = String(opts.mode || "agent").trim() || "agent";
+  const modeGiven = opts.mode == null ? "" : String(opts.mode).trim();
+  let mode = modeGiven || "agent";
+  if (!modeGiven) {
+    const preset = (recursiveSettingsOverride || loadRecursiveSettings)();
+    if (resolveRecursiveEnabled({ defaultForNewChats: preset.defaultForNewChats })) mode = "recursive";
+  }
   const branch =
     String(opts.branch || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
   const callbackUrl = resolveJobCallbackUrl(opts.callbackUrl);
@@ -2401,6 +2407,13 @@ function launchRecursiveJob(a: {
     await Promise.race([rs.done, Bun.sleep(a.waitMs)]);
     return publicJob(job);
   })();
+}
+
+/** Resolves when a recursive job's engine finishes. Non-recursive ids resolve immediately. */
+export function whenCursorJobSettled(jobId: string): Promise<void> {
+  const rs = recursiveByJob.get(jobId);
+  if (!rs) return Promise.resolve();
+  return rs.done.then(() => undefined);
 }
 
 /**

@@ -3781,6 +3781,7 @@ app.post("/api/bots/:botId/chat", async (c) => {
       sourceLabel: body.sourceLabel != null ? String(body.sourceLabel) : "Web",
       mode: body.mode != null ? String(body.mode) : undefined,
       model: body.model != null ? String(body.model) : undefined,
+      recursive: body.recursive,
       waitMs: body.waitMs != null ? Number(body.waitMs) : undefined,
     }),
   );

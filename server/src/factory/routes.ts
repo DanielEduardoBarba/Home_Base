@@ -421,6 +421,8 @@ export function registerFactoryRoutes(app: Hono): void {
       prompt: String(body.prompt || ""),
       sourceLabel: "factory",
       factoryInternal: true,
+      mode: body.mode != null ? String(body.mode) : undefined,
+      recursive: body.recursive,
     });
     return c.json(result);
   });
