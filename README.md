@@ -164,6 +164,12 @@ The floor owner repairs it with `POST /api/factory/floors/:id/claims/repair` (co
 - **1.29.6:** a failed signature never leaves the object. Git 2.43's ssh tag path (`sign_buffer_ssh`) returns a positive exit code, and `build_tag_object` only aborts when that call is negative, so `git tag -s` with `gpg.format=ssh` can exit 0 and keep an unsigned tag. Operator git deletes that new ref. Push names `refs/heads/<branch>:refs/heads/<branch>` from the caller's branch, and the protected-branch check uses that destination.
 - **1.29.7:** publishing a GitHub repo may push `development` and `development_grok` only after `ls-remote` shows that this same create left the remote empty. `main` and `master` are not pushed. The branch names are those constants, not `HEAD`. Unsigned-object rollback only rewrites local `refs/heads` and `refs/tags`.
 - **1.29.8:** generated WireGuard client configs use public DNS (`1.1.1.1, 8.8.8.8`) instead of the LAN router, so a remote device keeps internet access on the VPN. Settings remembers its last sub-scene in `localStorage` (`hb-settings-scene`) and reopens it after a PIN unlock or leaving the view.
+- **1.29.9:** WireGuard state follows the runtime directory chosen before `config` is imported.
+- **1.29.10:** a client download refreshed the endpoint and LAN CIDR from the public IP. **1.29.13** removes that lookup.
+- **1.29.11:** Tailscale is the default remote path (MagicDNS). `wg0` keeps its server key and registers a peer before a client config is returned. Daemon start runs `wg syncconf`.
+- **1.29.12:** Settings and `homebase remote tailscale login` show the sign-in link Tailscale prints, plus a QR, and poll until the node is running.
+- **1.29.13:** Tailscale is the only off-LAN route. Public-IP lookup is deleted. A WireGuard endpoint is the tailnet name when Tailscale is up, and the LAN address otherwise. Tailscale, cloudflared, and WireGuard install from official apt/dnf repos through one helper.
+- **1.29.14:** installer tests keep a real `wg` off `PATH`. Tailscale sign-in is the browser link only: the auth-key route, its stored file, and `--auth-key` are gone. The WireGuard handshake note lives in `docs/REMOTE-ACCESS.md` with documentation addresses only.
 - Production / WireGuard host / View (X11) are **Linux-first**
 - View/Vision: X11 on older Ubuntu; Ubuntu 26+ Wayland via XWayland (same worker)
 - Intended access: VPN or Cloudflare — not open internet without a password

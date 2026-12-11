@@ -46,7 +46,6 @@ const KEEP_SOFT = new Set([
   "cloudflare_tunnel.json",
   "cloudflare_token.enc",
   "remote_access.json",
-  "tailscale_auth_key.enc",
   "onboarding.json",
   "legal.json",
   "server_identity.json",

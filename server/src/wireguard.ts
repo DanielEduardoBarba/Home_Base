@@ -451,10 +451,16 @@ function deleteClientFile(id: string): void {
 }
 
 function cmdExists(bin: string, fallbackPaths: string[]): boolean {
-  for (const p of fallbackPaths) {
-    if (existsSync(p)) return true;
-  }
-  return run("which", [bin], { timeoutMs: 2_000 }).ok;
+  const found = spawnSync("which", [bin], {
+    encoding: "utf8",
+    env: process.env,
+    timeout: 2_000,
+  });
+  if (found.status === 0) return true;
+  // `which` itself is missing. A stripped PATH can still use the known location.
+  const missingWhich = (found.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+  if (!missingWhich) return false;
+  return fallbackPaths.some((path) => existsSync(path));
 }
 
 export function toolsInstalled(): {
@@ -1752,8 +1758,7 @@ function routeError(err: unknown): string {
 export function status(): RouteStatus & WgHealth & { version: string | null } {
   const health = wireguardHealthDetail();
   const installed =
-    run("which", ["wg"], { timeoutMs: 2_000 }).ok &&
-    run("which", ["wg-quick"], { timeoutMs: 2_000 }).ok;
+    cmdExists("wg", ["/usr/bin/wg"]) && cmdExists("wg-quick", ["/usr/bin/wg-quick"]);
   const port = bindPort();
   let version: string | null = null;
   if (installed) {

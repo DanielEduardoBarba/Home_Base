@@ -94,7 +94,6 @@ export function cidrOverlaps(a: string, b: string): boolean {
  * the exit node, or iptables that wg-quick owns.
  */
 export function tailscaleUpArgs(opts: {
-  authKey?: string | null;
   advertiseLan: boolean;
   lanCidr: string | null;
 }): { args: string[]; error: string | null } {
@@ -107,8 +106,6 @@ export function tailscaleUpArgs(opts: {
     "--exit-node=",
     "--netfilter-mode=off",
   ];
-  const key = opts.authKey?.trim() || "";
-  if (key) args.push(`--auth-key=${key}`);
   if (!opts.advertiseLan) {
     args.push("--advertise-routes=");
     return { args, error: null };

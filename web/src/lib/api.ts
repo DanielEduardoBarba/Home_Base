@@ -712,7 +712,6 @@ export const api = {
         remoteUrl: string | null
         serveUrl: string | null
         authUrl: string | null
-        authKeyHint: string | null
         advertiseLan: boolean
         lanCidr: string | null
         routeApproval: string | null
@@ -805,15 +804,6 @@ export const api = {
     request<Record<string, unknown>>('/api/remote-access/tailscale/up', {
       method: 'POST',
       body: '{}',
-    }),
-  remoteAccessAuthKey: (authKey: string) =>
-    request<Record<string, unknown>>('/api/remote-access/tailscale/auth-key', {
-      method: 'POST',
-      body: JSON.stringify({ authKey }),
-    }),
-  remoteAccessClearAuthKey: () =>
-    request<Record<string, unknown>>('/api/remote-access/tailscale/auth-key', {
-      method: 'DELETE',
     }),
   remoteAccessRoutes: (advertiseLan: boolean) =>
     request<Record<string, unknown>>('/api/remote-access/tailscale/routes', {

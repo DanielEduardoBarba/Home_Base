@@ -33,7 +33,6 @@ function useFakeWg(): void {
   const bin = mkdtempSync(join(tmpdir(), "hb-wg-bin-"));
   const script = `#!/bin/sh
 if [ "$1" = "pubkey" ]; then
-  if [ -x /usr/bin/wg ]; then exec /usr/bin/wg pubkey; fi
   echo SERVERPUB
   exit 0
 fi

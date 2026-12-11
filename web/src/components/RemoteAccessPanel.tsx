@@ -210,7 +210,6 @@ function CommandBlock({ label, command }: { label: string; command: string }) {
 export function RemoteAccessPanel() {
   const [view, setView] = useState<RemoteView | null>(null)
   const [error, setError] = useState('')
-  const [authKey, setAuthKey] = useState('')
   const [busy, setBusy] = useState('')
   const [copiedUrl, setCopiedUrl] = useState(false)
 
@@ -327,53 +326,6 @@ export function RemoteAccessPanel() {
       {ts?.bootError && <p className="text-xs text-warn leading-relaxed">{ts.bootError}</p>}
       {ts?.serveError && <p className="text-xs text-warn leading-relaxed">{ts.serveError}</p>}
       {ts?.error && <p className="text-xs text-danger leading-relaxed">{ts.error}</p>}
-
-      {ts && (
-        <div className="space-y-2 border-t border-line pt-3">
-          <h3 className="text-xs font-semibold">Remote admin key</h3>
-          <p className="text-[11px] text-mute leading-relaxed">
-            A Tailscale auth key brings this laptop online without anyone at the router. It is
-            stored encrypted and is not shown again.
-            {ts.authKeyHint ? ` Saved key ${ts.authKeyHint}.` : ''}
-          </p>
-          <label className="block text-[11px] text-mute" htmlFor="ts-auth-key">
-            Auth key
-          </label>
-          <input
-            id="ts-auth-key"
-            type="password"
-            autoComplete="off"
-            className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2.5 text-sm"
-            value={authKey}
-            onChange={(e) => setAuthKey(e.target.value)}
-          />
-          <div className="flex gap-2">
-            <button
-              type="button"
-              className="hb-btn hb-btn-sm"
-              disabled={authKey.trim().length < 8 || busy === 'key'}
-              onClick={() =>
-                void run('key', async () => {
-                  await api.remoteAccessAuthKey(authKey.trim())
-                  setAuthKey('')
-                })
-              }
-            >
-              {busy === 'key' ? 'Saving…' : 'Save and connect'}
-            </button>
-            {ts.authKeyHint && (
-              <button
-                type="button"
-                className="hb-btn hb-btn-sm"
-                disabled={busy === 'clear'}
-                onClick={() => void run('clear', () => api.remoteAccessClearAuthKey())}
-              >
-                Remove key
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
       {ts?.installed && (
         <label className="flex items-start gap-2 text-xs leading-relaxed">

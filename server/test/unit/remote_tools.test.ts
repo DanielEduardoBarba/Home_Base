@@ -3,13 +3,12 @@
  * Fakes stand in for tailscale, cloudflared, wg, and systemctl.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app } from "../../src/app";
 import { bootstrapPassword, issueJwt, passwordIsSet } from "../../src/auth";
-import { RUNTIME_DIR } from "../../src/config";
-import { listTrace } from "../../src/trace";
+import { bindPort, RUNTIME_DIR } from "../../src/config";
 import { reconcileWireguardPeers } from "../../src/wireguard";
 
 const bins: string[] = [];
@@ -27,7 +26,6 @@ afterEach(() => {
   else process.env.HB_WG_TEST = saved.HB_WG_TEST;
   for (const dir of bins.splice(0)) rmSync(dir, { recursive: true, force: true });
   rmSync(join(RUNTIME_DIR, "remote_access.json"), { force: true });
-  rmSync(join(RUNTIME_DIR, "tailscale_auth_key.enc"), { force: true });
   rmSync(join(RUNTIME_DIR, "cloudflare_tunnel.json"), { force: true });
   rmSync(join(RUNTIME_DIR, "wireguard"), { recursive: true, force: true });
 });
@@ -38,8 +36,18 @@ function writeBin(dir: string, name: string, body: string): void {
   chmodSync(path, 0o755);
 }
 
+/** Tools the fakes and `command -v` actually exec. Never wg, tailscale, or cloudflared. */
+const SYSTEM_TOOLS = ["sh", "bash", "cat", "chmod", "grep", "mkdir", "rm", "sleep", "touch", "which"];
+
 function usePath(dir: string): void {
-  process.env.PATH = `${dir}:/bin`;
+  for (const name of SYSTEM_TOOLS) {
+    const dest = join(dir, name);
+    if (existsSync(dest)) continue;
+    const src = ["/bin", "/usr/bin"].map((root) => join(root, name)).find((path) => existsSync(path));
+    if (src) symlinkSync(src, dest);
+  }
+  // Only this directory. `/bin` is `/usr/bin` on merged systems, so a real wg would win.
+  process.env.PATH = dir;
 }
 
 async function session(): Promise<Record<string, string>> {
@@ -177,7 +185,7 @@ describe("remote tools through the API", () => {
     expect(body.tailscale.installed).toBe(true);
     expect(body.tailscale.up).toBe(true);
     expect(body.tailscale.magicDns).toBe("host.example.ts.net");
-    expect(body.remoteUrl).toBe("http://host.example.ts.net:8080");
+    expect(body.remoteUrl).toBe(`http://host.example.ts.net:${bindPort()}`);
     expect(body.selected).toBe("tailscale");
     expect(body.wireguard.installed).toBe(false);
     expect(body.cloudflare.installed).toBe(false);
@@ -308,32 +316,30 @@ exit 1
     expect(readFileSync(join(RUNTIME_DIR, "cloudflare_tunnel.json"), "utf8")).toContain("home.example.com");
   });
 
-  test("an auth key is stored at mode 0600 and is not returned or traced", async () => {
+  test("tailscale up has no auth key, and the old auth-key route is gone", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hb-key-"));
     bins.push(dir);
     const log = join(dir, "tailscale.log");
     runningTailscale(dir, log);
     systemctl(dir, join(dir, "systemctl.log"));
     usePath(dir);
-    const secret = "tskey-auth-k1abcXYZ-do-not-log";
     const headers = {
       ...(await session()),
       "content-type": "application/json",
     };
-    const res = await app.request("http://127.0.0.1/api/remote-access/tailscale/auth-key", {
+    const gone = await app.request("http://127.0.0.1/api/remote-access/tailscale/auth-key", {
       method: "POST",
       headers,
-      body: JSON.stringify({ authKey: secret }),
+      body: JSON.stringify({ authKey: "not-used" }),
     });
-    const text = await res.text();
-    expect(res.status).toBe(200);
-    expect(text).not.toContain(secret);
-    const traced = listTrace(100).items.map((line) => line.message).join("\n");
-    expect(traced).not.toContain(secret);
-    const stored = readFileSync(join(RUNTIME_DIR, "tailscale_auth_key.enc"), "utf8");
-    expect(stored).not.toContain(secret);
-    expect(statSync(join(RUNTIME_DIR, "tailscale_auth_key.enc")).mode & 0o777).toBe(0o600);
-    expect(readFileSync(log, "utf8")).toContain("--auth-key=");
+    expect(gone.status).toBe(404);
+    const up = await app.request("http://127.0.0.1/api/remote-access/tailscale/up", {
+      method: "POST",
+      headers,
+    });
+    expect(up.status).toBe(200);
+    expect(readFileSync(log, "utf8")).not.toContain("--auth-key=");
+    expect(existsSync(join(RUNTIME_DIR, "tailscale_auth_key.enc"))).toBe(false);
   });
 
   test("daemon reconcile keeps the server key and registers the existing peers", () => {

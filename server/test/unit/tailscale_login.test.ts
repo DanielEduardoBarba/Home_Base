@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app } from "../../src/app";
 import { bootstrapPassword, issueJwt, passwordIsSet } from "../../src/auth";
-import { RUNTIME_DIR } from "../../src/config";
+import { bindPort, RUNTIME_DIR } from "../../src/config";
 import { parseTailscaleLoginUrl, runTailscaleLoginCli, _resetTailscaleLoginForTests } from "../../src/tailscale";
 import { listTrace } from "../../src/trace";
 
@@ -92,7 +92,7 @@ exit 0
       await app.request("http://127.0.0.1/api/remote-access/tailscale/login", { headers })
     ).json()) as { state: string; remoteUrl: string | null };
     expect(polled.state).toBe("running");
-    expect(polled.remoteUrl).toBe("http://host.example.ts.net:8080");
+    expect(polled.remoteUrl).toBe(`http://host.example.ts.net:${bindPort()}`);
     expect(readFileSync(log, "utf8")).not.toContain("--auth-key=");
     const traced = listTrace(200).items.map((line) => line.message).join("\n");
     expect(traced).not.toContain("tskey-auth-should-not-stick");
@@ -171,7 +171,7 @@ exit 0
     });
     const body = (await res.json()) as { state: string; remoteUrl: string; loginUrl: string | null };
     expect(body.state).toBe("running");
-    expect(body.remoteUrl).toBe("http://host.example.ts.net:8080");
+    expect(body.remoteUrl).toBe(`http://host.example.ts.net:${bindPort()}`);
     expect(body.loginUrl).toBeNull();
     expect(readFileSync(log, "utf8")).not.toContain("up ");
     const polled = await app.request("http://127.0.0.1/api/remote-access/tailscale/login", { headers });
@@ -249,7 +249,7 @@ exit 0
     } finally {
       console.log = orig;
     }
-    expect(lines.join("\n")).toContain("http://host.example.ts.net:8080");
+    expect(lines.join("\n")).toContain(`http://host.example.ts.net:${bindPort()}`);
   });
 });
 

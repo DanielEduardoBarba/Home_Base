@@ -3,15 +3,15 @@
  * public IP. Home Base does not run sudo. When this process is root (the
  * production homebased unit), it enables tailscaled and runs `tailscale up`.
  * Otherwise the status carries the exact command to copy.
- * Auth keys stay in the secrets vault (0600) and are never logged.
+ * Sign-in is the browser link Tailscale prints. Home Base does not store an auth key.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { userInfo } from "node:os";
-import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bindPort, RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { lanHost } from "./network";
-import { registerExtraValueRedactor, redactSecrets } from "./redact";
+import { redactSecrets } from "./redact";
 import {
   familyFromOs,
   installDistroPackage,
@@ -20,14 +20,8 @@ import {
 } from "./distro_install";
 import type { RouteClientConfig } from "./remote_routes";
 import { tailscaleUpArgs } from "./remote_routes";
-import {
-  decryptFromFile,
-  encryptToFile,
-  secretDisplayHint,
-} from "./secrets_vault";
 import { appendTrace } from "./trace";
 
-const AUTH_KEY_PATH = join(RUNTIME_DIR, "tailscale_auth_key.enc");
 const STATE_PATH = join(RUNTIME_DIR, "remote_access.json");
 
 type StoredTailscale = {
@@ -101,7 +95,6 @@ export type TailscalePublic = {
   remoteUrl: string | null;
   serveUrl: string | null;
   authUrl: string | null;
-  authKeyHint: string | null;
   advertiseLan: boolean;
   lanCidr: string | null;
   routeApproval: string | null;
@@ -122,11 +115,8 @@ type ParsedStatus = {
   hostName: string | null;
 };
 
-function scrub(text: string, secret: string | null): string {
-  let out = redactSecrets(text);
-  const key = secret?.trim() || "";
-  if (key) out = out.split(key).join("[redacted]");
-  return out;
+function scrub(text: string): string {
+  return redactSecrets(text);
 }
 
 function run(
@@ -147,50 +137,6 @@ function commandOnPath(bin: string): boolean {
   // `sh -c` inherits PATH. A login shell (`bash -lc`) would reset it and hide a test double.
   const r = run("sh", ["-c", `command -v ${bin}`], 5_000);
   return r.ok && Boolean(r.stdout.trim());
-}
-
-export function tailscaleAuthKeyHint(): string | null {
-  if (!existsSync(AUTH_KEY_PATH)) return null;
-  const plain = decryptFromFile(AUTH_KEY_PATH);
-  if (!plain) return null;
-  armAuthKeyRedactor(plain);
-  return secretDisplayHint(plain);
-}
-
-function readAuthKey(): string | null {
-  if (!existsSync(AUTH_KEY_PATH)) return null;
-  const plain = decryptFromFile(AUTH_KEY_PATH);
-  if (!plain?.trim()) return null;
-  armAuthKeyRedactor(plain.trim());
-  return plain.trim();
-}
-
-export function armAuthKeyRedactor(secret: string | null): void {
-  const key = secret?.trim() || "";
-  if (!key) return;
-  registerExtraValueRedactor((s) => (s.includes(key) ? s.split(key).join("[redacted]") : s));
-}
-
-export function storeTailscaleAuthKey(key: string): { hint: string } {
-  const trimmed = key.trim();
-  if (trimmed.length < 8) {
-    throw new Error("Tailscale auth key is too short");
-  }
-  ensureRuntimeDirs();
-  armAuthKeyRedactor(trimmed);
-  encryptToFile(AUTH_KEY_PATH, trimmed);
-  try {
-    chmodSync(AUTH_KEY_PATH, 0o600);
-  } catch {
-    throw new Error("could not set tailscale auth key file to mode 0600");
-  }
-  appendTrace("info", "Tailscale auth key stored", "tailscale");
-  return { hint: secretDisplayHint(trimmed) };
-}
-
-export function clearTailscaleAuthKey(): void {
-  if (existsSync(AUTH_KEY_PATH)) unlinkSync(AUTH_KEY_PATH);
-  appendTrace("info", "Tailscale auth key cleared", "tailscale");
 }
 
 function dnsName(raw: string | null | undefined): string | null {
@@ -246,7 +192,7 @@ function serveUrlFrom(stdout: string, magicDns: string | null): { url: string | 
 }
 
 function upCommand(advertiseLan: boolean, lanCidr: string | null): string {
-  const planned = tailscaleUpArgs({ advertiseLan, lanCidr, authKey: null });
+  const planned = tailscaleUpArgs({ advertiseLan, lanCidr });
   return `sudo tailscale ${planned.args.join(" ")}`;
 }
 
@@ -269,7 +215,6 @@ function publish(
     remoteUrl: null,
     serveUrl: null,
     authUrl: null,
-    authKeyHint: tailscaleAuthKeyHint(),
     advertiseLan,
     lanCidr,
     routeApproval: routeApproval(advertiseLan, lanCidr),
@@ -307,7 +252,7 @@ export function tailscaleStatus(opts: {
     return publish(
       {
         installed: true,
-        error: scrub(status.stderr || status.stdout || "tailscale status failed", readAuthKey()),
+        error: scrub(status.stderr || status.stdout || "tailscale status failed"),
       },
       opts.advertiseLan,
       opts.lanCidr,
@@ -319,7 +264,7 @@ export function tailscaleStatus(opts: {
   if (connected) {
     const serve = run("tailscale", ["serve", "status", "--json"], 8_000);
     if (!serve.ok && (serve.stderr.trim() || serve.stdout.trim())) {
-      serveError = scrub(serve.stderr || serve.stdout, readAuthKey());
+      serveError = scrub(serve.stderr || serve.stdout);
     } else {
       const parsedServe = serveUrlFrom(serve.stdout, parsed.magicDns);
       serveUrl = parsedServe.url;
@@ -444,19 +389,18 @@ export function installTailscale(
 }
 
 /**
- * Enable tailscaled and bring this node up. Auth keys are never logged.
+ * Enable tailscaled and bring an already signed-in node up.
+ * Sign-in itself is the browser link from `beginTailscaleLogin`.
  * Flags refuse MagicDNS-on-the-host, accepted routes, exit nodes, and
  * Tailscale iptables so wg0 and the LAN stay as they are.
  */
 export function up(): TailscalePublic {
   const stored = loadStored();
   const opts = { advertiseLan: stored.advertiseLan, lanCidr: currentLanCidr() };
-  armAuthKeyRedactor(readAuthKey());
   if (!commandOnPath("tailscale")) {
     return remember(publish({ installed: false }, opts.advertiseLan, opts.lanCidr));
   }
   const planned = tailscaleUpArgs({
-    authKey: readAuthKey(),
     advertiseLan: opts.advertiseLan,
     lanCidr: opts.lanCidr,
   });
@@ -468,7 +412,7 @@ export function up(): TailscalePublic {
   if (commandOnPath("systemctl")) {
     const enabled = run("systemctl", ["enable", "--now", "tailscaled"], 20_000);
     if (!enabled.ok) {
-      bootError = scrub(enabled.stderr || enabled.stdout || "systemctl enable tailscaled failed", readAuthKey());
+      bootError = scrub(enabled.stderr || enabled.stdout || "systemctl enable tailscaled failed");
       appendTrace("warn", `tailscaled was not enabled: ${bootError}`, "tailscale");
     }
   } else {
@@ -477,11 +421,10 @@ export function up(): TailscalePublic {
   }
 
   const before = tailscaleStatus(opts);
-  const secret = readAuthKey();
-  if (before.connected || secret) {
+  if (before.connected) {
     const result = run("tailscale", planned.args, 30_000);
     if (!result.ok) {
-      const error = scrub(result.stderr || result.stdout || "tailscale up failed", secret);
+      const error = scrub(result.stderr || result.stdout || "tailscale up failed");
       appendTrace("warn", `tailscale up failed: ${error}`, "tailscale");
       return { ...remember(tailscaleStatus(opts)), bootError, error, up: false };
     }
@@ -497,7 +440,7 @@ export function down(): TailscalePublic {
   const result = run("tailscale", ["down"], 20_000);
   const after = status();
   if (!result.ok) {
-    const error = scrub(result.stderr || result.stdout || "tailscale down failed", readAuthKey());
+    const error = scrub(result.stderr || result.stdout || "tailscale down failed");
     appendTrace("warn", `tailscale down failed: ${error}`, "tailscale");
     return { ...after, up: false, connected: false, error };
   }
@@ -667,7 +610,7 @@ function loginViewFromStatus(): TailscaleLoginView {
       loginUrl,
       remoteUrl,
       magicDns,
-      message: scrub(loginProc.output, readAuthKey()).trim().slice(0, 500),
+      message: scrub(loginProc.output).trim().slice(0, 500),
     };
   }
   if (expired) {
@@ -697,7 +640,7 @@ function loginViewFromStatus(): TailscaleLoginView {
       loginUrl: null,
       remoteUrl,
       magicDns,
-      message: scrub(loginProc.output, readAuthKey()).trim().slice(0, 500),
+      message: scrub(loginProc.output).trim().slice(0, 500),
     };
   }
   return {
@@ -736,7 +679,6 @@ export async function beginTailscaleLogin(): Promise<TailscaleLoginView> {
   const already = loginViewFromStatus();
   if (already.state === "running") return already;
   const planned = tailscaleUpArgs({
-    authKey: null,
     advertiseLan: loadStored().advertiseLan,
     lanCidr: currentLanCidr(),
   });
@@ -747,9 +689,6 @@ export async function beginTailscaleLogin(): Promise<TailscaleLoginView> {
       state: "error",
       message: planned.error,
     };
-  }
-  if (planned.args.some((arg) => arg.startsWith("--auth-key="))) {
-    return { ...already, state: "error", message: "tailscale login refused to attach an auth key" };
   }
   const args = planned.args.map((arg) => (arg === "--timeout=20s" ? "--timeout=3m" : arg));
   const child = spawn("tailscale", args, { stdio: ["ignore", "pipe", "pipe"] });

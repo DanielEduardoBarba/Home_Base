@@ -273,12 +273,10 @@ import {
 import { selectRoute, type RouteId, type RouteStatus } from "./remote_routes";
 import { isAcceptedAccessHost } from "./remote_hosts";
 import {
-  clearTailscaleAuthKey,
   clientConfig as tailscaleClientConfig,
   down as tailscaleDown,
   setAdvertiseLan,
   status as tailscaleRouteStatus,
-  storeTailscaleAuthKey,
   up as tailscaleUp,
   beginTailscaleLogin,
   installTailscale,
@@ -654,21 +652,6 @@ app.post("/api/remote-access/tailscale/down", async (c) => {
   const result = tailscaleDown();
   if (result.error) throw new HttpError(500, result.error);
   return c.json(result);
-});
-
-app.post("/api/remote-access/tailscale/auth-key", async (c) => {
-  await requireAuth(c);
-  const body = z.object({ authKey: z.string().min(8).max(500) }).parse(await readJson(c));
-  storeTailscaleAuthKey(body.authKey);
-  const result = tailscaleUp();
-  if (result.installed && result.error) throw new HttpError(500, result.error);
-  return c.json(result);
-});
-
-app.delete("/api/remote-access/tailscale/auth-key", async (c) => {
-  await requireAuth(c);
-  clearTailscaleAuthKey();
-  return c.json(tailscaleRouteStatus());
 });
 
 app.post("/api/remote-access/tailscale/routes", async (c) => {
