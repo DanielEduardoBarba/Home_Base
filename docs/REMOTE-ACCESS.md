@@ -23,10 +23,14 @@ Home Base does not run `sudo` and does not store the operator password. The prod
 
 ## Tailscale
 
-1. Open Settings → Remote Access.
-2. If Tailscale is missing, copy the install command, then `sudo tailscale up`.
-3. If a login link appears, open it. The page polls until the node is connected.
-4. Copy the Remote URL. That is the canonical address.
+1. Open Settings → Remote Access → Connect Tailscale.
+2. If Tailscale is missing, use the install link for your computer. There is a QR for a phone.
+3. Connect. Home Base runs `tailscale up` and shows the sign-in link Tailscale prints. The button opens that link. There is no Home Base login server. A QR is there for a phone.
+4. The page checks `tailscale status --json` until Tailscale is running, then shows the MagicDNS URL and its QR. If that does not happen in time, it says timed out and offers Retry.
+5. The same wait is `homebase remote tailscale login`.
+6. If `tailscale up` needs root, run `sudo tailscale set --operator=<your user>` once so later connects do not.
+
+Copy the Remote URL. That is the canonical address.
 
 Auth key (remote bootstrap): paste it in Remote Access → Save and connect. The value is not shown again.
 

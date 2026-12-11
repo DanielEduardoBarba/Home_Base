@@ -344,7 +344,7 @@ exit 1
     systemctl(dir, join(dir, "systemctl.log"));
     usePath(dir);
     process.env.HB_WG_DIR = dir;
-    const peers = [
+    const peers: [string, string][] = [
       ["TESTPEER1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=", "10.6.0.2/32"],
       ["TESTPEER2bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=", "10.6.0.3/32"],
       ["TESTPEER3cccccccccccccccccccccccccccccccc=", "10.6.0.4/32"],

@@ -151,6 +151,15 @@ if (process.argv.includes("unlock")) {
   process.exit(await runUnlockCli(process.argv.slice(2)));
 }
 
+if (
+  process.argv[2] === "remote" &&
+  process.argv[3] === "tailscale" &&
+  process.argv[4] === "login"
+) {
+  const { runTailscaleLoginCli } = await import("./tailscale");
+  process.exit(await runTailscaleLoginCli());
+}
+
 try {
   const { migrateLegacyLockoutIfNeeded } = await import("./lockout_recovery");
   migrateLegacyLockoutIfNeeded();

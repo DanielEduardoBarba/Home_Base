@@ -1,6 +1,120 @@
 import { useCallback, useEffect, useState } from 'react'
+import QRCode from 'qrcode'
 import { api } from '../lib/api'
 import { useSceneRefresh } from '../lib/sceneRefresh'
+
+type LoginView = Awaited<ReturnType<typeof api.tailscaleLogin>>
+
+function Qr({ text }: { text: string }) {
+  const [src, setSrc] = useState('')
+  useEffect(() => {
+    let live = true
+    void QRCode.toDataURL(text, { width: 220, margin: 1 }).then((url) => {
+      if (live) setSrc(url)
+    })
+    return () => {
+      live = false
+    }
+  }, [text])
+  if (!src) return null
+  return <img src={src} alt="" width={220} height={220} className="rounded-lg bg-white p-2" />
+}
+
+function TailscaleSignIn() {
+  const [login, setLogin] = useState<LoginView | null>(null)
+  const [error, setError] = useState('')
+
+  const load = useCallback(async () => {
+    try {
+      setLogin(await api.tailscaleLogin())
+      setError('')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useEffect(() => {
+    if (!login) return
+    if (login.state !== 'needs_login' && login.state !== 'login_expired') return
+    const timer = window.setInterval(() => {
+      void load()
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [login, load])
+
+  async function connect() {
+    setError('')
+    try {
+      setLogin(await api.tailscaleLoginStart())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const shown = login?.state === 'running' ? login.remoteUrl : login?.loginUrl
+
+  return (
+    <div className="space-y-3 rounded-xl border border-line px-3 py-3">
+      <h3 className="text-sm font-semibold">Connect Tailscale</h3>
+      {error && <p className="text-xs text-danger">{error}</p>}
+      {login?.state === 'not_installed' && (
+        <div className="space-y-2">
+          <p className="text-xs text-text">Tailscale is not installed. Install it for this computer, then come back.</p>
+          <ul className="space-y-1 text-xs">
+            {login.installs.map((item) => (
+              <li key={item.os}>
+                <a className="text-sky underline" href={item.url} target="_blank" rel="noreferrer">
+                  {item.os}
+                </a>
+              </li>
+            ))}
+          </ul>
+          <Qr text={login.installUrl} />
+        </div>
+      )}
+      {login && login.state !== 'not_installed' && login.state !== 'running' && !login.loginUrl && (
+        <button type="button" className="hb-btn" onClick={() => void connect()}>
+          Connect Tailscale
+        </button>
+      )}
+      {login?.loginUrl && login.state !== 'running' && login.state !== 'timeout' && (
+        <div className="space-y-2">
+          <a className="hb-btn inline-flex text-base" href={login.loginUrl} target="_blank" rel="noreferrer">
+            Sign in to Tailscale
+          </a>
+          <p className="text-[11px] text-mute">Opens Tailscale. This page does not run its own login server.</p>
+          <Qr text={login.loginUrl} />
+        </div>
+      )}
+      {login?.state === 'login_expired' && (
+        <p className="text-xs text-warn">{login.message}</p>
+      )}
+      {login?.state === 'timeout' && (
+        <div className="space-y-2">
+          <p className="text-xs text-warn">{login.message}</p>
+          <button type="button" className="hb-btn" onClick={() => void connect()}>
+            Retry
+          </button>
+        </div>
+      )}
+      {login?.state === 'error' && <p className="text-xs text-danger whitespace-pre-wrap">{login.message}</p>}
+      {login?.operatorCommand && (login.state === 'error' || login.state === 'not_installed') && (
+        <CommandBlock label="If Tailscale needs an operator, run this once" command={login.operatorCommand} />
+      )}
+      {login?.state === 'running' && shown && (
+        <div className="space-y-2">
+          <p className="text-xs text-ok">Tailscale is signed in.</p>
+          <p className="text-sm font-semibold break-all">{shown}</p>
+          <Qr text={shown} />
+        </div>
+      )}
+    </div>
+  )
+}
 
 type RemoteView = Awaited<ReturnType<typeof api.remoteAccess>>
 
@@ -137,42 +251,10 @@ export function RemoteAccessPanel() {
         </p>
       )}
 
+      <TailscaleSignIn />
+
       {error && <p className="text-xs text-danger whitespace-pre-wrap break-words">{error}</p>}
       {!view && !error && <p className="text-xs text-mute">Checking Tailscale…</p>}
-
-      {ts && !ts.installed && (
-        <div className="space-y-2">
-          <p className="text-xs text-text leading-relaxed">
-            Tailscale is not installed on this laptop. Install it, then connect. Home Base will
-            keep it up across reboots once it is logged in.
-          </p>
-          <CommandBlock label="Install" command={ts.installCommand} />
-          <CommandBlock label="Connect" command={ts.upCommand} />
-        </div>
-      )}
-
-      {ts?.installed && !ts.connected && (
-        <div className="space-y-2">
-          <p className="text-xs text-text leading-relaxed">
-            Tailscale is installed and waiting for a login. Open the link, then this page updates
-            on its own.
-          </p>
-          {ts.authUrl && (
-            <a className="text-xs text-sky break-all underline" href={ts.authUrl} target="_blank" rel="noreferrer">
-              {ts.authUrl}
-            </a>
-          )}
-          <CommandBlock label="If the button cannot reach Tailscale, copy this" command={ts.upCommand} />
-          <button
-            type="button"
-            className="hb-btn hb-btn-sm"
-            disabled={busy === 'up'}
-            onClick={() => void run('up', () => api.remoteAccessUp())}
-          >
-            {busy === 'up' ? 'Connecting…' : 'Connect Tailscale'}
-          </button>
-        </div>
-      )}
 
       {ts?.connected && url && (
         <div className="space-y-2 rounded-xl border border-ok/30 bg-ok/10 px-3 py-2">

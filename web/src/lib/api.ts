@@ -739,6 +739,28 @@ export const api = {
         }[]
       }
     }>('/api/remote-access'),
+  tailscaleLogin: () =>
+    request<{
+      state: 'not_installed' | 'needs_login' | 'login_expired' | 'running' | 'timeout' | 'error'
+      loginUrl: string | null
+      remoteUrl: string | null
+      magicDns: string | null
+      message: string | null
+      operatorCommand: string | null
+      installUrl: string
+      installs: { os: string; url: string }[]
+    }>('/api/remote-access/tailscale/login'),
+  tailscaleLoginStart: () =>
+    request<{
+      state: 'not_installed' | 'needs_login' | 'login_expired' | 'running' | 'timeout' | 'error'
+      loginUrl: string | null
+      remoteUrl: string | null
+      magicDns: string | null
+      message: string | null
+      operatorCommand: string | null
+      installUrl: string
+      installs: { os: string; url: string }[]
+    }>('/api/remote-access/tailscale/login', { method: 'POST', body: '{}' }),
   remoteAccessUp: () =>
     request<Record<string, unknown>>('/api/remote-access/tailscale/up', {
       method: 'POST',

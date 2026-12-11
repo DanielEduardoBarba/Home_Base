@@ -5,7 +5,8 @@
  * Otherwise the status carries the exact command to copy.
  * Auth keys stay in the secrets vault (0600) and are never logged.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { userInfo } from "node:os";
 import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bindPort, RUNTIME_DIR, ensureRuntimeDirs } from "./config";
@@ -452,4 +453,282 @@ export function setAdvertiseLan(on: boolean): TailscalePublic {
   const stored = loadStored();
   saveStored({ ...stored, advertiseLan: on });
   return up();
+}
+
+export const TAILSCALE_INSTALLS = [
+  { os: "Linux", url: "https://tailscale.com/download/linux" },
+  { os: "macOS", url: "https://tailscale.com/download/mac" },
+  { os: "Windows", url: "https://tailscale.com/download/windows" },
+  { os: "iPhone", url: "https://apps.apple.com/app/tailscale/id1470499037" },
+  { os: "Android", url: "https://play.google.com/store/apps/details?id=com.tailscale.ipn" },
+] as const;
+
+export type TailscaleLoginState =
+  | "not_installed"
+  | "needs_login"
+  | "login_expired"
+  | "running"
+  | "timeout"
+  | "error";
+
+export type TailscaleLoginView = {
+  state: TailscaleLoginState;
+  loginUrl: string | null;
+  remoteUrl: string | null;
+  magicDns: string | null;
+  message: string | null;
+  operatorCommand: string | null;
+  installUrl: string;
+  installs: { os: string; url: string }[];
+};
+
+const LOGIN_URL_RE = /https:\/\/login\.tailscale\.com\/a\/[A-Za-z0-9_-]+/;
+
+/** Pull the sign-in link out of `tailscale up` or status text. No OAuth server. */
+export function parseTailscaleLoginUrl(text: string): string | null {
+  const match = text.match(LOGIN_URL_RE);
+  return match?.[0] ?? null;
+}
+
+function loginTimeoutMs(): number {
+  const raw = Number(process.env.HB_TAILSCALE_LOGIN_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw >= 20 && raw < 10 * 60_000) return raw;
+  return 120_000;
+}
+
+function operatorCommand(): string {
+  let name = "USER";
+  try {
+    name = userInfo().username || name;
+  } catch {
+    /* keep the placeholder */
+  }
+  return `sudo tailscale set --operator=${name}`;
+}
+
+type LoginProc = {
+  child: ChildProcess | null;
+  startedAt: number;
+  output: string;
+  exitCode: number | null;
+};
+
+let loginProc: LoginProc | null = null;
+
+function stopLoginProcess(): void {
+  const child = loginProc?.child;
+  if (child && child.exitCode == null && !child.killed) {
+    child.kill("SIGTERM");
+  }
+  if (loginProc) loginProc.child = null;
+}
+
+export function _resetTailscaleLoginForTests(): void {
+  stopLoginProcess();
+  loginProc = null;
+}
+
+function noteLoginOutput(chunk: string): void {
+  if (!loginProc) return;
+  loginProc.output = `${loginProc.output}${chunk}`.slice(-4000);
+}
+
+function permissionDenied(text: string): boolean {
+  return /permission denied|must be root|operation not permitted|access denied/i.test(text);
+}
+
+function loginViewFromStatus(): TailscaleLoginView {
+  const installs = TAILSCALE_INSTALLS.map((item) => ({ os: item.os, url: item.url }));
+  const base = {
+    installUrl: "https://tailscale.com/download",
+    installs,
+    operatorCommand: operatorCommand(),
+  };
+  if (!commandOnPath("tailscale")) {
+    return {
+      ...base,
+      state: "not_installed",
+      loginUrl: null,
+      remoteUrl: null,
+      magicDns: null,
+      message: "Tailscale is not installed",
+    };
+  }
+  const raw = run("tailscale", ["status", "--json"], 8_000);
+  const blob = `${raw.stdout}\n${raw.stderr}\n${loginProc?.output || ""}`;
+  const parsed = parseStatus(raw.stdout);
+  const running = Boolean(parsed && parsed.backendState === "Running" && parsed.online && parsed.magicDns);
+  const loginUrl = parseTailscaleLoginUrl(blob);
+  const expired = /expired/i.test(blob);
+  const magicDns = parsed?.magicDns ?? null;
+  const remoteUrl = magicDns ? remoteUrlFor(magicDns) : null;
+  if (running) {
+    stopLoginProcess();
+    const saved = remember(
+      tailscaleStatus({
+        advertiseLan: loadStored().advertiseLan,
+        lanCidr: currentLanCidr(),
+      }),
+    );
+    return {
+      ...base,
+      state: "running",
+      loginUrl: null,
+      remoteUrl: saved.remoteUrl,
+      magicDns: saved.magicDns,
+      message: null,
+    };
+  }
+  if (loginProc && Date.now() - loginProc.startedAt > loginTimeoutMs()) {
+    return {
+      ...base,
+      state: "timeout",
+      loginUrl,
+      remoteUrl,
+      magicDns,
+      message: "Sign-in timed out before Tailscale reached Running",
+    };
+  }
+  if (loginProc && loginProc.exitCode != null && permissionDenied(loginProc.output)) {
+    return {
+      ...base,
+      state: "error",
+      loginUrl,
+      remoteUrl,
+      magicDns,
+      message: scrub(loginProc.output, readAuthKey()).trim().slice(0, 500),
+    };
+  }
+  if (expired) {
+    return {
+      ...base,
+      state: "login_expired",
+      loginUrl,
+      remoteUrl,
+      magicDns,
+      message: "The Tailscale login expired. Sign in again.",
+    };
+  }
+  if (loginUrl) {
+    return {
+      ...base,
+      state: "needs_login",
+      loginUrl,
+      remoteUrl,
+      magicDns,
+      message: null,
+    };
+  }
+  if (loginProc && loginProc.exitCode != null && loginProc.output.trim()) {
+    return {
+      ...base,
+      state: "error",
+      loginUrl: null,
+      remoteUrl,
+      magicDns,
+      message: scrub(loginProc.output, readAuthKey()).trim().slice(0, 500),
+    };
+  }
+  return {
+    ...base,
+    state: "needs_login",
+    loginUrl: null,
+    remoteUrl,
+    magicDns,
+    message: "Connect Tailscale to get a sign-in link.",
+  };
+}
+
+function waitForLoginOutput(ms: number): Promise<void> {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    const tick = () => {
+      if (!loginProc) return resolve();
+      if (parseTailscaleLoginUrl(loginProc.output)) return resolve();
+      if (loginProc.exitCode != null) return resolve();
+      if (Date.now() - started >= ms) return resolve();
+      setTimeout(tick, 30);
+    };
+    tick();
+  });
+}
+
+/**
+ * Start `tailscale up` and keep the sign-in URL it prints.
+ * There is no Home Base OAuth callback. The browser talks to Tailscale.
+ * An auth key is never added to this command.
+ */
+export async function beginTailscaleLogin(): Promise<TailscaleLoginView> {
+  stopLoginProcess();
+  loginProc = null;
+  if (!commandOnPath("tailscale")) return loginViewFromStatus();
+  const already = loginViewFromStatus();
+  if (already.state === "running") return already;
+  const planned = tailscaleUpArgs({
+    authKey: null,
+    advertiseLan: loadStored().advertiseLan,
+    lanCidr: currentLanCidr(),
+  });
+  if (planned.error) {
+    loginProc = { child: null, startedAt: Date.now(), output: planned.error, exitCode: 1 };
+    return {
+      ...already,
+      state: "error",
+      message: planned.error,
+    };
+  }
+  if (planned.args.some((arg) => arg.startsWith("--auth-key="))) {
+    return { ...already, state: "error", message: "tailscale login refused to attach an auth key" };
+  }
+  const args = planned.args.map((arg) => (arg === "--timeout=20s" ? "--timeout=3m" : arg));
+  const child = spawn("tailscale", args, { stdio: ["ignore", "pipe", "pipe"] });
+  loginProc = { child, startedAt: Date.now(), output: "", exitCode: null };
+  child.stdout?.on("data", (chunk) => noteLoginOutput(String(chunk)));
+  child.stderr?.on("data", (chunk) => noteLoginOutput(String(chunk)));
+  child.on("exit", (code) => {
+    if (loginProc && loginProc.child === child) loginProc.exitCode = code ?? 1;
+  });
+  await waitForLoginOutput(1_500);
+  appendTrace("info", "tailscale login started", "tailscale");
+  return loginViewFromStatus();
+}
+
+export function tailscaleLoginStatus(): TailscaleLoginView {
+  return loginViewFromStatus();
+}
+
+export async function runTailscaleLoginCli(): Promise<number> {
+  const QRCode = (await import("qrcode")).default as {
+    toString: (text: string, opts: { type: "terminal"; small: true }) => Promise<string>;
+  };
+  const print = async (view: TailscaleLoginView) => {
+    console.log(view.state);
+    if (view.message) console.log(view.message);
+    if (view.operatorCommand && (view.state === "error" || view.state === "not_installed")) {
+      console.log(view.operatorCommand);
+    }
+    const shown = view.state === "running" ? view.remoteUrl : view.loginUrl;
+    if (shown) {
+      console.log(shown);
+      console.log(await QRCode.toString(shown, { type: "terminal", small: true }));
+    }
+  };
+  let current = await beginTailscaleLogin();
+  await print(current);
+  if (current.state === "running") return 0;
+  if (current.state === "not_installed" || current.state === "error") return 1;
+  while (current.state === "needs_login" || current.state === "login_expired") {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    current = tailscaleLoginStatus();
+    if (current.state === "running") {
+      await print(current);
+      return 0;
+    }
+    if (current.state === "timeout" || current.state === "error") {
+      await print(current);
+      return 1;
+    }
+  }
+  await print(current);
+  return 1;
 }

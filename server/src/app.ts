@@ -280,6 +280,8 @@ import {
   status as tailscaleRouteStatus,
   storeTailscaleAuthKey,
   up as tailscaleUp,
+  beginTailscaleLogin,
+  tailscaleLoginStatus,
 } from "./tailscale";
 import {
   clientConfig as wireguardClientConfig,
@@ -594,6 +596,16 @@ app.get("/api/remote-access", async (c) => {
     wireguard,
     cloudflare,
   });
+});
+
+app.post("/api/remote-access/tailscale/login", async (c) => {
+  await requireAuth(c);
+  return c.json(await beginTailscaleLogin());
+});
+
+app.get("/api/remote-access/tailscale/login", async (c) => {
+  await requireAuth(c);
+  return c.json(tailscaleLoginStatus());
 });
 
 app.post("/api/remote-access/tailscale/up", async (c) => {
