@@ -14,8 +14,10 @@ import {
   getCursorCredentialsMeta,
   isValidSecretHint,
   loadCursorApiKey,
+  sanitizeCursorApiKey,
   secretDisplayHint,
   setCursorApiKey,
+  probeCursorApiKeyExchange,
   callbackAuthEnvSet,
   clearCallbackAuth,
   getCallbackAuthMeta,
@@ -29,6 +31,18 @@ describe("secrets_vault", () => {
     const blob = encryptSecret("hello-secret");
     expect(decryptSecret(blob)).toBe("hello-secret");
     expect(decryptSecret("not-json")).toBeNull();
+  });
+
+  test("decrypt accepts legacy blobs that omit v", () => {
+    const withV = JSON.parse(encryptSecret("legacy-ok")) as {
+      v: number;
+      iv: string;
+      tag: string;
+      ct: string;
+    };
+    const legacy = JSON.stringify({ iv: withV.iv, tag: withV.tag, ct: withV.ct });
+    expect(decryptSecret(legacy)).toBe("legacy-ok");
+    expect(decryptSecret(JSON.stringify({ ...withV, v: 99 }))).toBeNull();
   });
 
   test("secretDisplayHint never returns full secret", () => {
@@ -54,6 +68,9 @@ describe("secrets_vault", () => {
       expect(getCursorCredentialsMeta()).toEqual({
         configured: true,
         hint: "sk-t••••ough",
+        source: "vault",
+        keyLoaded: true,
+        envSet: true,
       });
       clearCursorApiKey();
       // env cleared; file gone — may still be false
@@ -61,6 +78,9 @@ describe("secrets_vault", () => {
       expect(getCursorCredentialsMeta()).toEqual({
         configured: false,
         hint: null,
+        source: "none",
+        keyLoaded: false,
+        envSet: false,
       });
     } finally {
       if (prev === undefined) delete process.env.CURSOR_API_KEY;
@@ -71,6 +91,55 @@ describe("secrets_vault", () => {
         /* ignore */
       }
       if (prev) process.env.CURSOR_API_KEY = prev;
+    }
+  });
+
+  test("sanitizeCursorApiKey strips trailing spaces and zero-width paste junk", () => {
+    expect(sanitizeCursorApiKey("  grok_abc123def4567969  \n")).toBe("grok_abc123def4567969");
+    expect(sanitizeCursorApiKey("\uFEFFgrok_abc\u200B123\u00A0")).toBe("grok_abc123");
+    expect(sanitizeCursorApiKey("crsr_x\t\t")).toBe("crsr_x");
+  });
+
+  test("setCursorApiKey persists sanitized key (no trailing whitespace)", () => {
+    const prev = process.env.CURSOR_API_KEY;
+    try {
+      clearCursorApiKey();
+      setCursorApiKey("  grok_paste-with-trail-7969\n");
+      expect(loadCursorApiKey()).toBe("grok_paste-with-trail-7969");
+      expect(getCursorCredentialsMeta().hint).toBe("grok••••7969");
+    } finally {
+      try {
+        clearCursorApiKey();
+      } catch {
+        /* ignore */
+      }
+      if (prev === undefined) delete process.env.CURSOR_API_KEY;
+      else process.env.CURSOR_API_KEY = prev;
+    }
+  });
+
+  test("vault Cursor key wins over a stale CURSOR_API_KEY env override", () => {
+    const prev = process.env.CURSOR_API_KEY;
+    try {
+      clearCursorApiKey();
+      process.env.CURSOR_API_KEY = "crsr_stale-env-override-zzzz";
+      expect(loadCursorApiKey()).toBe("crsr_stale-env-override-zzzz");
+      expect(getCursorCredentialsMeta().source).toBe("env");
+      setCursorApiKey("grok_vault-key-wins-over-env-7969");
+      expect(loadCursorApiKey()).toBe("grok_vault-key-wins-over-env-7969");
+      expect(getCursorCredentialsMeta().source).toBe("vault");
+      expect(getCursorCredentialsMeta().hint).toBe("grok••••7969");
+      // Simulate systemd leftover env after a restart: vault must still win.
+      process.env.CURSOR_API_KEY = "crsr_stale-env-override-zzzz";
+      expect(loadCursorApiKey()).toBe("grok_vault-key-wins-over-env-7969");
+    } finally {
+      try {
+        clearCursorApiKey();
+      } catch {
+        /* ignore */
+      }
+      if (prev === undefined) delete process.env.CURSOR_API_KEY;
+      else process.env.CURSOR_API_KEY = prev;
     }
   });
 

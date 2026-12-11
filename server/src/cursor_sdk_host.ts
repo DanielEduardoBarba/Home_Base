@@ -8,9 +8,9 @@ import type { McpAuthDecisionLike, McpAuthRequestLike } from "./bot_connector_au
 import { spawn, type Subprocess } from "bun";
 import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { vaultHidingArgv } from "./vault_hide";
+import { argvWithVaultHide, vaultHidingArgv } from "./vault_hide";
 
-export { vaultHidingArgv } from "./vault_hide";
+export { argvWithVaultHide, vaultHidingArgv } from "./vault_hide";
 import {
   loginEnvForUser,
   setprivPrefix,
@@ -231,7 +231,10 @@ async function spawnSdkWorkerSession(
     if (!project) throw new Error("sandbox unavailable");
     const scratch = `/tmp/homebase-sdk-${seat.uid}-${process.pid}`;
     try { mkdirSync(scratch, { recursive: true }); } catch { /* best-effort */ }
-    // bwrap is the outer process. setpriv, when needed, runs inside it.
+    // bwrap is the outer process. setpriv, when needed, runs inside it
+    // (guard keeps CAP_SETUID for the drop). Do not wrap again with
+    // vaultHidingArgv — that would put setpriv under a second bwrap and
+    // fail with setresuid EPERM / exit 127.
     const { startCursorEgressProxy } = await import("./egress_proxy");
     const egress = await startCursorEgressProxy();
     cmd = buildWorkerHostArgv({
@@ -250,14 +253,14 @@ async function spawnSdkWorkerSession(
       http_proxy: "http://127.0.0.1:3128",
       HOMEBASE_EGRESS_SOCK: egress.sandboxSock,
     };
-  } else if (prefix) {
-    cmd = [...prefix, ...inner];
-  } else if (typeof process.getuid === "function" && process.getuid() === 0) {
+  } else if (typeof process.getuid === "function" && process.getuid() === 0 && !prefix) {
     throw new Error(
       "setpriv/runuser required to run Cursor SDK jobs as checkout owner",
     );
+  } else {
+    // setpriv/runuser stays outside bwrap; vault hide wraps only the worker.
+    cmd = argvWithVaultHide(inner, prefix);
   }
-  cmd = vaultHidingArgv(cmd);
 
   const scratch = `/tmp/homebase-sdk-${seat.uid}-${process.pid}`;
   try {
@@ -326,7 +329,11 @@ async function spawnSdkWorkerSession(
   const readyMsg = await Promise.race([
     readyRead,
     proc.exited.then((code) => {
-      throw new Error(`sdk-worker exited before ready (${code ?? "?"})`);
+      const hint =
+        code === 127
+          ? " — often setpriv/runuser or a missing binary (check Logs for sdk-worker stderr)"
+          : "";
+      throw new Error(`sdk-worker exited before ready (${code ?? "?"})${hint}`);
     }),
   ]);
   if (String(readyMsg.type) !== "ready") {

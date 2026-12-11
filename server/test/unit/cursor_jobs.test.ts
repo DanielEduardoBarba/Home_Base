@@ -384,12 +384,17 @@ describe("cursor job model / error helpers", () => {
 
   test("trimAgentError redacts secrets and caps length", () => {
     const out = trimAgentError(
-      "fail CURSOR_API_KEY=secret-value-here and Bearer abcdefghijklmnop",
-      200,
+      "fail CURSOR_API_KEY=secret-value-here and Bearer abcdefghijklmnop " +
+        "grok_abcdefghijklmnopqrstuv and crsr_abcdefghijklmnopqrstuv",
+      400,
     );
     expect(out).not.toMatch(/secret-value-here/);
     expect(out).toMatch(/CURSOR_API_KEY=\*\*\*/i);
-    expect(out.length).toBeLessThanOrEqual(200);
+    expect(out).toContain("grok_***");
+    expect(out).toContain("crsr_***");
+    expect(out).not.toMatch(/grok_abcdefgh/);
+    expect(out).not.toMatch(/crsr_abcdefgh/);
+    expect(out.length).toBeLessThanOrEqual(400);
   });
 
   test("evaluateIdleJobOutcome: error / empty / ok", () => {

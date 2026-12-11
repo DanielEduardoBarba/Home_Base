@@ -31,6 +31,31 @@ export function vaultHidingArgv(cmd: string[]): string[] {
   ];
 }
 
+/**
+ * Spawn argv for a child that must not see the Home Base runtime vault.
+ *
+ * - Same-uid children (no privilegePrefix): wrap with `vaultHidingArgv`
+ *   (bwrap tmpfs over RUNTIME_DIR + PID namespace).
+ * - Privilege-dropped children (setpriv/runuser): return
+ *   `[setpriv…] …cmd` with **no** outer bwrap.
+ *
+ * Why no bwrap around setpriv:
+ * 1. `bwrap … -- setpriv --reuid …` strips CAP_SETUID → `setresuid` EPERM /
+ *    exit 127 (breaks chat under root homebased).
+ * 2. `setpriv … -- bwrap …` often fails on Ubuntu/Debian when unprivileged
+ *    user namespaces are disabled.
+ *
+ * After a real uid drop, root-owned `0600` vault files are already
+ * unreadable, so the tmpfs hide is unnecessary for that path.
+ */
+export function argvWithVaultHide(
+  cmd: string[],
+  privilegePrefix?: string[] | null,
+): string[] {
+  if (privilegePrefix?.length) return [...privilegePrefix, ...cmd];
+  return vaultHidingArgv(cmd);
+}
+
 export type HiddenChildResult = { status: number | null; stdout: string; stderr: string };
 
 function runHidden(cmd: string[], opts?: { cwd?: string; env?: Record<string, string> }): HiddenChildResult {

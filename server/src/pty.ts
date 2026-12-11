@@ -5,9 +5,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { vaultHidingArgv } from "./vault_hide";
+import { argvWithVaultHide } from "./vault_hide";
 import type { Subprocess, Terminal } from "bun";
-import { enrichPtyEnv, loginEnvForUser, wrapArgvForUser } from "./shell_env";
+import { enrichPtyEnv, loginEnvForUser, setprivPrefix, wrapArgvForUser } from "./shell_env";
 import { resolveProjectOwner } from "./project_owner";
 import { appendTrace } from "./trace";
 
@@ -315,7 +315,8 @@ export function spawnShell(opts: {
   let file = shell;
   let args = ["-l"];
   if (opts.command?.length) {
-    const wrapped = vaultHidingArgv(wrapArgvForUser(seat, opts.command));
+    // Privilege drop must stay outside bwrap (see argvWithVaultHide).
+    const wrapped = argvWithVaultHide(opts.command, setprivPrefix(seat));
     file = wrapped[0]!;
     args = wrapped.slice(1);
   } else {

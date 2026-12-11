@@ -1360,11 +1360,50 @@ export const api = {
       method: 'DELETE',
     }),
   cursorCredentials: () =>
-    request<{ configured: boolean; hint: string | null }>('/api/cursor/credentials'),
+    request<{
+      configured: boolean
+      hint: string | null
+      source?: string
+      keyLoaded?: boolean
+      envSet?: boolean
+      diagnostics?: {
+        keyLoaded: boolean
+        source: string
+        len: number
+        prefix: string | null
+        suffix: string | null
+        looksLikeCursorKey: boolean | null
+      }
+    }>('/api/cursor/credentials'),
   setCursorCredentials: (apiKey: string) =>
-    request<{ configured: boolean; hint: string | null }>('/api/cursor/credentials', {
+    request<{
+      configured: boolean
+      hint: string | null
+      source?: string
+      keyLoaded?: boolean
+    }>('/api/cursor/credentials', {
       method: 'POST',
       body: JSON.stringify({ apiKey }),
+    }),
+  probeCursorCredentials: (apiKey?: string) =>
+    request<{
+      ok: boolean
+      httpStatus: number
+      message: string
+      diagnostics: {
+        keyLoaded: boolean
+        len: number
+        prefix: string | null
+        suffix: string | null
+        rawLen: number | null
+        leadWs: number | null
+        trailWs: number | null
+        hadInvisible: boolean | null
+        looksLikeCursorKey: boolean | null
+      }
+    }>('/api/cursor/credentials/probe', {
+      method: 'POST',
+      body: JSON.stringify(apiKey != null ? { apiKey } : {}),
     }),
   clearCursorCredentials: () =>
     request<{ configured: boolean; hint: string | null }>('/api/cursor/credentials', {

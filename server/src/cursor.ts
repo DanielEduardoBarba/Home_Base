@@ -444,6 +444,9 @@ export function trimAgentError(raw: unknown, max = MAX_AGENT_ERROR_CHARS): strin
     "$1=***",
   );
   s = s.replace(/\bkey_[a-zA-Z0-9_-]{12,}\b/g, "key_***");
+  // Fine-grained (`grok_`) and legacy (`crsr_`) Cursor personal API keys.
+  s = s.replace(/\bgrok_[a-zA-Z0-9_-]{12,}\b/g, "grok_***");
+  s = s.replace(/\bcrsr_[a-zA-Z0-9_-]{12,}\b/g, "crsr_***");
   s = s.replace(/\bsk-[a-zA-Z0-9_-]{10,}\b/g, "sk-***");
   s = s.replace(/\bBearer\s+[A-Za-z0-9._\-+/=]{12,}/gi, "Bearer ***");
   if (s.length > max) s = `${s.slice(0, max - 1).trimEnd()}…`;
@@ -2341,6 +2344,11 @@ async function createAgentHandleInner(opts: {
   ensureSeatAgentEnv(opts.cwd);
 
   const apiKey = loadCursorApiKey() || (process.env.CURSOR_API_KEY || "").trim();
+  if (!apiKey) {
+    throw new Error(
+      "Cursor API key not loaded — open Settings → Cursor API key and save it again",
+    );
+  }
   const readonly = opts.mode === "ask";
   const tools = buildHomebaseTools(opts.projectId, readonly, {
     chatId: opts.chatId,
