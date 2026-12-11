@@ -18,6 +18,7 @@ import { randomBytes } from "node:crypto";
 import * as botSecretsStatic from "./bot_secrets";
 import { attachmentPromptAppendix, normalizeFileRefs } from "./bot_attachments";
 import { AGENTS_PATH, RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "./config";
+import { loadRecursiveSettings, resolveRecursiveEnabled } from "./recursive/settings";
 import {
   getPolicy,
   listPending,
@@ -380,7 +381,13 @@ export function onCursorRunSettled(cb: (info: CursorRunSettled) => void): () => 
   };
 }
 
+const holdSettleChats = new Set<string>();
+function settleKey(projectId: string, chatId: string): string {
+  return `${projectId}\0${chatId}`;
+}
+
 function emitRunSettled(info: CursorRunSettled): void {
+  if (holdSettleChats.has(settleKey(info.projectId, info.chatId))) return;
   if (!info.hasQueued) clearLiveRunMeta(info.projectId, info.chatId);
   for (const cb of runSettledListeners) {
     try {
@@ -3233,6 +3240,15 @@ function upsertTaskBubble(
   return bubble;
 }
 
+/** Gate used by the chat WebSocket send path. Missing recursive follows the app-wide setting. */
+export function chatSendWantsRecursive(msg: Record<string, unknown>): boolean {
+  return resolveRecursiveEnabled({
+    mode: msg.mode,
+    recursive: msg.recursive,
+    defaultForNewChats: loadRecursiveSettings().defaultForNewChats,
+  });
+}
+
 export async function handleCursorMessage(
   projectId: string,
   msg: Record<string, unknown>,
@@ -3358,7 +3374,7 @@ export async function handleCursorMessage(
     return;
   }
 
-  if (type === "send" && (String(msg.mode || "") === "recursive" || msg.recursive === true)) {
+  if (type === "send" && chatSendWantsRecursive(msg)) {
     // Recursive overlay from the web chat: checklist → worker → reviewer on THIS chat.
     // Base mode stays Agent/Ask/Plan/Debug (Recursive is not a replacement mode).
     const chatId = String(msg.chatId || ws.activeId || "");
@@ -3924,9 +3940,89 @@ export async function startCursorRun(
      * run promise itself still settles only when the turn finishes.
      */
     onStartResult?: (result: CursorRunStartResult) => void;
+    /**
+     * Recursive overlay. true/false is an explicit choice.
+     * Omit to follow the app-wide setting (fresh install: off).
+     * Inner recursive worker runs set jobId and are never re-wrapped.
+     */
+    recursive?: boolean;
   },
 ): Promise<void> {
+  if (!opts.jobId && !opts.runtimeSandbox && !opts.keepTabMode) {
+    const on =
+      opts.recursive === true
+        ? true
+        : opts.recursive === false
+          ? false
+          : resolveRecursiveEnabled({
+              mode: opts.mode,
+              defaultForNewChats: loadRecursiveSettings().defaultForNewChats,
+            });
+    if (on) {
+      await runAsRecursiveJob(projectId, opts);
+      return;
+    }
+  }
   return startRun(projectId, opts);
+}
+
+async function runAsRecursiveJob(
+  projectId: string,
+  opts: {
+    chatId: string;
+    prompt: string;
+    model: string;
+    modelParams?: ModelParamValue[];
+    mode: string;
+    cwd?: string;
+    source?: ChatMsgSource;
+    sourceLabel?: string;
+    onStarted?: () => void;
+    onStartResult?: (result: CursorRunStartResult) => void;
+  },
+): Promise<void> {
+  const key = settleKey(projectId, opts.chatId);
+  holdSettleChats.add(key);
+  const workerMode =
+    opts.mode === "ask" || opts.mode === "plan" || opts.mode === "debug" || opts.mode === "agent"
+      ? opts.mode
+      : "agent";
+  try {
+    const { startCursorJob, whenCursorJobSettled, getCursorJob } = await import("./cursor_jobs");
+    const job = await startCursorJob({
+      projectId,
+      prompt: opts.prompt,
+      model: opts.model,
+      modelParams: opts.modelParams,
+      mode: "recursive",
+      workerMode,
+      cwd: opts.cwd,
+      chatId: opts.chatId,
+      source: opts.source === "web" || opts.source === "system" ? opts.source : "mcp",
+      sourceLabel: opts.sourceLabel,
+      waitMs: 0,
+    });
+    opts.onStartResult?.({ ok: true });
+    opts.onStarted?.();
+    await whenCursorJobSettled(job.id);
+    holdSettleChats.delete(key);
+    const final = getCursorJob(job.id);
+    const status = final?.status;
+    const outcome = status === "cancelled" ? "cancelled" : status === "error" ? "error" : "done";
+    emitRunSettled({
+      projectId,
+      chatId: opts.chatId,
+      outcome,
+      ...(outcome === "error" && final?.error ? { error: final.error } : {}),
+      hasQueued: false,
+    });
+  } catch (e) {
+    holdSettleChats.delete(key);
+    const error = e instanceof Error ? e.message : String(e);
+    opts.onStartResult?.({ ok: false, error });
+    emitRunSettled({ projectId, chatId: opts.chatId, outcome: "error", error, hasQueued: false });
+    throw e;
+  }
 }
 
 /** Whitelisted, size-capped copy of caller-supplied user-bubble metadata. */

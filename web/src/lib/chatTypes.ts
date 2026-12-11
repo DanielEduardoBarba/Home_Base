@@ -136,6 +136,22 @@ export function chatImageSrc(img: ChatImage): string {
 
 /** Cursor IDE–style conversation modes (Ask/Debug approximated via tool policy). */
 export type ChatMode = 'agent' | 'ask' | 'plan' | 'debug'
+
+/**
+ * Initial Recursive toggle. Explicit stored '1' or '0' wins.
+ * A legacy chat mode of "recursive" is an explicit on.
+ * Otherwise the app-wide setting; missing / non-true means off.
+ */
+export function initialRecursiveOn(input: {
+  stored?: string | null
+  legacyMode?: string | null
+  globalDefault?: boolean | null
+}): boolean {
+  if (input.stored === '1') return true
+  if (input.stored === '0') return false
+  if (String(input.legacyMode || '').toLowerCase() === 'recursive') return true
+  return input.globalDefault === true
+}
 /** @deprecated Recursive is a toggle overlay, not a chat mode. Kept for legacy wire payloads. */
 export type LegacyChatMode = ChatMode | 'recursive'
 

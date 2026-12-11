@@ -42,6 +42,7 @@ import type {
   ChatTab,
   PendingApproval,
   PresentRequest,
+  initialRecursiveOn,
 } from '../lib/chatTypes'
 import { fileToCompressedChatImage, formatMb } from '../lib/chatImageCompress'
 import { chatImageSrc } from '../lib/chatTypes'
@@ -1184,9 +1185,11 @@ export function ChatPanel({
   })
   const [recursiveOn, setRecursiveOn] = useState<boolean>(() => {
     try {
-      if (localStorage.getItem(RECURSIVE_ON_KEY) === '1') return true
-      // Legacy: mode picker used to store "recursive" as the chat mode.
-      return localStorage.getItem(MODE_STORAGE_KEY) === 'recursive'
+      return initialRecursiveOn({
+        stored: localStorage.getItem(RECURSIVE_ON_KEY),
+        legacyMode: localStorage.getItem(MODE_STORAGE_KEY),
+        globalDefault: false,
+      })
     } catch {
       return false
     }
@@ -1760,11 +1763,9 @@ export function ChatPanel({
       queueIfBusy: !pending.recursive,
       images: pending.images,
       contextPaths: pending.contextPaths,
-      ...(pending.recursive
-        ? {
-            recursive: true,
-            requireChecklistApproval: pending.requireChecklistApproval ? true : undefined,
-          }
+      recursive: pending.recursive === true,
+      ...(pending.recursive && pending.requireChecklistApproval
+        ? { requireChecklistApproval: true }
         : {}),
     })
   }
@@ -3227,7 +3228,7 @@ export function ChatPanel({
         modelParams: modelParamsPayload(),
         mode,
         approvalPolicy,
-        recursive: recursiveOn || undefined,
+        recursive: recursiveOn === true,
         requireChecklistApproval: recursiveOn && reviewFirst ? true : undefined,
       }
       setError('')
@@ -3346,12 +3347,8 @@ export function ChatPanel({
       cwd: active.cwd || undefined,
       replaceLastUser: recursiveOn ? false : replaceLastUser,
       queueIfBusy: !recursiveOn,
-      ...(recursiveOn
-        ? {
-            recursive: true,
-            requireChecklistApproval: reviewFirst ? true : undefined,
-          }
-        : {}),
+      recursive: recursiveOn === true,
+      ...(recursiveOn && reviewFirst ? { requireChecklistApproval: true } : {}),
       images: images.map((img) => ({
         mimeType: img.mimeType,
         data: img.data,
@@ -3528,12 +3525,14 @@ export function ChatPanel({
           if (localStorage.getItem(RECURSIVE_REVIEW_KEY) == null) {
             setReviewFirst(!!res.settings.requireChecklistApproval)
           }
-          if (
-            !isAgent &&
-            res.settings.defaultForNewChats &&
-            localStorage.getItem(RECURSIVE_ON_KEY) == null
-          ) {
-            setRecursiveOn(true)
+          if (localStorage.getItem(RECURSIVE_ON_KEY) == null) {
+            setRecursiveOn(
+              initialRecursiveOn({
+                stored: null,
+                legacyMode: localStorage.getItem(MODE_STORAGE_KEY),
+                globalDefault: res.settings.defaultForNewChats,
+              }),
+            )
           }
         } catch {
           /* ignore */
@@ -3543,7 +3542,7 @@ export function ChatPanel({
     return () => {
       cancelled = true
     }
-  }, [isAgent])
+  }, [])
 
   // Restore mode/model when switching chats (per-tab when server has them).
   useEffect(() => {

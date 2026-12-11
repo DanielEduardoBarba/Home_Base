@@ -1855,6 +1855,8 @@ export async function botChatSend(input: {
   mode?: BotChatMode | string;
   /** Optional one-shot model for this run (does not persist). */
   model?: string;
+  /** Recursive overlay. Omit to follow the app-wide setting (fresh install: off). */
+  recursive?: unknown;
   /** Set only by the Factory floor route. Generic callers cannot drive the Floor Manager. */
   factoryInternal?: boolean;
 }): Promise<{
@@ -1886,6 +1888,12 @@ export async function botChatSend(input: {
   let mode = input.mode
     ? normalizeBotChatMode(input.mode)
     : resolveBotChatMode(bot);
+  const { loadRecursiveSettings, resolveRecursiveEnabled } = await import("./recursive/settings");
+  const recursive = resolveRecursiveEnabled({
+    mode: input.mode,
+    recursive: input.recursive,
+    defaultForNewChats: loadRecursiveSettings().defaultForNewChats,
+  });
   // The Auditor reads. It does not take an agent turn that can edit.
   if (bot.factoryRole === "auditor") mode = "ask";
 
@@ -1982,6 +1990,7 @@ export async function botChatSend(input: {
       model,
       modelParams: await resolveBotModelParams(model),
       mode,
+      recursive,
       cwd: bot.workspacePath,
       source: "mcp" as const,
       sourceLabel: input.sourceLabel || "MCP",
