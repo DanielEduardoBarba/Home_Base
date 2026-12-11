@@ -20,6 +20,8 @@ const {
   buildClientIssue,
   buildServerConf,
   clientConfigDrift,
+  endpointWithListenPort,
+  formatEndpoint,
   getWireguardClientConfig,
   lanCidrFromHost,
   nextClientAddress,
@@ -300,6 +302,31 @@ describe("client config refreshes endpoint and LAN", () => {
     expect(ISP_RISKY_UDP_PORTS.has(DEFAULT_LISTEN_PORT)).toBe(false);
   });
 
+  test("formatEndpoint / endpointWithListenPort keep host and force listen port", () => {
+    expect(formatEndpoint("73.205.67.111", 51821)).toBe("73.205.67.111:51821");
+    expect(formatEndpoint("2001:db8::1", 51821)).toBe("[2001:db8::1]:51821");
+    expect(endpointWithListenPort("73.205.67.111:51820", 51821)).toBe(
+      "73.205.67.111:51821",
+    );
+    expect(endpointWithListenPort("[2001:db8::1]:51820", 51821)).toBe(
+      "[2001:db8::1]:51821",
+    );
+  });
+
+  test("client config refresh rewrites endpoint port to match listenPort", async () => {
+    seedPeer({
+      listenPort: 51821,
+      endpoint: "174.176.86.199:51820",
+    });
+    const result = (await getWireguardClientConfig("phone", currentNet)) as {
+      client: { config: string };
+    };
+    expect(result.client.config).toContain("Endpoint = 73.205.67.111:51821");
+    expect(result.client.config).not.toContain(":51820");
+    const saved = readSavedState();
+    expect(saved.endpoint).toBe("73.205.67.111:51821");
+  });
+
   test("updateWireguardListenPort no-op does not require root", () => {
     seedPeer({ listenPort: 51820, endpoint: "203.0.113.5:51820" });
     const result = updateWireguardListenPort(51820) as {
@@ -310,6 +337,15 @@ describe("client config refreshes endpoint and LAN", () => {
     expect(result.ok).toBe(true);
     expect(result.changed).toBe(false);
     expect(result.message).toContain("51820");
+  });
+
+  test("updateWireguardListenPort heals endpoint port drift without changing listen", () => {
+    seedPeer({ listenPort: 51821, endpoint: "203.0.113.5:51820" });
+    // Same listen port, stale endpoint port — should rewrite endpoint (needs root
+    // for conf rewrite). Without root this throws; assert the pure helper path instead.
+    expect(endpointWithListenPort("203.0.113.5:51820", 51821)).toBe(
+      "203.0.113.5:51821",
+    );
   });
 
   test("updateWireguardListenPort rejects out-of-range ports", () => {

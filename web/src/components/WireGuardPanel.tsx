@@ -6,6 +6,27 @@ import { HoldButton } from './HoldButton'
 
 type WgStatus = Awaited<ReturnType<typeof api.wireguardStatus>>
 
+const PORT_PRESETS = [51821, 51820] as const
+
+function hostOnly(endpoint: string): string {
+  const ep = endpoint.trim()
+  if (!ep) return ''
+  if (ep.startsWith('[')) {
+    const end = ep.indexOf(']')
+    return end > 0 ? ep.slice(1, end) : ep
+  }
+  const colon = ep.lastIndexOf(':')
+  if (colon > 0 && /^\d{1,5}$/.test(ep.slice(colon + 1))) return ep.slice(0, colon)
+  return ep
+}
+
+function isNetworkFailure(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  const status = (err as Error & { status?: number }).status
+  if (status != null) return false
+  return /failed to fetch|networkerror|load failed|network/i.test(err.message)
+}
+
 async function toQr(text: string, size = 220): Promise<string> {
   return QRCode.toDataURL(text, {
     width: size,
@@ -40,6 +61,8 @@ export function WireGuardPanel() {
   const [busy, setBusy] = useState('')
   const [step, setStep] = useState(0)
   const [endpoint, setEndpoint] = useState('')
+  const [listenPort, setListenPort] = useState(51821)
+  const [customPort, setCustomPort] = useState('')
   const [clientName, setClientName] = useState('phone')
   const [iosQr, setIosQr] = useState('')
   const [androidQr, setAndroidQr] = useState('')
@@ -50,23 +73,34 @@ export function WireGuardPanel() {
   const [showUninstall, setShowUninstall] = useState(false)
   const [removePkgs, setRemovePkgs] = useState(false)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { soft?: boolean }) => {
     try {
       const s = await api.wireguardStatus()
       setStatus(s)
       setError('')
-      setEndpoint((prev) => {
-        if (prev) return prev
-        return s.access.suggestedEndpoint || s.state?.endpoint || ''
-      })
+      const serverEp = s.state?.endpoint || s.access.suggestedEndpoint || ''
+      setEndpoint(serverEp ? hostOnly(serverEp) : '')
+      const port =
+        s.state?.listenPort ||
+        s.diagnostics?.listenPort ||
+        s.defaults.listenPort ||
+        51821
+      setListenPort(port)
+      if (!(PORT_PRESETS as readonly number[]).includes(port)) {
+        setCustomPort(String(port))
+      }
       void toQr(s.appStore.ios, 160).then(setIosQr)
       void toQr(s.appStore.android, 160).then(setAndroidQr)
+      return s
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (!opts?.soft) setError(e instanceof Error ? e.message : String(e))
+      return null
     }
   }, [])
 
-  useSceneRefresh(load)
+  useSceneRefresh(() => {
+    void load({ soft: true })
+  })
 
   useEffect(() => {
     void load()
@@ -78,6 +112,20 @@ export function WireGuardPanel() {
     setConfigQr(await toQr(config, 240))
   }
 
+  async function recoverAfterDrop(): Promise<WgStatus | null> {
+    // Restarting wg drops an in-flight VPN browser session → Failed to fetch.
+    setMsg('VPN service updated — reconnecting…')
+    for (const wait of [600, 1200, 2000, 3000]) {
+      await new Promise((r) => setTimeout(r, wait))
+      const s = await load({ soft: true })
+      if (s) {
+        setError('')
+        return s
+      }
+    }
+    return null
+  }
+
   async function run(action: string, fn: () => Promise<unknown>) {
     setBusy(action)
     setMsg('')
@@ -86,10 +134,86 @@ export function WireGuardPanel() {
       await fn()
       await load()
     } catch (e) {
+      if (isNetworkFailure(e)) {
+        const s = await recoverAfterDrop()
+        if (s) {
+          setMsg(
+            s.configured
+              ? 'VPN updated. If this page looked stuck, the tunnel restarted under you — you’re back.'
+              : 'Reconnected after a dropped request.',
+          )
+          return
+        }
+      }
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy('')
     }
+  }
+
+  function PortPicker({
+    disabled,
+    onPick,
+  }: {
+    disabled?: boolean
+    onPick?: (port: number) => void
+  }) {
+    const apply = (port: number) => {
+      setListenPort(port)
+      onPick?.(port)
+    }
+    return (
+      <div className="space-y-1.5">
+        <span className="text-[11px] text-mute">UDP listen / WAN forward port</span>
+        <div className="flex flex-wrap gap-1.5">
+          {PORT_PRESETS.map((p) => (
+            <button
+              key={p}
+              type="button"
+              disabled={disabled}
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold border font-mono transition-colors ${
+                listenPort === p
+                  ? 'border-accent bg-accent/15 text-text'
+                  : 'border-line bg-panel-2/40 text-mute'
+              }`}
+              onClick={() => {
+                setCustomPort('')
+                apply(p)
+              }}
+            >
+              {p}
+              {p === 51821 ? ' · recommended' : ''}
+            </button>
+          ))}
+          <label className="inline-flex items-center gap-1 rounded-lg border border-line bg-panel-2/40 px-2 py-1">
+            <span className="text-[10px] text-mute">Custom</span>
+            <input
+              className="w-16 bg-transparent text-[11px] font-mono outline-none"
+              inputMode="numeric"
+              placeholder="port"
+              disabled={disabled}
+              value={
+                customPort ||
+                (!(PORT_PRESETS as readonly number[]).includes(listenPort)
+                  ? String(listenPort)
+                  : '')
+              }
+              onChange={(e) => {
+                const raw = e.target.value.replace(/\D/g, '').slice(0, 5)
+                setCustomPort(raw)
+                const n = Number(raw)
+                if (n >= 1024 && n <= 65535) apply(n)
+              }}
+            />
+          </label>
+        </div>
+        <p className="text-[10px] text-mute leading-snug">
+          Phone endpoint and the WireGuard service always use this same port. Prefer{' '}
+          <span className="font-mono">51821</span> on Comcast —{' '}
+          <span className="font-mono">51820</span> is often filtered.
+        </p>
+      </div>
+    )
   }
 
   const configured = Boolean(status?.configured)
@@ -198,22 +322,19 @@ export function WireGuardPanel() {
           {step === 1 && (
             <div className="space-y-2">
               <label className="block space-y-1">
-                <span className="text-[11px] text-mute">Public endpoint (IP or host:port)</span>
+                <span className="text-[11px] text-mute">Public host (IP or hostname)</span>
                 <input
                   className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2.5 text-sm font-mono"
                   value={endpoint}
-                  onChange={(e) => setEndpoint(e.target.value)}
+                  onChange={(e) => setEndpoint(hostOnly(e.target.value))}
                   placeholder={
-                    status.access.suggestedEndpoint ||
-                    `x.x.x.x:${status.defaults.listenPort}`
+                    hostOnly(status.access.suggestedEndpoint || '') ||
+                    status.access.publicIp ||
+                    'x.x.x.x'
                   }
                 />
               </label>
-              <p className="text-[11px] text-mute leading-relaxed">
-                Prefer UDP <span className="font-mono">{status.defaults.listenPort}</span>{' '}
-                — some ISPs (including Comcast) drop the old default{' '}
-                <span className="font-mono">51820</span>.
-              </p>
+              <PortPicker disabled={!!busy} />
               <label className="block space-y-1">
                 <span className="text-[11px] text-mute">First phone name</span>
                 <input
@@ -226,6 +347,11 @@ export function WireGuardPanel() {
               <p className="text-[11px] text-mute leading-relaxed">
                 LAN {status.access.lanHost || '—'} · via{' '}
                 {status.access.outboundIface || '—'} · VPN {status.defaults.serverAddress}
+                {' · '}
+                endpoint{' '}
+                <span className="font-mono">
+                  {endpoint || status.access.publicIp || 'host'}:{listenPort}
+                </span>
               </p>
               <button
                 type="button"
@@ -235,6 +361,7 @@ export function WireGuardPanel() {
                   void run('setup', async () => {
                     const r = await api.wireguardSetup({
                       endpoint: endpoint || undefined,
+                      listenPort,
                       clientName: clientName || 'phone',
                     })
                     setMsg(r.message || 'Tunnel created')
@@ -397,6 +524,96 @@ export function WireGuardPanel() {
               Router: {status.portForward.proto} {status.portForward.wanPort} →{' '}
               {status.portForward.lanIp || 'LAN'}:{status.portForward.lanPort}
             </p>
+
+            <div className="space-y-2 pt-1 border-t border-line/60">
+              <PortPicker disabled={!!busy || !status.root} />
+              <div className="flex flex-col gap-1.5 sm:flex-row">
+                <button
+                  type="button"
+                  className="hb-btn hb-btn-primary text-sm !min-h-10 flex-1"
+                  disabled={
+                    !!busy ||
+                    !status.root ||
+                    listenPort === (status.state?.listenPort || status.portForward.wanPort)
+                  }
+                  onClick={() =>
+                    void run('listen-port', async () => {
+                      const r = await api.wireguardListenPort(listenPort)
+                      setMsg(
+                        r.message ||
+                          `Moved VPN to UDP ${listenPort}. Update the router forward, then tap QR on each phone.`,
+                      )
+                      setConfigQr('')
+                      setConfigText('')
+                    })
+                  }
+                >
+                  {busy === 'listen-port'
+                    ? 'Applying port…'
+                    : `Apply UDP ${listenPort}`}
+                </button>
+                {status.diagnostics?.ispRiskyPort && (
+                  <button
+                    type="button"
+                    className="hb-btn hb-btn-ghost text-sm !min-h-10 flex-1"
+                    disabled={!!busy || !status.root}
+                    onClick={() => {
+                      const port =
+                        status.diagnostics?.recommendedListenPort ||
+                        status.defaults.listenPort
+                      setListenPort(port)
+                      setCustomPort('')
+                      void run('listen-port-safe', async () => {
+                        const r = await api.wireguardListenPort(port)
+                        setMsg(
+                          r.message ||
+                            `Moved VPN to UDP ${port}. Update the router forward, then tap QR on each phone.`,
+                        )
+                        setConfigQr('')
+                        setConfigText('')
+                      })
+                    }}
+                  >
+                    Use recommended {status.diagnostics.recommendedListenPort}
+                  </button>
+                )}
+              </div>
+              <label className="block space-y-1">
+                <span className="text-[11px] text-mute">
+                  Public host (optional pin — port always follows listen above)
+                </span>
+                <div className="flex gap-2">
+                  <input
+                    className="flex-1 rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2.5 text-sm font-mono"
+                    value={endpoint}
+                    onChange={(e) => setEndpoint(hostOnly(e.target.value))}
+                    placeholder={status.access.publicIp || 'x.x.x.x'}
+                    disabled={!!busy}
+                  />
+                  <button
+                    type="button"
+                    className="hb-btn hb-btn-ghost text-sm !min-h-10 shrink-0"
+                    disabled={!!busy || !status.root || !endpoint.trim()}
+                    onClick={() =>
+                      void run('endpoint', async () => {
+                        const r = await api.wireguardEndpoint(
+                          `${hostOnly(endpoint)}:${listenPort}`,
+                        )
+                        setMsg(
+                          r.message ||
+                            `Endpoint set to ${hostOnly(endpoint)}:${listenPort}`,
+                        )
+                        setConfigQr('')
+                        setConfigText('')
+                      })
+                    }
+                  >
+                    {busy === 'endpoint' ? '…' : 'Pin host'}
+                  </button>
+                </div>
+              </label>
+            </div>
+
             {(status.diagnostics?.warnings?.length || 0) > 0 && (
               <div className="space-y-1.5 rounded-lg border border-warn/30 bg-warn/10 px-2.5 py-2">
                 {status.diagnostics!.warnings.map((w) => (
@@ -405,29 +622,6 @@ export function WireGuardPanel() {
                   </p>
                 ))}
               </div>
-            )}
-            {status.diagnostics?.ispRiskyPort && (
-              <button
-                type="button"
-                className="hb-btn hb-btn-primary text-sm !min-h-10 w-full"
-                disabled={!!busy || !status.root}
-                onClick={() =>
-                  void run('listen-port', async () => {
-                    const port = status.diagnostics?.recommendedListenPort || status.defaults.listenPort
-                    const r = await api.wireguardListenPort(port)
-                    setMsg(
-                      r.message ||
-                        `Moved VPN to UDP ${port}. Update the router forward, then tap QR on each phone.`,
-                    )
-                    setConfigQr('')
-                    setConfigText('')
-                  })
-                }
-              >
-                {busy === 'listen-port'
-                  ? 'Moving port…'
-                  : `Move tunnel to UDP ${status.diagnostics.recommendedListenPort}`}
-              </button>
             )}
             {(status.interfaces[0]?.peersLive?.length || 0) > 0 && (
               <div className="pt-1 space-y-1">

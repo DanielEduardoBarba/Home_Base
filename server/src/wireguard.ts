@@ -219,12 +219,34 @@ function hostOfEndpoint(endpoint: string): string {
 
 function endpointListenPort(endpoint: string, fallback: number): number {
   const ep = endpoint.trim();
+  if (ep.startsWith("[")) {
+    const end = ep.indexOf("]");
+    if (end > 0 && ep[end + 1] === ":") {
+      const n = Number(ep.slice(end + 2));
+      if (Number.isFinite(n) && n >= 1 && n <= 65535) return n;
+    }
+    return fallback;
+  }
   const colon = ep.lastIndexOf(":");
   if (colon > 0 && /^\d{1,5}$/.test(ep.slice(colon + 1))) {
     const n = Number(ep.slice(colon + 1));
     if (n >= 1 && n <= 65535) return n;
   }
   return fallback;
+}
+
+/** Build `host:port` or `[ipv6]:port` from a bare host (brackets optional). */
+export function formatEndpoint(host: string, port: number): string {
+  const h = host.trim().replace(/^\[|\]$/g, "");
+  if (!h) return `0.0.0.0:${port}`;
+  if (h.includes(":")) return `[${h}]:${port}`;
+  return `${h}:${port}`;
+}
+
+/** Keep the endpoint host, force the UDP port to match the server listen port. */
+export function endpointWithListenPort(endpoint: string, listenPort: number): string {
+  const host = hostOfEndpoint(endpoint);
+  return formatEndpoint(host || endpoint.trim() || "0.0.0.0", listenPort);
 }
 
 /**
@@ -940,9 +962,27 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
   const outbound = detectOutboundIface();
   const publicIp = await detectPublicIp();
   const listenPort = state?.listenPort || DEFAULT_LISTEN_PORT;
+  if (state?.endpoint) {
+    const synced = endpointWithListenPort(state.endpoint, listenPort);
+    if (synced !== state.endpoint) {
+      state = {
+        ...state,
+        endpoint: synced,
+        updatedAt: Date.now() / 1000,
+      };
+      saveState(state);
+      appendTrace(
+        "info",
+        `WireGuard endpoint port synced to listen UDP ${listenPort}`,
+        "wireguard",
+      );
+    }
+  }
   const currentEndpoint =
     state?.endpoint ||
-    (publicIp ? `${publicIp}:${listenPort}` : `${lan || "0.0.0.0"}:${listenPort}`);
+    (publicIp
+      ? formatEndpoint(publicIp, listenPort)
+      : formatEndpoint(lan || "0.0.0.0", listenPort));
   const currentLanCidr =
     state?.lanCidr || (lan ? lanCidrFromHost(lan) : "192.168.0.0/24");
   const serverPub =
@@ -989,7 +1029,7 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
     vpnHost: vpnHost(),
     publicIp,
     suggestedEndpoint: publicIp
-      ? `${publicIp}:${state?.listenPort || DEFAULT_LISTEN_PORT}`
+      ? formatEndpoint(publicIp, state?.listenPort || DEFAULT_LISTEN_PORT)
       : null,
     outboundIface: outbound?.iface ?? null,
     lanCidr: lan ? lanCidrFromHost(lan) : null,
@@ -1130,10 +1170,6 @@ export async function setupWireguard(input: {
   }
 
   const iface = sanitizeIface(input.iface || DEFAULT_IFACE);
-  const listenPort = Math.min(
-    65535,
-    Math.max(1024, Number(input.listenPort) || DEFAULT_LISTEN_PORT),
-  );
   const vpnCidr = (input.vpnCidr || DEFAULT_VPN_CIDR).trim();
   parseCidr(vpnCidr);
   const serverAddress =
@@ -1159,13 +1195,22 @@ export async function setupWireguard(input: {
   if (!lan) throw new HttpError(500, "could not detect LAN IP");
 
   const publicIp = (await detectPublicIp()) || "";
-  const endpointHost = (input.endpoint || publicIp || lan).trim();
-  if (!endpointHost) {
+  const endpointRaw = (input.endpoint || publicIp || lan).trim();
+  if (!endpointRaw) {
     throw new HttpError(400, "endpoint (public IP or hostname) is required");
   }
-  const endpoint = endpointHost.includes(":")
-    ? endpointHost
-    : `${endpointHost}:${listenPort}`;
+  // Explicit listenPort wins. Otherwise, if the user pasted host:port, follow that
+  // port for the service. Default stays on the ISP-safer port.
+  const pastedPort = endpointRaw.includes(":")
+    ? endpointListenPort(endpointRaw, 0)
+    : 0;
+  const listenPort = clampListenPort(
+    Number(input.listenPort) ||
+      (pastedPort >= 1024 ? pastedPort : DEFAULT_LISTEN_PORT),
+  );
+  // Port chips / listenPort win over a stale ":51820" suffix on the host field.
+  const endpointHost = hostOfEndpoint(endpointRaw) || endpointRaw;
+  const endpoint = formatEndpoint(endpointHost, listenPort);
 
   const serverKeys = genKeypair();
   const clientName = sanitizeClientId(input.clientName || "phone");
@@ -1300,10 +1345,9 @@ export async function adoptWireguard(input: {
   const outbound = detectOutboundIface();
   const publicIp = await detectPublicIp();
   const listenPort = parsed.listenPort || DEFAULT_LISTEN_PORT;
-  const endpointHost = (input.endpoint || publicIp || lan).trim();
-  const endpoint = endpointHost.includes(":")
-    ? endpointHost
-    : `${endpointHost}:${listenPort}`;
+  const endpointRaw = (input.endpoint || publicIp || lan).trim();
+  const endpointHost = hostOfEndpoint(endpointRaw) || endpointRaw;
+  const endpoint = formatEndpoint(endpointHost, listenPort);
 
   const now = Date.now() / 1000;
   const state: WgState = {
@@ -1427,14 +1471,14 @@ async function refreshClientNetwork(
   const lanCidr = lan ? lanCidrFromHost(lan) : state.lanCidr;
   const lanHostIp = lan || state.lanHost;
 
-  let endpoint = state.endpoint;
+  // Listen port is source of truth — never keep a stale port from an old endpoint.
+  let endpoint = endpointWithListenPort(state.endpoint, state.listenPort);
   if (!isExplicitEndpointOverride(state)) {
     const ipInjected = injectedDetect(detect, "publicIp");
     const lookedUp = ipInjected.provided ? ipInjected.value : await detectPublicIp();
     const publicIp = lookedUp && isIpv4Host(lookedUp) ? lookedUp : null;
     if (publicIp) {
-      const port = endpointListenPort(state.endpoint, state.listenPort);
-      endpoint = `${publicIp}:${port}`;
+      endpoint = formatEndpoint(publicIp, state.listenPort);
     } else {
       warnPublicIpFallbackOnce();
     }
@@ -1650,7 +1694,7 @@ export function updateWireguardListenPort(
   const port = clampListenPort(listenPort);
   const oldPort = state.listenPort;
   const host = endpointHostOrFallback(state, state.endpoint);
-  const nextEndpoint = `${host}:${port}`;
+  const nextEndpoint = formatEndpoint(host, port);
   if (port === oldPort && nextEndpoint === state.endpoint) {
     return {
       ok: true,
@@ -1709,10 +1753,12 @@ export function updateWireguardEndpoint(endpoint: string): Record<string, unknow
   if (!state) throw new HttpError(400, "WireGuard not managed yet");
   const ep = endpoint.trim();
   if (!ep) throw new HttpError(400, "endpoint required");
-  const withPort = ep.includes(":") ? ep : `${ep}:${state.listenPort}`;
-  const host = endpointHostOrFallback(state, withPort);
-  const port = endpointListenPort(withPort, state.listenPort);
-  const normalized = `${host}:${port}`;
+  const host = endpointHostOrFallback(state, ep);
+  // Endpoint port (when present) drives the service listen port so they cannot drift.
+  const port = ep.includes(":")
+    ? clampListenPort(endpointListenPort(ep, state.listenPort))
+    : state.listenPort;
+  const normalized = formatEndpoint(host, port);
   const portChanged = port !== state.listenPort;
 
   if (portChanged) {
