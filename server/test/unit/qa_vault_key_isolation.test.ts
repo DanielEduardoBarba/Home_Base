@@ -99,7 +99,10 @@ describe("qa vault key is not readable by a same-uid worker", () => {
     for (const src of [workerSrc, hostSrc, toolsSrc, routesSrc]) {
       expect(src.includes("recordStoredQaRun")).toBe(false);
     }
-    expect(hostSrc.includes("vaultHidingArgv(cmd)")).toBe(true);
+    // Privilege drop stays outside bwrap (argvWithVaultHide); never
+    // `vaultHidingArgv(setpriv…)` which fails setresuid with exit 127.
+    expect(hostSrc.includes("argvWithVaultHide(inner, prefix)")).toBe(true);
+    expect(hostSrc.includes("vaultHidingArgv(cmd)")).toBe(false);
     const ipcTypes = [...workerSrc.matchAll(/type === "([a-z_]+)"/g)].map((m) => m[1]);
     expect(ipcTypes.length).toBeGreaterThan(0);
     expect(ipcTypes).not.toContain("qa_run");
