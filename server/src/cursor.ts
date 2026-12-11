@@ -2344,6 +2344,11 @@ async function createAgentHandleInner(opts: {
   ensureSeatAgentEnv(opts.cwd);
 
   const apiKey = loadCursorApiKey() || (process.env.CURSOR_API_KEY || "").trim();
+  if (!apiKey) {
+    throw new Error(
+      "Cursor API key not loaded — open Settings → Cursor API key and save it again",
+    );
+  }
   const readonly = opts.mode === "ask";
   const tools = buildHomebaseTools(opts.projectId, readonly, {
     chatId: opts.chatId,

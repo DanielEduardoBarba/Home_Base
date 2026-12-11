@@ -1092,9 +1092,14 @@ app.get("/api/cursor/credentials", async (c) => {
   await requireAuth(c);
   // hint is a first/last-4 placeholder only — never the decrypted key
   const meta = getCursorCredentialsMeta();
+  const { cursorApiKeyDiagnostics } = await import("./secrets_vault");
   return c.json({
     configured: meta.configured || cursorConfigured(),
     hint: meta.hint,
+    source: meta.source,
+    keyLoaded: meta.keyLoaded,
+    envSet: meta.envSet,
+    diagnostics: cursorApiKeyDiagnostics(),
   });
 });
 
@@ -1102,6 +1107,14 @@ app.post("/api/cursor/credentials", async (c) => {
   await requireAuth(c);
   const body = z.object({ apiKey: z.string().min(1) }).parse(await readJson(c));
   return c.json(setCursorApiKey(body.apiKey));
+});
+
+/** Probe exchange for the vault key or a candidate paste (never echoes the key). */
+app.post("/api/cursor/credentials/probe", async (c) => {
+  await requireAuth(c);
+  const body = z.object({ apiKey: z.string().optional() }).parse(await readJson(c).catch(() => ({})));
+  const { probeCursorApiKeyExchange } = await import("./secrets_vault");
+  return c.json(await probeCursorApiKeyExchange(body.apiKey));
 });
 
 app.delete("/api/cursor/credentials", async (c) => {

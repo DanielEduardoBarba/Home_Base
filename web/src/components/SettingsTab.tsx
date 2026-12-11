@@ -1280,13 +1280,31 @@ export function SettingsTab({
                 onClick={() => {
                   setCursorBusy(true)
                   setCursorMsg('')
+                  const raw = cursorKey
                   void api
-                    .setCursorCredentials(cursorKey.trim())
-                    .then((s) => {
+                    .setCursorCredentials(raw)
+                    .then(async (s) => {
                       setCursorConfigured(true)
                       setCursorHint(s.hint)
                       setCursorKey('')
-                      setCursorMsg('Saved')
+                      try {
+                        const probe = await api.probeCursorCredentials()
+                        if (probe.ok) {
+                          setCursorMsg(
+                            `Saved · exchange ok (${probe.diagnostics.len} chars · ${probe.diagnostics.prefix}…${probe.diagnostics.suffix})`,
+                          )
+                        } else {
+                          const ws =
+                            probe.diagnostics.hadInvisible
+                              ? ' · paste had whitespace/invisible chars (stripped on save)'
+                              : ''
+                          setCursorMsg(
+                            `Saved · exchange failed: ${probe.message}${ws}`,
+                          )
+                        }
+                      } catch {
+                        setCursorMsg('Saved')
+                      }
                     })
                     .catch((e) => setCursorMsg(e instanceof Error ? e.message : String(e)))
                     .finally(() => setCursorBusy(false))

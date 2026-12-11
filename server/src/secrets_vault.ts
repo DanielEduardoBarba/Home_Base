@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { logError } from "./console_log";
-import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+import { ROOT, RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 
 const KEY_PATH = join(RUNTIME_DIR, "secrets_vault.key");
 const VAULT_KEY_BYTES = 32;
@@ -191,7 +191,8 @@ export function decryptSecret(blob: string): string | null {
       tag?: string;
       ct?: string;
     };
-    if (o.v !== 1 || !o.iv || !o.tag || !o.ct) return null;
+    // Accept legacy blobs that omit `v` (same AES-GCM layout as v1).
+    if ((o.v != null && o.v !== 1) || !o.iv || !o.tag || !o.ct) return null;
     const key = vaultKey();
     const decipher = createDecipheriv(
       "aes-256-gcm",
@@ -219,34 +220,97 @@ function writePrivate(path: string, body: string): void {
   }
 }
 
-export function cursorApiKeyConfigured(): boolean {
-  if ((process.env.CURSOR_API_KEY || "").trim()) return true;
-  return existsSync(CURSOR_KEY_PATH);
+/**
+ * Normalize a Cursor API key from paste/vault/env.
+ * Strips BOM, zero-width chars, and all Unicode whitespace (trim alone misses
+ * U+200B / NBSP mid-string and some paste artifacts that break Bearer auth).
+ */
+export function sanitizeCursorApiKey(raw: string): string {
+  return String(raw || "")
+    .replace(/^\uFEFF/, "")
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
+    .replace(/[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g, "")
+    .trim();
 }
 
-export function loadCursorApiKey(): string {
-  const fromEnv = (process.env.CURSOR_API_KEY || "").trim();
-  if (fromEnv) return fromEnv;
+function readVaultCursorApiKey(): string {
   if (!existsSync(CURSOR_KEY_PATH)) return "";
   try {
     const blob = readFileSync(CURSOR_KEY_PATH, "utf8");
-    return (decryptSecret(blob) || "").trim();
+    return sanitizeCursorApiKey(decryptSecret(blob) || "");
   } catch {
     return "";
   }
 }
 
-/** Decrypt vault into process.env if env is empty. Call once at boot. */
+/** True when a non-empty CURSOR_API_KEY is present in the process environment. */
+export function cursorApiKeyEnvSet(): boolean {
+  return Boolean(sanitizeCursorApiKey(process.env.CURSOR_API_KEY || ""));
+}
+
+export function cursorApiKeyConfigured(): boolean {
+  if (readVaultCursorApiKey()) return true;
+  return cursorApiKeyEnvSet();
+}
+
+/**
+ * Prefer the encrypted Settings vault. Env is fallback only (same model as
+ * callback auth). A stale systemd EnvironmentFile CURSOR_API_KEY must not
+ * shadow a key the operator saved in the UI — that surfaces as
+ * "Invalid User API Key" while the credentials hint still shows the vault key.
+ */
+export function loadCursorApiKey(): string {
+  const fromVault = readVaultCursorApiKey();
+  if (fromVault) return fromVault;
+  return sanitizeCursorApiKey(process.env.CURSOR_API_KEY || "");
+}
+
+export type CursorKeySource = "vault" | "env" | "none";
+
+export function cursorApiKeySource(): CursorKeySource {
+  if (readVaultCursorApiKey()) return "vault";
+  if (cursorApiKeyEnvSet()) return "env";
+  return "none";
+}
+
+/**
+ * Load vault into process.env at boot. Vault wins over a pre-set env value so
+ * EnvironmentFile leftovers cannot keep serving a revoked/empty override.
+ */
 export function hydrateCursorApiKeyFromVault(): void {
-  if ((process.env.CURSOR_API_KEY || "").trim()) return;
   const key = loadCursorApiKey();
   if (key) process.env.CURSOR_API_KEY = key;
+  else delete process.env.CURSOR_API_KEY;
+}
+
+/**
+ * Drop CURSOR_API_KEY lines from HOMEBASE_HOME/.env so the next systemd start
+ * does not revive a stale override after the operator saves/clears the vault.
+ */
+function stripCursorApiKeyFromDotEnv(): void {
+  try {
+    const envPath = join(ROOT, ".env");
+    if (!existsSync(envPath)) return;
+    const text = readFileSync(envPath, "utf8");
+    const lines = text.split("\n");
+    const next = lines.filter((line) => !/^\s*CURSOR_API_KEY\s*=/.test(line));
+    if (next.length === lines.length) return;
+    writePrivate(envPath, next.join("\n"));
+  } catch {
+    /* prod .env may be unreadable in tests / seat helpers */
+  }
 }
 
 export type CursorCredentialsMeta = {
   configured: boolean;
   /** Client-safe first/last-4 placeholder; never the full key. */
   hint: string | null;
+  /** Where loadCursorApiKey() would read from right now. */
+  source: CursorKeySource;
+  /** True when a non-empty key is decryptable / loadable (not merely a hint file). */
+  keyLoaded: boolean;
+  /** True when process env still has CURSOR_API_KEY (may be stale vs vault). */
+  envSet: boolean;
 };
 
 /**
@@ -254,26 +318,154 @@ export type CursorCredentialsMeta = {
  * never returns the plaintext key.
  */
 export function getCursorCredentialsMeta(): CursorCredentialsMeta {
-  const configured = cursorApiKeyConfigured();
-  if (!configured) return { configured: false, hint: null };
+  const keyLoaded = Boolean(loadCursorApiKey());
+  const source = cursorApiKeySource();
+  const envSet = cursorApiKeyEnvSet();
+  const configured = keyLoaded || existsSync(CURSOR_KEY_PATH) || envSet;
+  if (!configured) {
+    return { configured: false, hint: null, source: "none", keyLoaded: false, envSet: false };
+  }
 
   const stored = readHintFile(CURSOR_HINT_PATH);
-  if (stored) return { configured: true, hint: stored };
+  if (stored) {
+    return { configured: true, hint: stored, source, keyLoaded, envSet };
+  }
 
   // One-time migration: derive hint server-side, persist, discard plaintext.
   const plain = loadCursorApiKey();
-  if (!plain) return { configured: true, hint: null };
+  if (!plain) {
+    return { configured: true, hint: null, source, keyLoaded: false, envSet };
+  }
   const hint = writeHintFile(CURSOR_HINT_PATH, plain);
-  return { configured: true, hint };
+  return { configured: true, hint, source, keyLoaded: true, envSet };
 }
 
 export function setCursorApiKey(apiKey: string): CursorCredentialsMeta {
-  const trimmed = apiKey.trim();
+  const trimmed = sanitizeCursorApiKey(apiKey);
   if (!trimmed) throw new Error("apiKey required");
   writePrivate(CURSOR_KEY_PATH, encryptSecret(trimmed));
   const hint = writeHintFile(CURSOR_HINT_PATH, trimmed);
   process.env.CURSOR_API_KEY = trimmed;
-  return { configured: true, hint };
+  stripCursorApiKeyFromDotEnv();
+  return {
+    configured: true,
+    hint,
+    source: "vault",
+    keyLoaded: true,
+    envSet: true,
+  };
+}
+
+/** Client-safe shape/whitespace diagnostics for a key (never returns plaintext). */
+export function cursorApiKeyDiagnostics(raw?: string): {
+  keyLoaded: boolean;
+  source: CursorKeySource;
+  len: number;
+  prefix: string | null;
+  suffix: string | null;
+  rawLen: number | null;
+  leadWs: number | null;
+  trailWs: number | null;
+  hadInvisible: boolean | null;
+  looksLikeCursorKey: boolean | null;
+} {
+  const source = cursorApiKeySource();
+  const loaded = loadCursorApiKey();
+  if (raw != null) {
+    const plain = String(raw);
+    const cleaned = sanitizeCursorApiKey(plain);
+    const lead = plain.length - plain.trimStart().length;
+    const trail = plain.length - plain.trimEnd().length;
+    const hadInvisible =
+      /[\u200B-\u200D\u2060\uFEFF\u00A0]/.test(plain) || lead > 0 || trail > 0 || plain !== cleaned;
+    return {
+      keyLoaded: Boolean(cleaned),
+      source: "none",
+      len: cleaned.length,
+      prefix: cleaned ? cleaned.slice(0, 4) : null,
+      suffix: cleaned.length >= 4 ? cleaned.slice(-4) : null,
+      rawLen: plain.length,
+      leadWs: lead,
+      trailWs: trail,
+      hadInvisible,
+      looksLikeCursorKey: /^(grok_|crsr_|key_)/.test(cleaned),
+    };
+  }
+  return {
+    keyLoaded: Boolean(loaded),
+    source,
+    len: loaded.length,
+    prefix: loaded ? loaded.slice(0, 4) : null,
+    suffix: loaded.length >= 4 ? loaded.slice(-4) : null,
+    rawLen: null,
+    leadWs: null,
+    trailWs: null,
+    hadInvisible: null,
+    looksLikeCursorKey: loaded ? /^(grok_|crsr_|key_)/.test(loaded) : null,
+  };
+}
+
+/**
+ * Exchange the loaded (or provided) key against Cursor's auth endpoint.
+ * Returns only status + message — never the key or access token.
+ */
+export async function probeCursorApiKeyExchange(raw?: string): Promise<{
+  ok: boolean;
+  httpStatus: number;
+  message: string;
+  diagnostics: ReturnType<typeof cursorApiKeyDiagnostics>;
+}> {
+  const diagnostics = cursorApiKeyDiagnostics(raw);
+  const key = raw != null ? sanitizeCursorApiKey(raw) : loadCursorApiKey();
+  if (!key) {
+    return {
+      ok: false,
+      httpStatus: 0,
+      message: "no Cursor API key loaded",
+      diagnostics,
+    };
+  }
+  try {
+    const res = await fetch("https://api2.cursor.sh/auth/exchange_user_api_key", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    const text = await res.text().catch(() => "");
+    let message = text.slice(0, 200);
+    try {
+      const j = JSON.parse(text) as { message?: string; error?: { message?: string } };
+      message = String(j.message || j.error?.message || message || res.statusText);
+    } catch {
+      /* keep text */
+    }
+    if (!res.ok) {
+      return { ok: false, httpStatus: res.status, message, diagnostics };
+    }
+    let hasToken = false;
+    try {
+      const j = JSON.parse(text) as { accessToken?: string };
+      hasToken = Boolean(j.accessToken && String(j.accessToken).length > 0);
+    } catch {
+      hasToken = false;
+    }
+    return {
+      ok: hasToken,
+      httpStatus: res.status,
+      message: hasToken ? "exchange ok" : "exchange succeeded but returned no access token",
+      diagnostics,
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      httpStatus: 0,
+      message: e instanceof Error ? e.message : String(e),
+      diagnostics,
+    };
+  }
 }
 
 export function clearCursorApiKey(): CursorCredentialsMeta {
@@ -284,7 +476,14 @@ export function clearCursorApiKey(): CursorCredentialsMeta {
   }
   clearHintFile(CURSOR_HINT_PATH);
   delete process.env.CURSOR_API_KEY;
-  return { configured: false, hint: null };
+  stripCursorApiKeyFromDotEnv();
+  return {
+    configured: false,
+    hint: null,
+    source: "none",
+    keyLoaded: false,
+    envSet: false,
+  };
 }
 
 export function encryptToFile(path: string, plain: string): void {
