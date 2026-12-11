@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { logError } from "./console_log";
+import { log, logError } from "./console_log";
 import { ROOT, RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 
 const KEY_PATH = join(RUNTIME_DIR, "secrets_vault.key");
@@ -296,8 +296,15 @@ function stripCursorApiKeyFromDotEnv(): void {
     const next = lines.filter((line) => !/^\s*CURSOR_API_KEY\s*=/.test(line));
     if (next.length === lines.length) return;
     writePrivate(envPath, next.join("\n"));
-  } catch {
-    /* prod .env may be unreadable in tests / seat helpers */
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "EISDIR") {
+      log("warn", `could not strip CURSOR_API_KEY from .env (${code})`, { source: "vault" });
+      return;
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    log("warn", `could not strip CURSOR_API_KEY from .env: ${detail}`, { source: "vault" });
+    throw err;
   }
 }
 
@@ -439,8 +446,9 @@ export async function probeCursorApiKeyExchange(raw?: string): Promise<{
     try {
       const j = JSON.parse(text) as { message?: string; error?: { message?: string } };
       message = String(j.message || j.error?.message || message || res.statusText);
-    } catch {
-      /* keep text */
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+      log("warn", "Cursor key exchange response was not JSON", { source: "vault" });
     }
     if (!res.ok) {
       return { ok: false, httpStatus: res.status, message, diagnostics };
@@ -449,7 +457,9 @@ export async function probeCursorApiKeyExchange(raw?: string): Promise<{
     try {
       const j = JSON.parse(text) as { accessToken?: string };
       hasToken = Boolean(j.accessToken && String(j.accessToken).length > 0);
-    } catch {
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+      log("warn", "Cursor key exchange token field was not JSON", { source: "vault" });
       hasToken = false;
     }
     return {

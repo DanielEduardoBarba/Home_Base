@@ -1,12 +1,32 @@
 #!/usr/bin/env bun
 /**
- * Import production Cursor API key into the checkout .runtime vault.
- * Prints metadata + exchange result only — never the key.
+ * Import a production Cursor API key into a checkout .runtime vault.
+ * Prints metadata + exchange result only — never the key, its prefix, or its suffix.
+ *
+ * Paths come from flags or env. Nothing is hardcoded.
+ *   --prod-runtime / HOMEBASE_PROD_RUNTIME
+ *   --dev-runtime  / HOMEBASE_DEV_RUNTIME
+ *   --owner        / HOMEBASE_DEV_OWNER   (optional chown user:group)
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from "fs";
 import { join } from "path";
 import { createDecipheriv, createCipheriv, randomBytes } from "crypto";
 import { spawnSync } from "child_process";
+
+function arg(flag, envName) {
+  const i = process.argv.indexOf(flag);
+  if (i >= 0 && process.argv[i + 1]) return process.argv[i + 1];
+  const fromEnv = process.env[envName];
+  if (fromEnv && fromEnv.trim()) return fromEnv.trim();
+  throw new Error(`pass ${flag} or set ${envName}`);
+}
+
+function optional(flag, envName) {
+  const i = process.argv.indexOf(flag);
+  if (i >= 0 && process.argv[i + 1]) return process.argv[i + 1];
+  const fromEnv = process.env[envName];
+  return fromEnv && fromEnv.trim() ? fromEnv.trim() : "";
+}
 
 function loadKey(path) {
   const raw = readFileSync(path);
@@ -38,11 +58,12 @@ function sanitize(s) {
     .trim();
 }
 
-const prodKey = loadKey("/var/lib/homebased/.runtime/secrets_vault.key");
-const plainRaw = decrypt(
-  prodKey,
-  readFileSync("/var/lib/homebased/.runtime/cursor_api_key.enc", "utf8"),
-);
+const prodRuntime = arg("--prod-runtime", "HOMEBASE_PROD_RUNTIME");
+const devRuntime = arg("--dev-runtime", "HOMEBASE_DEV_RUNTIME");
+const owner = optional("--owner", "HOMEBASE_DEV_OWNER");
+
+const prodKey = loadKey(join(prodRuntime, "secrets_vault.key"));
+const plainRaw = decrypt(prodKey, readFileSync(join(prodRuntime, "cursor_api_key.enc"), "utf8"));
 const plain = sanitize(plainRaw);
 if (!plain) throw new Error("empty key after sanitize");
 
@@ -58,8 +79,8 @@ let msg = body.slice(0, 200);
 try {
   const j = JSON.parse(body);
   msg = j.message || msg;
-} catch {
-  /* keep */
+} catch (err) {
+  if (!(err instanceof SyntaxError)) throw err;
 }
 const ok = res.ok && body.includes("accessToken");
 console.log(
@@ -68,17 +89,14 @@ console.log(
     trimLen: plain.length,
     leadWs: lead,
     trailWs: trail,
-    prefix: plain.slice(0, 5),
-    suffix: plain.slice(-4),
     exchangeStatus: res.status,
     exchangeOk: ok,
     exchangeMessage: msg,
   }),
 );
 
-const DEV_RT = "/home/daniel/APP_PROJECTS/GENERAL/home_base/.runtime";
-mkdirSync(DEV_RT, { recursive: true });
-const devKeyPath = join(DEV_RT, "secrets_vault.key");
+mkdirSync(devRuntime, { recursive: true });
+const devKeyPath = join(devRuntime, "secrets_vault.key");
 let devKey;
 if (existsSync(devKeyPath) && readFileSync(devKeyPath).length === 32) {
   devKey = readFileSync(devKeyPath);
@@ -86,11 +104,11 @@ if (existsSync(devKeyPath) && readFileSync(devKeyPath).length === 32) {
   devKey = randomBytes(32);
   writeFileSync(devKeyPath, devKey, { mode: 0o600 });
 }
-writeFileSync(join(DEV_RT, "cursor_api_key.enc"), encrypt(devKey, plain), { mode: 0o600 });
+writeFileSync(join(devRuntime, "cursor_api_key.enc"), encrypt(devKey, plain), { mode: 0o600 });
 const hint = plain.slice(0, 4) + "••••" + plain.slice(-4);
-writeFileSync(join(DEV_RT, "cursor_api_key.hint"), hint, { mode: 0o600 });
-chmodSync(join(DEV_RT, "cursor_api_key.enc"), 0o600);
-chmodSync(join(DEV_RT, "cursor_api_key.hint"), 0o600);
-spawnSync("chown", ["-R", "daniel:daniel", DEV_RT], { stdio: "ignore" });
-console.log(JSON.stringify({ copiedToDev: true, hint }));
+writeFileSync(join(devRuntime, "cursor_api_key.hint"), hint, { mode: 0o600 });
+chmodSync(join(devRuntime, "cursor_api_key.enc"), 0o600);
+chmodSync(join(devRuntime, "cursor_api_key.hint"), 0o600);
+if (owner) spawnSync("chown", ["-R", owner, devRuntime], { stdio: "ignore" });
+console.log(JSON.stringify({ copiedToDev: true }));
 if (!ok) process.exit(2);

@@ -172,6 +172,7 @@ The floor owner repairs it with `POST /api/factory/floors/:id/claims/repair` (co
 - **1.29.14:** installer tests keep a real `wg` off `PATH`. Tailscale sign-in is the browser link only: the auth-key route, its stored file, and `--auth-key` are gone. The WireGuard handshake note lives in `docs/REMOTE-ACCESS.md` with documentation addresses only.
 - **1.29.15:** the server WireGuard interface never sets `DNS=`, so `wg-quick` cannot replace the laptop resolver. A leftover `DNS=` line is stripped on enable.
 - **1.29.16:** a WireGuard client DNS fallback to public resolvers is traced. A failed resolver-hook removal or config mode change is warned.
+- **1.29.18:** askpass accepts the seat grant mode, a dropped user cannot read the vault files, and the Cursor key import script no longer prints a key fragment or a hardcoded home path.
 - **1.29.17:** chat SDK workers are not wrapped in bwrap when setpriv drops to the seat user, and the Settings Cursor key is preferred over a stale env key.
 - Production / WireGuard host / View (X11) are **Linux-first**
 - View/Vision: X11 on older Ubuntu; Ubuntu 26+ Wayland via XWayland (same worker)
