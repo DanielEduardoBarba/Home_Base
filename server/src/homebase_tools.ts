@@ -1764,6 +1764,8 @@ export function buildHomebaseTools(
       description:
         "Check a homebase_cursor_job by id (use sparingly: ≥5 min between polls). " +
         "Prefer callbackUrl or waitMs=600000 instead. When done: summary (≤10 lines) + commit. " +
+        "job.usage is the CLI run result: inputTokens, outputTokens, totalTokens, and model. " +
+        "Each is null when the CLI omitted that field. " +
         "Recursive jobs add a `recursive` object (status pass|needs_you|running, reason, per-item verdicts, rounds, budget, reviewer command log); status can be needs_you. " +
         "Pass detail:true for full per-round data (reviewer prompts, command output).",
       parameters: {

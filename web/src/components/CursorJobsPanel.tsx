@@ -23,6 +23,12 @@ function isPastJob(j: JobRow) {
   return false
 }
 
+function jobUsageText(u: NonNullable<JobRow['usage']>): string {
+  const n = (v: number | null) => (typeof v === 'number' ? v.toLocaleString('en-US') : '—')
+  const model = u.model ? `${u.model} · ` : ''
+  return `${model}${n(u.inputTokens)} in · ${n(u.outputTokens)} out · ${n(u.totalTokens)} total`
+}
+
 function statusLabel(j: JobRow) {
   if (j.listLabel) return j.listLabel
   if (j.dismissedAt) return 'dismissed'
@@ -64,6 +70,11 @@ function JobCard({
             <span className="font-mono text-mute truncate">{j.id}</span>
           </div>
           <p className="text-sm text-fg line-clamp-2 break-words">{j.prompt || '(no prompt)'}</p>
+          {j.usage ? (
+            <p className="text-[11px] font-mono text-mute truncate" title={jobUsageText(j.usage)}>
+              {jobUsageText(j.usage)}
+            </p>
+          ) : null}
           {j.dismissedAt && j.dismissedBy ? (
             <p className="text-[11px] text-mute">Dismissed by {j.dismissedBy}</p>
           ) : null}

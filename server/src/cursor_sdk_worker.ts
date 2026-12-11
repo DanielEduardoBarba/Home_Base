@@ -30,6 +30,42 @@ type PendingTool = {
   reject: (e: Error) => void;
 };
 
+/**
+ * Fields from `run.wait()` forwarded to the parent runner.
+ * `usage` is the CLI TokenUsage (`inputTokens`, `outputTokens`, `totalTokens`, …)
+ * and `model` is the CLI model selection. Both are omitted when the result
+ * has neither, so the parent records null instead of inventing a count.
+ */
+export function sdkRunDoneResult(result: {
+  status?: unknown;
+  result?: unknown;
+  error?: unknown;
+  usage?: unknown;
+  model?: unknown;
+} | null | undefined): {
+  status?: unknown;
+  result?: unknown;
+  error?: unknown;
+  usage?: unknown;
+  model?: unknown;
+} {
+  const r = result && typeof result === "object" ? result : {};
+  const out: {
+    status?: unknown;
+    result?: unknown;
+    error?: unknown;
+    usage?: unknown;
+    model?: unknown;
+  } = {
+    status: r.status,
+    result: r.result,
+    error: r.error,
+  };
+  if (r.usage && typeof r.usage === "object") out.usage = r.usage;
+  if (r.model != null && r.model !== "") out.model = r.model;
+  return out;
+}
+
 export async function runCursorSdkWorker(): Promise<number> {
   const { makeProcessNonDumpable } = await import("./sdk_dumpable");
   const nonDumpable = makeProcessNonDumpable();
@@ -275,22 +311,18 @@ export async function runCursorSdkWorker(): Promise<number> {
               send({
                 type: "send_done",
                 runId,
-                result: {
-                  status: result?.status,
-                  result: result?.result,
-                  error: result?.error,
-                },
+                result: sdkRunDoneResult(result),
               });
             } catch (e) {
               send({
                 type: "send_done",
                 runId,
-                result: {
+                result: sdkRunDoneResult({
                   status: "error",
                   error: {
                     message: e instanceof Error ? e.message : String(e),
                   },
-                },
+                }),
               });
             } finally {
               liveRuns.delete(runId);

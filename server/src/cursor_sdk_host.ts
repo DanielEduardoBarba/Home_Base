@@ -40,15 +40,21 @@ type ToolDef = {
   execute: (args: Record<string, unknown>) => Promise<string>;
 };
 
+type SdkRunDone = {
+  status?: string;
+  result?: string;
+  error?: { message?: string; code?: string };
+  /** CLI TokenUsage forwarded from the worker's `run.wait()`. */
+  usage?: unknown;
+  /** CLI model selection forwarded from the worker's `run.wait()`. */
+  model?: unknown;
+};
+
 type AgentRunLike = {
   id?: string;
   status?: string;
   stream: () => AsyncIterable<unknown>;
-  wait: () => Promise<{
-    status?: string;
-    result?: string;
-    error?: { message?: string; code?: string };
-  }>;
+  wait: () => Promise<SdkRunDone>;
   cancel?: () => Promise<void> | void;
 };
 
@@ -462,11 +468,7 @@ export async function createOwnerSdkAgentHandle(opts: {
   const runDone = new Map<
     string,
     {
-      resolve: (r: {
-        status?: string;
-        result?: string;
-        error?: { message?: string; code?: string };
-      }) => void;
+      resolve: (r: SdkRunDone) => void;
       reject: (e: Error) => void;
       promise: Promise<unknown>;
     }
@@ -515,11 +517,7 @@ export async function createOwnerSdkAgentHandle(opts: {
           if (w) {
             runDone.delete(runId);
             runDeltas.delete(runId);
-            const result = (msg.result || {}) as {
-              status?: string;
-              result?: string;
-              error?: { message?: string; code?: string };
-            };
+            const result = (msg.result || {}) as SdkRunDone;
             w.resolve(result);
           }
           continue;
@@ -608,17 +606,9 @@ export async function createOwnerSdkAgentHandle(opts: {
       if (options?.onDelta) {
         runDeltas.set(runId, (update) => options.onDelta!({ update }));
       }
-      let resolveDone!: (r: {
-        status?: string;
-        result?: string;
-        error?: { message?: string; code?: string };
-      }) => void;
+      let resolveDone!: (r: SdkRunDone) => void;
       let rejectDone!: (e: Error) => void;
-      const donePromise = new Promise<{
-        status?: string;
-        result?: string;
-        error?: { message?: string; code?: string };
-      }>((resolve, reject) => {
+      const donePromise = new Promise<SdkRunDone>((resolve, reject) => {
         resolveDone = resolve;
         rejectDone = reject;
       });
