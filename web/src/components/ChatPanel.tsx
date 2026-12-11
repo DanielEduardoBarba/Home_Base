@@ -42,10 +42,9 @@ import type {
   ChatTab,
   PendingApproval,
   PresentRequest,
-  initialRecursiveOn,
 } from '../lib/chatTypes'
 import { fileToCompressedChatImage, formatMb } from '../lib/chatImageCompress'
-import { chatImageSrc } from '../lib/chatTypes'
+import { chatImageSrc, initialRecursiveOn } from '../lib/chatTypes'
 import { mergeChatMessages, renderableImages } from '../lib/chatMerge'
 import {
   groupChatMessages,
