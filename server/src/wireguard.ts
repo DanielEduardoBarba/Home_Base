@@ -14,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { HttpError } from "./auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { listIpv4Interfaces, lanHost, vpnHost } from "./network";
@@ -31,10 +31,6 @@ function wgDir(): string {
   return process.env.HB_WG_DIR?.trim() || "/etc/wireguard";
 }
 
-/** WireGuard state root; read at call time so a test can point HOMEBASE_RUNTIME at a temp dir. */
-function runtimeRoot(): string {
-  return resolve(process.env.HOMEBASE_RUNTIME?.trim() || RUNTIME_DIR);
-}
 const SYSCTL_FORWARD = "/etc/sysctl.d/99-homebase-wireguard.conf";
 const SYSCTL_VPN = "/etc/sysctl.d/99-homebase-vpn.conf";
 
@@ -53,6 +49,13 @@ export type WgState = {
   vpnCidr: string;
   serverAddress: string;
   endpoint: string;
+  /**
+   * User chose this endpoint (DDNS hostname, or a manual address via
+   * update / setup). A later public-IP lookup must not replace it.
+   * Absent on state written before the pin existed; a non-IPv4 endpoint
+   * is still treated as an override.
+   */
+  endpointPinned?: boolean;
   lanCidr: string;
   lanHost: string;
   outboundIface: string;
@@ -62,7 +65,7 @@ export type WgState = {
 };
 
 function stateDir(): string {
-  return join(runtimeRoot(), "wireguard");
+  return join(RUNTIME_DIR, "wireguard");
 }
 
 function clientsDir(): string {
@@ -154,6 +157,61 @@ export function lanCidrFromHost(ip: string): string {
     return "192.168.0.0/24";
   }
   return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
+}
+
+const IPV4_HOST = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function isIpv4Host(host: string): boolean {
+  if (!IPV4_HOST.test(host)) return false;
+  return host.split(".").every((n) => Number(n) <= 255);
+}
+
+/** Host of "1.2.3.4:51820" or "name:51820". Bracketed IPv6 is returned inside the brackets. */
+function hostOfEndpoint(endpoint: string): string {
+  const ep = endpoint.trim();
+  if (!ep) return "";
+  if (ep.startsWith("[")) {
+    const end = ep.indexOf("]");
+    return end > 0 ? ep.slice(1, end) : ep;
+  }
+  const colon = ep.lastIndexOf(":");
+  if (colon > 0 && /^\d{1,5}$/.test(ep.slice(colon + 1))) return ep.slice(0, colon);
+  return ep;
+}
+
+function endpointListenPort(endpoint: string, fallback: number): number {
+  const ep = endpoint.trim();
+  const colon = ep.lastIndexOf(":");
+  if (colon > 0 && /^\d{1,5}$/.test(ep.slice(colon + 1))) {
+    const n = Number(ep.slice(colon + 1));
+    if (n >= 1 && n <= 65535) return n;
+  }
+  return fallback;
+}
+
+/**
+ * DDNS / hostname endpoints are explicit overrides, as is anything the user
+ * pinned. A bare public IPv4 stored at setup is a snapshot and may be replaced.
+ */
+function isExplicitEndpointOverride(state: Pick<WgState, "endpoint" | "endpointPinned">): boolean {
+  if (state.endpointPinned) return true;
+  const host = hostOfEndpoint(state.endpoint);
+  return Boolean(host) && !isIpv4Host(host);
+}
+
+/**
+ * Pin when setup/adopt was given a hostname, or an IPv4 that is not the
+ * public address detected at that moment. The Settings field is prefilled
+ * with the detected IP, so that value must not stick forever.
+ */
+function endpointShouldPin(requested: string | undefined, publicIp: string): boolean {
+  const raw = (requested || "").trim();
+  if (!raw) return false;
+  const host = hostOfEndpoint(raw);
+  if (!host) return false;
+  if (!isIpv4Host(host)) return true;
+  const detected = publicIp.trim();
+  return Boolean(detected) && host !== detected;
 }
 
 /** Public resolvers for client configs, so a remote device keeps internet over the VPN. */
@@ -445,6 +503,13 @@ function detectOutboundIface(): { iface: string; ip: string } | null {
       return score(b) - score(a);
     });
   return lan[0] ? { iface: lan[0].iface, ip: lan[0].ip } : null;
+}
+
+/** LAN address of the current default route. Same source setup uses. */
+function lanIpFromDefaultRoute(): string | null {
+  const outbound = detectOutboundIface();
+  const ip = (outbound?.ip || lanHost() || "").trim();
+  return ip || null;
 }
 
 async function detectPublicIp(): Promise<string | null> {
@@ -881,6 +946,7 @@ export async function setupWireguard(input: {
     vpnCidr,
     serverAddress,
     endpoint,
+    endpointPinned: endpointShouldPin(input.endpoint, publicIp),
     lanCidr,
     lanHost: lan,
     outboundIface: outbound.iface,
@@ -1000,6 +1066,7 @@ export async function adoptWireguard(input: {
     vpnCidr: DEFAULT_VPN_CIDR,
     serverAddress: parsed.address || DEFAULT_SERVER_ADDR,
     endpoint,
+    endpointPinned: endpointShouldPin(input.endpoint, publicIp || ""),
     lanCidr: lan ? lanCidrFromHost(lan) : "192.168.0.0/24",
     lanHost: lan,
     outboundIface: outbound?.iface || "eth0",
@@ -1067,10 +1134,91 @@ export function restartWireguardIface(iface?: string): Record<string, unknown> {
   return { ok: active, active, unit: unitName(id), stdout: r.out };
 }
 
-export function addWireguardClient(input: {
-  name?: string;
-  rotateId?: string;
-}): Record<string, unknown> {
+/**
+ * Detection results for client-config refresh. Omit a key to use the live
+ * helper. `null` means that lookup failed (stored value is kept).
+ */
+export type WgNetDetect = {
+  publicIp?: string | null;
+  lanIp?: string | null;
+};
+
+let warnedPublicIpFallback = false;
+
+function warnPublicIpFallbackOnce(): void {
+  if (warnedPublicIpFallback) return;
+  warnedPublicIpFallback = true;
+  appendTrace(
+    "warn",
+    "WireGuard public IP lookup failed; client config kept the stored endpoint",
+    "wireguard",
+  );
+}
+
+function injectedDetect(
+  detect: WgNetDetect | undefined,
+  key: "publicIp" | "lanIp",
+): { provided: boolean; value: string | null } {
+  if (detect && Object.prototype.hasOwnProperty.call(detect, key)) {
+    const raw = detect[key];
+    const value = raw == null ? "" : String(raw).trim();
+    return { provided: true, value: value || null };
+  }
+  return { provided: false, value: null };
+}
+
+/**
+ * Recompute endpoint + LAN for a client config and persist them.
+ * Does not rewrite the server conf: PostUp names the outbound interface,
+ * not the LAN subnet.
+ */
+async function refreshClientNetwork(
+  state: WgState,
+  detect?: WgNetDetect,
+): Promise<WgState> {
+  const lanInjected = injectedDetect(detect, "lanIp");
+  const lan = lanInjected.provided ? lanInjected.value : lanIpFromDefaultRoute();
+  const lanCidr = lan ? lanCidrFromHost(lan) : state.lanCidr;
+  const lanHostIp = lan || state.lanHost;
+
+  let endpoint = state.endpoint;
+  if (!isExplicitEndpointOverride(state)) {
+    const ipInjected = injectedDetect(detect, "publicIp");
+    const lookedUp = ipInjected.provided ? ipInjected.value : await detectPublicIp();
+    const publicIp = lookedUp && isIpv4Host(lookedUp) ? lookedUp : null;
+    if (publicIp) {
+      const port = endpointListenPort(state.endpoint, state.listenPort);
+      endpoint = `${publicIp}:${port}`;
+    } else {
+      warnPublicIpFallbackOnce();
+    }
+  }
+
+  if (
+    endpoint === state.endpoint &&
+    lanCidr === state.lanCidr &&
+    lanHostIp === state.lanHost
+  ) {
+    return state;
+  }
+  const next: WgState = {
+    ...state,
+    endpoint,
+    lanCidr,
+    lanHost: lanHostIp,
+    updatedAt: Date.now() / 1000,
+  };
+  saveState(next);
+  return next;
+}
+
+export async function addWireguardClient(
+  input: {
+    name?: string;
+    rotateId?: string;
+  },
+  detect?: WgNetDetect,
+): Promise<Record<string, unknown>> {
   requireRoot();
   const state = loadState();
   if (!state) {
@@ -1101,20 +1249,22 @@ export function addWireguardClient(input: {
     privateKey: keys.privateKey,
     createdAt: Date.now() / 1000,
   };
+  const refreshed = await refreshClientNetwork(state, detect);
   saveClient(rec);
-  rebuildServerConfFromState({ ...state, updatedAt: Date.now() / 1000 });
-  saveState({ ...state, updatedAt: Date.now() / 1000 });
-  systemctl("reload-or-restart", unitName(state.iface));
+  const stamped: WgState = { ...refreshed, updatedAt: Date.now() / 1000 };
+  rebuildServerConfFromState(stamped);
+  saveState(stamped);
+  systemctl("reload-or-restart", unitName(stamped.iface));
 
-  const serverPub = serverPublicKeyFromConf(state.iface);
+  const serverPub = serverPublicKeyFromConf(stamped.iface);
   if (!serverPub) throw new HttpError(500, "could not derive server public key");
   const config = buildClientConf({
     clientPrivateKey: rec.privateKey,
     clientAddress: rec.address,
     serverPublicKey: serverPub,
-    endpoint: state.endpoint,
-    vpnCidr: state.vpnCidr,
-    lanCidr: state.lanCidr,
+    endpoint: stamped.endpoint,
+    vpnCidr: stamped.vpnCidr,
+    lanCidr: stamped.lanCidr,
   });
   appendTrace("info", `WireGuard client added: ${rec.id}`, "wireguard");
   return {
@@ -1128,9 +1278,12 @@ export function addWireguardClient(input: {
   };
 }
 
-export function getWireguardClientConfig(clientId: string): Record<string, unknown> {
-  const state = loadState();
-  if (!state) throw new HttpError(400, "WireGuard not managed yet");
+export async function getWireguardClientConfig(
+  clientId: string,
+  detect?: WgNetDetect,
+): Promise<Record<string, unknown>> {
+  const loaded = loadState();
+  if (!loaded) throw new HttpError(400, "WireGuard not managed yet");
   const id = sanitizeClientId(clientId);
   const rec = listClientRecords().find((c) => c.id === id);
   if (!rec) throw new HttpError(404, "client not found");
@@ -1140,6 +1293,7 @@ export function getWireguardClientConfig(clientId: string): Record<string, unkno
       "client private key unknown — use rotate to issue a new QR",
     );
   }
+  const state = await refreshClientNetwork(loaded, detect);
   const serverPub = serverPublicKeyFromConf(state.iface);
   if (!serverPub) throw new HttpError(500, "could not derive server public key");
   const config = buildClientConf({
@@ -1178,6 +1332,7 @@ export function updateWireguardEndpoint(endpoint: string): Record<string, unknow
   const next = {
     ...state,
     endpoint: ep.includes(":") ? ep : `${ep}:${state.listenPort}`,
+    endpointPinned: true,
     updatedAt: Date.now() / 1000,
   };
   saveState(next);

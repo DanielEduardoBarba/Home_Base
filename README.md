@@ -124,6 +124,7 @@ sudo systemctl status|restart homebased
 | `CURSOR_MODEL` | Default model |
 | `CURSOR_API_KEY` | Optional override (prefer in-app vault) |
 | `HOMEBASE_DISPLAY` / `HOMEBASE_XAUTHORITY` | Linux View (X11) only |
+| `HB_WG_DIR` | Test-only override of `/etc/wireguard` |
 
 ---
 
