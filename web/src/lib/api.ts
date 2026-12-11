@@ -711,6 +711,19 @@ export const api = {
         publicKey: string
         createdAt: number
         hasConfig: boolean
+        lastIssued?: {
+          endpoint: string
+          host: string
+          listenPort: number
+          lanCidr: string
+          serverPublicKey: string
+          publicIp: string | null
+          issuedAt: number
+        } | null
+        needsReconfigure?: boolean
+        reconfigureReasons?: string[]
+        issuedEndpoint?: string | null
+        currentEndpoint?: string | null
       }[]
       access: {
         lanHost: string | null
@@ -720,12 +733,24 @@ export const api = {
         outboundIface: string | null
         lanCidr: string | null
         dns: string
+        lastSeenPublicIp?: string | null
       }
       portForward: {
         proto: string
         wanPort: number
         lanIp: string | null
         lanPort: number
+      }
+      diagnostics?: {
+        listenPort: number
+        endpointPort: number
+        ispRiskyPort: boolean
+        recommendedListenPort: number
+        peersLive: number
+        peersWithoutHandshake: number
+        clientsNeedingReconfigure?: number
+        lastSeenPublicIp?: string | null
+        warnings: string[]
       }
       appStore: { ios: string; android: string }
       defaults: {
@@ -796,7 +821,14 @@ export const api = {
   wireguardAddClient: (body: { name?: string; rotateId?: string } = {}) =>
     request<{
       ok: boolean
-      client: { id: string; name: string; address: string; config: string }
+      client: {
+        id: string
+        name: string
+        address: string
+        config: string
+        lastIssued?: unknown
+        needsReconfigure?: boolean
+      }
     }>('/api/wireguard/clients', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -804,16 +836,42 @@ export const api = {
   wireguardClientConfig: (id: string) =>
     request<{
       ok: boolean
-      client: { id: string; name: string; address: string; config: string }
+      client: {
+        id: string
+        name: string
+        address: string
+        config: string
+        lastIssued?: unknown
+        needsReconfigure?: boolean
+      }
     }>(`/api/wireguard/clients/${encodeURIComponent(id)}/config`),
   wireguardRemoveClient: (id: string) =>
     request<{ ok: boolean }>(`/api/wireguard/clients/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
   wireguardEndpoint: (endpoint: string) =>
-    request<{ ok: boolean }>('/api/wireguard/endpoint', {
+    request<{
+      ok: boolean
+      listenPortChanged?: boolean
+      message?: string
+    }>('/api/wireguard/endpoint', {
       method: 'POST',
       body: JSON.stringify({ endpoint }),
+    }),
+  wireguardListenPort: (listenPort: number) =>
+    request<{
+      ok: boolean
+      changed: boolean
+      message?: string
+      portForward?: {
+        proto: string
+        wanPort: number
+        lanIp: string
+        lanPort: number
+      }
+    }>('/api/wireguard/listen-port', {
+      method: 'POST',
+      body: JSON.stringify({ listenPort }),
     }),
   wireguardUninstall: (opts: { removePackages?: boolean } = {}) =>
     request<{ ok: boolean }>('/api/wireguard/uninstall', {

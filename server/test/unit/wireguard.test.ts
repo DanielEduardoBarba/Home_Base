@@ -14,8 +14,12 @@ const savedEnv = {
 process.env.HOMEBASE_RUNTIME = isolatedRuntime;
 
 const {
+  DEFAULT_LISTEN_PORT,
+  ISP_RISKY_UDP_PORTS,
   buildClientConf,
+  buildClientIssue,
   buildServerConf,
+  clientConfigDrift,
   getWireguardClientConfig,
   lanCidrFromHost,
   nextClientAddress,
@@ -24,6 +28,7 @@ const {
   sanitizeClientId,
   sanitizeIface,
   updateWireguardEndpoint,
+  updateWireguardListenPort,
 } = await import("../../src/wireguard");
 const { RUNTIME_DIR } = await import("../../src/config");
 const { listTrace, setTraceMirrorConsole } = await import("../../src/trace");
@@ -287,6 +292,116 @@ describe("client config refreshes endpoint and LAN", () => {
     expect(saved.endpoint).toBe("198.51.100.9:51820");
     expect(saved.endpointPinned).toBe(true);
     expect(saved.lanCidr).toBe("192.168.1.0/24");
+  });
+
+  test("default listen port avoids the ISP-filtered WireGuard default", () => {
+    expect(DEFAULT_LISTEN_PORT).toBe(51821);
+    expect(ISP_RISKY_UDP_PORTS.has(51820)).toBe(true);
+    expect(ISP_RISKY_UDP_PORTS.has(DEFAULT_LISTEN_PORT)).toBe(false);
+  });
+
+  test("updateWireguardListenPort no-op does not require root", () => {
+    seedPeer({ listenPort: 51820, endpoint: "203.0.113.5:51820" });
+    const result = updateWireguardListenPort(51820) as {
+      ok: boolean;
+      changed: boolean;
+      message?: string;
+    };
+    expect(result.ok).toBe(true);
+    expect(result.changed).toBe(false);
+    expect(result.message).toContain("51820");
+  });
+
+  test("updateWireguardListenPort rejects out-of-range ports", () => {
+    seedPeer();
+    expect(() => updateWireguardListenPort(80)).toThrow(/1024/);
+    expect(() => updateWireguardListenPort(70000)).toThrow(/1024/);
+  });
+
+  test("clientConfigDrift flags missing issue and IP/port moves per device", () => {
+    const current = {
+      endpoint: "73.205.67.111:51821",
+      lanCidr: "192.168.1.0/24",
+      listenPort: 51821,
+      serverPublicKey: "SERVERPUB",
+      publicIp: "73.205.67.111",
+    };
+    const missing = clientConfigDrift({}, current);
+    expect(missing.needsReconfigure).toBe(true);
+    expect(missing.reasons[0]).toMatch(/No issued config/);
+
+    const staleIp = clientConfigDrift(
+      {
+        lastIssued: buildClientIssue({
+          endpoint: "174.176.86.199:51820",
+          lanCidr: "192.168.0.0/24",
+          serverPublicKey: "SERVERPUB",
+          listenPort: 51820,
+          publicIp: "174.176.86.199",
+          issuedAt: 1,
+        }),
+      },
+      current,
+    );
+    expect(staleIp.needsReconfigure).toBe(true);
+    expect(staleIp.reasons.some((r) => /Endpoint moved/.test(r))).toBe(true);
+    expect(staleIp.reasons.some((r) => /Listen port moved/.test(r))).toBe(true);
+    expect(staleIp.reasons.some((r) => /LAN CIDR moved/.test(r))).toBe(true);
+
+    const currentIssue = buildClientIssue({
+      endpoint: current.endpoint,
+      lanCidr: current.lanCidr,
+      serverPublicKey: "SERVERPUB",
+      listenPort: 51821,
+      publicIp: "73.205.67.111",
+      issuedAt: 2,
+    });
+    const ok = clientConfigDrift({ lastIssued: currentIssue }, current);
+    expect(ok.needsReconfigure).toBe(false);
+    expect(ok.reasons).toEqual([]);
+
+    const ddnsOk = clientConfigDrift(
+      {
+        lastIssued: buildClientIssue({
+          endpoint: "vpn.example.net:51821",
+          lanCidr: "192.168.1.0/24",
+          serverPublicKey: "SERVERPUB",
+          listenPort: 51821,
+          publicIp: "174.176.86.199",
+          issuedAt: 1,
+        }),
+      },
+      {
+        endpoint: "vpn.example.net:51821",
+        lanCidr: "192.168.1.0/24",
+        listenPort: 51821,
+        serverPublicKey: "SERVERPUB",
+        publicIp: "73.205.67.111",
+      },
+    );
+    expect(ddnsOk.needsReconfigure).toBe(false);
+  });
+
+  test("downloading a client config stamps lastIssued for that device", async () => {
+    seedPeer();
+    const result = (await getWireguardClientConfig("phone", currentNet)) as {
+      client: {
+        config: string;
+        lastIssued: { endpoint: string; publicIp: string | null };
+        needsReconfigure: boolean;
+      };
+    };
+    expect(result.client.needsReconfigure).toBe(false);
+    expect(result.client.lastIssued.endpoint).toBe("73.205.67.111:51820");
+    expect(result.client.lastIssued.publicIp).toBe("73.205.67.111");
+    const saved = JSON.parse(
+      readFileSync(
+        join(requireIsolatedRuntime(), "wireguard", "clients", "phone.json"),
+        "utf8",
+      ),
+    ) as { lastIssued?: { endpoint: string; publicIp: string | null } };
+    expect(saved.lastIssued?.endpoint).toBe("73.205.67.111:51820");
+    expect(saved.lastIssued?.publicIp).toBe("73.205.67.111");
   });
 
   test("public IP lookup failure keeps the stored endpoint and warns once", async () => {

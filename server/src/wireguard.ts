@@ -22,7 +22,14 @@ import { decryptSecret, encryptSecret } from "./secrets_vault";
 import { appendTrace } from "./trace";
 
 export const DEFAULT_IFACE = "wg0";
-export const DEFAULT_LISTEN_PORT = 51820;
+/**
+ * Default WAN/listen UDP port. Avoid 51820 — several residential ISPs
+ * (notably Comcast/Xfinity) silently drop inbound UDP/51820, so WireGuard
+ * looks "configured" while cellular never handshakes.
+ */
+export const DEFAULT_LISTEN_PORT = 51821;
+/** Ports known to be filtered on common residential ISP paths. */
+export const ISP_RISKY_UDP_PORTS: ReadonlySet<number> = new Set([51820]);
 export const DEFAULT_VPN_CIDR = "10.6.0.0/24";
 export const DEFAULT_SERVER_ADDR = "10.6.0.1/24";
 
@@ -34,6 +41,18 @@ function wgDir(): string {
 const SYSCTL_FORWARD = "/etc/sysctl.d/99-homebase-wireguard.conf";
 const SYSCTL_VPN = "/etc/sysctl.d/99-homebase-vpn.conf";
 
+/** Snapshot of the tunnel parameters baked into a device's last QR/config. */
+export type WgClientIssue = {
+  endpoint: string;
+  host: string;
+  listenPort: number;
+  lanCidr: string;
+  serverPublicKey: string;
+  /** Public IPv4 observed when this config was issued, when known. */
+  publicIp: string | null;
+  issuedAt: number;
+};
+
 export type WgClientRecord = {
   id: string;
   name: string;
@@ -41,6 +60,22 @@ export type WgClientRecord = {
   publicKey: string;
   privateKey: string;
   createdAt: number;
+  /** Last config Home Base generated/downloaded for this device. */
+  lastIssued?: WgClientIssue;
+};
+
+export type WgClientDrift = {
+  needsReconfigure: boolean;
+  reasons: string[];
+  issued: WgClientIssue | null;
+  current: {
+    endpoint: string;
+    host: string;
+    listenPort: number;
+    lanCidr: string;
+    serverPublicKey: string | null;
+    publicIp: string | null;
+  };
 };
 
 export type WgState = {
@@ -60,6 +95,9 @@ export type WgState = {
   lanHost: string;
   outboundIface: string;
   managedByHomebase: boolean;
+  /** Last detected WAN IPv4 (informational; per-client issue tracks configs). */
+  lastSeenPublicIp?: string | null;
+  lastSeenPublicIpAt?: number;
   createdAt: number;
   updatedAt: number;
 };
@@ -216,6 +254,112 @@ function endpointShouldPin(requested: string | undefined, publicIp: string): boo
 
 /** Public resolvers for client configs, so a remote device keeps internet over the VPN. */
 export const PUBLIC_CLIENT_DNS = "1.1.1.1, 8.8.8.8";
+
+export function buildClientIssue(opts: {
+  endpoint: string;
+  lanCidr: string;
+  serverPublicKey: string;
+  listenPort?: number;
+  publicIp?: string | null;
+  issuedAt?: number;
+}): WgClientIssue {
+  const endpoint = opts.endpoint.trim();
+  const host = hostOfEndpoint(endpoint);
+  const listenPort =
+    opts.listenPort ?? endpointListenPort(endpoint, DEFAULT_LISTEN_PORT);
+  const publicIpRaw = (opts.publicIp ?? "").trim();
+  const publicIp =
+    publicIpRaw && isIpv4Host(publicIpRaw) ? publicIpRaw : null;
+  return {
+    endpoint,
+    host,
+    listenPort,
+    lanCidr: opts.lanCidr.trim(),
+    serverPublicKey: opts.serverPublicKey.trim(),
+    publicIp,
+    issuedAt: opts.issuedAt ?? Date.now() / 1000,
+  };
+}
+
+/** Compare a device's last issued config against the live Home Base endpoint. */
+export function clientConfigDrift(
+  rec: Pick<WgClientRecord, "lastIssued">,
+  current: {
+    endpoint: string;
+    lanCidr: string;
+    listenPort: number;
+    serverPublicKey: string | null;
+    publicIp?: string | null;
+  },
+): WgClientDrift {
+  const host = hostOfEndpoint(current.endpoint);
+  const publicIpRaw = (current.publicIp ?? "").trim();
+  const publicIp =
+    publicIpRaw && isIpv4Host(publicIpRaw) ? publicIpRaw : null;
+  const cur = {
+    endpoint: current.endpoint.trim(),
+    host,
+    listenPort: current.listenPort,
+    lanCidr: current.lanCidr.trim(),
+    serverPublicKey: current.serverPublicKey
+      ? current.serverPublicKey.trim()
+      : null,
+    publicIp,
+  };
+  const issued = rec.lastIssued ?? null;
+  const reasons: string[] = [];
+  if (!issued) {
+    reasons.push(
+      "No issued config tracked yet — download the QR once to bind this device to the current endpoint.",
+    );
+  } else {
+    if (issued.endpoint !== cur.endpoint) {
+      reasons.push(
+        `Endpoint moved ${issued.endpoint} → ${cur.endpoint || "(empty)"}.`,
+      );
+    } else if (
+      issued.publicIp &&
+      cur.publicIp &&
+      issued.publicIp !== cur.publicIp &&
+      isIpv4Host(issued.host)
+    ) {
+      // Raw-IP endpoints break when WAN DHCP rotates; DDNS hostnames do not.
+      reasons.push(
+        `Public IP moved ${issued.publicIp} → ${cur.publicIp} (device still targets ${issued.host}).`,
+      );
+    }
+    if (issued.listenPort !== cur.listenPort) {
+      reasons.push(
+        `Listen port moved UDP ${issued.listenPort} → ${cur.listenPort}.`,
+      );
+    }
+    if (issued.lanCidr && cur.lanCidr && issued.lanCidr !== cur.lanCidr) {
+      reasons.push(`LAN CIDR moved ${issued.lanCidr} → ${cur.lanCidr}.`);
+    }
+    if (
+      issued.serverPublicKey &&
+      cur.serverPublicKey &&
+      issued.serverPublicKey !== cur.serverPublicKey
+    ) {
+      reasons.push("Server public key changed — phone still has the old peer key.");
+    }
+  }
+  return {
+    needsReconfigure: reasons.length > 0,
+    reasons,
+    issued,
+    current: cur,
+  };
+}
+
+function stampClientIssued(
+  rec: WgClientRecord,
+  issue: WgClientIssue,
+): WgClientRecord {
+  const next = { ...rec, lastIssued: issue };
+  saveClient(next);
+  return next;
+}
 
 /** Allocate next free host in /24 VPN (skip .0 and .1 server). */
 export function nextClientAddress(
@@ -740,7 +884,7 @@ export function wireguardHealthSummary(): {
 export async function wireguardStatus(): Promise<Record<string, unknown>> {
   const tools = toolsInstalled();
   const installed = tools.wg && tools.wgQuick;
-  const state = loadState();
+  let state = loadState();
   const ifaceCandidates = new Set<string>();
   if (state?.iface) ifaceCandidates.add(state.iface);
   if (existsSync(wgDir())) {
@@ -795,14 +939,50 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
   const lan = lanHost();
   const outbound = detectOutboundIface();
   const publicIp = await detectPublicIp();
-  const clients = listClientRecords().map((c) => ({
-    id: c.id,
-    name: c.name,
-    address: c.address,
-    publicKey: c.publicKey,
-    createdAt: c.createdAt,
-    hasConfig: Boolean(c.privateKey),
-  }));
+  const listenPort = state?.listenPort || DEFAULT_LISTEN_PORT;
+  const currentEndpoint =
+    state?.endpoint ||
+    (publicIp ? `${publicIp}:${listenPort}` : `${lan || "0.0.0.0"}:${listenPort}`);
+  const currentLanCidr =
+    state?.lanCidr || (lan ? lanCidrFromHost(lan) : "192.168.0.0/24");
+  const serverPub =
+    (typeof primary?.publicKey === "string" && primary.publicKey) ||
+    (state?.iface ? serverPublicKeyFromConf(state.iface) : null) ||
+    null;
+
+  if (state && publicIp && isIpv4Host(publicIp) && state.lastSeenPublicIp !== publicIp) {
+    state = {
+      ...state,
+      lastSeenPublicIp: publicIp,
+      lastSeenPublicIpAt: Date.now() / 1000,
+      updatedAt: Date.now() / 1000,
+    };
+    saveState(state);
+  }
+
+  const clientRecords = listClientRecords();
+  const clients = clientRecords.map((c) => {
+    const drift = clientConfigDrift(c, {
+      endpoint: currentEndpoint,
+      lanCidr: currentLanCidr,
+      listenPort,
+      serverPublicKey: serverPub,
+      publicIp,
+    });
+    return {
+      id: c.id,
+      name: c.name,
+      address: c.address,
+      publicKey: c.publicKey,
+      createdAt: c.createdAt,
+      hasConfig: Boolean(c.privateKey),
+      lastIssued: c.lastIssued ?? null,
+      needsReconfigure: drift.needsReconfigure,
+      reconfigureReasons: drift.reasons,
+      issuedEndpoint: c.lastIssued?.endpoint ?? null,
+      currentEndpoint: drift.current.endpoint,
+    };
+  });
 
   const access = {
     lanHost: lan,
@@ -814,14 +994,57 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
     outboundIface: outbound?.iface ?? null,
     lanCidr: lan ? lanCidrFromHost(lan) : null,
     dns: PUBLIC_CLIENT_DNS,
+    lastSeenPublicIp: state?.lastSeenPublicIp ?? publicIp ?? null,
   };
 
   const portForward = {
     proto: "UDP",
-    wanPort: state?.listenPort || DEFAULT_LISTEN_PORT,
+    wanPort: listenPort,
     lanIp: state?.lanHost || lan,
-    lanPort: state?.listenPort || DEFAULT_LISTEN_PORT,
+    lanPort: listenPort,
   };
+
+  const endpointPort = state?.endpoint
+    ? endpointListenPort(state.endpoint, listenPort)
+    : listenPort;
+  const confListen =
+    typeof primary?.listenPort === "number" ? primary.listenPort : null;
+  const warnings: string[] = [];
+  if (ISP_RISKY_UDP_PORTS.has(listenPort)) {
+    warnings.push(
+      `UDP ${listenPort} is commonly blocked by residential ISPs (including Comcast/Xfinity). Move the tunnel to ${DEFAULT_LISTEN_PORT} and update the router forward.`,
+    );
+  }
+  if (state && endpointPort !== listenPort) {
+    warnings.push(
+      `Endpoint port (${endpointPort}) does not match the server listen port (${listenPort}). Phone configs will miss the tunnel until you sync them.`,
+    );
+  }
+  if (
+    confListen != null &&
+    state?.listenPort != null &&
+    confListen !== state.listenPort
+  ) {
+    warnings.push(
+      `wg conf ListenPort (${confListen}) differs from Home Base state (${state.listenPort}). Restart/repair the VPN from Settings.`,
+    );
+  }
+  const livePeers = Array.isArray(primary?.peersLive)
+    ? (primary.peersLive as { latestHandshake?: string | null }[])
+    : [];
+  const peersWithoutHandshake = livePeers.filter((p) => !p.latestHandshake)
+    .length;
+  if (livePeers.length > 0 && peersWithoutHandshake === livePeers.length) {
+    warnings.push(
+      "No peer has completed a handshake since the tunnel came up. Re-download the phone QR from Home Base (not an old wireguard-home file), test on cellular, and confirm the router UDP forward matches the port below.",
+    );
+  }
+  const staleClients = clients.filter((c) => c.needsReconfigure);
+  if (staleClients.length > 0) {
+    warnings.push(
+      `${staleClients.length} device config${staleClients.length === 1 ? "" : "s"} out of date (${staleClients.map((c) => c.name).join(", ")}). Re-download each QR after the endpoint/IP settles.`,
+    );
+  }
 
   return {
     installed,
@@ -836,6 +1059,17 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
     clients,
     access,
     portForward,
+    diagnostics: {
+      listenPort,
+      endpointPort,
+      ispRiskyPort: ISP_RISKY_UDP_PORTS.has(listenPort),
+      recommendedListenPort: DEFAULT_LISTEN_PORT,
+      peersLive: livePeers.length,
+      peersWithoutHandshake,
+      clientsNeedingReconfigure: staleClients.length,
+      lastSeenPublicIp: state?.lastSeenPublicIp ?? publicIp ?? null,
+      warnings,
+    },
     appStore: {
       ios: "https://apps.apple.com/app/wireguard/id1441195209",
       android:
@@ -969,6 +1203,14 @@ export async function setupWireguard(input: {
     publicKey: clientKeys.publicKey,
     privateKey: clientKeys.privateKey,
     createdAt: now,
+    lastIssued: buildClientIssue({
+      endpoint,
+      lanCidr,
+      serverPublicKey: serverKeys.publicKey,
+      listenPort,
+      publicIp,
+      issuedAt: now,
+    }),
   };
 
   const serverConf = buildServerConf({
@@ -989,7 +1231,11 @@ export async function setupWireguard(input: {
   enableIpForward();
   ufwAllowUdp(listenPort);
   writeServerConf(iface, serverConf);
-  saveState(state);
+  saveState({
+    ...state,
+    lastSeenPublicIp: publicIp && isIpv4Host(publicIp) ? publicIp : null,
+    lastSeenPublicIpAt: now,
+  });
   saveClient(client);
 
   const enable = systemctl("enable", "--now", unitName(iface));
@@ -1241,23 +1487,45 @@ export async function addWireguardClient(
     existing.map((c) => c.address),
   );
   const keys = genKeypair();
+  const createdAt = Date.now() / 1000;
+  const refreshed = await refreshClientNetwork(state, detect);
+  const serverPub = serverPublicKeyFromConf(refreshed.iface);
+  if (!serverPub) throw new HttpError(500, "could not derive server public key");
+  const publicIp =
+    detect && Object.prototype.hasOwnProperty.call(detect, "publicIp")
+      ? detect.publicIp
+      : await detectPublicIp();
   const rec: WgClientRecord = {
     id,
     name: input.name?.trim() || id,
     address,
     publicKey: keys.publicKey,
     privateKey: keys.privateKey,
-    createdAt: Date.now() / 1000,
+    createdAt,
+    lastIssued: buildClientIssue({
+      endpoint: refreshed.endpoint,
+      lanCidr: refreshed.lanCidr,
+      serverPublicKey: serverPub,
+      listenPort: refreshed.listenPort,
+      publicIp,
+      issuedAt: createdAt,
+    }),
   };
-  const refreshed = await refreshClientNetwork(state, detect);
   saveClient(rec);
-  const stamped: WgState = { ...refreshed, updatedAt: Date.now() / 1000 };
+  const stamped: WgState = {
+    ...refreshed,
+    lastSeenPublicIp:
+      publicIp && isIpv4Host(publicIp) ? publicIp : refreshed.lastSeenPublicIp,
+    lastSeenPublicIpAt:
+      publicIp && isIpv4Host(publicIp)
+        ? createdAt
+        : refreshed.lastSeenPublicIpAt,
+    updatedAt: createdAt,
+  };
   rebuildServerConfFromState(stamped);
   saveState(stamped);
   systemctl("reload-or-restart", unitName(stamped.iface));
 
-  const serverPub = serverPublicKeyFromConf(stamped.iface);
-  if (!serverPub) throw new HttpError(500, "could not derive server public key");
   const config = buildClientConf({
     clientPrivateKey: rec.privateKey,
     clientAddress: rec.address,
@@ -1274,6 +1542,8 @@ export async function addWireguardClient(
       name: rec.name,
       address: rec.address,
       config,
+      lastIssued: rec.lastIssued,
+      needsReconfigure: false,
     },
   };
 }
@@ -1296,6 +1566,10 @@ export async function getWireguardClientConfig(
   const state = await refreshClientNetwork(loaded, detect);
   const serverPub = serverPublicKeyFromConf(state.iface);
   if (!serverPub) throw new HttpError(500, "could not derive server public key");
+  const publicIp =
+    detect && Object.prototype.hasOwnProperty.call(detect, "publicIp")
+      ? detect.publicIp
+      : await detectPublicIp();
   const config = buildClientConf({
     clientPrivateKey: rec.privateKey,
     clientAddress: rec.address,
@@ -1304,9 +1578,32 @@ export async function getWireguardClientConfig(
     vpnCidr: state.vpnCidr,
     lanCidr: state.lanCidr,
   });
+  const issued = buildClientIssue({
+    endpoint: state.endpoint,
+    lanCidr: state.lanCidr,
+    serverPublicKey: serverPub,
+    listenPort: state.listenPort,
+    publicIp,
+  });
+  stampClientIssued(rec, issued);
+  if (publicIp && isIpv4Host(publicIp) && state.lastSeenPublicIp !== publicIp) {
+    saveState({
+      ...state,
+      lastSeenPublicIp: publicIp,
+      lastSeenPublicIpAt: issued.issuedAt,
+      updatedAt: issued.issuedAt,
+    });
+  }
   return {
     ok: true,
-    client: { id: rec.id, name: rec.name, address: rec.address, config },
+    client: {
+      id: rec.id,
+      name: rec.name,
+      address: rec.address,
+      config,
+      lastIssued: issued,
+      needsReconfigure: false,
+    },
   };
 }
 
@@ -1324,19 +1621,142 @@ export function removeWireguardClient(clientId: string): Record<string, unknown>
   return { ok: true, removed: id, remaining: before - 1 };
 }
 
+function clampListenPort(port: number): number {
+  const n = Math.floor(Number(port));
+  if (!Number.isFinite(n) || n < 1024 || n > 65535) {
+    throw new HttpError(400, "listenPort must be an integer from 1024 to 65535");
+  }
+  return n;
+}
+
+function endpointHostOrFallback(state: WgState, endpoint: string): string {
+  const fromEp = hostOfEndpoint(endpoint);
+  if (fromEp) return fromEp;
+  const fromState = hostOfEndpoint(state.endpoint);
+  if (fromState) return fromState;
+  return state.lanHost || "0.0.0.0";
+}
+
+/**
+ * Change the UDP listen / WAN forward port. Rewrites wg conf, migrates UFW,
+ * updates the stored endpoint port, and restarts the tunnel. Phone configs
+ * must be re-downloaded afterward.
+ */
+export function updateWireguardListenPort(
+  listenPort: number,
+): Record<string, unknown> {
+  const state = loadState();
+  if (!state) throw new HttpError(400, "WireGuard not managed yet");
+  const port = clampListenPort(listenPort);
+  const oldPort = state.listenPort;
+  const host = endpointHostOrFallback(state, state.endpoint);
+  const nextEndpoint = `${host}:${port}`;
+  if (port === oldPort && nextEndpoint === state.endpoint) {
+    return {
+      ok: true,
+      changed: false,
+      state,
+      portForward: {
+        proto: "UDP",
+        wanPort: port,
+        lanIp: state.lanHost,
+        lanPort: port,
+      },
+      message: `Already listening on UDP ${port}`,
+    };
+  }
+  requireRoot();
+  const next: WgState = {
+    ...state,
+    listenPort: port,
+    endpoint: nextEndpoint,
+    updatedAt: Date.now() / 1000,
+  };
+  rebuildServerConfFromState(next);
+  saveState(next);
+  ufwAllowUdp(port);
+  if (oldPort !== port) ufwDeleteUdp(oldPort);
+  systemctl("reload-or-restart", unitName(next.iface));
+  appendTrace(
+    "info",
+    `WireGuard listen port ${oldPort} → ${port}`,
+    "wireguard",
+  );
+  const risky = ISP_RISKY_UDP_PORTS.has(port);
+  return {
+    ok: true,
+    changed: true,
+    state: next,
+    portForward: {
+      proto: "UDP",
+      wanPort: port,
+      lanIp: next.lanHost,
+      lanPort: port,
+    },
+    message: risky
+      ? `Moved to UDP ${port}. This port is commonly ISP-filtered — prefer ${DEFAULT_LISTEN_PORT}. Update the router forward and re-download every phone QR.`
+      : `Moved to UDP ${port}. Update the router forward to UDP ${port} → ${next.lanHost}:${port}, then re-download every phone QR.`,
+  };
+}
+
+/**
+ * Pin a public endpoint. If the endpoint includes a port that differs from
+ * the live listen port, the server conf/UFW/tunnel are updated to match
+ * (requires root).
+ */
 export function updateWireguardEndpoint(endpoint: string): Record<string, unknown> {
   const state = loadState();
   if (!state) throw new HttpError(400, "WireGuard not managed yet");
   const ep = endpoint.trim();
   if (!ep) throw new HttpError(400, "endpoint required");
+  const withPort = ep.includes(":") ? ep : `${ep}:${state.listenPort}`;
+  const host = endpointHostOrFallback(state, withPort);
+  const port = endpointListenPort(withPort, state.listenPort);
+  const normalized = `${host}:${port}`;
+  const portChanged = port !== state.listenPort;
+
+  if (portChanged) {
+    requireRoot();
+    const oldPort = state.listenPort;
+    const next: WgState = {
+      ...state,
+      listenPort: port,
+      endpoint: normalized,
+      endpointPinned: true,
+      updatedAt: Date.now() / 1000,
+    };
+    rebuildServerConfFromState(next);
+    saveState(next);
+    ufwAllowUdp(port);
+    ufwDeleteUdp(oldPort);
+    systemctl("reload-or-restart", unitName(next.iface));
+    appendTrace(
+      "info",
+      `WireGuard endpoint/listen port ${oldPort} → ${port} (${normalized})`,
+      "wireguard",
+    );
+    return {
+      ok: true,
+      state: next,
+      listenPortChanged: true,
+      portForward: {
+        proto: "UDP",
+        wanPort: port,
+        lanIp: next.lanHost,
+        lanPort: port,
+      },
+      message: `Endpoint pinned to ${normalized} and server listen port updated. Update the router forward and re-download phone QRs.`,
+    };
+  }
+
   const next = {
     ...state,
-    endpoint: ep.includes(":") ? ep : `${ep}:${state.listenPort}`,
+    endpoint: normalized,
     endpointPinned: true,
     updatedAt: Date.now() / 1000,
   };
   saveState(next);
-  return { ok: true, state: next };
+  return { ok: true, state: next, listenPortChanged: false };
 }
 
 export function uninstallWireguard(input: {

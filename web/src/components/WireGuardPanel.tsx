@@ -203,9 +203,17 @@ export function WireGuardPanel() {
                   className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2.5 text-sm font-mono"
                   value={endpoint}
                   onChange={(e) => setEndpoint(e.target.value)}
-                  placeholder={status.access.suggestedEndpoint || 'x.x.x.x:51820'}
+                  placeholder={
+                    status.access.suggestedEndpoint ||
+                    `x.x.x.x:${status.defaults.listenPort}`
+                  }
                 />
               </label>
+              <p className="text-[11px] text-mute leading-relaxed">
+                Prefer UDP <span className="font-mono">{status.defaults.listenPort}</span>{' '}
+                — some ISPs (including Comcast) drop the old default{' '}
+                <span className="font-mono">51820</span>.
+              </p>
               <label className="block space-y-1">
                 <span className="text-[11px] text-mute">First phone name</span>
                 <input
@@ -255,7 +263,8 @@ export function WireGuardPanel() {
                 </p>
                 <p className="text-mute leading-relaxed">
                   Without this, the phone can only connect on the same Wi‑Fi (or not at all from
-                  cellular).
+                  cellular). Test on <strong className="text-text font-semibold">cellular</strong>{' '}
+                  — home Wi‑Fi often cannot hairpin back to your public IP.
                 </p>
               </div>
               <button
@@ -373,10 +382,53 @@ export function WireGuardPanel() {
                 {status.state.endpoint}
               </p>
             )}
+            {(status.access.lastSeenPublicIp || status.access.publicIp) && (
+              <p className="font-mono text-[11px] break-all">
+                <span className="text-mute">wan ip </span>
+                {status.access.publicIp || status.access.lastSeenPublicIp}
+                {status.access.lastSeenPublicIp &&
+                status.access.publicIp &&
+                status.access.lastSeenPublicIp !== status.access.publicIp
+                  ? ` (tracked ${status.access.lastSeenPublicIp})`
+                  : ''}
+              </p>
+            )}
             <p className="text-mute leading-relaxed">
               Router: {status.portForward.proto} {status.portForward.wanPort} →{' '}
               {status.portForward.lanIp || 'LAN'}:{status.portForward.lanPort}
             </p>
+            {(status.diagnostics?.warnings?.length || 0) > 0 && (
+              <div className="space-y-1.5 rounded-lg border border-warn/30 bg-warn/10 px-2.5 py-2">
+                {status.diagnostics!.warnings.map((w) => (
+                  <p key={w} className="text-[11px] text-warn leading-relaxed">
+                    {w}
+                  </p>
+                ))}
+              </div>
+            )}
+            {status.diagnostics?.ispRiskyPort && (
+              <button
+                type="button"
+                className="hb-btn hb-btn-primary text-sm !min-h-10 w-full"
+                disabled={!!busy || !status.root}
+                onClick={() =>
+                  void run('listen-port', async () => {
+                    const port = status.diagnostics?.recommendedListenPort || status.defaults.listenPort
+                    const r = await api.wireguardListenPort(port)
+                    setMsg(
+                      r.message ||
+                        `Moved VPN to UDP ${port}. Update the router forward, then tap QR on each phone.`,
+                    )
+                    setConfigQr('')
+                    setConfigText('')
+                  })
+                }
+              >
+                {busy === 'listen-port'
+                  ? 'Moving port…'
+                  : `Move tunnel to UDP ${status.diagnostics.recommendedListenPort}`}
+              </button>
+            )}
             {(status.interfaces[0]?.peersLive?.length || 0) > 0 && (
               <div className="pt-1 space-y-1">
                 {status.interfaces[0]!.peersLive.map((p) => (
@@ -388,6 +440,11 @@ export function WireGuardPanel() {
                 ))}
               </div>
             )}
+            <p className="text-[11px] text-mute leading-relaxed">
+              Always download the phone tunnel from Home Base (QR). Old{' '}
+              <span className="font-mono">wireguard-home</span> configs use different keys and will
+              never handshake with this laptop.
+            </p>
           </div>
 
           <div className="grid grid-cols-3 gap-2">
@@ -469,26 +526,61 @@ export function WireGuardPanel() {
               {status.clients.map((c) => (
                 <div
                   key={c.id}
-                  className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-panel-2/40 px-3 py-2"
+                  className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 ${
+                    c.needsReconfigure
+                      ? 'border-warn/40 bg-warn/10'
+                      : 'border-line bg-panel-2/40'
+                  }`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold truncate">{c.name}</p>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-semibold truncate">{c.name}</p>
+                      {c.needsReconfigure ? (
+                        <span className="rounded-full border border-warn/40 bg-warn/15 px-2 py-0.5 text-[10px] font-semibold text-warn">
+                          Reconfigure
+                        </span>
+                      ) : (
+                        <span className="rounded-full border border-ok/30 bg-ok/10 px-2 py-0.5 text-[10px] font-semibold text-ok">
+                          Current
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[10px] text-mute font-mono">{c.address}</p>
+                    {c.issuedEndpoint && (
+                      <p className="text-[10px] text-mute font-mono truncate">
+                        issued {c.issuedEndpoint}
+                        {c.currentEndpoint && c.currentEndpoint !== c.issuedEndpoint
+                          ? ` → now ${c.currentEndpoint}`
+                          : ''}
+                      </p>
+                    )}
+                    {c.needsReconfigure &&
+                      (c.reconfigureReasons || []).slice(0, 2).map((reason) => (
+                        <p key={reason} className="text-[10px] text-warn leading-snug">
+                          {reason}
+                        </p>
+                      ))}
                   </div>
                   {c.hasConfig ? (
                     <button
                       type="button"
-                      className="hb-btn hb-btn-ghost text-xs !min-h-9"
+                      className={`hb-btn text-xs !min-h-9 ${
+                        c.needsReconfigure ? 'hb-btn-primary' : 'hb-btn-ghost'
+                      }`}
                       disabled={!!busy}
                       onClick={() =>
                         void run(`cfg-${c.id}`, async () => {
                           const r = await api.wireguardClientConfig(c.id)
                           await showConfig(r.client.config, r.client.name)
-                          setMsg(`Showing QR for ${r.client.name}`)
+                          setMsg(
+                            c.needsReconfigure
+                              ? `Updated QR for ${r.client.name} — re-import on the device`
+                              : `Showing QR for ${r.client.name}`,
+                          )
                         })
                       }
                     >
-                      QR
+                      {c.needsReconfigure ? 'Update QR' : 'QR'}
                     </button>
                   ) : (
                     <HoldButton

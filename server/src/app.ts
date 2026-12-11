@@ -263,6 +263,7 @@ import {
   stopWireguard,
   uninstallWireguard,
   updateWireguardEndpoint,
+  updateWireguardListenPort,
   wireguardHealthSummary,
   wireguardStatus,
 } from "./wireguard";
@@ -534,6 +535,16 @@ app.post("/api/wireguard/endpoint", async (c) => {
   await requireAuth(c);
   const body = z.object({ endpoint: z.string() }).parse(await readJson(c));
   return c.json(updateWireguardEndpoint(body.endpoint));
+});
+
+app.post("/api/wireguard/listen-port", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      listenPort: z.number().int().min(1024).max(65535),
+    })
+    .parse(await readJson(c));
+  return c.json(updateWireguardListenPort(body.listenPort));
 });
 
 app.post("/api/wireguard/uninstall", async (c) => {
