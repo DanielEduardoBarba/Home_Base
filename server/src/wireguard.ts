@@ -20,7 +20,9 @@ import {
 import { join } from "node:path";
 import { HttpError } from "./auth";
 import { RUNTIME_DIR, bindPort, ensureRuntimeDirs } from "./config";
+import { installDistroPackage } from "./distro_install";
 import type { RouteClientConfig, RouteStatus } from "./remote_routes";
+import { tailnetHost } from "./tailscale";
 import { listIpv4Interfaces, lanHost, vpnHost } from "./network";
 import { decryptSecret, encryptSecret } from "./secrets_vault";
 import { appendTrace } from "./trace";
@@ -173,13 +175,6 @@ export function lanCidrFromHost(ip: string): string {
   return `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
 }
 
-const IPV4_HOST = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-
-function isIpv4Host(host: string): boolean {
-  if (!IPV4_HOST.test(host)) return false;
-  return host.split(".").every((n) => Number(n) <= 255);
-}
-
 /** Host of "192.0.2.1:51820" or "name:51820". Bracketed IPv6 is returned inside the brackets. */
 function hostOfEndpoint(endpoint: string): string {
   const ep = endpoint.trim();
@@ -201,31 +196,6 @@ function endpointListenPort(endpoint: string, fallback: number): number {
     if (n >= 1 && n <= 65535) return n;
   }
   return fallback;
-}
-
-/**
- * DDNS / hostname endpoints are explicit overrides, as is anything the user
- * pinned. A bare public IPv4 stored at setup is a snapshot and may be replaced.
- */
-function isExplicitEndpointOverride(state: Pick<WgState, "endpoint" | "endpointPinned">): boolean {
-  if (state.endpointPinned) return true;
-  const host = hostOfEndpoint(state.endpoint);
-  return Boolean(host) && !isIpv4Host(host);
-}
-
-/**
- * Pin when setup/adopt was given a hostname, or an IPv4 that is not the
- * public address detected at that moment. The Settings field is prefilled
- * with the detected IP, so that value must not stick forever.
- */
-function endpointShouldPin(requested: string | undefined, publicIp: string): boolean {
-  const raw = (requested || "").trim();
-  if (!raw) return false;
-  const host = hostOfEndpoint(raw);
-  if (!host) return false;
-  if (!isIpv4Host(host)) return true;
-  const detected = publicIp.trim();
-  return Boolean(detected) && host !== detected;
 }
 
 /** Public resolvers for client configs, so a remote device keeps internet over the VPN. */
@@ -517,43 +487,6 @@ function detectOutboundIface(): { iface: string; ip: string } | null {
       return score(b) - score(a);
     });
   return lan[0] ? { iface: lan[0].iface, ip: lan[0].ip } : null;
-}
-
-/** LAN address of the current default route. Same source setup uses. */
-function lanIpFromDefaultRoute(): string | null {
-  const outbound = detectOutboundIface();
-  const ip = (outbound?.ip || lanHost() || "").trim();
-  return ip || null;
-}
-
-async function detectPublicIp(): Promise<string | null> {
-  const urls = [
-    "https://api.ipify.org",
-    "https://ifconfig.me/ip",
-    "https://icanhazip.com",
-  ];
-  for (const url of urls) {
-    try {
-      const ctrl = AbortSignal.timeout(4_000);
-      const res = await fetch(url, { signal: ctrl });
-      if (!res.ok) continue;
-      const text = (await res.text()).trim();
-      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(text)) return text;
-    } catch {
-      /* try next */
-    }
-  }
-  // DNS fallback
-  const dig = run(
-    "dig",
-    ["+short", "myip.opendns.com", "@resolver1.opendns.com"],
-    { timeoutMs: 5_000 },
-  );
-  if (dig.ok) {
-    const ip = dig.out.trim().split("\n")[0]?.trim();
-    if (ip && /^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return ip;
-  }
-  return null;
 }
 
 function unitActive(iface: string): boolean {
@@ -1223,7 +1156,8 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
     interfaces[0];
   const lan = lanHost();
   const outbound = detectOutboundIface();
-  const publicIp = await detectPublicIp();
+  const port = state?.listenPort || DEFAULT_LISTEN_PORT;
+  const tailnet = tailnetHost();
   const clients = listClientRecords().map((c) => ({
     id: c.id,
     name: c.name,
@@ -1236,13 +1170,12 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
   const access = {
     lanHost: lan,
     vpnHost: vpnHost(),
-    publicIp,
-    suggestedEndpoint:
-      state && isExplicitEndpointOverride(state)
-        ? state.endpoint
-        : publicIp
-          ? `${publicIp}:${state?.listenPort || DEFAULT_LISTEN_PORT}`
-          : state?.endpoint || null,
+    publicIp: null,
+    suggestedEndpoint: tailnet
+      ? `${tailnet}:${port}`
+      : lan
+        ? `${lan}:${port}`
+        : null,
     outboundIface: outbound?.iface ?? null,
     lanCidr: lan ? lanCidrFromHost(lan) : null,
     dns: PUBLIC_CLIENT_DNS,
@@ -1283,35 +1216,22 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
   };
 }
 
-export function installWireguardPackages(): Record<string, unknown> {
-  requireRoot();
-  appendTrace("info", "installing WireGuard packages", "wireguard");
-  const update = run(
-    "apt-get",
-    ["update", "-qq"],
+export function installWireguardPackages(
+  elevate: "pkexec" | "sudo" | "none" = "pkexec",
+  onLine?: (line: string) => void,
+) {
+  return installDistroPackage(
     {
-      timeoutMs: 180_000,
-      env: { DEBIAN_FRONTEND: "noninteractive" },
+      binary: "wg",
+      packages: ["wireguard-tools"],
+      keyUrl: null,
+      repoLine: null,
+      brewPackage: "wireguard-tools",
+      versionArgs: ["--version"],
+      elevate,
     },
+    onLine,
   );
-  const install = run(
-    "apt-get",
-    ["install", "-y", "wireguard", "wireguard-tools", "iptables", "qrencode"],
-    {
-      timeoutMs: 300_000,
-      env: { DEBIAN_FRONTEND: "noninteractive" },
-    },
-  );
-  const tools = toolsInstalled();
-  const ok = tools.wg && tools.wgQuick;
-  if (!ok) {
-    throw new HttpError(
-      500,
-      `package install failed: ${install.out || update.out || "unknown"}`,
-    );
-  }
-  appendTrace("info", "WireGuard packages installed", "wireguard");
-  return { ok: true, tools, stdout: install.out.slice(-2_000) };
 }
 
 export async function setupWireguard(input: {
@@ -1327,7 +1247,10 @@ export async function setupWireguard(input: {
   requireRoot();
   const tools = toolsInstalled();
   if (!tools.wg || !tools.wgQuick) {
-    installWireguardPackages();
+    const installed = await installWireguardPackages("none");
+    if (!installed.ok) {
+      throw new HttpError(500, installed.error || "WireGuard install failed");
+    }
   }
 
   const iface = assertWg0(input.iface || DEFAULT_IFACE);
@@ -1363,8 +1286,7 @@ export async function setupWireguard(input: {
   const lan = outbound.ip || lanHost();
   if (!lan) throw new HttpError(500, "could not detect LAN IP");
 
-  const publicIp = (await detectPublicIp()) || "";
-  const endpointHost = (input.endpoint || publicIp || lan).trim();
+  const endpointHost = (input.endpoint || tailnetHost() || lan).trim();
   if (!endpointHost) {
     throw new HttpError(400, "endpoint (public IP or hostname) is required");
   }
@@ -1401,7 +1323,7 @@ export async function setupWireguard(input: {
     vpnCidr,
     serverAddress,
     endpoint,
-    endpointPinned: endpointShouldPin(input.endpoint, publicIp),
+    endpointPinned: Boolean(input.endpoint?.trim()),
     lanCidr,
     lanHost: lan,
     outboundIface: outbound.iface,
@@ -1501,7 +1423,7 @@ export async function setupWireguard(input: {
       lanPort: listenPort,
     },
     message:
-      "WireGuard is up on UDP 51820. Tailscale is the remote path that does not need a port forward.",
+      "WireGuard is up on the LAN. From outside the house, use Tailscale. It does not need a router change.",
   };
 }
 
@@ -1519,12 +1441,11 @@ export async function adoptWireguard(input: {
   const parsed = parseServerConf(readFileSync(conf, "utf8"));
   const lan = lanHost() || "";
   const outbound = detectOutboundIface();
-  const publicIp = await detectPublicIp();
   const listenPort =
     parsed.listenPort === 51821 || !parsed.listenPort
       ? DEFAULT_LISTEN_PORT
       : parsed.listenPort;
-  const endpointHost = (input.endpoint || publicIp || lan).trim();
+  const endpointHost = (input.endpoint || tailnetHost() || lan).trim();
   const endpoint = endpointHost.includes(":")
     ? endpointHost
     : `${endpointHost}:${listenPort}`;
@@ -1536,7 +1457,7 @@ export async function adoptWireguard(input: {
     vpnCidr: DEFAULT_VPN_CIDR,
     serverAddress: parsed.address || DEFAULT_SERVER_ADDR,
     endpoint,
-    endpointPinned: endpointShouldPin(input.endpoint, publicIp || ""),
+    endpointPinned: Boolean(input.endpoint?.trim()),
     lanCidr: lan ? lanCidrFromHost(lan) : "192.168.0.0/24",
     lanHost: lan,
     outboundIface: outbound?.iface || "eth0",
@@ -1610,82 +1531,18 @@ export function restartWireguardIface(iface?: string): Record<string, unknown> {
   return { ok: true, active, unit: unitName(id), stdout: r.out };
 }
 
-/**
- * Detection results for client-config refresh. Omit a key to use the live
- * helper. `null` means that lookup failed (stored value is kept).
- */
-export type WgNetDetect = {
-  publicIp?: string | null;
-  lanIp?: string | null;
-};
-
-let warnedPublicIpFallback = false;
-
-function warnPublicIpFallbackOnce(): void {
-  if (warnedPublicIpFallback) return;
-  warnedPublicIpFallback = true;
-  appendTrace(
-    "warn",
-    "WireGuard public IP lookup failed; client config kept the stored endpoint",
-    "wireguard",
-  );
-}
-
-function injectedDetect(
-  detect: WgNetDetect | undefined,
-  key: "publicIp" | "lanIp",
-): { provided: boolean; value: string | null } {
-  if (detect && Object.prototype.hasOwnProperty.call(detect, key)) {
-    const raw = detect[key];
-    const value = raw == null ? "" : String(raw).trim();
-    return { provided: true, value: value || null };
+function clientTunnelEndpoint(state: WgState, lanIp: string | null): { endpoint: string; lanCidr: string } {
+  const port = state.listenPort === 51821 ? DEFAULT_LISTEN_PORT : state.listenPort || DEFAULT_LISTEN_PORT;
+  const lan = (lanIp || state.lanHost || lanHost() || "").trim();
+  const tailnet = tailnetHost();
+  const host = tailnet || lan;
+  if (!host) {
+    throw new HttpError(500, "Connect Tailscale, or join the home LAN, before issuing a WireGuard config.");
   }
-  return { provided: false, value: null };
-}
-
-/**
- * Recompute endpoint + LAN for a client config and persist them.
- * Does not rewrite the server conf: PostUp names the outbound interface,
- * not the LAN subnet.
- */
-async function refreshClientNetwork(
-  state: WgState,
-  detect?: WgNetDetect,
-): Promise<WgState> {
-  const lanInjected = injectedDetect(detect, "lanIp");
-  const lan = lanInjected.provided ? lanInjected.value : lanIpFromDefaultRoute();
-  const lanCidr = lan ? lanCidrFromHost(lan) : state.lanCidr;
-  const lanHostIp = lan || state.lanHost;
-
-  let endpoint = state.endpoint;
-  if (!isExplicitEndpointOverride(state)) {
-    const ipInjected = injectedDetect(detect, "publicIp");
-    const lookedUp = ipInjected.provided ? ipInjected.value : await detectPublicIp();
-    const publicIp = lookedUp && isIpv4Host(lookedUp) ? lookedUp : null;
-    if (publicIp) {
-      const port = endpointListenPort(state.endpoint, state.listenPort);
-      endpoint = `${publicIp}:${port}`;
-    } else {
-      warnPublicIpFallbackOnce();
-    }
-  }
-
-  if (
-    endpoint === state.endpoint &&
-    lanCidr === state.lanCidr &&
-    lanHostIp === state.lanHost
-  ) {
-    return state;
-  }
-  const next: WgState = {
-    ...state,
-    endpoint,
-    lanCidr,
-    lanHost: lanHostIp,
-    updatedAt: Date.now() / 1000,
+  return {
+    endpoint: `${host}:${port}`,
+    lanCidr: lan ? lanCidrFromHost(lan) : state.lanCidr,
   };
-  saveState(next);
-  return next;
 }
 
 export async function addWireguardClient(
@@ -1693,7 +1550,7 @@ export async function addWireguardClient(
     name?: string;
     rotateId?: string;
   },
-  detect?: WgNetDetect,
+  lan?: { lanIp?: string | null },
 ): Promise<Record<string, unknown>> {
   requireRoot();
   const state = loadState();
@@ -1726,10 +1583,11 @@ export async function addWireguardClient(
     privateKey: keys.privateKey,
     createdAt: Date.now() / 1000,
   };
-  const refreshed = await refreshClientNetwork(state, detect);
-  commitPeer(refreshed, rec);
+  const tunnel = clientTunnelEndpoint(state, lan?.lanIp ?? null);
+  const stamped = { ...state, endpoint: tunnel.endpoint, lanCidr: tunnel.lanCidr, updatedAt: Date.now() / 1000 };
+  commitPeer(stamped, rec);
   if (previous && previous.publicKey !== rec.publicKey) {
-    const removed = run("wg", ["set", refreshed.iface, "peer", previous.publicKey, "remove"]);
+    const removed = run("wg", ["set", stamped.iface, "peer", previous.publicKey, "remove"]);
     if (!removed.ok) {
       throw new HttpError(
         500,
@@ -1738,15 +1596,15 @@ export async function addWireguardClient(
     }
   }
 
-  const serverPub = serverPublicKeyFromConf(refreshed.iface);
+  const serverPub = serverPublicKeyFromConf(stamped.iface);
   if (!serverPub) throw new HttpError(500, "could not derive server public key");
   const config = buildClientConf({
     clientPrivateKey: rec.privateKey,
     clientAddress: rec.address,
     serverPublicKey: serverPub,
-    endpoint: refreshed.endpoint,
-    vpnCidr: refreshed.vpnCidr,
-    lanCidr: refreshed.lanCidr,
+    endpoint: tunnel.endpoint,
+    vpnCidr: stamped.vpnCidr,
+    lanCidr: tunnel.lanCidr,
   });
   appendTrace("info", `WireGuard client added: ${rec.id}`, "wireguard");
   return {
@@ -1762,7 +1620,7 @@ export async function addWireguardClient(
 
 export async function getWireguardClientConfig(
   clientId: string,
-  detect?: WgNetDetect,
+  lan?: { lanIp?: string | null },
 ): Promise<Record<string, unknown>> {
   const loaded = loadState();
   if (!loaded) throw new HttpError(400, "WireGuard not managed yet");
@@ -1775,17 +1633,17 @@ export async function getWireguardClientConfig(
       "client private key unknown — use rotate to issue a new QR",
     );
   }
-  const state = await refreshClientNetwork(loaded, detect);
-  commitPeer(state, rec);
-  const serverPub = serverPublicKeyFromConf(state.iface);
+  const tunnel = clientTunnelEndpoint(loaded, lan?.lanIp ?? null);
+  commitPeer(loaded, rec);
+  const serverPub = serverPublicKeyFromConf(loaded.iface);
   if (!serverPub) throw new HttpError(500, "could not derive server public key");
   const config = buildClientConf({
     clientPrivateKey: rec.privateKey,
     clientAddress: rec.address,
     serverPublicKey: serverPub,
-    endpoint: state.endpoint,
-    vpnCidr: state.vpnCidr,
-    lanCidr: state.lanCidr,
+    endpoint: tunnel.endpoint,
+    vpnCidr: loaded.vpnCidr,
+    lanCidr: tunnel.lanCidr,
   });
   return {
     ok: true,
@@ -1891,16 +1749,27 @@ function routeError(err: unknown): string {
 }
 
 /** WireGuard route status. Does not call Tailscale or cloudflared. */
-export function status(): RouteStatus & WgHealth {
+export function status(): RouteStatus & WgHealth & { version: string | null } {
   const health = wireguardHealthDetail();
   const installed =
     run("which", ["wg"], { timeoutMs: 2_000 }).ok &&
     run("which", ["wg-quick"], { timeoutMs: 2_000 }).ok;
   const port = bindPort();
+  let version: string | null = null;
+  if (installed) {
+    const reported = spawnSync("wg", ["--version"], {
+      encoding: "utf8",
+      env: process.env,
+      timeout: 5_000,
+    });
+    const line = `${reported.stdout || ""}${reported.stderr || ""}`.trim().split("\n")[0]?.trim();
+    version = reported.status === 0 ? line || null : null;
+  }
   return {
     ...health,
     id: "wireguard",
     installed,
+    version,
     up: health.active,
     url: health.active ? `http://10.6.0.1:${port}` : null,
     error: health.error,

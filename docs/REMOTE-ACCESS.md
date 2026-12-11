@@ -44,14 +44,14 @@ Home Base owns `wg0` only.
 - Creating or downloading a client config registers that peer with `wg set`, writes `wg0.conf`, and writes the state file. If `wg set` fails, the config is not returned.
 - Daemon start runs `wg syncconf` so live peers match the conf.
 - Listen port is UDP **51820**. A leftover 51821 is rewritten to 51820 on reconcile.
-- A hostname endpoint (for example `vpn.example.net:51820`) is kept. A bare public IPv4 is still refreshed on download, because that address changes. Prefer a DNS name.
+- A client config's Endpoint is the Tailscale MagicDNS name while Tailscale is up, and the home LAN address otherwise. Home Base does not look up the public IP.
 - The health panel shows the server key fingerprint, the port, and each peer's last handshake and rx/tx, plus a mismatch when conf, state, and the live interface disagree.
 
 Peers that are already in `wg0.conf` are imported into state. They are not dropped, and the server private key is not replaced, when Home Base starts.
 
-## Netgear CAX30
+## No router changes
 
-A UDP 51820 forward to `192.168.1.201` delivers nothing, including after a router reboot. The DMZ does deliver packets, and it exposes the whole laptop. Do not use the DMZ. Do not spend time on port-forward rules for this router. Use Tailscale.
+Tailscale is the VPN from outside the house. Do not add a port forward. Do not turn on a DMZ. WireGuard is for the home LAN. When Tailscale is connected, a WireGuard client config uses the MagicDNS name (or the 100.x address) so that tunnel can ride Tailscale. It is not a second path from the public internet. Cloudflare only publishes an HTTPS name. It is not a fallback when Tailscale is down.
 
 ## Coexistence
 

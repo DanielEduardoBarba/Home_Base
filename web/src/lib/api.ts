@@ -721,8 +721,10 @@ export const api = {
         bootError: string | null
         serveError: string | null
         error: string | null
+        version: string | null
       }
       wireguard: {
+        installed?: boolean
         configured: boolean
         active: boolean
         serverPublicKey: string | null
@@ -730,6 +732,7 @@ export const api = {
         listenPort: number | null
         mismatch: string[]
         error: string | null
+        version?: string | null
         peers: {
           publicKey: string
           allowedIps: string | null
@@ -750,6 +753,43 @@ export const api = {
       installUrl: string
       installs: { os: string; url: string }[]
     }>('/api/remote-access/tailscale/login'),
+  installRemote: async (path: string, onLine: (line: string) => void) => {
+    const res = await fetch(path, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders('POST'),
+      },
+      body: '{}',
+    })
+    if (!res.ok || !res.body) {
+      throw new Error((await res.text()) || res.statusText)
+    }
+    const reader = res.body.getReader()
+    const dec = new TextDecoder()
+    let buf = ''
+    let done: { ok?: boolean; error?: string | null; manualCommand?: string } | null = null
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      buf += dec.decode(chunk.value, { stream: true })
+      const parts = buf.split('\n')
+      buf = parts.pop() || ''
+      for (const part of parts) {
+        if (!part.trim()) continue
+        const obj = JSON.parse(part) as { line?: string; done?: boolean; ok?: boolean; error?: string | null; manualCommand?: string }
+        if (obj.line) onLine(obj.line)
+        if (obj.done) done = obj
+      }
+    }
+    if (!done?.ok) {
+      const err = new Error(done?.error || 'install failed') as Error & { manualCommand?: string }
+      err.manualCommand = done?.manualCommand || ''
+      throw err
+    }
+    return done
+  },
   tailscaleLoginStart: () =>
     request<{
       state: 'not_installed' | 'needs_login' | 'login_expired' | 'running' | 'timeout' | 'error'

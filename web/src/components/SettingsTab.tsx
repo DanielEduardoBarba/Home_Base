@@ -586,7 +586,7 @@ export function SettingsTab({
         rows: [
           { id: 'remote', title: 'Remote Access', hint: 'Tailscale · stable address' },
           { id: 'wireguard', title: 'WireGuard VPN', hint: 'Phone tunnel · peers · QR' },
-          { id: 'cloudflare', title: 'Cloudflare Tunnel', hint: 'HTTPS link without port-forward' },
+          { id: 'cloudflare', title: 'Cloudflare Tunnel', hint: 'HTTPS name. Tailscale is the VPN.' },
           {
             id: 'mcp',
             title: 'MCP Server',

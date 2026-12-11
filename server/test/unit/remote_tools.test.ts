@@ -213,7 +213,7 @@ describe("remote tools through the API", () => {
     expect(body.tailscale.installed).toBe(false);
     expect(body.cloudflare.installed).toBe(false);
     expect(body.wireguard.installed).toBe(true);
-    expect(body.selected).toBe("wireguard");
+    expect(body.selected).toBeNull();
     const config = await app.request("http://127.0.0.1/api/remote-access/wireguard/config", { headers });
     expect(config.status).toBe(200);
     const issued = (await config.json()) as { text: string };
@@ -248,7 +248,7 @@ describe("remote tools through the API", () => {
     expect(body.cloudflare.installed).toBe(true);
     expect(body.cloudflare.up).toBe(true);
     expect(body.cloudflare.url).toBe("https://home.example.com");
-    expect(body.selected).toBe("cloudflare");
+    expect(body.selected).toBeNull();
   });
 
   test("all three together, and one failure does not hide the others", async () => {
@@ -297,7 +297,7 @@ exit 1
     expect(failed.errors.some((item) => item.id === "tailscale" && item.error.includes("not running"))).toBe(true);
     expect(failed.wireguard.up).toBe(true);
     expect(failed.cloudflare.url).toBe("https://home.example.com");
-    expect(failed.selected).toBe("wireguard");
+    expect(failed.selected).toBeNull();
 
     const down = await app.request("http://127.0.0.1/api/remote-access/wireguard/down", {
       method: "POST",

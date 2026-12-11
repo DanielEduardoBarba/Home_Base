@@ -328,7 +328,7 @@ export function OnboardingFlow({ onDone }: Props) {
                 onClick={() => setStep('wireguard')}
               >
                 <p className="font-semibold text-sm">WireGuard VPN</p>
-                <p className="text-xs text-mute">Private tunnel. Forward one UDP port on your router.</p>
+                <p className="text-xs text-mute">Home-network tunnel. From outside the house, Tailscale is the VPN and needs no router change.</p>
               </button>
               <button
                 type="button"

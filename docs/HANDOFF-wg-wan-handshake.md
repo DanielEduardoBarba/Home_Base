@@ -17,9 +17,7 @@ Listen port is **51820**. Older notes that moved the server to 51821 are obsolet
 
 ## Router
 
-The Netgear CAX30 does not pass port-forward rules. A UDP 51820 forward to `192.168.1.201` delivers nothing, including after a reboot. Only the DMZ delivers inbound packets, and the DMZ exposes the whole laptop. Do not turn the DMZ on.
-
-WireGuard direct therefore has no working path on this router. Tailscale is the remote path: it needs no port forward, no DMZ, and no static public IP. The address to open is `http://<magicdns>:8080`. See `docs/REMOTE-ACCESS.md`.
+Do not add a port forward. Do not turn on a DMZ. Tailscale is the VPN from outside the house, and it does not need a router change. The address to open is `http://<magicdns>:8080`. See `docs/REMOTE-ACCESS.md`.
 
 ## Debug
 

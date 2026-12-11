@@ -80,7 +80,7 @@ export function CloudflarePanel({ embedded = false }: { embedded?: boolean }) {
             </button>
           ) : (
             <p className="text-xs text-mute font-mono leading-relaxed">
-              {status?.guidance.installMac || 'brew install cloudflare/cloudflare/cloudflared'}
+              {status?.guidance.installMac || 'On macOS, install with Homebrew: brew install cloudflared'}
             </p>
           )}
         </div>

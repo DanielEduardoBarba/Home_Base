@@ -102,8 +102,7 @@ export function WireGuardPanel() {
   const onboardingSteps = [
     { title: 'Install', blurb: 'Add WireGuard tools on this laptop.' },
     { title: 'Create tunnel', blurb: 'Generate keys and start the VPN service.' },
-    { title: 'Router', blurb: 'Only for this fallback. A port-forward rule on a Netgear CAX30 delivers nothing.' },
-    { title: 'Phone app', blurb: 'Install WireGuard, then scan your tunnel QR.' },
+    { title: 'Phone', blurb: 'Use Tailscale from outside the house. WireGuard stays on the home network.' },
   ]
 
   return (
@@ -112,8 +111,7 @@ export function WireGuardPanel() {
         <div>
           <h2 className="hb-label">VPN · WireGuard</h2>
           <p className="text-xs text-mute mt-1 leading-relaxed">
-            Fallback tunnel on UDP 51820. Tailscale in Remote Access is the path that works
-            without a router port forward.
+            Home-network tunnel. From outside the house, Tailscale is the VPN. It does not need any change on the router.
           </p>
         </div>
         {status && (
@@ -180,7 +178,7 @@ export function WireGuardPanel() {
                 <button
                   type="button"
                   className="hb-btn hb-btn-primary text-sm !min-h-10 w-full"
-                  disabled={!!busy || !status.root}
+                  disabled={!!busy}
                   onClick={() =>
                     void run('install', async () => {
                       await api.wireguardInstall()
@@ -243,32 +241,6 @@ export function WireGuardPanel() {
           )}
 
           {step === 2 && (
-            <div className="space-y-2">
-              <div className="rounded-xl border border-line bg-panel-2/50 px-3 py-2.5 text-xs space-y-1.5">
-                <p className="font-semibold text-sm">Router port forward</p>
-                <p className="text-mute leading-relaxed">
-                  On your home router, forward WAN → this laptop:
-                </p>
-                <p className="font-mono text-[12px]">
-                  {status.portForward.proto} {status.portForward.wanPort} →{' '}
-                  {status.portForward.lanIp || 'LAN-IP'}:{status.portForward.lanPort}
-                </p>
-                <p className="text-mute leading-relaxed">
-                  Without this, the phone can only connect on the same Wi‑Fi (or not at all from
-                  cellular).
-                </p>
-              </div>
-              <button
-                type="button"
-                className="hb-btn hb-btn-primary text-sm !min-h-10 w-full"
-                onClick={() => setStep(3)}
-              >
-                I forwarded the port
-              </button>
-            </div>
-          )}
-
-          {step === 3 && (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-2">
                 <div className="rounded-xl border border-line bg-panel-2/40 p-2 text-center space-y-1.5">
@@ -373,10 +345,6 @@ export function WireGuardPanel() {
                 {status.state.endpoint}
               </p>
             )}
-            <p className="text-mute leading-relaxed">
-              Router: {status.portForward.proto} {status.portForward.wanPort} →{' '}
-              {status.portForward.lanIp || 'LAN'}:{status.portForward.lanPort}
-            </p>
             {(status.interfaces[0]?.peersLive?.length || 0) > 0 && (
               <div className="pt-1 space-y-1">
                 {status.interfaces[0]!.peersLive.map((p) => (

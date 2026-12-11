@@ -31,7 +31,14 @@ export type RouteChoice = {
   errors: { id: RouteId; error: string }[];
 };
 
-/** Tailscale, then WireGuard, then Cloudflare. A failure stays in `errors`. */
+export const CONNECT_TAILSCALE =
+  "Connect Tailscale to reach this computer from outside your home.";
+
+/**
+ * Tailscale is the only route from outside the LAN.
+ * WireGuard stays on the LAN (or rides the tailnet). Cloudflare is HTTP only
+ * and is not a fallback when Tailscale is down.
+ */
 export function selectRoute(routes: Record<RouteId, RouteStatus>): RouteChoice {
   const errors: RouteChoice["errors"] = [];
   for (const id of ROUTE_ORDER) {
@@ -41,11 +48,12 @@ export function selectRoute(routes: Record<RouteId, RouteStatus>): RouteChoice {
       errors.push({ id, error: `${id} is up but has no address` });
     }
   }
-  for (const id of ROUTE_ORDER) {
-    const route = routes[id];
-    if (route.up && route.url && !route.error) {
-      return { selected: id, url: route.url, errors };
-    }
+  const tailscale = routes.tailscale;
+  if (tailscale.up && tailscale.url && !tailscale.error) {
+    return { selected: "tailscale", url: tailscale.url, errors };
+  }
+  if (!errors.some((item) => item.id === "tailscale")) {
+    errors.unshift({ id: "tailscale", error: CONNECT_TAILSCALE });
   }
   return { selected: null, url: null, errors };
 }

@@ -20,6 +20,7 @@ import {
   isValidSecretHint,
   secretDisplayHint,
 } from "./secrets_vault";
+import { familyFromOs, installDistroPackage, readOsInfo } from "./distro_install";
 import type { RouteClientConfig, RouteStatus } from "./remote_routes";
 import { appendTrace } from "./trace";
 
@@ -151,7 +152,7 @@ export function cloudflareStatus(): Record<string, unknown> {
     linux: isLinux(),
     localPort: bindPort(),
     guidance: {
-      installMac: "brew install cloudflare/cloudflare/cloudflared",
+      installMac: "On macOS, install with Homebrew: brew install cloudflared",
       installLinux: "Home Base can install the official cloudflared package.",
       dashboard: "https://one.dash.cloudflare.com/",
       docs: "https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/",
@@ -159,43 +160,34 @@ export function cloudflareStatus(): Record<string, unknown> {
   };
 }
 
-export function installCloudflared(): Record<string, unknown> {
-  if (cloudflaredPath()) {
-    return { ok: true, already: true, ...cloudflareStatus() };
-  }
-  if (!isLinux()) {
-    throw new HttpError(
-      400,
-      "On Mac, install with: brew install cloudflare/cloudflare/cloudflared — then return here.",
-    );
-  }
-  if (!isRootish()) {
-    throw new HttpError(400, "Installing cloudflared needs root (production homebased runs as root)");
-  }
-  appendTrace("info", "installing cloudflared", "cloudflare");
-  // Prefer official Cloudflare package when apt is available
-  let r = run("bash", [
-    "-lc",
-    [
-      "set -e",
-      "if ! command -v cloudflared >/dev/null 2>&1; then",
-      "  if command -v apt-get >/dev/null 2>&1; then",
-      "    mkdir -p /usr/share/keyrings",
-      "    curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null",
-      "    echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' > /etc/apt/sources.list.d/cloudflared.list",
-      "    apt-get update -qq",
-      "    apt-get install -y cloudflared",
-      "  else",
-      "    exit 2",
-      "  fi",
-      "fi",
-    ].join("\n"),
-  ], { timeoutMs: 300_000 });
-  if (!r.ok && !cloudflaredPath()) {
-    throw new HttpError(500, `cloudflared install failed: ${r.out.slice(0, 400)}`);
-  }
-  appendTrace("info", "cloudflared installed", "cloudflare");
-  return { ok: true, ...cloudflareStatus() };
+export function installCloudflared(
+  elevate: "pkexec" | "sudo" | "none" = "pkexec",
+  onLine?: (line: string) => void,
+) {
+  const info = readOsInfo();
+  const family = familyFromOs(info);
+  const apt = {
+    keyUrl: "https://pkg.cloudflare.com/cloudflare-main.gpg",
+    repoLine:
+      "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main",
+  };
+  const dnf = {
+    keyUrl: null as string | null,
+    repoLine: "https://pkg.cloudflare.com/cloudflared.repo",
+  };
+  const repo = family === "dnf" ? dnf : apt;
+  return installDistroPackage(
+    {
+      binary: "cloudflared",
+      packages: ["cloudflared"],
+      keyUrl: repo.keyUrl,
+      repoLine: repo.repoLine,
+      brewPackage: "cloudflared",
+      versionArgs: ["--version"],
+      elevate,
+    },
+    onLine,
+  );
 }
 
 /** Save a Cloudflare tunnel token (from Zero Trust dashboard) and install systemd service. */

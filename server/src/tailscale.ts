@@ -12,6 +12,12 @@ import { join } from "node:path";
 import { bindPort, RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { lanHost } from "./network";
 import { registerExtraValueRedactor, redactSecrets } from "./redact";
+import {
+  familyFromOs,
+  installDistroPackage,
+  readOsInfo,
+  type InstallResult,
+} from "./distro_install";
 import type { RouteClientConfig } from "./remote_routes";
 import { tailscaleUpArgs } from "./remote_routes";
 import {
@@ -79,7 +85,7 @@ function currentLanCidr(): string {
 }
 
 export const TAILSCALE_INSTALL_COMMAND =
-  "curl -fsSL https://tailscale.com/install.sh | sh";
+  "Install Tailscale from Settings → Remote Access, or run: homebase remote install tailscale";
 export const TAILSCALE_UP_COMMAND = "sudo tailscale up";
 
 export type TailscalePublic = {
@@ -104,6 +110,7 @@ export type TailscalePublic = {
   bootError: string | null;
   serveError: string | null;
   error: string | null;
+  version: string | null;
 };
 
 type ParsedStatus = {
@@ -271,6 +278,7 @@ function publish(
     bootError: null,
     serveError: null,
     error: null,
+    version: null,
     ...partial,
   };
   return {
@@ -369,7 +377,70 @@ export function status(): TailscalePublic {
     advertiseLan: stored.advertiseLan,
     lanCidr: currentLanCidr(),
   });
-  return remember(live);
+  const current = remember(live);
+  if (!current.installed) return current;
+  const version = spawnSync("tailscale", ["version"], {
+    encoding: "utf8",
+    env: process.env,
+    timeout: 5_000,
+  });
+  const line = `${version.stdout || ""}${version.stderr || ""}`.trim().split("\n")[0]?.trim() || null;
+  return { ...current, version: version.status === 0 ? line : null };
+}
+
+/** MagicDNS name, or the 100.x address, when Tailscale is up. Otherwise null. */
+export function tailnetHost(): string | null {
+  if (!commandOnPath("tailscale")) return null;
+  const raw = run("tailscale", ["status", "--json"], 8_000);
+  const parsed = parseStatus(raw.stdout);
+  if (!parsed || parsed.backendState !== "Running" || !parsed.online) return null;
+  if (parsed.magicDns) return parsed.magicDns;
+  if (parsed.tailscaleIp?.startsWith("100.")) return parsed.tailscaleIp;
+  return null;
+}
+
+export function installTailscale(
+  elevate: "pkexec" | "sudo" | "none",
+  onLine?: (line: string) => void,
+): Promise<InstallResult> {
+  const info = readOsInfo();
+  const family = familyFromOs(info);
+  if (family === "apt" && !info.codename && !commandOnPath("tailscale")) {
+    const error = "os-release has no VERSION_CODENAME, so the Tailscale apt repo cannot be selected.";
+    onLine?.(error);
+    return Promise.resolve({
+      ok: false,
+      already: false,
+      version: null,
+      script: "",
+      manualCommand: "",
+      output: error,
+      error,
+    });
+  }
+  const track = info.id === "ubuntu" ? "ubuntu" : "debian";
+  const apt = {
+    keyUrl: `https://pkgs.tailscale.com/stable/${track}/${info.codename}.noarmor.gpg`,
+    repoLine: `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/${track} ${info.codename} main`,
+  };
+  const dnf = {
+    keyUrl: null as string | null,
+    repoLine: "https://pkgs.tailscale.com/stable/fedora/tailscale.repo",
+  };
+  const repo = family === "dnf" ? dnf : apt;
+  return installDistroPackage(
+    {
+      binary: "tailscale",
+      packages: ["tailscale"],
+      keyUrl: repo.keyUrl,
+      repoLine: repo.repoLine,
+      brewPackage: "tailscale",
+      versionArgs: ["version"],
+      afterInstall: "systemctl enable --now tailscaled",
+      elevate,
+    },
+    onLine,
+  );
 }
 
 /**

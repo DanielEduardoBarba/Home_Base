@@ -63,7 +63,12 @@ function TailscaleSignIn() {
       {error && <p className="text-xs text-danger">{error}</p>}
       {login?.state === 'not_installed' && (
         <div className="space-y-2">
-          <p className="text-xs text-text">Tailscale is not installed. Install it for this computer, then come back.</p>
+          <p className="text-xs text-text">Not installed. Install Tailscale here. The password prompt is only for this install.</p>
+          <InstallButton
+            path="/api/remote-access/tailscale/install"
+            label="Install Tailscale"
+            onDone={() => void connect()}
+          />
           <ul className="space-y-1 text-xs">
             {login.installs.map((item) => (
               <li key={item.os}>
@@ -135,6 +140,45 @@ const toneClass = {
 
 async function copyText(value: string): Promise<void> {
   await navigator.clipboard.writeText(value)
+}
+
+function InstallButton({
+  path,
+  label,
+  onDone,
+}: {
+  path: string
+  label: string
+  onDone?: () => void
+}) {
+  const [lines, setLines] = useState<string[]>([])
+  const [error, setError] = useState('')
+  const [manual, setManual] = useState('')
+  const [busy, setBusy] = useState(false)
+  return (
+    <div className="space-y-2">
+      <button type="button" className="hb-btn" disabled={busy} onClick={() => {
+        setBusy(true)
+        setError('')
+        setManual('')
+        setLines([])
+        void api.installRemote(path, (line) => setLines((prev) => [...prev, line]))
+          .then(() => onDone?.())
+          .catch((err: Error & { manualCommand?: string }) => {
+            setError(err.message)
+            setManual(err.manualCommand || '')
+          })
+          .finally(() => setBusy(false))
+      }}>
+        {busy ? 'Installing…' : label}
+      </button>
+      {lines.length > 0 && (
+        <pre className="max-h-32 overflow-auto rounded-lg border border-line bg-panel-2/50 px-2 py-1.5 text-[11px]">{lines.join('\n')}</pre>
+      )}
+      {error && <p className="text-xs text-danger whitespace-pre-wrap">{error}</p>}
+      {manual && <CommandBlock label="Manual command" command={manual} />}
+    </div>
+  )
 }
 
 function CommandBlock({ label, command }: { label: string; command: string }) {
@@ -218,8 +262,8 @@ export function RemoteAccessPanel() {
             Remote Access
           </h2>
           <p className="text-xs text-mute mt-1 leading-relaxed">
-            Tailscale is on when it is installed. The MagicDNS name is the address to save.
-            It does not change when the public IP changes, and it does not need a port forward.
+            Tailscale is the VPN from outside your home. It needs no change on the router.
+            The MagicDNS name is the address to save.
           </p>
         </div>
         {pill && (
@@ -351,9 +395,17 @@ export function RemoteAccessPanel() {
         <div className="space-y-2 border-t border-line pt-3">
           <h3 className="text-xs font-semibold">WireGuard</h3>
           <p className="text-[11px] text-mute leading-relaxed">
-            Direct UDP 51820. Use a DNS name as the endpoint, not the raw public IP. The Netgear
-            CAX30 does not deliver port-forward rules; only a DMZ does, and that exposes the laptop.
+            For the home network. When Tailscale is connected, a WireGuard config uses the
+            tailnet address, so it can ride Tailscale. It is not a second way in from the internet.
           </p>
+          <p className="text-[11px]">
+            {view.wireguard.installed
+              ? `Installed${view.wireguard.version ? ` (${view.wireguard.version})` : ''}`
+              : 'Not installed'}
+          </p>
+          {!view.wireguard.installed && (
+            <InstallButton path="/api/remote-access/wireguard/install" label="Install WireGuard" />
+          )}
           {!view.wireguard.configured && (
             <p className="text-xs text-mute">WireGuard is not configured. Tailscale does not need it.</p>
           )}

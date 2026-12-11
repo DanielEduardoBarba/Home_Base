@@ -281,6 +281,7 @@ import {
   storeTailscaleAuthKey,
   up as tailscaleUp,
   beginTailscaleLogin,
+  installTailscale,
   tailscaleLoginStatus,
 } from "./tailscale";
 import {
@@ -479,7 +480,11 @@ app.get("/api/wireguard/status", async (c) => {
 
 app.post("/api/wireguard/install", async (c) => {
   await requireAuth(c);
-  return c.json(installWireguardPackages());
+  const result = await installWireguardPackages("pkexec");
+  if (!result.ok) {
+    throw new HttpError(500, [result.error, result.manualCommand].filter(Boolean).join("\n") || "WireGuard install failed");
+  }
+  return c.json({ ok: true, already: result.already, version: result.version, script: result.script });
 });
 
 app.post("/api/wireguard/setup", async (c) => {
@@ -596,6 +601,35 @@ app.get("/api/remote-access", async (c) => {
     wireguard,
     cloudflare,
   });
+});
+
+function ndjsonInstall(
+  run: (onLine: (line: string) => void) => Promise<{ ok: boolean; error: string | null; script: string; manualCommand: string; already: boolean; version: string | null; output: string }>,
+): Response {
+  const stream = new ReadableStream({
+    async start(controller) {
+      const enc = new TextEncoder();
+      const send = (obj: unknown) => controller.enqueue(enc.encode(`${JSON.stringify(obj)}\n`));
+      try {
+        const result = await run((line) => send({ line }));
+        send({ done: true, ...result });
+      } catch (err) {
+        send({ done: true, ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, { headers: { "content-type": "application/x-ndjson" } });
+}
+
+app.post("/api/remote-access/tailscale/install", async (c) => {
+  await requireAuth(c);
+  return ndjsonInstall((onLine) => installTailscale("pkexec", onLine));
+});
+
+app.post("/api/remote-access/wireguard/install", async (c) => {
+  await requireAuth(c);
+  return ndjsonInstall((onLine) => installWireguardPackages("pkexec", onLine));
 });
 
 app.post("/api/remote-access/tailscale/login", async (c) => {
@@ -1473,7 +1507,11 @@ app.get("/api/cloudflare/status", async (c) => {
 
 app.post("/api/cloudflare/install", async (c) => {
   await requireAuth(c);
-  return c.json(installCloudflared());
+  const result = await installCloudflared("pkexec");
+  if (!result.ok) {
+    throw new HttpError(500, [result.error, result.manualCommand].filter(Boolean).join("\n") || "cloudflared install failed");
+  }
+  return c.json({ ok: true, already: result.already, version: result.version, script: result.script });
 });
 
 app.post("/api/cloudflare/configure", async (c) => {

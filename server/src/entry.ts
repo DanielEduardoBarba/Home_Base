@@ -160,6 +160,33 @@ if (
   process.exit(await runTailscaleLoginCli());
 }
 
+if (process.argv[2] === "remote" && process.argv[3] === "install") {
+  const which = process.argv[4];
+  const { installTailscale } = await import("./tailscale");
+  const { installWireguardPackages } = await import("./wireguard");
+  const { installCloudflared } = await import("./cloudflare_tunnel");
+  const run =
+    which === "tailscale"
+      ? installTailscale
+      : which === "wireguard"
+        ? installWireguardPackages
+        : which === "cloudflared"
+          ? installCloudflared
+          : null;
+  if (!run) {
+    console.error("usage: homebase remote install tailscale|cloudflared|wireguard");
+    process.exit(2);
+  }
+  const result = await run("sudo", (line) => console.log(line));
+  if (!result.ok) {
+    console.error(result.error || "install failed");
+    if (result.manualCommand) console.error(result.manualCommand);
+    process.exit(1);
+  }
+  console.log(result.already ? `already installed ${result.version || ""}`.trim() : "installed");
+  process.exit(0);
+}
+
 try {
   const { migrateLegacyLockoutIfNeeded } = await import("./lockout_recovery");
   migrateLegacyLockoutIfNeeded();

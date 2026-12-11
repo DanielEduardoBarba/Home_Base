@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  CONNECT_TAILSCALE,
   LAN_NET,
   TS_NET,
   WG_NET,
@@ -34,11 +35,11 @@ function route(
 
 const table: { name: string; on: RouteId[]; selected: RouteId | null }[] = [
   { name: "tailscale alone", on: ["tailscale"], selected: "tailscale" },
-  { name: "wireguard alone", on: ["wireguard"], selected: "wireguard" },
-  { name: "cloudflare alone", on: ["cloudflare"], selected: "cloudflare" },
+  { name: "wireguard alone", on: ["wireguard"], selected: null },
+  { name: "cloudflare alone", on: ["cloudflare"], selected: null },
   { name: "tailscale and wireguard", on: ["tailscale", "wireguard"], selected: "tailscale" },
   { name: "tailscale and cloudflare", on: ["tailscale", "cloudflare"], selected: "tailscale" },
-  { name: "wireguard and cloudflare", on: ["wireguard", "cloudflare"], selected: "wireguard" },
+  { name: "wireguard and cloudflare", on: ["wireguard", "cloudflare"], selected: null },
   {
     name: "all three",
     on: ["tailscale", "wireguard", "cloudflare"],
@@ -56,30 +57,35 @@ describe("selectRoute", () => {
         cloudflare: route("cloudflare", on.has("cloudflare")),
       });
       expect(choice.selected).toBe(row.selected);
-      expect(choice.errors).toEqual([]);
-      if (row.selected) expect(choice.url).toBeTruthy();
+      if (row.selected) {
+        expect(choice.errors).toEqual([]);
+        expect(choice.url).toBeTruthy();
+      } else {
+        expect(choice.url).toBeNull();
+        expect(choice.errors.some((item) => item.error === CONNECT_TAILSCALE)).toBe(true);
+      }
     });
   }
 
-  test("none up selects nothing", () => {
+  test("Tailscale down off-LAN asks to connect Tailscale and does not fall back", () => {
     const choice = selectRoute({
       tailscale: route("tailscale", false),
-      wireguard: route("wireguard", false),
-      cloudflare: route("cloudflare", false),
+      wireguard: route("wireguard", true),
+      cloudflare: route("cloudflare", true),
     });
     expect(choice.selected).toBeNull();
     expect(choice.url).toBeNull();
-    expect(choice.errors).toEqual([]);
+    expect(choice.errors).toEqual([{ id: "tailscale", error: CONNECT_TAILSCALE }]);
   });
 
-  test("a failed tool stays visible and does not block the next route", () => {
+  test("a Tailscale failure stays visible and is not replaced by WireGuard", () => {
     const choice = selectRoute({
       tailscale: route("tailscale", false, "tailscale up failed"),
       wireguard: route("wireguard", true),
       cloudflare: route("cloudflare", false, "cloudflared did not start"),
     });
-    expect(choice.selected).toBe("wireguard");
-    expect(choice.url).toBe("http://10.6.0.1:8080");
+    expect(choice.selected).toBeNull();
+    expect(choice.url).toBeNull();
     expect(choice.errors).toEqual([
       { id: "tailscale", error: "tailscale up failed" },
       { id: "cloudflare", error: "cloudflared did not start" },
