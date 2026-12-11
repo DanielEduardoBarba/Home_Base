@@ -1,8 +1,11 @@
 /**
- * WireGuard laptop VPN: install, setup, start/stop, clients + QR config, uninstall.
- * State (client private keys for re-QR) lives under RUNTIME_DIR/wireguard (mode 0600).
- * Server keys live in /etc/wireguard/<iface>.conf like a normal wg-quick install.
+ * WireGuard laptop VPN. Home Base is the only writer of wg0: the server key
+ * is generated only when wg0 has none, and a client config is returned only
+ * after `wg set` has registered that peer (and the conf and state agree).
+ * Daemon start runs `wg syncconf`. State lives under RUNTIME_DIR/wireguard
+ * (mode 0600). The server key lives in the wg0 conf (HB_WG_DIR in tests).
  */
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -16,7 +19,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "./auth";
-import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+import { RUNTIME_DIR, bindPort, ensureRuntimeDirs } from "./config";
+import type { RouteClientConfig, RouteStatus } from "./remote_routes";
 import { listIpv4Interfaces, lanHost, vpnHost } from "./network";
 import { decryptSecret, encryptSecret } from "./secrets_vault";
 import { appendTrace } from "./trace";
@@ -85,12 +89,22 @@ function unitName(iface: string): string {
 }
 
 function requireRoot(): void {
-  if (process.getuid?.() !== 0) {
-    throw new HttpError(
-      403,
-      "WireGuard setup needs root (production homebased runs as root)",
-    );
+  if (process.getuid?.() === 0) return;
+  // Tests point HB_WG_DIR at a temp dir. Production /etc/wireguard stays root-only.
+  const dir = process.env.HB_WG_DIR?.trim() || "";
+  if (process.env.HB_WG_TEST === "1" && dir && dir !== "/etc/wireguard") return;
+  throw new HttpError(
+    403,
+    "WireGuard setup needs root (production homebased runs as root)",
+  );
+}
+
+function assertWg0(iface: string): string {
+  const id = sanitizeIface(iface || DEFAULT_IFACE);
+  if (id !== DEFAULT_IFACE) {
+    throw new HttpError(400, "Home Base manages wg0 only");
   }
+  return id;
 }
 
 function run(
@@ -166,7 +180,7 @@ function isIpv4Host(host: string): boolean {
   return host.split(".").every((n) => Number(n) <= 255);
 }
 
-/** Host of "1.2.3.4:51820" or "name:51820". Bracketed IPv6 is returned inside the brackets. */
+/** Host of "192.0.2.1:51820" or "name:51820". Bracketed IPv6 is returned inside the brackets. */
 function hostOfEndpoint(endpoint: string): string {
   const ep = endpoint.trim();
   if (!ep) return "";
@@ -661,6 +675,412 @@ function rebuildServerConfFromState(state: WgState): void {
   writeServerConf(state.iface, text);
 }
 
+function allowedIps(address: string): string {
+  return address.includes("/") ? address : `${address}/32`;
+}
+
+function publicKeyOfPrivate(privateKey: string): string | null {
+  const pub = spawnSync("wg", ["pubkey"], {
+    encoding: "utf8",
+    input: `${privateKey}\n`,
+    timeout: 5_000,
+  });
+  return pub.status === 0 ? (pub.stdout || "").trim() || null : null;
+}
+
+export function serverKeyFingerprint(publicKey: string): string {
+  return createHash("sha256").update(publicKey).digest("hex").slice(0, 16);
+}
+
+function registerPeerLive(iface: string, publicKey: string, address: string): void {
+  const set = run("wg", [
+    "set",
+    iface,
+    "peer",
+    publicKey,
+    "allowed-ips",
+    allowedIps(address),
+  ]);
+  if (!set.ok) {
+    throw new HttpError(
+      500,
+      `WireGuard did not register the peer: ${set.out || "wg set failed"}`,
+    );
+  }
+}
+
+/** Live `wg set`, then wg0.conf and the state file. Rolls back the live peer if the write fails. */
+function commitPeer(state: WgState, rec: WgClientRecord): void {
+  const iface = assertWg0(state.iface);
+  const path = confPath(iface);
+  const before = existsSync(path) ? readFileSync(path, "utf8") : null;
+  const priv = readServerPrivateKey(iface);
+  if (!priv) throw new HttpError(500, "server private key missing");
+  const others = listClientRecords().filter(
+    (c) => c.id !== rec.id && c.publicKey !== rec.publicKey,
+  );
+  const listenPort = state.listenPort === 51821 ? DEFAULT_LISTEN_PORT : state.listenPort;
+  const text = buildServerConf({
+    serverPrivateKey: priv,
+    serverAddress: state.serverAddress,
+    listenPort,
+    outboundIface: state.outboundIface,
+    iface,
+    peers: [...others, rec].map((c) => ({
+      publicKey: c.publicKey,
+      address: allowedIps(c.address),
+      name: c.name,
+    })),
+  });
+  const already = Boolean(before?.includes(`PublicKey = ${rec.publicKey}`));
+  registerPeerLive(iface, rec.publicKey, rec.address);
+  try {
+    writeServerConf(iface, text);
+    saveClient(rec);
+    saveState({ ...state, listenPort, updatedAt: Date.now() / 1000 });
+    if (readServerPrivateKey(iface) !== priv) {
+      throw new HttpError(500, "refusing to change the WireGuard server key");
+    }
+  } catch (err) {
+    if (!already) run("wg", ["set", iface, "peer", rec.publicKey, "remove"]);
+    if (before != null) writeServerConf(iface, before);
+    throw err;
+  }
+}
+
+function stripConfForSync(text: string): string {
+  const parsed = parseServerConf(text);
+  if (!parsed.privateKey) throw new HttpError(500, "server private key missing");
+  const lines = ["[Interface]", `PrivateKey = ${parsed.privateKey}`];
+  if (parsed.listenPort) lines.push(`ListenPort = ${parsed.listenPort}`);
+  lines.push("");
+  for (const peer of parsed.peers) {
+    lines.push("[Peer]");
+    if (peer.comment) lines.push(`# ${peer.comment}`);
+    lines.push(`PublicKey = ${peer.publicKey}`);
+    lines.push(`AllowedIPs = ${peer.allowedIps}`);
+    lines.push("");
+  }
+  return `${lines.join("\n").trim()}\n`;
+}
+
+export function syncWireguardConf(iface: string): { ok: boolean; out: string } {
+  const id = assertWg0(iface);
+  const path = confPath(id);
+  if (!existsSync(path)) return { ok: false, out: `${id}.conf not found` };
+  const stripped = stripConfForSync(readFileSync(path, "utf8"));
+  ensureStateDirs();
+  const tmp = join(stateDir(), `${id}.syncconf`);
+  writeFileSync(tmp, stripped, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  try {
+    return run("wg", ["syncconf", id, tmp]);
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch (err) {
+      appendTrace(
+        "warn",
+        `could not remove the WireGuard sync file: ${err instanceof Error ? err.message : String(err)}`,
+        "wireguard",
+      );
+    }
+  }
+}
+
+export type WgPeerHealth = {
+  publicKey: string;
+  allowedIps: string | null;
+  latestHandshake: number | null;
+  rxBytes: number | null;
+  txBytes: number | null;
+};
+
+export type WgHealth = {
+  configured: boolean;
+  active: boolean;
+  serverPublicKey: string | null;
+  fingerprint: string | null;
+  listenPort: number | null;
+  peers: WgPeerHealth[];
+  mismatch: string[];
+  error: string | null;
+};
+
+function parseWgDump(text: string): {
+  publicKey: string | null;
+  listenPort: number | null;
+  peers: WgPeerHealth[];
+} {
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return { publicKey: null, listenPort: null, peers: [] };
+  const iface = lines[0]!.split("\t");
+  // Column 0 is the interface private key. It is never returned.
+  const peers = lines.slice(1).map((line) => {
+    const field = line.split("\t");
+    const handshake = Number(field[4]);
+    const rx = Number(field[5]);
+    const tx = Number(field[6]);
+    return {
+      publicKey: field[0] || "",
+      allowedIps: field[3] || null,
+      latestHandshake: Number.isFinite(handshake) ? handshake : null,
+      rxBytes: Number.isFinite(rx) ? rx : null,
+      txBytes: Number.isFinite(tx) ? tx : null,
+    };
+  }).filter((peer) => peer.publicKey);
+  return {
+    publicKey: iface[1] || null,
+    listenPort: Number(iface[2]) || null,
+    peers,
+  };
+}
+
+export function peerMismatch(opts: {
+  conf: string[];
+  state: string[];
+  live: string[] | null;
+  listenPort: number | null;
+}): string[] {
+  const msgs: string[] = [];
+  if (opts.listenPort && opts.listenPort !== DEFAULT_LISTEN_PORT) {
+    msgs.push(
+      `WireGuard is listening on UDP ${opts.listenPort}; Home Base uses ${DEFAULT_LISTEN_PORT}`,
+    );
+  }
+  const conf = new Set(opts.conf);
+  const state = new Set(opts.state);
+  for (const key of state) {
+    if (!conf.has(key)) msgs.push(`peer ${key} is in Home Base state but not wg0.conf`);
+  }
+  for (const key of conf) {
+    if (!state.has(key)) msgs.push(`peer ${key} is in wg0.conf but not Home Base state`);
+  }
+  if (opts.live) {
+    const live = new Set(opts.live);
+    for (const key of conf) {
+      if (!live.has(key)) msgs.push(`peer ${key} is in wg0.conf but not live`);
+    }
+    for (const key of live) {
+      if (!conf.has(key)) msgs.push(`peer ${key} is live but not in wg0.conf`);
+    }
+  }
+  return msgs;
+}
+
+export function wireguardHealthDetail(): WgHealth {
+  const iface = DEFAULT_IFACE;
+  const configured = existsSync(confPath(iface));
+  if (!configured) {
+    return {
+      configured: false,
+      active: false,
+      serverPublicKey: null,
+      fingerprint: null,
+      listenPort: null,
+      peers: [],
+      mismatch: [],
+      error: null,
+    };
+  }
+  let confPeers: { publicKey: string; allowedIps: string }[] = [];
+  let listenPort: number | null = null;
+  let serverPublicKey: string | null = null;
+  try {
+    const parsed = parseServerConf(readFileSync(confPath(iface), "utf8"));
+    listenPort = parsed.listenPort;
+    confPeers = parsed.peers.map((peer) => ({
+      publicKey: peer.publicKey,
+      allowedIps: peer.allowedIps,
+    }));
+    if (parsed.privateKey) serverPublicKey = publicKeyOfPrivate(parsed.privateKey);
+  } catch (err) {
+    return {
+      configured: true,
+      active: false,
+      serverPublicKey: null,
+      fingerprint: null,
+      listenPort: null,
+      peers: [],
+      mismatch: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+  const dump = run("wg", ["show", iface, "dump"], { timeoutMs: 5_000 });
+  const live = dump.ok ? parseWgDump(dump.out) : null;
+  if (live?.publicKey) serverPublicKey = live.publicKey;
+  if (live?.listenPort) listenPort = live.listenPort;
+  const stateKeys = listClientRecords().map((client) => client.publicKey);
+  const mismatch = peerMismatch({
+    conf: confPeers.map((peer) => peer.publicKey),
+    state: stateKeys,
+    live: live ? live.peers.map((peer) => peer.publicKey) : null,
+    listenPort,
+  });
+  const peers: WgPeerHealth[] = live
+    ? live.peers
+    : confPeers.map((peer) => ({
+        publicKey: peer.publicKey,
+        allowedIps: peer.allowedIps,
+        latestHandshake: null,
+        rxBytes: null,
+        txBytes: null,
+      }));
+  return {
+    configured: true,
+    active: Boolean(live),
+    serverPublicKey,
+    fingerprint: serverPublicKey ? serverKeyFingerprint(serverPublicKey) : null,
+    listenPort,
+    peers,
+    mismatch,
+    error: live ? null : dump.out || "wg0 is not up",
+  };
+}
+
+function peerFileId(publicKey: string, comment: string): string {
+  const fromComment = comment.trim() ? sanitizeClientId(comment) : "";
+  if (fromComment && !existsSync(join(clientsDir(), `${fromComment}.json`))) {
+    return fromComment;
+  }
+  const compact = publicKey.replace(/[^a-zA-Z0-9]/g, "").slice(0, 10).toLowerCase();
+  return sanitizeClientId(`peer-${compact || "key"}`);
+}
+
+export type WgReconcile = WgHealth & {
+  ok: boolean;
+  serverKeyUnchanged: boolean;
+  portNormalized: boolean;
+};
+
+/** Union conf and state peers, keep the server key, then `wg syncconf` when wg0 is up. */
+export function reconcileWireguardPeers(): WgReconcile {
+  const iface = DEFAULT_IFACE;
+  const path = confPath(iface);
+  if (!existsSync(path)) {
+    return {
+      ...wireguardHealthDetail(),
+      ok: true,
+      serverKeyUnchanged: true,
+      portNormalized: false,
+    };
+  }
+  const original = readFileSync(path, "utf8");
+  const parsed = parseServerConf(original);
+  const originalKey = parsed.privateKey;
+  if (!originalKey) {
+    const health = wireguardHealthDetail();
+    return {
+      ...health,
+      ok: false,
+      serverKeyUnchanged: false,
+      portNormalized: false,
+      error: "server private key missing",
+    };
+  }
+  let port = parsed.listenPort || DEFAULT_LISTEN_PORT;
+  const portNormalized = port === 51821;
+  if (portNormalized) port = DEFAULT_LISTEN_PORT;
+
+  const state = loadState();
+  const byKey = new Map<string, { publicKey: string; address: string; name: string }>();
+  for (const peer of parsed.peers) {
+    byKey.set(peer.publicKey, {
+      publicKey: peer.publicKey,
+      address: allowedIps(peer.allowedIps),
+      name: peer.comment || peerFileId(peer.publicKey, ""),
+    });
+  }
+  for (const client of listClientRecords()) {
+    if (!byKey.has(client.publicKey)) {
+      byKey.set(client.publicKey, {
+        publicKey: client.publicKey,
+        address: allowedIps(client.address),
+        name: client.name,
+      });
+    }
+  }
+  ensureStateDirs();
+  const known = new Set(listClientRecords().map((client) => client.publicKey));
+  const now = Date.now() / 1000;
+  for (const peer of byKey.values()) {
+    if (known.has(peer.publicKey)) continue;
+    const id = peerFileId(peer.publicKey, peer.name);
+    saveClient({
+      id,
+      name: peer.name || id,
+      address: allowedIps(peer.address),
+      publicKey: peer.publicKey,
+      privateKey: "",
+      createdAt: now,
+    });
+  }
+
+  const outbound = state?.outboundIface || detectOutboundIface()?.iface || "eth0";
+  const nextText = buildServerConf({
+    serverPrivateKey: originalKey,
+    serverAddress: state?.serverAddress || parsed.address || DEFAULT_SERVER_ADDR,
+    listenPort: port,
+    outboundIface: outbound,
+    iface,
+    peers: [...byKey.values()].map((peer) => ({
+      publicKey: peer.publicKey,
+      address: peer.address,
+      name: peer.name,
+    })),
+  });
+  if (nextText !== original) {
+    writeServerConf(iface, nextText);
+    if (readServerPrivateKey(iface) !== originalKey) {
+      writeServerConf(iface, original);
+      throw new HttpError(500, "refusing to change the WireGuard server key");
+    }
+  }
+
+  let endpoint = state?.endpoint || "";
+  if (portNormalized && endpointListenPort(endpoint, 51821) === 51821) {
+    const host = hostOfEndpoint(endpoint);
+    endpoint = host ? `${host}:${DEFAULT_LISTEN_PORT}` : endpoint;
+  }
+  const base: WgState = state || {
+    iface,
+    listenPort: port,
+    vpnCidr: DEFAULT_VPN_CIDR,
+    serverAddress: parsed.address || DEFAULT_SERVER_ADDR,
+    endpoint,
+    endpointPinned: false,
+    lanCidr: "192.168.1.0/24",
+    lanHost: lanHost() || "",
+    outboundIface: outbound,
+    managedByHomebase: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  saveState({ ...base, listenPort: port, endpoint, updatedAt: now });
+
+  const show = run("wg", ["show", iface], { timeoutMs: 5_000 });
+  let error: string | null = null;
+  let ok = true;
+  if (!show.ok) {
+    ok = false;
+    error = show.out || "wg0 is not up";
+  } else {
+    const sync = syncWireguardConf(iface);
+    if (!sync.ok) {
+      ok = false;
+      error = sync.out || "wg syncconf failed";
+    }
+  }
+  const health = wireguardHealthDetail();
+  return {
+    ...health,
+    ok: ok && !health.error,
+    serverKeyUnchanged: readServerPrivateKey(iface) === originalKey,
+    portNormalized,
+    error: error || health.error,
+  };
+}
+
 function enableIpForward(): void {
   writeFileSync(
     SYSCTL_FORWARD,
@@ -719,6 +1139,10 @@ export function wireguardHealthSummary(): {
   active: boolean;
   iface: string | null;
   host: string | null;
+  fingerprint: string | null;
+  listenPort: number | null;
+  peerCount: number;
+  mismatch: string[];
 } {
   const tools = toolsInstalled();
   const installed = tools.wg && tools.wgQuick;
@@ -728,12 +1152,17 @@ export function wireguardHealthSummary(): {
     (existsSync(confPath(DEFAULT_IFACE)) ? DEFAULT_IFACE : null);
   const configured = Boolean(iface && existsSync(confPath(iface)));
   const active = configured && iface ? unitActive(iface) : false;
+  const detail = configured ? wireguardHealthDetail() : null;
   return {
     installed,
     configured,
     active,
     iface,
     host: active ? vpnHost() : null,
+    fingerprint: detail?.fingerprint ?? null,
+    listenPort: detail?.listenPort ?? null,
+    peerCount: detail?.peers.length ?? 0,
+    mismatch: detail?.mismatch ?? [],
   };
 }
 
@@ -808,9 +1237,12 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
     lanHost: lan,
     vpnHost: vpnHost(),
     publicIp,
-    suggestedEndpoint: publicIp
-      ? `${publicIp}:${state?.listenPort || DEFAULT_LISTEN_PORT}`
-      : null,
+    suggestedEndpoint:
+      state && isExplicitEndpointOverride(state)
+        ? state.endpoint
+        : publicIp
+          ? `${publicIp}:${state?.listenPort || DEFAULT_LISTEN_PORT}`
+          : state?.endpoint || null,
     outboundIface: outbound?.iface ?? null,
     lanCidr: lan ? lanCidrFromHost(lan) : null,
     dns: PUBLIC_CLIENT_DNS,
@@ -847,6 +1279,7 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
       vpnCidr: DEFAULT_VPN_CIDR,
       serverAddress: DEFAULT_SERVER_ADDR,
     },
+    health: wireguardHealthDetail(),
   };
 }
 
@@ -888,6 +1321,8 @@ export async function setupWireguard(input: {
   clientName?: string;
   vpnCidr?: string;
   force?: boolean;
+  /** Explicit confirmation. Without this, an existing server key is kept. */
+  rotateServerKey?: boolean;
 }): Promise<Record<string, unknown>> {
   requireRoot();
   const tools = toolsInstalled();
@@ -895,11 +1330,15 @@ export async function setupWireguard(input: {
     installWireguardPackages();
   }
 
-  const iface = sanitizeIface(input.iface || DEFAULT_IFACE);
-  const listenPort = Math.min(
-    65535,
-    Math.max(1024, Number(input.listenPort) || DEFAULT_LISTEN_PORT),
-  );
+  const iface = assertWg0(input.iface || DEFAULT_IFACE);
+  const requestedPort = Number(input.listenPort) || DEFAULT_LISTEN_PORT;
+  if (requestedPort !== DEFAULT_LISTEN_PORT && requestedPort !== 51821) {
+    throw new HttpError(
+      400,
+      `Home Base WireGuard listens on UDP ${DEFAULT_LISTEN_PORT}`,
+    );
+  }
+  const listenPort = DEFAULT_LISTEN_PORT;
   const vpnCidr = (input.vpnCidr || DEFAULT_VPN_CIDR).trim();
   parseCidr(vpnCidr);
   const serverAddress =
@@ -933,10 +1372,26 @@ export async function setupWireguard(input: {
     ? endpointHost
     : `${endpointHost}:${listenPort}`;
 
-  const serverKeys = genKeypair();
+  const existingKey = readServerPrivateKey(iface);
+  let serverKeys: { privateKey: string; publicKey: string };
+  if (input.rotateServerKey === true) {
+    serverKeys = genKeypair();
+  } else if (existingKey) {
+    const publicKey = publicKeyOfPrivate(existingKey);
+    if (!publicKey) {
+      throw new HttpError(500, "could not read the existing WireGuard server key");
+    }
+    serverKeys = { privateKey: existingKey, publicKey };
+  } else {
+    serverKeys = genKeypair();
+  }
+  const priorClients = listClientRecords();
   const clientName = sanitizeClientId(input.clientName || "phone");
-  const clientKeys = genKeypair();
-  const clientAddress = nextClientAddress(vpnCidr, []);
+  const clientKeys = priorClients.length === 0 ? genKeypair() : null;
+  const clientAddress =
+    priorClients.length === 0
+      ? nextClientAddress(vpnCidr, [])
+      : priorClients[0]!.address;
   const lanCidr = lanCidrFromHost(lan);
 
   const now = Date.now() / 1000;
@@ -955,86 +1410,98 @@ export async function setupWireguard(input: {
     updatedAt: now,
   };
 
-  // Clear previous managed clients when forcing re-setup
-  if (input.force && existsSync(clientsDir())) {
-    for (const name of readdirSync(clientsDir())) {
-      if (name.endsWith(".json")) unlinkSync(join(clientsDir(), name));
-    }
-  }
+  const client: WgClientRecord | null = clientKeys
+    ? {
+        id: clientName,
+        name: clientName,
+        address: clientAddress,
+        publicKey: clientKeys.publicKey,
+        privateKey: clientKeys.privateKey,
+        createdAt: now,
+      }
+    : null;
 
-  const client: WgClientRecord = {
-    id: clientName,
-    name: clientName,
-    address: clientAddress,
-    publicKey: clientKeys.publicKey,
-    privateKey: clientKeys.privateKey,
-    createdAt: now,
-  };
-
+  const peers = [
+    ...priorClients.map((existing) => ({
+      publicKey: existing.publicKey,
+      address: existing.address,
+      name: existing.name,
+    })),
+    ...(client
+      ? [{ publicKey: client.publicKey, address: client.address, name: client.name }]
+      : []),
+  ];
   const serverConf = buildServerConf({
     serverPrivateKey: serverKeys.privateKey,
     serverAddress,
     listenPort,
     outboundIface: outbound.iface,
     iface,
-    peers: [
-      {
-        publicKey: client.publicKey,
-        address: client.address,
-        name: client.name,
-      },
-    ],
+    peers,
   });
 
   enableIpForward();
   ufwAllowUdp(listenPort);
+  const previousConf = existsSync(confPath(iface))
+    ? readFileSync(confPath(iface), "utf8")
+    : null;
   writeServerConf(iface, serverConf);
+  if (readServerPrivateKey(iface) !== serverKeys.privateKey) {
+    if (previousConf != null) writeServerConf(iface, previousConf);
+    throw new HttpError(500, "refusing to change the WireGuard server key");
+  }
   saveState(state);
-  saveClient(client);
+  if (client) saveClient(client);
 
   const enable = systemctl("enable", "--now", unitName(iface));
-  if (!enable.ok) {
-    // try start alone
-    systemctl("start", unitName(iface));
-  }
+  if (!enable.ok) systemctl("start", unitName(iface));
   applyVpnAccessHelper();
 
   const active = unitActive(iface);
-  appendTrace(
-    active ? "info" : "warn",
-    `WireGuard setup ${active ? "active" : "started with issues"} on ${iface}`,
-    "wireguard",
-  );
+  if (!active) {
+    appendTrace("warn", `WireGuard setup did not start ${iface}: ${enable.out}`, "wireguard");
+    throw new HttpError(500, `WireGuard did not start: ${enable.out || "unit not active"}`);
+  }
+  const sync = syncWireguardConf(iface);
+  if (!sync.ok) {
+    appendTrace("warn", `WireGuard syncconf failed: ${sync.out}`, "wireguard");
+    throw new HttpError(500, `WireGuard peers were not synced: ${sync.out || "wg syncconf failed"}`);
+  }
+  appendTrace("info", `WireGuard setup active on ${iface}`, "wireguard");
 
   const serverPub = serverKeys.publicKey;
-  const clientConfig = buildClientConf({
-    clientPrivateKey: client.privateKey,
-    clientAddress: client.address,
-    serverPublicKey: serverPub,
-    endpoint,
-    vpnCidr,
-    lanCidr,
-  });
+  const issued = client
+    ? buildClientConf({
+        clientPrivateKey: client.privateKey,
+        clientAddress: client.address,
+        serverPublicKey: serverPub,
+        endpoint,
+        vpnCidr,
+        lanCidr,
+      })
+    : null;
 
   return {
-    ok: active,
-    active,
+    ok: true,
+    active: true,
     state,
-    client: {
-      id: client.id,
-      name: client.name,
-      address: client.address,
-      config: clientConfig,
-    },
+    rotatedServerKey: input.rotateServerKey === true,
+    client: client
+      ? {
+          id: client.id,
+          name: client.name,
+          address: client.address,
+          config: issued,
+        }
+      : null,
     portForward: {
       proto: "UDP",
       wanPort: listenPort,
       lanIp: lan,
       lanPort: listenPort,
     },
-    message: active
-      ? "WireGuard is up. Forward UDP on your router, then scan the phone QR."
-      : `WireGuard config written but unit not active: ${enable.out}`,
+    message:
+      "WireGuard is up on UDP 51820. Tailscale is the remote path that does not need a port forward.",
   };
 }
 
@@ -1044,7 +1511,7 @@ export async function adoptWireguard(input: {
   endpoint?: string;
 }): Promise<Record<string, unknown>> {
   requireRoot();
-  const iface = sanitizeIface(input.iface || DEFAULT_IFACE);
+  const iface = assertWg0(input.iface || DEFAULT_IFACE);
   const conf = confPath(iface);
   if (!existsSync(conf)) {
     throw new HttpError(404, `${iface}.conf not found`);
@@ -1053,7 +1520,10 @@ export async function adoptWireguard(input: {
   const lan = lanHost() || "";
   const outbound = detectOutboundIface();
   const publicIp = await detectPublicIp();
-  const listenPort = parsed.listenPort || DEFAULT_LISTEN_PORT;
+  const listenPort =
+    parsed.listenPort === 51821 || !parsed.listenPort
+      ? DEFAULT_LISTEN_PORT
+      : parsed.listenPort;
   const endpointHost = (input.endpoint || publicIp || lan).trim();
   const endpoint = endpointHost.includes(":")
     ? endpointHost
@@ -1075,47 +1545,45 @@ export async function adoptWireguard(input: {
     updatedAt: now,
   };
 
-  // Import peer metadata (without private keys — user can add a fresh phone)
-  ensureStateDirs();
-  for (const peer of parsed.peers) {
-    const id = sanitizeClientId(peer.comment || `peer-${peer.publicKey.slice(0, 6)}`);
-    if (existsSync(join(clientsDir(), `${id}.json`))) continue;
-    const rec: WgClientRecord = {
-      id,
-      name: peer.comment || id,
-      address: peer.allowedIps.includes("/")
-        ? peer.allowedIps
-        : `${peer.allowedIps}/32`,
-      publicKey: peer.publicKey,
-      privateKey: "", // unknown — QR unavailable until rotate
-      createdAt: now,
-    };
-    saveClient(rec);
-  }
   saveState(state);
-  return { ok: true, state, clients: listClientRecords().map((c) => ({
-    id: c.id,
-    name: c.name,
-    hasConfig: Boolean(c.privateKey),
-  })) };
+  const reconciled = reconcileWireguardPeers();
+  return {
+    ok: reconciled.ok,
+    error: reconciled.error,
+    state: loadState(),
+    clients: listClientRecords().map((c) => ({
+      id: c.id,
+      name: c.name,
+      hasConfig: Boolean(c.privateKey),
+    })),
+  };
 }
 
 export function startWireguard(iface?: string): Record<string, unknown> {
   requireRoot();
-  const id = sanitizeIface(iface || loadState()?.iface || DEFAULT_IFACE);
+  const id = assertWg0(iface || loadState()?.iface || DEFAULT_IFACE);
   if (!existsSync(confPath(id))) {
     throw new HttpError(404, `${id}.conf not found — run setup first`);
   }
   const r = systemctl("enable", "--now", unitName(id));
   applyVpnAccessHelper();
   const active = unitActive(id);
+  if (!active) {
+    appendTrace("warn", `WireGuard start ${id} failed: ${r.out}`, "wireguard");
+    throw new HttpError(500, `WireGuard did not start: ${r.out || "unit not active"}`);
+  }
+  const sync = syncWireguardConf(id);
+  if (!sync.ok) {
+    appendTrace("warn", `WireGuard syncconf failed: ${sync.out}`, "wireguard");
+    throw new HttpError(500, `WireGuard peers were not synced: ${sync.out || "wg syncconf failed"}`);
+  }
   appendTrace("info", `WireGuard start ${id} active=${active}`, "wireguard");
-  return { ok: active, active, unit: unitName(id), stdout: r.out };
+  return { ok: true, active, unit: unitName(id), stdout: r.out };
 }
 
 export function stopWireguard(iface?: string): Record<string, unknown> {
   requireRoot();
-  const id = sanitizeIface(iface || loadState()?.iface || DEFAULT_IFACE);
+  const id = assertWg0(iface || loadState()?.iface || DEFAULT_IFACE);
   const r = systemctl("stop", unitName(id));
   appendTrace("info", `WireGuard stop ${id}`, "wireguard");
   return { ok: r.ok || !unitActive(id), active: unitActive(id), unit: unitName(id), stdout: r.out };
@@ -1123,15 +1591,23 @@ export function stopWireguard(iface?: string): Record<string, unknown> {
 
 export function restartWireguardIface(iface?: string): Record<string, unknown> {
   requireRoot();
-  const id = sanitizeIface(iface || loadState()?.iface || DEFAULT_IFACE);
+  const id = assertWg0(iface || loadState()?.iface || DEFAULT_IFACE);
   if (!existsSync(confPath(id))) {
     throw new HttpError(404, `${id}.conf not found`);
   }
   const r = systemctl("restart", unitName(id));
   applyVpnAccessHelper();
   const active = unitActive(id);
+  if (!active) {
+    appendTrace("warn", `WireGuard restart ${id} failed: ${r.out}`, "wireguard");
+    throw new HttpError(500, `WireGuard did not start: ${r.out || "unit not active"}`);
+  }
+  const sync = syncWireguardConf(id);
+  if (!sync.ok) {
+    throw new HttpError(500, `WireGuard peers were not synced: ${sync.out || "wg syncconf failed"}`);
+  }
   appendTrace("info", `WireGuard restart ${id} active=${active}`, "wireguard");
-  return { ok: active, active, unit: unitName(id), stdout: r.out };
+  return { ok: true, active, unit: unitName(id), stdout: r.out };
 }
 
 /**
@@ -1228,9 +1704,10 @@ export async function addWireguardClient(
   if (!tools.wg) throw new HttpError(500, "wg not installed");
 
   let id: string;
+  let previous: WgClientRecord | null = null;
   if (input.rotateId) {
     id = sanitizeClientId(input.rotateId);
-    deleteClientFile(id);
+    previous = listClientRecords().find((c) => c.id === id) || null;
   } else {
     id = sanitizeClientId(input.name || `phone-${Date.now().toString(36)}`);
   }
@@ -1250,21 +1727,26 @@ export async function addWireguardClient(
     createdAt: Date.now() / 1000,
   };
   const refreshed = await refreshClientNetwork(state, detect);
-  saveClient(rec);
-  const stamped: WgState = { ...refreshed, updatedAt: Date.now() / 1000 };
-  rebuildServerConfFromState(stamped);
-  saveState(stamped);
-  systemctl("reload-or-restart", unitName(stamped.iface));
+  commitPeer(refreshed, rec);
+  if (previous && previous.publicKey !== rec.publicKey) {
+    const removed = run("wg", ["set", refreshed.iface, "peer", previous.publicKey, "remove"]);
+    if (!removed.ok) {
+      throw new HttpError(
+        500,
+        `replaced peer was not removed: ${removed.out || "wg set remove failed"}`,
+      );
+    }
+  }
 
-  const serverPub = serverPublicKeyFromConf(stamped.iface);
+  const serverPub = serverPublicKeyFromConf(refreshed.iface);
   if (!serverPub) throw new HttpError(500, "could not derive server public key");
   const config = buildClientConf({
     clientPrivateKey: rec.privateKey,
     clientAddress: rec.address,
     serverPublicKey: serverPub,
-    endpoint: stamped.endpoint,
-    vpnCidr: stamped.vpnCidr,
-    lanCidr: stamped.lanCidr,
+    endpoint: refreshed.endpoint,
+    vpnCidr: refreshed.vpnCidr,
+    lanCidr: refreshed.lanCidr,
   });
   appendTrace("info", `WireGuard client added: ${rec.id}`, "wireguard");
   return {
@@ -1294,6 +1776,7 @@ export async function getWireguardClientConfig(
     );
   }
   const state = await refreshClientNetwork(loaded, detect);
+  commitPeer(state, rec);
   const serverPub = serverPublicKeyFromConf(state.iface);
   if (!serverPub) throw new HttpError(500, "could not derive server public key");
   const config = buildClientConf({
@@ -1315,11 +1798,25 @@ export function removeWireguardClient(clientId: string): Record<string, unknown>
   const state = loadState();
   if (!state) throw new HttpError(400, "WireGuard not managed yet");
   const id = sanitizeClientId(clientId);
+  const rec = listClientRecords().find((c) => c.id === id);
+  if (!rec) throw new HttpError(404, "client not found");
   const before = listClientRecords().length;
-  deleteClientFile(id);
-  rebuildServerConfFromState({ ...state, updatedAt: Date.now() / 1000 });
-  saveState({ ...state, updatedAt: Date.now() / 1000 });
-  systemctl("reload-or-restart", unitName(state.iface));
+  const removed = run("wg", ["set", state.iface, "peer", rec.publicKey, "remove"]);
+  if (!removed.ok) {
+    throw new HttpError(500, `WireGuard did not remove the peer: ${removed.out || "wg set failed"}`);
+  }
+  const confFile = confPath(state.iface);
+  const previousConf = existsSync(confFile) ? readFileSync(confFile, "utf8") : null;
+  try {
+    deleteClientFile(id);
+    rebuildServerConfFromState({ ...state, updatedAt: Date.now() / 1000 });
+    saveState({ ...state, updatedAt: Date.now() / 1000 });
+  } catch (err) {
+    saveClient(rec);
+    if (previousConf != null) writeServerConf(state.iface, previousConf);
+    registerPeerLive(state.iface, rec.publicKey, rec.address);
+    throw err;
+  }
   appendTrace("info", `WireGuard client removed: ${id}`, "wireguard");
   return { ok: true, removed: id, remaining: before - 1 };
 }
@@ -1387,4 +1884,87 @@ export function uninstallWireguard(input: {
     packages,
     active: unitActive(iface),
   };
+}
+
+function routeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** WireGuard route status. Does not call Tailscale or cloudflared. */
+export function status(): RouteStatus & WgHealth {
+  const health = wireguardHealthDetail();
+  const installed =
+    run("which", ["wg"], { timeoutMs: 2_000 }).ok &&
+    run("which", ["wg-quick"], { timeoutMs: 2_000 }).ok;
+  const port = bindPort();
+  return {
+    ...health,
+    id: "wireguard",
+    installed,
+    up: health.active,
+    url: health.active ? `http://10.6.0.1:${port}` : null,
+    error: health.error,
+  };
+}
+
+export function up(): RouteStatus & WgHealth {
+  try {
+    startWireguard();
+  } catch (err) {
+    const current = status();
+    return { ...current, up: false, error: routeError(err) };
+  }
+  return status();
+}
+
+export function down(): RouteStatus & WgHealth {
+  try {
+    stopWireguard();
+  } catch (err) {
+    const current = status();
+    return { ...current, error: routeError(err) };
+  }
+  return status();
+}
+
+export async function clientConfig(clientId?: string): Promise<RouteClientConfig> {
+  try {
+    const id =
+      clientId ||
+      listClientRecords().find((client) => client.privateKey)?.id ||
+      "";
+    if (!id) {
+      return {
+        id: "wireguard",
+        url: null,
+        text: null,
+        error: "no WireGuard client config is stored",
+      };
+    }
+    const result = (await getWireguardClientConfig(id)) as {
+      client: { config: string };
+    };
+    const text = result.client.config;
+    const dnsLine = text.split("\n").find((line) => line.startsWith("DNS =")) || "";
+    if (
+      dnsLine !== `DNS = ${PUBLIC_CLIENT_DNS}` ||
+      dnsLine.includes("100.100.100.100") ||
+      dnsLine.toLowerCase().includes("ts.net")
+    ) {
+      return {
+        id: "wireguard",
+        url: null,
+        text: null,
+        error: "MagicDNS must not override WireGuard client DNS",
+      };
+    }
+    return {
+      id: "wireguard",
+      url: `http://10.6.0.1:${bindPort()}`,
+      text,
+      error: null,
+    };
+  } catch (err) {
+    return { id: "wireguard", url: null, text: null, error: routeError(err) };
+  }
 }

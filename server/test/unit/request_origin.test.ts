@@ -81,6 +81,28 @@ describe("requestOriginAllowed", () => {
     }
   });
 
+  test("Tailscale, LAN, and VPN hosts are allowed when the Origin matches", () => {
+    const allowed: Array<[string, string]> = [
+      ["http://host.example.ts.net:8080/api/login", "http://host.example.ts.net:8080"],
+      ["ws://host.example.ts.net:8080/ws/cursor", "http://host.example.ts.net:8080"],
+      ["http://100.64.1.2:8080/api/login", "http://100.64.1.2:8080"],
+      ["http://100.127.255.254:8080/api/health", "http://100.127.255.254:8080"],
+      ["http://192.168.1.201:8080/api/login", "http://192.168.1.201:8080"],
+      ["http://10.6.0.1:8080/api/login", "http://10.6.0.1:8080"],
+      ["http://10.6.0.4:8080/api/login", "http://10.6.0.4:8080"],
+    ];
+    for (const [url, origin] of allowed) {
+      expect(requestOriginAllowed(new Request(url, { headers: { origin } }))).toBe(true);
+    }
+    expect(
+      requestOriginAllowed(
+        new Request("http://host.example.ts.net:8080/api/login", {
+          headers: { origin: "http://evil.example" },
+        }),
+      ),
+    ).toBe(false);
+  });
+
   test("same-host Origin is allowed; a foreign Origin is not", () => {
     expect(
       requestOriginAllowed(

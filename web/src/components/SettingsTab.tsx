@@ -33,6 +33,7 @@ import { BrandTitle } from './BrandTitle'
 import { CloudflarePanel } from './CloudflarePanel'
 import { LegalAbout } from './LegalAbout'
 import { UsageBillingPanel } from './UsageBillingPanel'
+import { RemoteAccessPanel } from './RemoteAccessPanel'
 import { WireGuardPanel } from './WireGuardPanel'
 import { McpServerPanel } from './McpServerPanel'
 import { ActivityHistoryPanel } from './ActivityHistoryPanel'
@@ -583,6 +584,7 @@ export function SettingsTab({
       {
         label: 'Remote access',
         rows: [
+          { id: 'remote', title: 'Remote Access', hint: 'Tailscale · stable address' },
           { id: 'wireguard', title: 'WireGuard VPN', hint: 'Phone tunnel · peers · QR' },
           { id: 'cloudflare', title: 'Cloudflare Tunnel', hint: 'HTTPS link without port-forward' },
           {
@@ -1634,6 +1636,21 @@ export function SettingsTab({
           onBack={goHub}
         >
           <UnityPanel />
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
+  if (scene === 'remote') {
+    return (
+      <>
+        <SceneShell
+          title="Remote Access"
+          hint="Tailscale is the address that works from anywhere."
+          onBack={goHub}
+        >
+          <RemoteAccessPanel />
         </SceneShell>
         {modals}
       </>

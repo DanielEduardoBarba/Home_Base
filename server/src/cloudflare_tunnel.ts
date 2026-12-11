@@ -20,6 +20,7 @@ import {
   isValidSecretHint,
   secretDisplayHint,
 } from "./secrets_vault";
+import type { RouteClientConfig, RouteStatus } from "./remote_routes";
 import { appendTrace } from "./trace";
 
 const STATE_PATH = join(RUNTIME_DIR, "cloudflare_tunnel.json");
@@ -56,7 +57,7 @@ function saveState(s: CfState): void {
 
 function which(bin: string): string | null {
   try {
-    const r = spawnSync("bash", ["-lc", `command -v ${bin}`], {
+    const r = spawnSync("sh", ["-c", `command -v ${bin}`], {
       encoding: "utf8",
     });
     const p = (r.stdout || "").trim();
@@ -329,4 +330,53 @@ export function clearCloudflareTunnel(): Record<string, unknown> {
     run("systemctl", ["disable", "--now", "cloudflared"]);
   }
   return { ok: true, ...cloudflareStatus() };
+}
+
+/** Cloudflare route status. Does not call Tailscale or WireGuard. */
+export function status(): RouteStatus {
+  const raw = cloudflareStatus();
+  const installed = raw.installed === true;
+  const up = installed && raw.running === true;
+  const url = typeof raw.publicUrl === "string" ? raw.publicUrl : null;
+  return { id: "cloudflare", installed, up, url, error: null };
+}
+
+export function up(): RouteStatus {
+  try {
+    startCloudflareTunnel();
+  } catch (err) {
+    const current = status();
+    return {
+      ...current,
+      up: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+  return status();
+}
+
+export function down(): RouteStatus {
+  if (!isLinux()) {
+    return { ...status(), error: "cloudflared stop is only available on Linux" };
+  }
+  const result = run("systemctl", ["stop", "cloudflared"]);
+  const current = status();
+  if (!result.ok) {
+    return {
+      ...current,
+      error: result.out.trim() || "cloudflared did not stop",
+    };
+  }
+  return current;
+}
+
+export function clientConfig(): RouteClientConfig {
+  const current = status();
+  if (!current.installed) {
+    return { id: "cloudflare", url: null, text: null, error: "cloudflared is not installed" };
+  }
+  if (!current.url) {
+    return { id: "cloudflare", url: null, text: null, error: "Cloudflare has no hostname" };
+  }
+  return { id: "cloudflare", url: current.url, text: current.url, error: null };
 }

@@ -52,6 +52,10 @@ import {
   startCloudflareTunnel,
   stopCloudflareTunnel,
   updateCloudflareHostname,
+  clientConfig as cloudflareClientConfig,
+  down as cloudflareDown,
+  status as cloudflareRouteStatus,
+  up as cloudflareUp,
 } from "./cloudflare_tunnel";
 import {
   speechTranscribeStatus,
@@ -266,6 +270,23 @@ import {
   wireguardHealthSummary,
   wireguardStatus,
 } from "./wireguard";
+import { selectRoute, type RouteId, type RouteStatus } from "./remote_routes";
+import { isAcceptedAccessHost } from "./remote_hosts";
+import {
+  clearTailscaleAuthKey,
+  clientConfig as tailscaleClientConfig,
+  down as tailscaleDown,
+  setAdvertiseLan,
+  status as tailscaleRouteStatus,
+  storeTailscaleAuthKey,
+  up as tailscaleUp,
+} from "./tailscale";
+import {
+  clientConfig as wireguardClientConfig,
+  down as wireguardDown,
+  status as wireguardRouteStatus,
+  up as wireguardUp,
+} from "./wireguard";
 
 export const app = new Hono();
 
@@ -469,6 +490,7 @@ app.post("/api/wireguard/setup", async (c) => {
       clientName: z.string().optional(),
       vpnCidr: z.string().optional(),
       force: z.boolean().optional(),
+      rotateServerKey: z.literal(true).optional(),
     })
     .parse(await readJson(c));
   return c.json(await setupWireguard(body));
@@ -534,6 +556,130 @@ app.post("/api/wireguard/endpoint", async (c) => {
   await requireAuth(c);
   const body = z.object({ endpoint: z.string() }).parse(await readJson(c));
   return c.json(updateWireguardEndpoint(body.endpoint));
+});
+
+function caughtRoute(id: RouteId, fn: () => RouteStatus): RouteStatus {
+  try {
+    return fn();
+  } catch (err) {
+    return {
+      id,
+      installed: false,
+      up: false,
+      url: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+app.get("/api/remote-access", async (c) => {
+  await requireAuth(c);
+  const tailscale = caughtRoute("tailscale", () => tailscaleRouteStatus());
+  const wireguard = caughtRoute("wireguard", () => wireguardRouteStatus());
+  const cloudflare = caughtRoute("cloudflare", () => cloudflareRouteStatus());
+  const choice = selectRoute({ tailscale, wireguard, cloudflare });
+  const magicDns =
+    "magicDns" in tailscale && typeof tailscale.magicDns === "string"
+      ? tailscale.magicDns
+      : null;
+  return c.json({
+    ok: true,
+    selected: choice.selected,
+    url: choice.url,
+    errors: choice.errors,
+    remoteUrl: tailscale.url,
+    serveUrl: "serveUrl" in tailscale ? tailscale.serveUrl : null,
+    hostAccepted: magicDns ? isAcceptedAccessHost(magicDns) : false,
+    tailscale,
+    wireguard,
+    cloudflare,
+  });
+});
+
+app.post("/api/remote-access/tailscale/up", async (c) => {
+  await requireAuth(c);
+  const result = tailscaleUp();
+  if (result.installed && result.error) throw new HttpError(500, result.error);
+  return c.json(result);
+});
+
+app.post("/api/remote-access/tailscale/down", async (c) => {
+  await requireAuth(c);
+  const result = tailscaleDown();
+  if (result.error) throw new HttpError(500, result.error);
+  return c.json(result);
+});
+
+app.post("/api/remote-access/tailscale/auth-key", async (c) => {
+  await requireAuth(c);
+  const body = z.object({ authKey: z.string().min(8).max(500) }).parse(await readJson(c));
+  storeTailscaleAuthKey(body.authKey);
+  const result = tailscaleUp();
+  if (result.installed && result.error) throw new HttpError(500, result.error);
+  return c.json(result);
+});
+
+app.delete("/api/remote-access/tailscale/auth-key", async (c) => {
+  await requireAuth(c);
+  clearTailscaleAuthKey();
+  return c.json(tailscaleRouteStatus());
+});
+
+app.post("/api/remote-access/tailscale/routes", async (c) => {
+  await requireAuth(c);
+  const body = z.object({ advertiseLan: z.boolean() }).parse(await readJson(c));
+  const result = setAdvertiseLan(body.advertiseLan);
+  if (result.installed && result.error) throw new HttpError(500, result.error);
+  return c.json(result);
+});
+
+app.get("/api/remote-access/tailscale/config", async (c) => {
+  await requireAuth(c);
+  const config = tailscaleClientConfig();
+  if (config.error) throw new HttpError(409, config.error);
+  return c.json(config);
+});
+
+app.post("/api/remote-access/wireguard/up", async (c) => {
+  await requireAuth(c);
+  const result = wireguardUp();
+  if (result.error) throw new HttpError(500, result.error);
+  return c.json(result);
+});
+
+app.post("/api/remote-access/wireguard/down", async (c) => {
+  await requireAuth(c);
+  const result = wireguardDown();
+  if (result.error) throw new HttpError(500, result.error);
+  return c.json(result);
+});
+
+app.get("/api/remote-access/wireguard/config", async (c) => {
+  await requireAuth(c);
+  const config = await wireguardClientConfig();
+  if (config.error) throw new HttpError(409, config.error);
+  return c.json(config);
+});
+
+app.post("/api/remote-access/cloudflare/up", async (c) => {
+  await requireAuth(c);
+  const result = cloudflareUp();
+  if (result.error) throw new HttpError(500, result.error);
+  return c.json(result);
+});
+
+app.post("/api/remote-access/cloudflare/down", async (c) => {
+  await requireAuth(c);
+  const result = cloudflareDown();
+  if (result.error) throw new HttpError(500, result.error);
+  return c.json(result);
+});
+
+app.get("/api/remote-access/cloudflare/config", async (c) => {
+  await requireAuth(c);
+  const config = cloudflareClientConfig();
+  if (config.error) throw new HttpError(409, config.error);
+  return c.json(config);
 });
 
 app.post("/api/wireguard/uninstall", async (c) => {

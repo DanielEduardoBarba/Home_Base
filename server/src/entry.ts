@@ -108,7 +108,28 @@ async function selfTest(): Promise<number> {
       );
       return 1;
     }
-    logInfo(`self-test ok version=${v} runtime=bun ${viewNote}`, "boot");
+    const { spawnSync } = await import("node:child_process");
+    const { coexistenceProblems } = await import("./remote_routes");
+    const { PUBLIC_CLIENT_DNS } = await import("./wireguard");
+    const ip = spawnSync("ip", ["-4", "route"], { encoding: "utf8", timeout: 3_000 });
+    const ipMissing = (ip.error as { code?: string } | undefined)?.code === "ENOENT";
+    const problems = coexistenceProblems({
+      wgClientDns: PUBLIC_CLIENT_DNS,
+      liveRoutes: ip.status === 0 ? ip.stdout || "" : "",
+    });
+    if (!ipMissing && (ip.error || ip.status !== 0)) {
+      problems.push(
+        `ip route failed: ${ip.error?.message || (ip.stderr || "").trim() || "no route table"}`,
+      );
+    }
+    if (ipMissing) {
+      logWarn("remote coexistence: ip is not installed; checked flags and DNS only", "boot");
+    }
+    if (problems.length) {
+      logError(`remote coexistence: ${problems.join("; ")}`, { source: "boot" });
+      return 1;
+    }
+    logInfo(`self-test ok version=${v} runtime=bun ${viewNote} coexistence=ok`, "boot");
     return 0;
   } catch (e) {
     logError(`self-test failed: ${e instanceof Error ? e.message : String(e)}`, {
@@ -247,6 +268,30 @@ try {
 } catch (e) {
   logWarn(
     `bot team engine failed: ${e instanceof Error ? e.message : String(e)}`,
+    "boot",
+  );
+}
+
+try {
+  const { reconcileWireguardPeers } = await import("./wireguard");
+  const wg = reconcileWireguardPeers();
+  if (wg.configured && !wg.ok) {
+    logWarn(`wireguard reconcile: ${wg.error || "peers were not synced"}`, "boot");
+  }
+} catch (e) {
+  logWarn(
+    `wireguard reconcile failed: ${e instanceof Error ? e.message : String(e)}`,
+    "boot",
+  );
+}
+try {
+  const { up } = await import("./tailscale");
+  const ts = up();
+  if (ts.error) logWarn(`tailscale: ${ts.error}`, "boot");
+  else if (ts.url) logInfo(`remote access ${ts.url}`, "boot");
+} catch (e) {
+  logWarn(
+    `tailscale boot failed: ${e instanceof Error ? e.message : String(e)}`,
     "boot",
   );
 }

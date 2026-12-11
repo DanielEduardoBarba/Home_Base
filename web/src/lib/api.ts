@@ -686,6 +686,78 @@ export const api = {
       '/api/system/restart/wireguard',
       { method: 'POST', body: JSON.stringify({ iface: iface || null }) },
     ),
+  remoteAccess: () =>
+    request<{
+      ok: true
+      selected: 'tailscale' | 'wireguard' | 'cloudflare' | null
+      url: string | null
+      errors: { id: 'tailscale' | 'wireguard' | 'cloudflare'; error: string }[]
+      remoteUrl: string | null
+      serveUrl: string | null
+      hostAccepted: boolean
+      cloudflare: {
+        id: 'cloudflare'
+        installed: boolean
+        up: boolean
+        url: string | null
+        error: string | null
+      }
+      tailscale: {
+        installed: boolean
+        connected: boolean
+        needsLogin: boolean
+        backendState: string | null
+        tailscaleIp: string | null
+        magicDns: string | null
+        remoteUrl: string | null
+        serveUrl: string | null
+        authUrl: string | null
+        authKeyHint: string | null
+        advertiseLan: boolean
+        lanCidr: string | null
+        routeApproval: string | null
+        installCommand: string
+        upCommand: string
+        bootError: string | null
+        serveError: string | null
+        error: string | null
+      }
+      wireguard: {
+        configured: boolean
+        active: boolean
+        serverPublicKey: string | null
+        fingerprint: string | null
+        listenPort: number | null
+        mismatch: string[]
+        error: string | null
+        peers: {
+          publicKey: string
+          allowedIps: string | null
+          latestHandshake: number | null
+          rxBytes: number | null
+          txBytes: number | null
+        }[]
+      }
+    }>('/api/remote-access'),
+  remoteAccessUp: () =>
+    request<Record<string, unknown>>('/api/remote-access/tailscale/up', {
+      method: 'POST',
+      body: '{}',
+    }),
+  remoteAccessAuthKey: (authKey: string) =>
+    request<Record<string, unknown>>('/api/remote-access/tailscale/auth-key', {
+      method: 'POST',
+      body: JSON.stringify({ authKey }),
+    }),
+  remoteAccessClearAuthKey: () =>
+    request<Record<string, unknown>>('/api/remote-access/tailscale/auth-key', {
+      method: 'DELETE',
+    }),
+  remoteAccessRoutes: (advertiseLan: boolean) =>
+    request<Record<string, unknown>>('/api/remote-access/tailscale/routes', {
+      method: 'POST',
+      body: JSON.stringify({ advertiseLan }),
+    }),
   wireguardStatus: () =>
     request<{
       installed: boolean

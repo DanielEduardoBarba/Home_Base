@@ -14,6 +14,7 @@ import {
 import { join } from "node:path";
 import { RUNTIME_DIR, bindPort } from "./config";
 import { lanHost, vpnHost } from "./network";
+import { storedAccessNames } from "./remote_hosts";
 
 export const TLS_DIR = join(RUNTIME_DIR, "tls");
 export const CA_KEY_PATH = join(TLS_DIR, "ca.key");
@@ -69,6 +70,10 @@ function sanHosts(): string[] {
   const vpn = vpnHost();
   if (lan) hosts.add(lan);
   if (vpn) hosts.add(vpn);
+  const remote = storedAccessNames();
+  if (remote.magicDns) hosts.add(remote.magicDns);
+  if (remote.tailscaleIp) hosts.add(remote.tailscaleIp);
+  if (remote.cloudflareHostname) hosts.add(remote.cloudflareHostname);
   const extra = (process.env.HOMEBASE_TLS_SANS || "")
     .split(/[,\s]+/)
     .map((s) => s.trim())

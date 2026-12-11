@@ -68,6 +68,8 @@ export function redactSecrets(text: string): string {
   // Credential shapes that appear as bare tokens, not key=value pairs.
   s = s.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[redacted]");
   s = s.replace(/\bghp_[A-Za-z0-9]{8,}\b/g, "[redacted]");
+  s = s.replace(/\btskey-[A-Za-z0-9_-]+/g, "[redacted]");
+  s = s.replace(/(--auth-key(?:=|\s+))\S+/g, "$1[redacted]");
   s = s.replace(/\bAKIA[A-Z0-9]{15,}\b/g, "[redacted]");
   return s;
 }

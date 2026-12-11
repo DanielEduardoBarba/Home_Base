@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
@@ -29,6 +29,24 @@ const { RUNTIME_DIR } = await import("../../src/config");
 const { listTrace, setTraceMirrorConsole } = await import("../../src/trace");
 
 const tempDirs: string[] = [];
+let savedPath: string | undefined;
+
+function useFakeWg(): void {
+  const bin = mkdtempSync(join(tmpdir(), "hb-wg-bin-"));
+  const script = `#!/bin/sh
+if [ "$1" = "pubkey" ]; then
+  if [ -x /usr/bin/wg ]; then exec /usr/bin/wg pubkey; fi
+  echo SERVERPUB
+  exit 0
+fi
+exit 0
+`;
+  writeFileSync(join(bin, "wg"), script, { mode: 0o755 });
+  chmodSync(join(bin, "wg"), 0o755);
+  if (savedPath === undefined) savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath}`;
+  tempDirs.push(bin);
+}
 
 function isUnderTmp(path: string): boolean {
   const root = resolve(path);
@@ -37,6 +55,10 @@ function isUnderTmp(path: string): boolean {
 }
 
 afterEach(() => {
+  if (savedPath !== undefined) {
+    process.env.PATH = savedPath;
+    savedPath = undefined;
+  }
   for (const key of ["HB_WG_DIR", "HOMEBASE_RUNTIME"] as const) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
@@ -156,6 +178,7 @@ function seedPeer(overrides: Record<string, unknown> = {}): void {
   const dir = join(root, "wireguard");
   tempDirs.push(wgDir, dir);
   process.env.HB_WG_DIR = wgDir;
+  useFakeWg();
   // Fixed test key; getWireguardClientConfig derives the server public key from it via wg pubkey.
   writeFileSync(
     join(wgDir, "wg0.conf"),
@@ -254,6 +277,19 @@ describe("client config refreshes endpoint and LAN", () => {
     expect(saved.lanCidr).toBe("192.168.1.0/24");
     expect(saved.lanHost).toBe("192.168.1.201");
     expect(saved.endpointPinned).toBeUndefined();
+  });
+
+  test("MagicDNS does not replace the public DNS in a client config", async () => {
+    seedPeer({ endpoint: "host.example.ts.net:51820", endpointPinned: true });
+    const result = (await getWireguardClientConfig("phone", {
+      publicIp: "100.100.100.100",
+      lanIp: "192.168.1.201",
+    })) as { client: { config: string } };
+    const dns = result.client.config.split("\n").find((line) => line.startsWith("DNS ="));
+    expect(dns).toBe("DNS = 1.1.1.1, 8.8.8.8");
+    expect(dns).not.toContain("100.100.100.100");
+    expect(dns).not.toContain("ts.net");
+    expect(result.client.config).toContain("Endpoint = host.example.ts.net:51820");
   });
 
   test("explicit hostname override wins over the current public IP", async () => {

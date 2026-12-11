@@ -102,7 +102,7 @@ export function WireGuardPanel() {
   const onboardingSteps = [
     { title: 'Install', blurb: 'Add WireGuard tools on this laptop.' },
     { title: 'Create tunnel', blurb: 'Generate keys and start the VPN service.' },
-    { title: 'Router', blurb: 'Forward one UDP port from the internet to this laptop.' },
+    { title: 'Router', blurb: 'Only for this fallback. A port-forward rule on a Netgear CAX30 delivers nothing.' },
     { title: 'Phone app', blurb: 'Install WireGuard, then scan your tunnel QR.' },
   ]
 
@@ -112,8 +112,8 @@ export function WireGuardPanel() {
         <div>
           <h2 className="hb-label">VPN · WireGuard</h2>
           <p className="text-xs text-mute mt-1 leading-relaxed">
-            Phone → laptop tunnel for Home Base. Setup once on the laptop, then connect from
-            cellular.
+            Fallback tunnel on UDP 51820. Tailscale in Remote Access is the path that works
+            without a router port forward.
           </p>
         </div>
         {status && (

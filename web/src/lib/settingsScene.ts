@@ -12,6 +12,7 @@ const SETTINGS_SCENES = [
   'email',
   'setup',
   'unity',
+  'remote',
   'wireguard',
   'cloudflare',
   'mcp',
