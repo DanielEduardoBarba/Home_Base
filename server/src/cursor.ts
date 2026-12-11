@@ -227,6 +227,17 @@ type AgentRunResult = {
   status?: string;
   result?: string;
   error?: { message?: string; code?: string };
+  /** CLI TokenUsage from `run.wait()`, when the runtime reported it. */
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+  };
+  /** CLI model selection (`{ id }` or a model id string). */
+  model?: string | { id?: string };
 };
 
 type AgentRun = {
@@ -4279,6 +4290,18 @@ async function startRun(
   /** MCP jobs must observe run failures (empty/done was HB-R3-01). */
   const failJobRun = Boolean(opts.jobId);
   let jobRunFailure: Error | null = null;
+  let cliUsageNoted = false;
+  const noteCliUsage = async (cliResult: unknown) => {
+    if (!opts.jobId || cliUsageNoted) return;
+    cliUsageNoted = true;
+    try {
+      const { usageFromCliResult } = await import("./cursor_job_usage");
+      const { recordCursorJobUsage } = await import("./cursor_jobs");
+      recordCursorJobUsage(opts.jobId, usageFromCliResult(cliResult));
+    } catch {
+      /* a usage write must not fail the run */
+    }
+  };
 
   try {
     const ids = loadAgentIds();
@@ -4777,6 +4800,7 @@ async function startRun(
       raced.kind === "done"
         ? raced.r
         : await settleCancelledRun(waitPromise);
+    await noteCliUsage(result);
 
     for (const m of tab.messages) {
       if (m.streaming) m.streaming = false;
@@ -4883,6 +4907,7 @@ async function startRun(
       /* best-effort */
     }
   } catch (e) {
+    await noteCliUsage(null);
     const err = e instanceof Error ? e.message : String(e);
     const busy = isAgentBusyError(e);
     const publicErr = firstTokenTimedOut

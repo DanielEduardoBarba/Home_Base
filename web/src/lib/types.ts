@@ -426,6 +426,14 @@ export interface RecursiveInfo {
   rounds?: RecursiveRoundInfo[]
 }
 
+/** Tokens the Cursor CLI reported for one job. Null means that field was omitted. */
+export interface CursorJobUsage {
+  inputTokens: number | null
+  outputTokens: number | null
+  totalTokens: number | null
+  model: string | null
+}
+
 export interface CursorJobRow {
   id: string
   projectId: string
@@ -437,6 +445,7 @@ export interface CursorJobRow {
   summary?: string
   error?: string
   mode?: string
+  usage?: CursorJobUsage
   recursive?: RecursiveInfo
   dismissedAt?: number
   dismissedBy?: string

@@ -172,6 +172,7 @@ The floor owner repairs it with `POST /api/factory/floors/:id/claims/repair` (co
 - **1.29.14:** installer tests keep a real `wg` off `PATH`. Tailscale sign-in is the browser link only: the auth-key route, its stored file, and `--auth-key` are gone. The WireGuard handshake note lives in `docs/REMOTE-ACCESS.md` with documentation addresses only.
 - **1.29.15:** the server WireGuard interface never sets `DNS=`, so `wg-quick` cannot replace the laptop resolver. A leftover `DNS=` line is stripped on enable.
 - **1.29.16:** a WireGuard client DNS fallback to public resolvers is traced. A failed resolver-hook removal or config mode change is warned.
+- **1.29.17:** a Cursor job stores the token usage the CLI reported on the run result (`usage.inputTokens`, `usage.outputTokens`, `usage.totalTokens`, and `model`). A field the CLI omits stays null.
 - Production / WireGuard host / View (X11) are **Linux-first**
 - View/Vision: X11 on older Ubuntu; Ubuntu 26+ Wayland via XWayland (same worker)
 - Intended access: VPN or Cloudflare — not open internet without a password

@@ -37,6 +37,11 @@ import {
   type WebhookAttempt,
 } from "./cursor_callbacks";
 import { loadCallbackAuthFromVault } from "./secrets_vault";
+import {
+  mergeCursorJobUsage,
+  parseStoredJobUsage,
+  type CursorJobUsage,
+} from "./cursor_job_usage";
 import { redactSecrets } from "./redact";
 import { scrubSecretShapes } from "./bot_chat_read";
 import {
@@ -192,6 +197,12 @@ export type CursorJob = {
    * Does not change item.verdict or delete records.
    */
   itemVerifications?: ChecklistItemVerification[];
+  /**
+   * Tokens the Cursor CLI reported for this job (`run.wait()` result `usage`
+   * plus `model`). Each field is null when that run omitted it. Successive
+   * runs of the same job add the counts the CLI did report.
+   */
+  usage?: CursorJobUsage;
   /** Derived for the Work > Apps list — never persisted. Never written as status. */
   resolved?: boolean;
   listLabel?: string;
@@ -487,6 +498,7 @@ function hydrateJobsFromDisk(): void {
             : undefined,
         dismissHistory: parseDismissHistory(raw.dismissHistory),
         itemVerifications: parseItemVerifications(raw.itemVerifications),
+        usage: parseStoredJobUsage(raw.usage),
       };
       // Prefer the dedicated recursive report file when the job JSON lacks it
       // (older persists / restart) so needs_you recursive jobs keep their detail.
@@ -798,6 +810,7 @@ async function deliverWebhook(job: CursorJob): Promise<void> {
             : job.recursive
               ? { recursive: job.recursive }
               : {}),
+          ...(job.usage ? { usage: job.usage } : {}),
         },
       }),
       signal: AbortSignal.timeout(15_000),
@@ -1420,6 +1433,20 @@ export async function cancelCursorJobByChat(
     return cancelCursorJob({ projectId: pid, jobId: j.id });
   }
   return null;
+}
+
+/**
+ * Store one run's CLI usage on the job. Called by the Cursor runner after
+ * `run.wait()` with the parsed `usage` / `model` fields. Unknown job → null.
+ */
+export function recordCursorJobUsage(jobId: string, usage: CursorJobUsage): CursorJobUsage | null {
+  hydrateJobsFromDisk();
+  const job = jobs.get(String(jobId || "").trim());
+  if (!job) return null;
+  job.usage = mergeCursorJobUsage(job.usage, usage);
+  jobs.set(job.id, job);
+  persistJobsNow();
+  return job.usage;
 }
 
 export function getCursorJob(
