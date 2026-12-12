@@ -5,6 +5,7 @@ import { AccessibleDialog } from '../AccessibleDialog'
 import {
   fetchFactoryLedger,
   patchFactorySettings,
+  postFactoryDanGate,
   postFactorySignoff,
   registerFactoryItems,
   type FactoryFloorDetail,
@@ -38,11 +39,23 @@ export function FloorView({
   onAdd: (role: string, name: string) => Promise<void>
   onReload: () => void
 }) {
-  const { floor, progress, spend, spendCap, blocked, needsYou, needsYouMessage, team, jobUsage, codeQuality } =
-    detail
+  const {
+    floor,
+    progress,
+    spend,
+    spendCap,
+    blocked,
+    needsYou,
+    needsYouMessage,
+    team,
+    jobUsage,
+    codeQuality,
+    usageOverride,
+  } = detail
   const percent = formatStoredPercent(progress?.percentVerified ?? 0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [signoffOpen, setSignoffOpen] = useState(false)
+  const [usageBusy, setUsageBusy] = useState(false)
   const [presentation, setPresentation] = useState<'sheet' | 'popover'>('sheet')
   const [entries, setEntries] = useState<FactoryLedgerEntry[]>([])
   const [filter, setFilter] = useState({ kind: '', stage: '', actor: '' })
@@ -141,6 +154,27 @@ export function FloorView({
           >
             Sign off
           </button>
+          {usageOverride ? (
+            <span className="text-sm text-mute" data-testid="floor-usage-override">
+              Usage pause override on
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="hb-btn"
+              data-testid="floor-usage-override-approve"
+              disabled={usageBusy}
+              onClick={() => {
+                setUsageBusy(true)
+                void postFactoryDanGate(floor.id, 'usage')
+                  .then(() => onReload())
+                  .catch(() => undefined)
+                  .finally(() => setUsageBusy(false))
+              }}
+            >
+              Allow start over usage pause
+            </button>
+          )}
           {floor.status === 'archived' ? (
             <button type="button" className="hb-btn" data-testid="floor-restore" onClick={onRestore}>
               Restore

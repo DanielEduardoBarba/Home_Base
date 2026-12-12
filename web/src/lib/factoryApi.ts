@@ -92,6 +92,8 @@ export type FactoryFloorDetail = {
   }
   codeQuality?: { status: 'pass' | 'needs_you'; reasons: string[] }
   spendCap: FactorySpendCap
+  /** Dan's per-Floor usage pause override (web UI only). */
+  usageOverride?: boolean
   blocked: boolean
   needsYou?: boolean
   needsYouMessage?: string | null
@@ -202,6 +204,14 @@ export const fetchFactoryLedger = (
 
 export const postFactorySignoff = (id: string, body: Record<string, unknown>) =>
   call<{ ok: true; entryId: string }>('POST', `/api/factory/floors/${encodeURIComponent(id)}/signoffs`, body)
+
+/** Human-only Dan gate / usage override. MCP has no equivalent. */
+export const postFactoryDanGate = (id: string, gate: 'brief' | 'spec' | 'plan' | 'usage') =>
+  call<{ ok: true; gate: string; floorId: string }>(
+    'POST',
+    `/api/factory/floors/${encodeURIComponent(id)}/dan-gates/${encodeURIComponent(gate)}`,
+    {},
+  )
 
 export const fetchCursorModels = () =>
   call<{ models?: Array<{ id: string; displayName?: string }> }>('GET', '/api/cursor/models')

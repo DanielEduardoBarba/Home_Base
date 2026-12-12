@@ -28,6 +28,7 @@ import {
   advanceFactoryFloor,
   approveDanGate,
   createFactoryFloor,
+  hasUsageOverride,
   startFactoryFloor,
   type DanGate,
 } from "./lifecycle";
@@ -205,6 +206,7 @@ function floorView(floor: Floor) {
     jobUsage: floorJobUsage(floor.id),
     codeQuality: floorCodeQuality(floor.id),
     spendCap: floor.spendCap ?? null,
+    usageOverride: hasUsageOverride(floor.id),
     blocked,
     needsYou: attention.needsYou,
     needsYouMessage: attention.needsYouMessage,

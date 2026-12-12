@@ -29,7 +29,14 @@ import {
   _setCursorSpendingCacheForTests,
 } from "../../src/cursor_spending";
 import { _resetBotsStoreForTests } from "../../src/bots";
-import { createFactoryFloor, DEFAULT_BRANCH, MCP_ACTOR, USAGE_PAUSE_LINE } from "../../src/factory/lifecycle";
+import {
+  approveDanGate,
+  createFactoryFloor,
+  DEFAULT_BRANCH,
+  hasUsageOverride,
+  MCP_ACTOR,
+  USAGE_PAUSE_LINE,
+} from "../../src/factory/lifecycle";
 import { getFloor, listFloors, _resetFloorsForTests } from "../../src/factory/floors";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
 import { _resetClaimsForTests } from "../../src/factory/claims";
@@ -715,6 +722,295 @@ describe("CQ3 scope + tool count", () => {
     expect(MCP_TOOL_FEATURE.homebase_factory_floor_create).toBe("factory");
     expect(MCP_TOOL_FEATURE.homebase_factory_floor_start).toBe("factory");
     expect(MCP_TOOL_FEATURE.homebase_factory_floor_advance).toBe("factory");
+  });
+});
+
+describe("1.29.22 follow-up: usage override + refused start floor unchanged", () => {
+  function stubHighUsage() {
+    _setUsageOverviewForTests(async () => ({
+      spending: mapCursorSpending({
+        period: {
+          planUsage: {
+            autoPercentUsed: USAGE_PAUSE_LINE,
+            apiPercentUsed: 1,
+          },
+        },
+        plan: { planInfo: { planName: "Ultra" } },
+        summary: { individualUsage: { onDemand: { enabled: false } } },
+        hard: { noUsageBasedAllowed: true },
+      }),
+      homebase: {} as never,
+      cursor: {} as never,
+      ai: {} as never,
+      projects: 1,
+      generatedAt: Date.now(),
+    }));
+  }
+
+  function stubStartJob(repo: string) {
+    _setAgentFactoryForTests(async () => ({
+      agent: {
+        agentId: "agent-muf-ov",
+        send: async () => ({
+          id: "run-muf-ov",
+          stream: async function* () {},
+          wait: async () => ({ status: "finished", result: "done" }),
+          cancel: async () => undefined,
+        }),
+      },
+    }));
+    _setCursorJobDepsForTests({
+      configured: () => true,
+      getProject: (id) => (id === "monofone" || id.startsWith("muf-") ? { path: repo } : undefined),
+      createChat: createChat as never,
+      workspace: getWorkspace as never,
+      runner: async (pid, opts) => {
+        await startCursorRun(pid, opts);
+      },
+      validateModel: async () => {},
+      lastRunError: getLastCursorRunError,
+      modelIds: async () => ["composer-2.5"],
+    });
+    process.env.CURSOR_API_KEY = "test-key-not-sent";
+  }
+
+  test("(a) refused start leaves Floor unchanged; only mcp refusal row; no Start paused note", async () => {
+    const repo = initRepo();
+    registerMonofone(repo);
+    const floor = createFactoryFloor({
+      projectId: "monofone",
+      title: "Refuse floor",
+      brief: "leave floor alone",
+      actor: MCP_ACTOR,
+    });
+    const beforeFloor = structuredClone(getFloor(floor.id)!);
+    const beforeLedger = readEntries(floor.id).length;
+    stubHighUsage();
+    const tools = buildMcpTools(featuresAll);
+    const paused = JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_factory_floor_start!.execute({ floorId: floor.id }),
+        ),
+      ),
+    ) as { status: string; gate: string };
+    expect(paused.status).toBe("waiting_on_dan");
+    expect(paused.gate).toBe("usage");
+
+    const afterFloor = getFloor(floor.id)!;
+    expect(afterFloor).toEqual(beforeFloor);
+    expect(afterFloor.ledgerHead).toEqual(beforeFloor.ledgerHead);
+    expect(afterFloor.updatedAt).toBe(beforeFloor.updatedAt);
+    expect(afterFloor.stage).toBe(beforeFloor.stage);
+
+    const entries = readEntries(floor.id);
+    expect(entries.length).toBe(beforeLedger + 1);
+    const row = entries.at(-1)!;
+    expect(row.actor.id).toBe("mcp");
+    expect(row.kind).toBe("note");
+    expect(String(row.evidenceNote || "")).not.toMatch(/Start paused/i);
+    expect(String(row.evidenceNote || "")).toMatch(/refused|waiting on Dan/i);
+    expect((row.data as { refused?: boolean } | undefined)?.refused).toBe(true);
+  });
+
+  test("(b) after Dan UI usage approval, same MCP start succeeds", async () => {
+    const repo = initRepo();
+    registerMonofone(repo);
+    const floor = createFactoryFloor({
+      projectId: "monofone",
+      title: "Override floor",
+      brief: "dan approves usage",
+      actor: MCP_ACTOR,
+    });
+    stubHighUsage();
+    const tools = buildMcpTools(featuresAll);
+
+    const refused = JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_factory_floor_start!.execute({ floorId: floor.id }),
+        ),
+      ),
+    ) as { status: string };
+    expect(refused.status).toBe("waiting_on_dan");
+
+    const token = await sessionCookie();
+    const approve = await uiWrite(
+      `/api/factory/floors/${floor.id}/dan-gates/usage`,
+      token,
+      {},
+    );
+    expect(approve.status).toBe(200);
+    expect(hasUsageOverride(floor.id)).toBe(true);
+
+    stubStartJob(repo);
+    try {
+      const started = JSON.parse(
+        String(
+          await asAdmin(() =>
+            tools.homebase_factory_floor_start!.execute({ floorId: floor.id }),
+          ),
+        ),
+      ) as { status: string; job: { id: string }; branch: string };
+      expect(started.status).toBe("started");
+      expect(started.branch.startsWith("feature/")).toBe(true);
+      expect(getCursorJob(started.job.id)?.allowGitWrites).not.toBe(true);
+    } finally {
+      delete process.env.CURSOR_API_KEY;
+    }
+  });
+
+  test("(c) MCP cannot create/change/pass the usage override; nothing written", async () => {
+    const repo = initRepo();
+    registerMonofone(repo);
+    const floor = createFactoryFloor({
+      projectId: "monofone",
+      title: "No MCP override",
+      brief: "mcp cannot set it",
+      actor: MCP_ACTOR,
+    });
+    const beforeFloor = structuredClone(getFloor(floor.id)!);
+    const beforeLedger = readEntries(floor.id);
+    const beforeOverrideEntries = beforeLedger.filter(
+      (e) =>
+        e.kind === "signoff" &&
+        String((e.data as { role?: string } | undefined)?.role || "") === "usage",
+    ).length;
+
+    const tools = buildMcpTools(featuresAll);
+    expect(tools.homebase_factory_floor_start!.parameters.properties).not.toHaveProperty(
+      "usageOverride",
+    );
+    expect(tools.homebase_factory_floor_start!.parameters.properties).not.toHaveProperty(
+      "override",
+    );
+    expect(tools.homebase_factory_floor_start!.parameters.properties).not.toHaveProperty(
+      "approve",
+    );
+    expect(tools.homebase_factory_approve_gate).toBeUndefined();
+    expect(tools.homebase_factory_usage_override).toBeUndefined();
+
+    stubHighUsage();
+    // Extra params must be ignored — still waiting_on_dan, no override written.
+    const paused = JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_factory_floor_start!.execute({
+            floorId: floor.id,
+            usageOverride: true,
+            override: true,
+            approve: true,
+            bypass: true,
+            gate: "usage",
+          } as never),
+        ),
+      ),
+    ) as { status: string };
+    expect(paused.status).toBe("waiting_on_dan");
+    expect(hasUsageOverride(floor.id)).toBe(false);
+
+    let mcpApproveErr: unknown;
+    try {
+      approveDanGate({
+        floorId: floor.id,
+        gate: "usage",
+        actor: MCP_ACTOR,
+      });
+    } catch (e) {
+      mcpApproveErr = e;
+    }
+    expect((mcpApproveErr as { status?: number }).status).toBe(403);
+    expect(hasUsageOverride(floor.id)).toBe(false);
+
+    const afterOverrideEntries = readEntries(floor.id).filter(
+      (e) =>
+        e.kind === "signoff" &&
+        String((e.data as { role?: string } | undefined)?.role || "") === "usage",
+    );
+    expect(afterOverrideEntries.length).toBe(beforeOverrideEntries);
+
+    // Floor record unchanged except we allow the refusal mcp note in ledger —
+    // override itself must write nothing (no signoff / no Floor mutation for override).
+    const afterFloor = getFloor(floor.id)!;
+    expect(afterFloor.ledgerHead).toEqual(beforeFloor.ledgerHead);
+    expect(afterFloor.updatedAt).toBe(beforeFloor.updatedAt);
+    expect(afterFloor.settings).toEqual(beforeFloor.settings);
+  });
+
+  test("(d) usage override applies to that Floor only", async () => {
+    const repoA = initRepo();
+    const repoB = initRepo();
+    upsertProjectFromInput({ path: repoA, id: "muf-a", name: "Floor A" });
+    upsertProjectFromInput({ path: repoB, id: "muf-b", name: "Floor B" });
+    const floorA = createFactoryFloor({
+      projectId: "muf-a",
+      title: "Floor A",
+      brief: "has override",
+      actor: MCP_ACTOR,
+    });
+    const floorB = createFactoryFloor({
+      projectId: "muf-b",
+      title: "Floor B",
+      brief: "no override",
+      actor: MCP_ACTOR,
+    });
+
+    const token = await sessionCookie();
+    const approveA = await uiWrite(
+      `/api/factory/floors/${floorA.id}/dan-gates/usage`,
+      token,
+      {},
+    );
+    expect(approveA.status).toBe(200);
+    expect(hasUsageOverride(floorA.id)).toBe(true);
+    expect(hasUsageOverride(floorB.id)).toBe(false);
+
+    stubHighUsage();
+    const tools = buildMcpTools(featuresAll);
+    stubStartJob(repoA);
+    // Point getProject at both repos for start on A.
+    _setCursorJobDepsForTests({
+      configured: () => true,
+      getProject: (id) => {
+        if (id === "muf-a") return { path: repoA };
+        if (id === "muf-b") return { path: repoB };
+        return undefined;
+      },
+      createChat: createChat as never,
+      workspace: getWorkspace as never,
+      runner: async (pid, opts) => {
+        await startCursorRun(pid, opts);
+      },
+      validateModel: async () => {},
+      lastRunError: getLastCursorRunError,
+      modelIds: async () => ["composer-2.5"],
+    });
+
+    try {
+      const startedA = JSON.parse(
+        String(
+          await asAdmin(() =>
+            tools.homebase_factory_floor_start!.execute({ floorId: floorA.id }),
+          ),
+        ),
+      ) as { status: string };
+      expect(startedA.status).toBe("started");
+
+      const beforeB = structuredClone(getFloor(floorB.id)!);
+      const pausedB = JSON.parse(
+        String(
+          await asAdmin(() =>
+            tools.homebase_factory_floor_start!.execute({ floorId: floorB.id }),
+          ),
+        ),
+      ) as { status: string; gate: string };
+      expect(pausedB.status).toBe("waiting_on_dan");
+      expect(pausedB.gate).toBe("usage");
+      expect(getFloor(floorB.id)).toEqual(beforeB);
+      expect(hasUsageOverride(floorB.id)).toBe(false);
+    } finally {
+      delete process.env.CURSOR_API_KEY;
+    }
   });
 });
 

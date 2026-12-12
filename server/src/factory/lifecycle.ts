@@ -24,17 +24,17 @@ export const DEFAULT_BRANCH = "development_grok";
 /** Pause Floor start at or above this included-usage percent. */
 export const USAGE_PAUSE_LINE = 40;
 
-export type DanGate = "brief" | "spec" | "plan";
+export type DanGate = "brief" | "spec" | "plan" | "usage";
 
 export const MCP_ACTOR: Actor = { type: "system", id: "mcp", label: "mcp" };
 
-const STAGE_FOR_GATE: Record<DanGate, FloorStage> = {
+const STAGE_FOR_GATE: Record<Exclude<DanGate, "usage">, FloorStage> = {
   brief: "feasibility",
   spec: "spec1",
   plan: "plan",
 };
 
-const GATE_FOR_STAGE: Partial<Record<FloorStage, DanGate>> = {
+const GATE_FOR_STAGE: Partial<Record<FloorStage, Exclude<DanGate, "usage">>> = {
   feasibility: "brief",
   spec1: "spec",
   plan: "plan",
@@ -111,6 +111,11 @@ function hasDanSignoff(floorId: string, gate: DanGate): boolean {
   return false;
 }
 
+/** Per-Floor usage pause override — human UI sign-off only. */
+export function hasUsageOverride(floorId: string): boolean {
+  return hasDanSignoff(floorId, "usage");
+}
+
 function appendMcpNote(
   floor: Floor,
   actor: Actor,
@@ -131,6 +136,27 @@ function appendMcpNote(
     ...floor,
     ledgerHead: { seq: entry.seq, hash: entry.hash },
     updatedAt: Date.now(),
+  });
+}
+
+/**
+ * MCP refusal ledger row only — does not touch Floor state (ledgerHead / updatedAt).
+ */
+function appendMcpRefusalRow(
+  floor: Floor,
+  actor: Actor,
+  note: string,
+  data?: Record<string, unknown>,
+): void {
+  appendEntry({
+    floorId: floor.id,
+    kind: "note",
+    actor,
+    evidence: [],
+    evidenceNote: note,
+    stage: floor.stage,
+    data: { ...(data || {}), refused: true, via: "lifecycle" },
+    source: actor.type === "bot" ? "bot" : "human",
   });
 }
 
@@ -191,8 +217,9 @@ export function createFactoryFloor(input: CreateFloorParams): Floor {
 }
 
 /**
- * Start Floor work: pause when usage is UNKNOWN or >= pause line; otherwise
- * launch a Cursor job with git writes off and the feature branch pinned.
+ * Start Floor work: pause when usage is UNKNOWN or >= pause line (unless Dan
+ * set a per-Floor UI usage override); otherwise launch a Cursor job with git
+ * writes off and the feature branch pinned.
  */
 export async function startFactoryFloor(
   input: StartFloorParams,
@@ -208,25 +235,21 @@ export async function startFactoryFloor(
   requireProject(projectId);
 
   const usage = await readUsagePausePercent({ force: true });
-  if (usage.status === "UNKNOWN" || usage.percent >= USAGE_PAUSE_LINE) {
+  const overPause =
+    usage.status === "UNKNOWN" || usage.percent >= USAGE_PAUSE_LINE;
+  if (overPause && !hasUsageOverride(floor.id)) {
     const gate = "usage" as const;
-    const updated = appendMcpNote(
-      floor,
-      input.actor,
-      usage.status === "UNKNOWN"
-        ? `Start paused: usage ${usage.reason}`
-        : `Start paused: usage ${usage.percent}% >= pause line ${USAGE_PAUSE_LINE}%`,
-      {
-        action: "start",
-        gate,
-        usage,
-      },
-    );
+    // Refused start: ledger gets an mcp refusal row only — Floor unchanged.
+    appendMcpRefusalRow(floor, input.actor, "Start refused: waiting on Dan (usage)", {
+      action: "start",
+      gate,
+      usage,
+    });
     return {
       status: "waiting_on_dan",
       gate,
-      floorId: updated.id,
-      stage: updated.stage,
+      floorId: floor.id,
+      stage: floor.stage,
       reason:
         usage.status === "UNKNOWN"
           ? usage.reason
@@ -352,7 +375,7 @@ export function advanceFactoryFloor(
   return { status: "advanced", floor: updated, from, to };
 }
 
-/** Human-only Dan gate approval (UI). No MCP tool exposes this. */
+/** Human-only Dan gate / usage override approval (UI). No MCP tool exposes this. */
 export function approveDanGate(input: {
   floorId: string;
   gate: DanGate;
@@ -367,10 +390,10 @@ export function approveDanGate(input: {
   const floor = getFloor(input.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
   const gate = input.gate;
-  if (gate !== "brief" && gate !== "spec" && gate !== "plan") {
-    throw new HttpError(400, "gate must be brief, spec, or plan");
+  if (gate !== "brief" && gate !== "spec" && gate !== "plan" && gate !== "usage") {
+    throw new HttpError(400, "gate must be brief, spec, plan, or usage");
   }
-  if (STAGE_FOR_GATE[gate] !== floor.stage) {
+  if (gate !== "usage" && STAGE_FOR_GATE[gate] !== floor.stage) {
     throw new HttpError(409, `floor is not on the ${gate} gate stage`);
   }
   if (hasDanSignoff(floor.id, gate)) {
@@ -383,9 +406,16 @@ export function approveDanGate(input: {
     evidence: [
       { type: "report", kind: "ops_report", ref: `dan-gate/${gate}` },
     ],
-    evidenceNote: `Dan gate approved: ${gate}`,
+    evidenceNote:
+      gate === "usage"
+        ? "Dan usage pause override approved"
+        : `Dan gate approved: ${gate}`,
     stage: floor.stage,
-    data: { role: gate, danGate: true },
+    data: {
+      role: gate,
+      danGate: true,
+      ...(gate === "usage" ? { usageOverride: true } : {}),
+    },
     source: "human",
   });
   _replaceFloorRecord({
@@ -396,7 +426,7 @@ export function approveDanGate(input: {
   return { ok: true, gate, floorId: floor.id };
 }
 
-export function danGateForStage(stage: FloorStage): DanGate | undefined {
+export function danGateForStage(stage: FloorStage): Exclude<DanGate, "usage"> | undefined {
   return GATE_FOR_STAGE[stage];
 }
 

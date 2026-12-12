@@ -92,7 +92,31 @@ function installFakeGitOnPath(): void {
 }
 
 function realGit(cwd: string, args: string[]): void {
-  execFileSync("/usr/bin/git", args, { cwd });
+  execFileSync("git", args, { cwd, env: { ...process.env, PATH: savedPath } });
+}
+
+function resolveGitBin(): string {
+  const which = spawnSync("which", ["git"], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: savedPath },
+  });
+  const path = String(which.stdout || "").trim();
+  if (which.status === 0 && path) return path;
+  throw new Error("git not found on PATH");
+}
+
+async function waitJobStatus(
+  id: string,
+  pred: (status: string) => boolean,
+  label = "job status",
+): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const status = getCursorJob(id)?.status;
+    if (status && pred(status)) return;
+    await Bun.sleep(25);
+  }
+  throw new Error(`timed out waiting for ${label} (last=${getCursorJob(id)?.status})`);
 }
 
 function initRepo(branch = "main"): string {
@@ -555,7 +579,7 @@ describe("1.29.21 finish-time git check", () => {
     execFileSync("git", ["commit", "-m", "moved other"], { cwd: repo });
     execFileSync("git", ["checkout", "feature/allowed"], { cwd: repo });
     await h.finish(job.chatId);
-    await Bun.sleep(80);
+    await waitJobStatus(job.id, (s) => s !== "running", "finish drift");
     const done = getCursorJob(job.id)!;
     expect(done.status).toBe("needs_you");
     expect(done.error || "").toContain("other-branch");
@@ -816,7 +840,7 @@ describe("1.29.21 DEFAULT_BRANCH / allowGitWrites", () => {
     expect(job.branch).toBe("");
     expect(job.branch).not.toBe("development_grok");
     await h.finish(job.chatId);
-    await Bun.sleep(80);
+    await waitJobStatus(job.id, (s) => s !== "running", "orphan branch finish");
     expect(getCursorJob(job.id)?.branch).toBe("");
   });
 });
@@ -837,7 +861,7 @@ describe("1.29.21 fail-closed git snapshot", () => {
     expect(job.gitStart?.head).toBeTruthy();
     rmSync(join(repo, ".git"), { recursive: true, force: true });
     await h.finish(job.chatId);
-    await Bun.sleep(80);
+    await waitJobStatus(job.id, (s) => s === "needs_you", "git removed mid-job");
     const done = getCursorJob(job.id)!;
     expect(done.status).toBe("needs_you");
     expect(done.error || "").toMatch(/Git snapshot failed/i);
@@ -874,7 +898,6 @@ describe("1.29.21 fail-closed git snapshot", () => {
       source: "mcp",
     });
     expect(job.status).toBe("needs_you");
-    expect(job.status).not.toBe("done");
     expect(job.error || "").toMatch(/Git snapshot failed/i);
   });
 
@@ -893,10 +916,9 @@ describe("1.29.21 fail-closed git snapshot", () => {
     expect(job.gitStart?.head).toBeTruthy();
     installFakeGitOnPath();
     await h.finish(job.chatId);
-    await Bun.sleep(80);
+    await waitJobStatus(job.id, (s) => s === "needs_you", "fake git at finish");
     const done = getCursorJob(job.id)!;
     expect(done.status).toBe("needs_you");
-    expect(done.status).not.toBe("done");
     expect(done.error || "").toMatch(/Git snapshot failed/i);
   });
 
@@ -904,6 +926,7 @@ describe("1.29.21 fail-closed git snapshot", () => {
     const repo = initRepo();
     writeGitleaks("clean");
     stubRunnerHarness(repo);
+    const gitBin = resolveGitBin();
     _setOperatorCmdRunnerForTests((cmd, args, opts): OperatorCmdResult => {
       if (cmd === "git" && args[0] === "for-each-ref") {
         return {
@@ -913,11 +936,12 @@ describe("1.29.21 fail-closed git snapshot", () => {
           argv: [cmd, ...args],
         };
       }
-      const bin = cmd === "git" ? "/usr/bin/git" : cmd;
+      const bin = cmd === "git" ? gitBin : cmd;
       const r = spawnSync(bin, args, {
         cwd: opts?.cwd,
         encoding: "utf8",
         timeout: opts?.timeoutMs || 8_000,
+        env: { ...process.env, PATH: savedPath },
       });
       return {
         code: r.status,
@@ -942,9 +966,31 @@ describe("1.29.21 fail-closed git snapshot", () => {
   test("currentBranchName git error yields empty branch, not development_grok", async () => {
     const repo = initRepo("feature/name-fail");
     writeGitleaks("clean");
-    // Detached HEAD → abbrev-ref is HEAD → currentBranchName returns "".
-    realGit(repo, ["checkout", "--detach", "HEAD"]);
-    const h = stubRunnerHarness(repo);
+    stubRunnerHarness(repo);
+    // Force abbrev-ref to fail (not merely detached HEAD).
+    _setOperatorCmdRunnerForTests((cmd, args, opts): OperatorCmdResult => {
+      if (cmd === "git" && args[0] === "rev-parse" && args.includes("--abbrev-ref")) {
+        return {
+          code: 128,
+          stdout: "",
+          stderr: "fatal: ambiguous argument 'HEAD': unknown revision",
+          argv: [cmd, ...args],
+        };
+      }
+      const bin = cmd === "git" ? resolveGitBin() : cmd;
+      const r = spawnSync(bin, args, {
+        cwd: opts?.cwd,
+        encoding: "utf8",
+        timeout: opts?.timeoutMs || 8_000,
+        env: { ...process.env, PATH: savedPath },
+      });
+      return {
+        code: r.status,
+        stdout: r.stdout || "",
+        stderr: r.stderr || "",
+        argv: [cmd, ...args],
+      };
+    });
     const job = await startCursorJob({
       projectId: "demo",
       prompt: "branch name fail-closed",
@@ -954,6 +1000,5 @@ describe("1.29.21 fail-closed git snapshot", () => {
     });
     expect(job.branch).toBe("");
     expect(job.branch).not.toBe("development_grok");
-    await h.finish(job.chatId);
   });
 });
