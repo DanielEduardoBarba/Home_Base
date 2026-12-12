@@ -30,7 +30,7 @@ No new process, port, service, or bot. One `run.wait()` on the existing cursor-j
 
 **Code Quality.** A plain function, called from `finishIdleJob` only for a Floor-bot project whose outcome would be `done`. It does not start a Cursor run. The job chat gets one system note with the same report and no model turn. The Floor shows a visible Code Quality step: `pass`, or `needs_you` with the reasons.
 
-The diff includes untracked files that are not ignored. Before `git diff`, `git add -N` those paths (intent-to-add only, not a content stage), or the same paths go into a temp index. Ignored files stay out. The range is `startingSha` (`git rev-parse HEAD` at start, same owner rules as `gitTip`) to the tree at finish. `gitleaks` reads that diff only (temp patch under the runtime dir, mode `0600`, removed in `finally`).
+The diff includes untracked files that are not ignored, and it never touches the real index. Copy `.git/index` to a temp file, set `GIT_INDEX_FILE` to that copy, run `git add -N` only there on untracked paths that are not ignored, diff that index, and delete the temp file in `finally`. Do not run `git add -N` on the real index. Ignored files stay out. The range is `startingSha` (`git rev-parse HEAD` at start, same owner rules as `gitTip`) to the tree at finish. `gitleaks` reads that diff only (temp patch under the runtime dir, mode `0600`, removed in `finally`).
 
 Added lines are checked against the standard: debug prints (`console.log`, `print(`, `debugger`), a swallowed error (empty `catch`, or a catch-all that drops the error), a new test that only asserts `true`, and 6 or more identical added lines.
 
@@ -47,14 +47,14 @@ Secret, slop, or a missing `gitleaks` binary stores the report and finishes `nee
 ## Phases
 
 1. Force `agent` on Floor starts. Save `startingSha`. Add `jobUsage`. `done` unchanged.
-2. Call the check from `finishIdleJob`, after `git add -N` on untracked non-ignored paths. `needs_you` on secret, slop, or a missing binary. System note on the job chat.
+2. Call the check from `finishIdleJob`, using the temp index only. `needs_you` on secret, slop, or a missing binary. System note on the job chat.
 3. Show the Code Quality step, `usage`, and the accept POST on the Floor and the existing job card.
 
 ## Acceptance
 
 1. A Floor-bot `startCursorJob` with mode omitted, `recursive`, or `defaultForNewChats: true` does one agent run, `job.mode === "agent"`, and no recursive state.
 2. `job.usage` matches the CLI result. No `usage` object stores all four fields as null. Floor `jobUsage` sums numeric totals only.
-3. A new untracked file that is not ignored, containing a planted fake key, is included in the diff and finishes `needs_you` with `reason` `secret`. The file is not staged with `git add`.
+3. A new untracked file that is not ignored, containing a planted fake key, is included in the diff and finishes `needs_you` with `reason` `secret`. `git status --porcelain` is identical before and after the check.
 4. `console.log`, an empty `catch`, or 6 identical added lines finishes `needs_you` with `reason` `slop`. Five identical added lines do not trip the duplicate rule.
 5. A clean diff finishes `done` and the Floor step is `pass`. No `gitleaks` binary finishes `needs_you` / `gitleaks_missing`.
 6. Accepting the last slop id yields `done`. A secret id returns 400. A non-Floor job with `console.log` still finishes `done` and has no `codeQuality`.
@@ -62,11 +62,11 @@ Secret, slop, or a missing `gitleaks` binary stores the report and finishes `nee
 
 ## Tests
 
-Call `startCursorJob` and `finishIdleJob`. Stub only `run.wait()` and the `gitleaks` argv. Assert with `getCursorJob`, `homebase_cursor_job_status`, and the Floor GET. One test writes an untracked file with a fake key in a temp repo and expects `needs_you` / `secret` without a real `git add`. One test expects `deps.runner` once.
+Call `startCursorJob` and `finishIdleJob`. Stub only `run.wait()` and the `gitleaks` argv. Assert with `getCursorJob`, `homebase_cursor_job_status`, and the Floor GET. One test writes an untracked file with a fake key in a temp repo, expects `needs_you` / `secret`, and expects `git status --porcelain` unchanged. One test expects `deps.runner` once.
 
 ## Risks
 
-A dirty tree at start includes work the job did not do, so the scan is limited to `startingSha` plus untracked non-ignored files. `git add -N` must not be a content `git add`. Gitleaks false positives block `done` until the diff changes. The slop rules can flag a deliberate log. `needs_you` is reused and does not start the recursive loop.
+A dirty tree at start includes work the job did not do, so the scan is limited to `startingSha` plus untracked non-ignored files in the temp index. Gitleaks false positives block `done` until the diff changes. The slop rules can flag a deliberate log. `needs_you` is reused and does not start the recursive loop.
 
 ## Out of scope
 
