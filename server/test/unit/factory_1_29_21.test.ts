@@ -329,6 +329,7 @@ describe("1.29.21 fail-closed diff", () => {
 
   test("git missing from PATH -> ok:false, never empty", async () => {
     const repo = initRepo();
+    const startingSha = head(repo);
     const bin = mkdtempSync(join(tmpdir(), "hb-nogit-"));
     dirs.push(bin);
     writeFileSync(join(bin, "git"), "#!/bin/sh\necho missing >&2\nexit 127\n", { mode: 0o755 });
@@ -342,7 +343,7 @@ describe("1.29.21 fail-closed diff", () => {
     );
     chmodSync(join(gl, "gitleaks"), 0o755);
     process.env.PATH = `${bin}:${gl}`;
-    const report = await checkFactoryCodeQuality({ cwd: repo, startingSha: head(repo) });
+    const report = await checkFactoryCodeQuality({ cwd: repo, startingSha });
     expect(report.ok).toBe(false);
     expect(report.reason).toBe("diff_failed");
     expect(report.reason).not.toBe("empty");
