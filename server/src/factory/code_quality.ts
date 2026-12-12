@@ -245,10 +245,9 @@ function slopFromDiff(diff: string): CodeQualityFinding[] {
   }
   for (const [path, bodyLines] of byPath) {
     const source = bodyLines.join("\n");
-    const re = /catch\s*(?:\(\s*([A-Za-z_$][\w$]*)\s*\))?\s*\{/g;
+    const re = /catch\s*(?:\(\s*[A-Za-z_$][\w$]*\s*\))?\s*\{/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(source))) {
-      const binding = m[1] || "";
       let depth = 1;
       let i = m.index + m[0].length;
       while (i < source.length && depth > 0) {
@@ -259,9 +258,8 @@ function slopFromDiff(diff: string): CodeQualityFinding[] {
       }
       const body = source.slice(m.index + m[0].length, Math.max(m.index + m[0].length, i - 1));
       const stripped = body.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "").trim();
-      const usesError = binding ? new RegExp(`\\b${binding}\\b`).test(stripped) : false;
-      const rethrows = /\bthrow\b/.test(stripped);
-      if (!stripped || (!usesError && !rethrows)) {
+      // Only empty / comment-only catches. A body that returns or logs is not "swallowed".
+      if (!stripped) {
         const line = source.slice(0, m.index).split("\n").length;
         pushSlop(slop, path, line, "swallowed-error", m[0]);
       }

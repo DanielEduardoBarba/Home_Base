@@ -212,8 +212,8 @@ export type CursorJob = {
   usage?: CursorJobUsage;
   /** `git rev-parse HEAD` when the job started. Same owner rules as `gitTip`. */
   startingSha?: string;
-  /** HEAD, local branches, and stashes at start. Compared at finish when writes are off. */
-  gitStart?: { head: string; branches: string; stashes: string };
+  /** HEAD, local branch tips, stashes, and upstream/remote tips at start. Compared at finish. */
+  gitStart?: { head: string; branches: string; stashes: string; upstream: string };
   /**
    * Explicit opt-in. Default off. Commit, push, branch, and stash stay off
    * unless the request sets this.
@@ -445,6 +445,7 @@ function parseGitStart(raw: unknown): CursorJob["gitStart"] {
     head: String(o.head || ""),
     branches: String(o.branches || ""),
     stashes: String(o.stashes || ""),
+    upstream: String(o.upstream || ""),
   };
 }
 
@@ -707,22 +708,77 @@ function gitList(cwd: string, args: string[]): string {
   }
 }
 
+function currentBranchName(cwd: string): string {
+  try {
+    const r = runOperatorCmd("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+      cwd,
+      timeoutMs: 8_000,
+    });
+    if (r.code !== 0) return "";
+    const name = String(r.stdout || "").trim();
+    if (!name || name === "HEAD") return "";
+    return name;
+  } catch {
+    return "";
+  }
+}
+
+function parseBranchTips(raw: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of String(raw || "").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const sp = trimmed.lastIndexOf(" ");
+    if (sp <= 0) {
+      out.set(trimmed, "");
+      continue;
+    }
+    out.set(trimmed.slice(0, sp), trimmed.slice(sp + 1));
+  }
+  return out;
+}
+
 function gitStartSnapshot(cwd: string): NonNullable<CursorJob["gitStart"]> {
   return {
     head: readStartingSha(cwd) || "",
-    branches: gitList(cwd, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]),
+    branches: gitList(cwd, [
+      "for-each-ref",
+      "--format=%(refname:short) %(objectname)",
+      "refs/heads",
+    ]),
     stashes: gitList(cwd, ["stash", "list"]),
+    upstream: gitList(cwd, [
+      "for-each-ref",
+      "--format=%(refname:short) %(objectname)",
+      "refs/remotes",
+    ]),
   };
 }
 
 function gitDrift(job: CursorJob): string {
-  if (job.allowGitWrites || !job.gitStart) return "";
+  if (!job.gitStart) return "";
   const now = gitStartSnapshot(job.cwd);
   const start = job.gitStart;
+  if (job.allowGitWrites) {
+    const allowed = String(job.namedBranch || "").trim();
+    if (!allowed) {
+      return "Git writes require an explicit non-protected branch.";
+    }
+    const before = parseBranchTips(start.branches);
+    const after = parseBranchTips(now.branches);
+    const moved: string[] = [];
+    for (const [name, sha] of before) {
+      if (name === allowed) continue;
+      if (after.get(name) !== sha) moved.push(name);
+    }
+    if (!moved.length) return "";
+    return `Git writes may only move ${allowed} (also changed: ${moved.join(", ")}).`;
+  }
   const parts: string[] = [];
   if (now.head !== start.head) parts.push("HEAD changed");
   if (now.branches !== start.branches) parts.push("branch list changed");
   if (now.stashes !== start.stashes) parts.push("stash list changed");
+  if (now.upstream !== (start.upstream || "")) parts.push("upstream ref changed");
   if (!parts.length) return "";
   return `Git writes are not allowed for this job (${parts.join(", ")}).`;
 }
@@ -1123,7 +1179,7 @@ async function finishJob(
   return publicJob(job);
 }
 
-function isTimeoutRunError(message: string): boolean {
+export function isTimeoutRunError(message: string): boolean {
   const msg = trimAgentError(message);
   return msg.includes("produced no tokens") || msg.startsWith("Timed out");
 }
@@ -1395,13 +1451,17 @@ export async function startCursorJob(opts: {
     const preset = (recursiveSettingsOverride || loadRecursiveSettings)();
     if (resolveRecursiveEnabled({ defaultForNewChats: preset.defaultForNewChats })) mode = "recursive";
   }
-  const branchExplicit = explicitJobBranch(String(opts.branch || ""));
+  const rawBranch = String(opts.branch || "").trim();
+  const branchExplicit = explicitJobBranch(rawBranch);
   if (opts.allowGitWrites === true && !branchExplicit) {
     throw new Error(
       "allowGitWrites requires an explicit branch other than development, development_grok, main, or master",
     );
   }
-  const branch = branchExplicit || DEFAULT_BRANCH;
+  const branch =
+    opts.allowGitWrites === true
+      ? branchExplicit
+      : rawBranch || currentBranchName(cwd) || DEFAULT_BRANCH;
   const startingSha = readStartingSha(cwd);
   const callbackUrl = resolveJobCallbackUrl(opts.callbackUrl);
   const callbackAuth = resolveCallbackAuth(opts.callbackAuth);
