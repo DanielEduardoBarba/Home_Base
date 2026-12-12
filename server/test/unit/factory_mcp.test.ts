@@ -53,14 +53,17 @@ beforeEach(() => {
 });
 
 describe("factory MCP reads", () => {
-  test("factory tools are the reads plus claims repair", () => {
+  test("factory tools are the reads, create/start/advance, plus claims repair", () => {
     const tools = buildMcpTools(features);
     const factoryNames = Object.keys(tools).filter((n) => n.startsWith("homebase_factory_") || n.startsWith("homebase_floor_"));
     expect(factoryNames.sort()).toEqual([
       "homebase_factory_claims_read",
       "homebase_factory_claims_repair",
+      "homebase_factory_floor_advance",
+      "homebase_factory_floor_create",
       "homebase_factory_floor_get",
       "homebase_factory_floor_list",
+      "homebase_factory_floor_start",
       "homebase_factory_ledger_read",
     ]);
     expect(tools.homebase_floor_update).toBeUndefined();
@@ -145,6 +148,9 @@ describe("factory MCP reads", () => {
     for (const name of [
       "homebase_factory_floor_list",
       "homebase_factory_floor_get",
+      "homebase_factory_floor_create",
+      "homebase_factory_floor_start",
+      "homebase_factory_floor_advance",
       "homebase_factory_ledger_read",
       "homebase_factory_claims_read",
       "homebase_factory_claims_repair",

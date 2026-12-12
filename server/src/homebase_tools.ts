@@ -134,7 +134,7 @@ export const HUMAN_ONLY_CAPABILITIES = [
   "System soft / hard reset",
   "Bots roster / prefs writes (create/customize in Web GUI; seatmates cannot change own settings — except bot routines via homebase_bot_routine_*)",
   "Cloud Agents caps, repo allowlist, protected branches, and AI provider",
-  "Factory: create / archive / restore Floors, change toggles, sign off stages",
+  "Factory: archive / restore Floors, change toggles, sign off Dan gates (brief/spec/plan)",
 ] as const;
 
 /** Fine-tunable MCP feature groups (master toggle is separate). */
@@ -230,7 +230,8 @@ export const MCP_FEATURE_META: {
   {
     id: "factory",
     label: "Factory",
-    hint: "Read Floors, teams, and the ledger. Creating or changing a Floor stays in the Web GUI.",
+    hint:
+      "Floors list/get/ledger plus create/start/advance. Dan gates (brief/spec/plan) stay human-only — MCP never auto-approves.",
     defaultOn: true,
   },
 ];
@@ -288,6 +289,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_system_status: "status",
   homebase_ping: "status",
   homebase_wireguard_status: "status",
+  homebase_cursor_usage_get: "status",
   homebase_access_list: "homeAccess",
   homebase_access_upsert: "homeAccess",
   homebase_access_delete: "homeAccess",
@@ -383,6 +385,9 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_cloud_agent_cancel: "cloudAgents",
   homebase_factory_floor_list: "factory",
   homebase_factory_floor_get: "factory",
+  homebase_factory_floor_create: "factory",
+  homebase_factory_floor_start: "factory",
+  homebase_factory_floor_advance: "factory",
   homebase_factory_ledger_read: "factory",
   homebase_factory_claims_read: "factory",
   homebase_factory_claims_repair: "factory",
@@ -827,6 +832,24 @@ export function buildHomebaseTools(
       "Homebased unit + network URLs + WireGuard summary (read-only; no restart/VPN control)",
     parameters: { type: "object", properties: {} },
     execute: async () => json(systemStatus()),
+  };
+  tools.homebase_cursor_usage_get = {
+    description:
+      "Cursor usage overview (same payload as GET /api/usage / the Usage panel). " +
+      "Optional refresh=true forces a live fetch. On fetch/auth failure returns {status:\"UNKNOWN\", reason} — never 0.",
+    parameters: {
+      type: "object",
+      properties: {
+        refresh: {
+          type: "boolean",
+          description: "When true, force a fresh fetch (same as ?refresh=1 on /api/usage).",
+        },
+      },
+    },
+    execute: async (args) => {
+      const { cursorUsageGet } = await import("./usage_stats");
+      return json(await cursorUsageGet({ refresh: args.refresh === true }));
+    },
   };
   tools.homebase_ping = {
     description:
@@ -4654,6 +4677,69 @@ export function buildHomebaseTools(
         return json(factoryFloorGetPayload(String(args.floorId || args.id || "")));
       },
     };
+    tools.homebase_factory_floor_create = {
+      description:
+        "Create a Factory Floor for a registered project (projectId, title, brief). " +
+        "Same create path as the Floor UI. Refuses unknown projects and duplicates. " +
+        "Dan gates stay open — this does not approve brief/spec/plan.",
+      parameters: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          title: { type: "string" },
+          brief: { type: "string" },
+        },
+        required: ["projectId", "title", "brief"],
+      },
+      execute: async (args) => {
+        const { factoryFloorCreatePayload } = await import("./factory/tools");
+        return json(
+          factoryFloorCreatePayload({
+            projectId: String(args.projectId || ""),
+            title: String(args.title || ""),
+            brief: String(args.brief || ""),
+          }),
+        );
+      },
+    };
+    tools.homebase_factory_floor_start = {
+      description:
+        "Start a Factory Floor: launches a Cursor job with git writes off and a pinned feature branch. " +
+        "Refuses when usage is UNKNOWN or at/above the pause line (40%) — returns waiting_on_dan. " +
+        "Same start path as the Floor UI. Does not approve Dan gates.",
+      parameters: {
+        type: "object",
+        properties: { floorId: { type: "string" } },
+        required: ["floorId"],
+      },
+      execute: async (args) => {
+        const { factoryFloorStartPayload } = await import("./factory/tools");
+        return json(await factoryFloorStartPayload(String(args.floorId || "")));
+      },
+    };
+    tools.homebase_factory_floor_advance = {
+      description:
+        "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +
+        "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +
+        "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI.",
+      parameters: {
+        type: "object",
+        properties: {
+          floorId: { type: "string" },
+          toStage: { type: "string" },
+        },
+        required: ["floorId"],
+      },
+      execute: async (args) => {
+        const { factoryFloorAdvancePayload } = await import("./factory/tools");
+        // Intentionally no approve / bypass / autoApprove params.
+        return json(
+          factoryFloorAdvancePayload(String(args.floorId || ""), {
+            ...(args.toStage != null ? { toStage: String(args.toStage) } : {}),
+          }),
+        );
+      },
+    };
     tools.homebase_factory_ledger_read = {
       description:
         "Read a Factory Floor ledger page. Read-only. Optional afterSeq, limit, kind, stage, actor.",
@@ -4785,8 +4871,12 @@ export function mcpToolCatalog(features?: McpFeatures): {
 const ADMIN_MCP_ONLY = new Set([
   "homebase_bot_chat_read",
   "homebase_bot_approvals_list",
+  "homebase_cursor_usage_get",
   "homebase_factory_floor_list",
   "homebase_factory_floor_get",
+  "homebase_factory_floor_create",
+  "homebase_factory_floor_start",
+  "homebase_factory_floor_advance",
   "homebase_factory_ledger_read",
   "homebase_factory_claims_read",
   "homebase_factory_claims_repair",

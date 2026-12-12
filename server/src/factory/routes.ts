@@ -24,6 +24,13 @@ import {
   type Floor,
   type FloorStage,
 } from "./floors";
+import {
+  advanceFactoryFloor,
+  approveDanGate,
+  createFactoryFloor,
+  startFactoryFloor,
+  type DanGate,
+} from "./lifecycle";
 import { isDevcon1Instance } from "./instance";
 import { appendEntry, readEntries, verifyChain, type EvidenceRef } from "./ledger";
 import { evaluateFloorAction } from "./policy";
@@ -337,6 +344,25 @@ export function registerFactoryRoutes(app: Hono): void {
   app.post("/api/factory/floors", async (c) => {
     const human = await mutationActor(c);
     const body = await readBody(c);
+    const projectId = body.workspaceProjectId
+      ? String(body.workspaceProjectId)
+      : body.projectId
+        ? String(body.projectId)
+        : "";
+    // Project-targeted create shares lifecycle with MCP (duplicate / unknown checks).
+    if (projectId && (body.title != null || body.brief != null || body.name != null)) {
+      const floor = createFactoryFloor({
+        projectId,
+        title: String(body.title ?? body.name ?? ""),
+        brief: String(body.brief ?? body.idea ?? ""),
+        actor: plainHuman(human),
+        ...(typeof body.isDevcon1 === "boolean" ? { isDevcon1: body.isDevcon1 } : {}),
+      });
+      return c.json({
+        floor,
+        manager: listFloorBots(floor.id).find((b) => b.factoryRole === "floor_manager") ?? null,
+      });
+    }
     const floor = createFloor({
       name: String(body.name ?? ""),
       idea: String(body.idea ?? ""),
@@ -358,6 +384,40 @@ export function registerFactoryRoutes(app: Hono): void {
       ...(body.workspaceName ? { workspaceName: String(body.workspaceName) } : {}),
     });
     return c.json({ floor, manager: listFloorBots(floor.id).find((b) => b.factoryRole === "floor_manager") ?? null });
+  });
+
+  app.post("/api/factory/floors/:id/start", async (c) => {
+    const human = await mutationActor(c);
+    const result = await startFactoryFloor({
+      floorId: c.req.param("id"),
+      actor: plainHuman(human),
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/factory/floors/:id/advance", async (c) => {
+    const human = await mutationActor(c);
+    const body = await readBody(c);
+    const result = advanceFactoryFloor({
+      floorId: c.req.param("id"),
+      actor: plainHuman(human),
+      ...(body.toStage || body.stage
+        ? { toStage: stageOf(body.toStage ?? body.stage) }
+        : {}),
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/factory/floors/:id/dan-gates/:gate", async (c) => {
+    const human = await mutationActor(c);
+    const gate = String(c.req.param("gate") || "").trim() as DanGate;
+    return c.json(
+      approveDanGate({
+        floorId: c.req.param("id"),
+        gate,
+        actor: plainHuman(human),
+      }),
+    );
   });
 
   app.get("/api/factory/floors/:id", async (c) => {

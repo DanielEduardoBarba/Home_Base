@@ -1177,6 +1177,24 @@ function buildAiBundle(homebase: HomebaseUsage, cursor: CursorAccount): AiUsageB
   };
 }
 
+type UsageOverviewFn = (opts?: {
+  force?: boolean;
+}) => Promise<{
+  homebase: HomebaseUsage;
+  cursor: CursorAccount;
+  ai: AiUsageBundle;
+  spending: CursorSpending;
+  projects: number;
+  generatedAt: number;
+}>;
+
+let usageOverviewOverride: UsageOverviewFn | null = null;
+
+/** Test hook: replace usageOverview (network-boundary stubbing in production path). */
+export function _setUsageOverviewForTests(fn: UsageOverviewFn | null): void {
+  usageOverviewOverride = fn;
+}
+
 export async function usageOverview(opts?: { force?: boolean }): Promise<{
   homebase: HomebaseUsage;
   cursor: CursorAccount;
@@ -1185,6 +1203,7 @@ export async function usageOverview(opts?: { force?: boolean }): Promise<{
   projects: number;
   generatedAt: number;
 }> {
+  if (usageOverviewOverride) return usageOverviewOverride(opts);
   const [homebase, cursor, spending] = await Promise.all([
     Promise.resolve(collectHomebaseUsage()),
     fetchCursorAccount(opts),
@@ -1198,4 +1217,53 @@ export async function usageOverview(opts?: { force?: boolean }): Promise<{
     projects: loadProjects().size,
     generatedAt: Date.now(),
   };
+}
+
+export type CursorUsageUnknown = {
+  status: "UNKNOWN";
+  reason: string;
+};
+
+export type CursorUsageStale = {
+  status: "stale";
+  stale: true;
+  timestamp: number;
+  spending: CursorSpending;
+};
+
+/**
+ * MCP/read helper: same payload as GET /api/usage via usageOverview().
+ * On fetch/auth failure → { status: "UNKNOWN", reason } — never a bare 0,
+ * never a cached value labeled current. A stale cache is returned only with
+ * its timestamp and stale:true.
+ */
+export async function cursorUsageGet(opts?: {
+  refresh?: boolean;
+}): Promise<
+  | Awaited<ReturnType<typeof usageOverview>>
+  | CursorUsageUnknown
+  | CursorUsageStale
+> {
+  const force = opts?.refresh === true;
+  try {
+    const overview = await usageOverview({ force });
+    if (!overview || typeof overview !== "object") {
+      return { status: "UNKNOWN", reason: "usage overview returned nothing" };
+    }
+    return overview;
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    // Prefer an explicitly stale cached spending snapshot over inventing 0.
+    const { peekCursorSpendingCache } = await import("./cursor_spending");
+    const cached = peekCursorSpendingCache();
+    if (cached?.data) {
+      return {
+        status: "stale",
+        stale: true as const,
+        timestamp: cached.at,
+        spending: cached.data,
+      };
+    }
+    return { status: "UNKNOWN", reason: reason || "usage fetch failed" };
+  }
 }

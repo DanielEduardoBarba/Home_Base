@@ -50,8 +50,12 @@ export function requireAdminMcp(args?: Record<string, unknown>): void {
 export const ADMIN_MCP_ONLY_TOOLS = new Set([
   "homebase_bot_chat_read",
   "homebase_bot_approvals_list",
+  "homebase_cursor_usage_get",
   "homebase_factory_floor_list",
   "homebase_factory_floor_get",
+  "homebase_factory_floor_create",
+  "homebase_factory_floor_start",
+  "homebase_factory_floor_advance",
   "homebase_factory_ledger_read",
   "homebase_factory_claims_read",
   "homebase_factory_claims_repair",
