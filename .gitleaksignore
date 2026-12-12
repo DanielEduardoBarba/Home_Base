@@ -21,3 +21,8 @@ effb2b7e61a7fad4920112535d60b2ab2d1d8de4:web/dist.unwritable.1791511197/assets/i
 7bf4b0b945ed1234785a2f0a06c286bf84fab3fc:server/test/unit/factory_settings.test.ts:github-pat:26
 e8c7f88eff399862d235976e0ad6e65f5a1eaf26:server/test/unit/factory_ledger.test.ts:generic-api-key:133
 e8c7f88eff399862d235976e0ad6e65f5a1eaf26:server/test/unit/factory_ledger.test.ts:github-pat:134
+ec6254a7d2444fa6412068f647509058bb5cc39a:qa/cloud-agents/markers.ts:private-key:10
+4d255041e59af2fea0cefe74e087c274ffc0de3c:server/test/unit/factory_ledger.test.ts:github-pat:143
+e8c7f88eff399862d235976e0ad6e65f5a1eaf26:server/test/unit/factory_ledger.test.ts:github-pat:157
+3f1c446eeb56b7df47367ea486082cb6e3ec6a5d:server/test/unit/lockout_recovery.test.ts:private-key:536
+ea844e1653b21d5a10ccff116b3459e3a2dbeed1:server/test/unit/lockout_recovery.test.ts:private-key:536

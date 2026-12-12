@@ -131,6 +131,46 @@ describe("cursor job git policy", () => {
     expect(unnamed).toContain("explicit non-protected branch");
   });
 
+  test("allowGitWrites job refuses push/commit on a protected branch", async () => {
+    const repo = initRepo();
+    const cur = execFileSync("git", ["branch", "--show-current"], {
+      cwd: repo,
+      encoding: "utf8",
+    }).trim();
+    if (cur !== "main") {
+      execFileSync("git", ["branch", "-M", "main"], { cwd: repo });
+    }
+    execFileSync("git", ["checkout", "-b", "feature/prot-guard"], { cwd: repo });
+    const h = harness();
+    const job = await startCursorJob({
+      projectId: "demo",
+      prompt: "write on feature only",
+      cwd: repo,
+      waitMs: 0,
+      source: "mcp",
+      allowGitWrites: true,
+      branch: "feature/prot-guard",
+    });
+    expect(job.status).toBe("running");
+    expect(job.namedBranch).toBe("feature/prot-guard");
+
+    const p = project(repo);
+    const pushMain = runGitAction(p, { action: "push", branch: "main" }, { surface: "gui" });
+    expect(pushMain.ok).toBe(false);
+    expect(pushMain.error || "").toMatch(/refusing git writes on protected branch main/i);
+
+    execFileSync("git", ["checkout", "main"], { cwd: repo });
+    writeFileSync(join(repo, "prot-blocked.txt"), "nope\n");
+    const commitMain = runGitAction(
+      p,
+      { action: "commit", message: "blocked on main", stageAll: true },
+      { surface: "gui" },
+    );
+    expect(commitMain.ok).toBe(false);
+    expect(commitMain.error || "").toMatch(/refusing git writes on protected branch main/i);
+    h.release(job.chatId);
+  });
+
   test("git status lists stashes and does not pop them", () => {
     const repo = initRepo();
     writeFileSync(join(repo, "wip.txt"), "wip\n");

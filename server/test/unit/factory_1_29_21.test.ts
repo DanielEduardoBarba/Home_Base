@@ -3,7 +3,7 @@
  * finish-time git drift, timeout helper, and DEFAULT_BRANCH / allowGitWrites.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -39,6 +39,10 @@ import { addFactoryBot } from "../../src/factory/bots";
 import { createFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _resetLedgerForTests } from "../../src/factory/ledger";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
+import {
+  _setOperatorCmdRunnerForTests,
+  type OperatorCmdResult,
+} from "../../src/operator_git_env";
 
 const actor = { type: "human" as const, id: "dan" };
 const dirs: string[] = [];
@@ -62,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   _resetCursorJobsForTests();
   _setCursorJobDepsForTests(null);
+  _setOperatorCmdRunnerForTests(null);
   _setAgentFactoryForTests(null);
   _setFactoryInstanceForTests(null);
   process.env.PATH = savedPath;
@@ -72,6 +77,23 @@ afterEach(() => {
   delete process.env.CURSOR_API_KEY;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+/** Put a failing `git` first on PATH. Call only after real-git repo setup. */
+function installFakeGitOnPath(): void {
+  const dir = mkdtempSync(join(tmpdir(), "hb-fake-git-"));
+  dirs.push(dir);
+  writeFileSync(
+    join(dir, "git"),
+    "#!/bin/sh\necho 'fake git refused' >&2\nexit 1\n",
+    { mode: 0o755 },
+  );
+  chmodSync(join(dir, "git"), 0o755);
+  process.env.PATH = `${dir}:${process.env.PATH || ""}`;
+}
+
+function realGit(cwd: string, args: string[]): void {
+  execFileSync("/usr/bin/git", args, { cwd });
+}
 
 function initRepo(branch = "main"): string {
   const dir = mkdtempSync(join(tmpdir(), "hb-121-"));
@@ -837,5 +859,101 @@ describe("1.29.21 fail-closed git snapshot", () => {
     });
     expect(job.status).toBe("needs_you");
     expect(job.error || "").toMatch(/Git snapshot failed/i);
+  });
+
+  test("fake git on PATH at job start ends needs_you, not done", async () => {
+    const repo = initRepo();
+    writeGitleaks("clean");
+    stubRunnerHarness(repo);
+    installFakeGitOnPath();
+    const job = await startCursorJob({
+      projectId: "demo",
+      prompt: "Start with broken git",
+      cwd: repo,
+      waitMs: 0,
+      source: "mcp",
+    });
+    expect(job.status).toBe("needs_you");
+    expect(job.status).not.toBe("done");
+    expect(job.error || "").toMatch(/Git snapshot failed/i);
+  });
+
+  test("fake git on PATH at finish ends needs_you, not done", async () => {
+    const repo = initRepo();
+    writeGitleaks("clean");
+    const h = stubRunnerHarness(repo);
+    const job = await startCursorJob({
+      projectId: "demo",
+      prompt: "Finish with broken git",
+      cwd: repo,
+      waitMs: 0,
+      source: "mcp",
+    });
+    expect(job.status).toBe("running");
+    expect(job.gitStart?.head).toBeTruthy();
+    installFakeGitOnPath();
+    await h.finish(job.chatId);
+    await Bun.sleep(80);
+    const done = getCursorJob(job.id)!;
+    expect(done.status).toBe("needs_you");
+    expect(done.status).not.toBe("done");
+    expect(done.error || "").toMatch(/Git snapshot failed/i);
+  });
+
+  test("gitList for-each-ref failure fails closed at start (not empty snapshot)", async () => {
+    const repo = initRepo();
+    writeGitleaks("clean");
+    stubRunnerHarness(repo);
+    _setOperatorCmdRunnerForTests((cmd, args, opts): OperatorCmdResult => {
+      if (cmd === "git" && args[0] === "for-each-ref") {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "for-each-ref boom",
+          argv: [cmd, ...args],
+        };
+      }
+      const bin = cmd === "git" ? "/usr/bin/git" : cmd;
+      const r = spawnSync(bin, args, {
+        cwd: opts?.cwd,
+        encoding: "utf8",
+        timeout: opts?.timeoutMs || 8_000,
+      });
+      return {
+        code: r.status,
+        stdout: r.stdout || "",
+        stderr: r.stderr || "",
+        argv: [cmd, ...args],
+      };
+    });
+    const job = await startCursorJob({
+      projectId: "demo",
+      prompt: "gitList must not swallow",
+      cwd: repo,
+      waitMs: 0,
+      source: "mcp",
+    });
+    expect(job.status).toBe("needs_you");
+    expect(job.gitStart).toBeUndefined();
+    expect(job.error || "").toMatch(/Git snapshot failed/i);
+    expect(job.error || "").toMatch(/for-each-ref|failed/i);
+  });
+
+  test("currentBranchName git error yields empty branch, not development_grok", async () => {
+    const repo = initRepo("feature/name-fail");
+    writeGitleaks("clean");
+    // Detached HEAD → abbrev-ref is HEAD → currentBranchName returns "".
+    realGit(repo, ["checkout", "--detach", "HEAD"]);
+    const h = stubRunnerHarness(repo);
+    const job = await startCursorJob({
+      projectId: "demo",
+      prompt: "branch name fail-closed",
+      cwd: repo,
+      waitMs: 0,
+      source: "mcp",
+    });
+    expect(job.branch).toBe("");
+    expect(job.branch).not.toBe("development_grok");
+    await h.finish(job.chatId);
   });
 });
