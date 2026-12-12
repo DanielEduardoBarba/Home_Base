@@ -736,6 +736,8 @@ function syncPendingFromJob(job: CursorJob, auth?: string): void {
       error: job.error,
       branch: job.branch,
       chatId: job.chatId,
+      model: job.model,
+      usage: job.usage,
     });
   } catch (e) {
     appendTrace(
@@ -804,6 +806,7 @@ async function deliverWebhook(job: CursorJob): Promise<void> {
           commit: job.commit,
           error: job.error,
           branch: job.branch,
+          model: job.model,
           startedAt: job.startedAt,
           finishedAt: job.finishedAt,
           ...(recursiveByJob.has(job.id)
@@ -1920,8 +1923,9 @@ function synthesizeRecoveredJob(
     chatId: rec.chatId || existing?.chatId || "",
     status,
     prompt: existing?.prompt || "",
-    model: existing?.model || "",
+    model: rec.model || existing?.model || "",
     mode: existing?.mode || "",
+    usage: rec.usage ?? existing?.usage,
     cwd: existing?.cwd || "",
     branch: rec.branch || existing?.branch || "",
     summary:

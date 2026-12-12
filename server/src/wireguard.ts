@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "./auth";
-import { RUNTIME_DIR, bindPort, ensureRuntimeDirs } from "./config";
+import { RUNTIME_DIR, bindPort, currentRuntimeDir, ensureRuntimeDirs } from "./config";
 import { installDistroPackage } from "./distro_install";
 import type { RouteClientConfig, RouteStatus } from "./remote_routes";
 import { tailnetHost } from "./tailscale";
@@ -73,7 +73,7 @@ export type WgState = {
 };
 
 function stateDir(): string {
-  return join(RUNTIME_DIR, "wireguard");
+  return join(currentRuntimeDir(), "wireguard");
 }
 
 function clientsDir(): string {

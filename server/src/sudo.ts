@@ -17,19 +17,31 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { RUNTIME_DIR, ensureRuntimeDirs, bindPort } from "./config";
+import { RUNTIME_DIR, currentRuntimeDir, ensureRuntimeDirs, bindPort } from "./config";
 import { ensureHookSecret } from "./approvals";
 import { appendTrace } from "./trace";
 
 /** Final askpass mode after the seat grant: owner rwx, group rx, nothing for other. */
 export const ASKPASS_MODE = 0o750;
 
-const PASS_PATH = join(RUNTIME_DIR, "sudo_askpass.pass");
-const META_PATH = join(RUNTIME_DIR, "sudo_askpass.meta");
-const PENDING_PATH = join(RUNTIME_DIR, "sudo_askpass.pending");
-const ASKPASS_PATH = join(RUNTIME_DIR, "sudo-askpass");
-const KEY_PATH = join(RUNTIME_DIR, "sudo_vault.key");
-const PERSIST_PATH = join(RUNTIME_DIR, "sudo_vault.enc");
+function passPath(): string {
+  return join(currentRuntimeDir(), "sudo_askpass.pass");
+}
+function metaPath(): string {
+  return join(currentRuntimeDir(), "sudo_askpass.meta");
+}
+function pendingPath(): string {
+  return join(currentRuntimeDir(), "sudo_askpass.pending");
+}
+function askpassFile(): string {
+  return join(currentRuntimeDir(), "sudo-askpass");
+}
+function keyPath(): string {
+  return join(currentRuntimeDir(), "sudo_vault.key");
+}
+function persistPath(): string {
+  return join(currentRuntimeDir(), "sudo_vault.enc");
+}
 const DEFAULT_TTL = 600;
 
 type Meta = { expiresAt: number; sessionOnly?: boolean };
@@ -51,9 +63,9 @@ let pending: SudoPending | null = null;
 const releaseState = new Map<string, "allow" | "deny">();
 
 function loadMeta(): Meta | null {
-  if (!existsSync(META_PATH)) return null;
+  if (!existsSync(metaPath())) return null;
   try {
-    const raw = readFileSync(META_PATH, "utf8").trim();
+    const raw = readFileSync(metaPath(), "utf8").trim();
     if (/^\d+(\.\d+)?$/.test(raw)) return { expiresAt: Number(raw) };
     return JSON.parse(raw) as Meta;
   } catch {
@@ -64,13 +76,13 @@ function loadMeta(): Meta | null {
 function vaultKey(): Buffer {
   ensureRuntimeDirs();
   mkdirSync(RUNTIME_DIR, { recursive: true });
-  if (existsSync(KEY_PATH)) {
-    const raw = readFileSync(KEY_PATH);
+  if (existsSync(keyPath())) {
+    const raw = readFileSync(keyPath());
     if (raw.length >= 32) return raw.subarray(0, 32);
   }
   const key = randomBytes(32);
-  writeFileSync(KEY_PATH, key, { mode: 0o600 });
-  chmodSync(KEY_PATH, 0o600);
+  writeFileSync(keyPath(), key, { mode: 0o600 });
+  chmodSync(keyPath(), 0o600);
   return key;
 }
 
@@ -119,8 +131,8 @@ function purgeIfExpired(): void {
   if (!meta) return;
   if (Date.now() / 1000 >= meta.expiresAt) {
     try {
-      if (existsSync(PASS_PATH)) unlinkSync(PASS_PATH);
-      if (existsSync(META_PATH)) unlinkSync(META_PATH);
+      if (existsSync(passPath())) unlinkSync(passPath());
+      if (existsSync(metaPath())) unlinkSync(metaPath());
     } catch {
       /* ignore */
     }
@@ -131,13 +143,13 @@ function purgeIfExpired(): void {
 const PENDING_MAX_AGE_SEC = 150;
 
 function readPendingFile(): SudoPending | null {
-  if (!existsSync(PENDING_PATH)) return null;
+  if (!existsSync(pendingPath())) return null;
   try {
-    const req = JSON.parse(readFileSync(PENDING_PATH, "utf8")) as SudoPending;
+    const req = JSON.parse(readFileSync(pendingPath(), "utf8")) as SudoPending;
     const at = Number(req?.at || 0);
     if (at > 0 && Date.now() / 1000 - at > PENDING_MAX_AGE_SEC) {
       try {
-        unlinkSync(PENDING_PATH);
+        unlinkSync(pendingPath());
       } catch {
         /* ignore */
       }
@@ -151,22 +163,22 @@ function readPendingFile(): SudoPending | null {
 
 function writeSessionCipher(password: string, ttlSec: number): void {
   const blob = encryptSecret(password);
-  writeFileSync(PASS_PATH, blob, { mode: 0o600 });
-  chmodSync(PASS_PATH, 0o600);
+  writeFileSync(passPath(), blob, { mode: 0o600 });
+  chmodSync(passPath(), 0o600);
   const expiresAt = Date.now() / 1000 + Math.max(30, ttlSec);
   writeFileSync(
-    META_PATH,
+    metaPath(),
     JSON.stringify({ expiresAt, sessionOnly: true }),
     { mode: 0o600 },
   );
-  chmodSync(META_PATH, 0o600);
+  chmodSync(metaPath(), 0o600);
 }
 
 function readSessionPassword(): string | null {
   purgeIfExpired();
-  if (!existsSync(PASS_PATH) || !existsSync(META_PATH)) return null;
+  if (!existsSync(passPath()) || !existsSync(metaPath())) return null;
   try {
-    const blob = readFileSync(PASS_PATH, "utf8");
+    const blob = readFileSync(passPath(), "utf8");
     // Legacy plaintext fallback (pre-encrypt installs)
     if (!blob.trim().startsWith("{")) {
       return blob;
@@ -218,7 +230,7 @@ export function askpassMatchesIntent(st: { mode: number; uid: number; gid: numbe
   if (!seat) return mode === 0o700;
   if (st.gid !== seat.gid) return false;
   if (mode === ASKPASS_MODE) return true;
-  return mode === 0o700 && aclGrantsUserRx(ASKPASS_PATH, seat.user);
+  return mode === 0o700 && aclGrantsUserRx(askpassFile(), seat.user);
 }
 
 /** Resolve seat login without importing shell_env (avoids circular sudo import). */
@@ -308,9 +320,9 @@ function syncPendingFromDisk(): SudoPending | null {
 /** Install / refresh the SUDO_ASKPASS helper (safe to call often). */
 export function ensureAskpass(): string {
   ensureRuntimeDirs();
-  mkdirSync(RUNTIME_DIR, { recursive: true });
+  mkdirSync(currentRuntimeDir(), { recursive: true });
   // Must exist before askpass runs — empty SECRET_FILE → every release is 403.
-  const secretPath = join(RUNTIME_DIR, "hook_secret");
+  const secretPath = join(currentRuntimeDir(), "hook_secret");
   ensureHookSecret();
   const port = String(bindPort() || process.env.HOMEBASE_PORT || "8888");
   // Askpass never prints the password itself from disk plaintext —
@@ -318,7 +330,7 @@ export function ensureAskpass(): string {
   const script = `#!/bin/sh
 # Home Base SUDO_ASKPASS — written by homebased; do not edit.
 set -eu
-PENDING_FILE=${JSON.stringify(PENDING_PATH)}
+PENDING_FILE=${JSON.stringify(pendingPath())}
 SECRET_FILE=${JSON.stringify(secretPath)}
 PORT=${JSON.stringify(port)}
 PROMPT=\${1:-"[sudo] password required"}
@@ -373,14 +385,14 @@ print("homebase: sudo password not provided in time (use Chat sudo card)", file=
 raise SystemExit(1)
 PY
 `;
-  writeFileSync(ASKPASS_PATH, script, { mode: 0o700 });
-  chmodWarned(ASKPASS_PATH, 0o700, "sudo-askpass");
-  grantSeatAskpassAccess([ASKPASS_PATH, secretPath]);
-  return ASKPASS_PATH;
+  writeFileSync(askpassFile(), script, { mode: 0o700 });
+  chmodWarned(askpassFile(), 0o700, "sudo-askpass");
+  grantSeatAskpassAccess([askpassFile(), secretPath]);
+  return askpassFile();
 }
 
 /** True when seat user can execute askpass and read the matching hook secret. */
-export function askpassUsableBySeat(path = ASKPASS_PATH): boolean {
+export function askpassUsableBySeat(path = askpassFile()): boolean {
   try {
     if (!existsSync(path)) return false;
     accessSync(path, fsConstants.X_OK | fsConstants.R_OK);
@@ -398,7 +410,7 @@ export function askpassUsableBySeat(path = ASKPASS_PATH): boolean {
 
 export function askpassPath(): string {
   ensureAskpass();
-  return ASKPASS_PATH;
+  return askpassFile();
 }
 
 export function sudoAskpassEnv(): Record<string, string> {
@@ -410,7 +422,7 @@ export function sudoAskpassEnv(): Record<string, string> {
 }
 
 export function hasPersistentVault(): boolean {
-  return existsSync(PERSIST_PATH);
+  return existsSync(persistPath());
 }
 
 export function sudoStatus(): Record<string, unknown> {
@@ -460,8 +472,8 @@ export async function requestSudoPrompt(opts: {
   };
   pending = req;
   try {
-    writeFileSync(PENDING_PATH, JSON.stringify(req) + "\n", { mode: 0o600 });
-    chmodSync(PENDING_PATH, 0o600);
+    writeFileSync(pendingPath(), JSON.stringify(req) + "\n", { mode: 0o600 });
+    chmodSync(pendingPath(), 0o600);
   } catch {
     /* ignore */
   }
@@ -530,8 +542,8 @@ export function setPersistentSudo(password: string): Record<string, unknown> {
   mkdirSync(RUNTIME_DIR, { recursive: true });
   ensureAskpass();
   const blob = encryptSecret(password);
-  writeFileSync(PERSIST_PATH, blob + "\n", { mode: 0o600 });
-  chmodSync(PERSIST_PATH, 0o600);
+  writeFileSync(persistPath(), blob + "\n", { mode: 0o600 });
+  chmodSync(persistPath(), 0o600);
   // Also warm short session cache for convenience after explicit set.
   writeSessionCipher(password, DEFAULT_TTL);
   const armed = armPendingAskpass();
@@ -540,7 +552,7 @@ export function setPersistentSudo(password: string): Record<string, unknown> {
 
 export function clearPersistentSudo(): { ok: boolean } {
   try {
-    if (existsSync(PERSIST_PATH)) unlinkSync(PERSIST_PATH);
+    if (existsSync(persistPath())) unlinkSync(persistPath());
   } catch {
     /* ignore */
   }
@@ -550,7 +562,7 @@ export function clearPersistentSudo(): { ok: boolean } {
 export function clearSudo(): { ok: boolean } {
   pending = null;
   releaseState.clear();
-  for (const p of [PASS_PATH, META_PATH, PENDING_PATH]) {
+  for (const p of [passPath(), metaPath(), pendingPath()]) {
     try {
       if (existsSync(p)) unlinkSync(p);
     } catch {
@@ -576,8 +588,8 @@ export function allowSudoUse(id?: string): Record<string, unknown> {
   const req = syncPendingFromDisk();
   const rid = id || req?.id || "";
   let password = readSessionPassword();
-  if (!password && existsSync(PERSIST_PATH)) {
-    password = decryptSecret(readFileSync(PERSIST_PATH, "utf8"));
+  if (!password && existsSync(persistPath())) {
+    password = decryptSecret(readFileSync(persistPath(), "utf8"));
   }
   if (!password) {
     return {
@@ -597,7 +609,7 @@ export function denySudoUse(id?: string): Record<string, unknown> {
   markRelease(rid, "deny");
   pending = null;
   try {
-    if (existsSync(PENDING_PATH)) unlinkSync(PENDING_PATH);
+    if (existsSync(pendingPath())) unlinkSync(pendingPath());
   } catch {
     /* ignore */
   }
@@ -624,7 +636,7 @@ export function releaseSudoPassword(opts: {
       releaseState.delete(rid);
       pending = null;
       try {
-        if (existsSync(PENDING_PATH)) unlinkSync(PENDING_PATH);
+        if (existsSync(pendingPath())) unlinkSync(pendingPath());
       } catch {
         /* ignore */
       }
@@ -653,7 +665,7 @@ export function releaseSudoPassword(opts: {
  */
 export function sudoVaultFingerprint(): string {
   const parts: string[] = [];
-  for (const p of [KEY_PATH, ASKPASS_PATH]) {
+  for (const p of [keyPath(), askpassFile()]) {
     if (!existsSync(p)) {
       parts.push(`${p}:missing`);
       continue;

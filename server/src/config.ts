@@ -81,6 +81,12 @@ loadDotEnv(join(ROOT, ".env"));
 export const RUNTIME_DIR = resolve(
   process.env.HOMEBASE_RUNTIME || join(ROOT, ".runtime"),
 );
+
+/** Runtime dir for this call. Tests set HOMEBASE_RUNTIME in setup; production keeps the value captured at boot. */
+export function currentRuntimeDir(): string {
+  const env = (process.env.HOMEBASE_RUNTIME || "").trim();
+  return env ? resolve(env) : RUNTIME_DIR;
+}
 export const CONFIG_DIR = join(ROOT, "config");
 export const PROJECTS_PATH = resolve(
   process.env.HOMEBASE_PROJECTS || join(CONFIG_DIR, "projects.json"),

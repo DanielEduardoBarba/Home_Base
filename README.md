@@ -174,6 +174,7 @@ The floor owner repairs it with `POST /api/factory/floors/:id/claims/repair` (co
 - **1.29.16:** a WireGuard client DNS fallback to public resolvers is traced. A failed resolver-hook removal or config mode change is warned.
 - **1.29.17:** chat SDK workers are not wrapped in bwrap when setpriv drops to the seat user, and the Settings Cursor key is preferred over a stale env key.
 - **1.29.18:** askpass accepts the seat grant mode, a dropped user cannot read the vault files, and the Cursor key import script takes paths from flags or env and does not print a key fragment. Recursive stays off unless a caller opts in. A Cursor job stores the CLI token usage on the run and in the webhook (`usage.inputTokens`, `usage.outputTokens`, `usage.totalTokens`, and `model`).
+- **1.29.19:** askpass tests use a group the runner belongs to and a private runtime, the key-import hint stores no key characters, and a boot-replayed callback still carries token usage.
 - Production / WireGuard host / View (X11) are **Linux-first**
 - View/Vision: X11 on older Ubuntu; Ubuntu 26+ Wayland via XWayland (same worker)
 - Intended access: VPN or Cloudflare — not open internet without a password

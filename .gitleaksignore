@@ -1,0 +1,10 @@
+# Placeholder secrets in server/test/unit fixtures. History is unchanged.
+9ad57fc4a4f7d6d8517f4bd29ead8d07fd87b59c:server/test/unit/recursive_followups.test.ts:generic-api-key:310
+a8346de7d076904fe7b6c524015211455347c8ab:server/test/unit/recursive_followups.test.ts:stripe-access-token:296
+f05d0b70e6270c2c023832b39da24b320b803df3:server/test/unit/bot_med_fixes.test.ts:stripe-access-token:39
+f05d0b70e6270c2c023832b39da24b320b803df3:server/test/unit/bot_med_fixes.test.ts:gcp-api-key:38
+f05d0b70e6270c2c023832b39da24b320b803df3:server/test/unit/bot_med_fixes.test.ts:aws-access-token:37
+49a0528f2acb6f420053fd7a2479cbad14460c19:server/test/unit/bot_clone.test.ts:generic-api-key:18
+6e74f5892066601fa04c370685c494b8e4c51782:server/test/unit/bots.test.ts:stripe-access-token:272
+ef87e43a9f1118149e7fecc1c0dd7651a962105f:server/test/unit/callback_auth_r8b.test.ts:generic-api-key:213
+3f1c446eeb56b7df47367ea486082cb6e3ec6a5d:server/test/unit/lockout_recovery.test.ts:generic-api-key:531

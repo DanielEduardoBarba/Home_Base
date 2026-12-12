@@ -10,18 +10,28 @@ import { RUNTIME_DIR } from "../../src/config";
 import { ensureVaultKey, setCursorApiKey, vaultKeyFilePath } from "../../src/secrets_vault";
 import { argvWithVaultHide } from "../../src/vault_hide";
 
+function sudoShim(): boolean {
+  const probe = spawnSync("sudo", ["-n", "true"], { encoding: "utf8" });
+  return `${probe.stdout || ""}${probe.stderr || ""}`.includes("hb-stub-refused");
+}
+
+const sudoIsStub = process.getuid?.() !== 0 && sudoShim();
+
 function readAsDropped(path: string): { status: number | null; stdout: string; stderr: string } {
   const argv = argvWithVaultHide(
     ["cat", path],
     ["setpriv", "--reuid=nobody", "--regid=65534", "--init-groups", "--"],
   );
   expect(argv.some((part) => part.includes("bwrap"))).toBe(false);
-  const res = spawnSync("sudo", ["-n", ...argv], { encoding: "utf8" });
+  const root = process.getuid?.() === 0;
+  const res = root
+    ? spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8" })
+    : spawnSync("sudo", ["-n", ...argv], { encoding: "utf8" });
   return { status: res.status, stdout: res.stdout || "", stderr: res.stderr || "" };
 }
 
 describe("a privilege drop cannot read the vault", () => {
-  test("nobody cannot read the vault key or the cursor key file", () => {
+  test.skipIf(sudoIsStub)("nobody cannot read the vault key or the cursor key file (skipped when sudo is the hb-stub-refused shim)", () => {
     const key = ensureVaultKey();
     expect(key.length).toBe(32);
     setCursorApiKey("crsr_test_not_a_real_key_0000");

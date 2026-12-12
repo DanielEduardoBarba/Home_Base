@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -61,6 +61,12 @@ function isUnderTmp(path: string): boolean {
   const tmp = resolve(tmpdir());
   return root === tmp || root.startsWith(`${tmp}${sep}`);
 }
+
+beforeEach(() => {
+  const dir = mkdtempSync(join(tmpdir(), "hb-wg-rt-"));
+  tempDirs.push(dir);
+  process.env.HOMEBASE_RUNTIME = dir;
+});
 
 afterEach(() => {
   _setTunnelDnsProbeForTests(null);
@@ -171,7 +177,7 @@ describe("wireguard helpers", () => {
 });
 
 function requireIsolatedRuntime(): string {
-  const root = resolve(RUNTIME_DIR);
+  const root = resolve(process.env.HOMEBASE_RUNTIME || RUNTIME_DIR);
   const tmp = resolve(tmpdir());
   if (!isUnderTmp(root)) {
     throw new Error(

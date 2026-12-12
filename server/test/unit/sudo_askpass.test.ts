@@ -8,7 +8,7 @@ process.env.HOMEBASE_PORT = "18080";
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { ensureHookSecret, verifySecret } from "../../src/approvals";
-import { RUNTIME_DIR } from "../../src/config";
+import { currentRuntimeDir } from "../../src/config";
 import {
   ensureAskpass,
   releaseSudoPassword,
@@ -32,7 +32,7 @@ describe("sudo askpass vault feed", () => {
 
     const askpass = ensureAskpass();
     const body = readFileSync(askpass, "utf8");
-    const secretPath = join(RUNTIME_DIR, "hook_secret");
+    const secretPath = join(currentRuntimeDir(), "hook_secret");
     expect(body.includes(secretPath)).toBe(true);
     expect(body.includes("/api/internal/sudo-release")).toBe(true);
     expect(readFileSync(secretPath, "utf8").trim()).toBe(secret);

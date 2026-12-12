@@ -15,6 +15,7 @@ import {
 import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { decryptSecret, encryptSecret } from "./secrets_vault";
+import { parseStoredJobUsage } from "./cursor_job_usage";
 
 export const PENDING_CALLBACKS_PATH = join(
   RUNTIME_DIR,
@@ -55,6 +56,15 @@ export type PendingCallbackRecord = {
   error?: string;
   branch?: string;
   chatId?: string;
+  /** Job model, kept so a boot replay still names the model. */
+  model?: string;
+  /** CLI token counts, kept so a boot replay still sends usage. */
+  usage?: {
+    inputTokens: number | null;
+    outputTokens: number | null;
+    totalTokens: number | null;
+    model: string | null;
+  };
   /** Delivery bookkeeping — survives across attempts until success/final fail. */
   attempts: number;
   lastAttemptAt?: number;
@@ -159,6 +169,8 @@ function normalizePending(r: PendingCallbackRecord): PendingCallbackRecord {
     error: typeof r.error === "string" ? r.error : undefined,
     branch: typeof r.branch === "string" ? r.branch : undefined,
     chatId: typeof r.chatId === "string" ? r.chatId : undefined,
+    model: typeof r.model === "string" ? r.model : undefined,
+    usage: parseStoredJobUsage(r.usage),
     attempts,
     lastAttemptAt:
       r.lastAttemptAt != null ? Number(r.lastAttemptAt) : undefined,
@@ -200,6 +212,8 @@ export function persistPendingCallback(input: {
   error?: string;
   branch?: string;
   chatId?: string;
+  model?: string;
+  usage?: PendingCallbackRecord["usage"];
 }): void {
   const auth = String(input.auth || "").trim();
   const existing = loadPendingFile().find((r) => r.jobId === String(input.jobId));
@@ -218,6 +232,8 @@ export function persistPendingCallback(input: {
     error: input.error ?? existing?.error,
     branch: input.branch ?? existing?.branch,
     chatId: input.chatId ?? existing?.chatId,
+    model: input.model ?? existing?.model,
+    usage: input.usage ?? existing?.usage,
     attempts: existing?.attempts ?? 0,
     lastAttemptAt: existing?.lastAttemptAt,
     lastStatusCode: existing?.lastStatusCode,
@@ -247,6 +263,8 @@ export function updatePendingCallback(
       | "error"
       | "branch"
       | "chatId"
+      | "model"
+      | "usage"
       | "attempts"
       | "lastAttemptAt"
       | "lastStatusCode"

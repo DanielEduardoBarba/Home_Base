@@ -105,8 +105,7 @@ if (existsSync(devKeyPath) && readFileSync(devKeyPath).length === 32) {
   writeFileSync(devKeyPath, devKey, { mode: 0o600 });
 }
 writeFileSync(join(devRuntime, "cursor_api_key.enc"), encrypt(devKey, plain), { mode: 0o600 });
-const hint = plain.slice(0, 4) + "••••" + plain.slice(-4);
-writeFileSync(join(devRuntime, "cursor_api_key.hint"), hint, { mode: 0o600 });
+writeFileSync(join(devRuntime, "cursor_api_key.hint"), "••••••••", { mode: 0o600 });
 chmodSync(join(devRuntime, "cursor_api_key.enc"), 0o600);
 chmodSync(join(devRuntime, "cursor_api_key.hint"), 0o600);
 if (owner) spawnSync("chown", ["-R", owner, devRuntime], { stdio: "ignore" });
