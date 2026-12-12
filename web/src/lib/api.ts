@@ -823,7 +823,8 @@ export const api = {
         iface: string
         listenPort: number
         endpoint: string
-        lanHost: string
+        publicHost?: string
+        lanHost?: string
         lanCidr: string
         vpnCidr: string
         serverAddress: string
@@ -840,10 +841,14 @@ export const api = {
         lanHost: string | null
         vpnHost: string | null
         publicIp: string | null
+        publicEndpoint: string | null
+        publicEndpointSource: 'configured' | null
+        publicEndpointError: string | null
         suggestedEndpoint: string | null
         outboundIface: string | null
         lanCidr: string | null
         dns: string
+        reachabilityHint: string | null
       }
       portForward: {
         proto: string

@@ -22,6 +22,8 @@ __pycache__/
 web/node_modules/
 server/node_modules/
 web/dist/
+web/dist.unwritable.*/
+dist.unwritable.*/
 web/out/
 web/.next/
 web/test-results/

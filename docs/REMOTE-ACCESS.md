@@ -42,7 +42,7 @@ Home Base owns `wg0` only.
 - Creating or downloading a client config registers that peer with `wg set`, writes `wg0.conf`, and writes the state file. If `wg set` fails, the config is not returned.
 - Daemon start runs `wg syncconf` so live peers match the conf.
 - Listen port is UDP **51820**. A leftover 51821 is rewritten to 51820 on reconcile.
-- A client config's Endpoint is the Tailscale MagicDNS name while Tailscale is up, and the home LAN address otherwise. Home Base does not look up the public IP.
+- A client config's Endpoint is only the public hostname or address saved in WireGuard settings. Home Base does not look up a public IP, and it does not use the LAN address or a Tailscale name unless that is the value saved there. Until it is set, no client config or QR is issued.
 - The health panel shows the server key fingerprint, the port, and each peer's last handshake and rx/tx, plus a mismatch when conf, state, and the live interface disagree.
 - The server `wg0` `[Interface]` never contains `DNS=`. `wg-quick` would replace the laptop's resolver. On enable or repair, a leftover `DNS=` line is deleted and the resolvconf / systemd-resolved hook for that interface is removed. homebased is not restarted.
 - A client config sets `DNS` to the WireGuard address only when something accepts port 53 there. Otherwise it uses `1.1.1.1, 8.8.8.8`. The line is omitted only when the caller passes no resolvers.
@@ -51,11 +51,11 @@ Peers that are already in `wg0.conf` are imported into state. They are not dropp
 
 A handshake fails when the server key was regenerated and the phone configs were handed out without those peers registered in `wg0.conf` and on the live interface. Home Base now registers the peer with `wg set` before it returns a config, and daemon start runs `wg syncconf`. Do not publish the server public key, and do not copy peer public keys into the repo. Listen port is UDP **51820**. Notes that moved the server to 51821 are obsolete.
 
-If WireGuard rx stays 0 while the phone tx climbs, the packet is not reaching the laptop. That is the path, not the keys. Use Tailscale. Do not add a port forward, and do not turn on a DMZ. An example client endpoint on the LAN is `192.0.2.10:51820`. A documentation public address, if one is ever written down, is `203.0.113.10`. Neither is this computer.
+If WireGuard rx stays 0 while the phone tx climbs, the packet is not reaching the laptop. That is the path, not the keys. UDP 51820 has to be reachable from the internet, or use Tailscale. Nothing here assumes a port forward. An example saved public endpoint is `203.0.113.10:51820`. `192.0.2.10` is a documentation LAN address and is not a client Endpoint. Neither is this computer.
 
 ## No router changes
 
-Tailscale is the VPN from outside the house. Do not add a port forward. Do not turn on a DMZ. WireGuard is for the home LAN. When Tailscale is connected, a WireGuard client config uses the MagicDNS name (or the 100.x address) so that tunnel can ride Tailscale. It is not a second path from the public internet. Cloudflare only publishes an HTTPS name. It is not a fallback when Tailscale is down.
+Tailscale is the VPN from outside the house when UDP 51820 is not reachable from the internet. Do not add a port forward. Do not turn on a DMZ. A WireGuard client config uses only the public hostname or address saved in settings. It does not fall back to the LAN address or to MagicDNS. Cloudflare only publishes an HTTPS name. It is not a fallback when Tailscale is down.
 
 ## Coexistence
 

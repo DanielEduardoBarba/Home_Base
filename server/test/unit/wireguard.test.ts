@@ -13,6 +13,7 @@ const savedEnv = {
 
 const {
   _setTunnelDnsProbeForTests,
+  PUBLIC_ENDPOINT_PROMPT,
   buildClientConf,
   buildServerConf,
   getWireguardClientConfig,
@@ -26,7 +27,10 @@ const {
   stripInterfaceDns,
 } = await import("../../src/wireguard");
 const { RUNTIME_DIR } = await import("../../src/config");
+const { _setLanHostForTests } = await import("../../src/network");
 const { listTrace } = await import("../../src/trace");
+
+const FAKE_WG_PRIVATE_KEY = "not-a-real-wireguard-private-key";
 
 const PUBLIC_DNS_FALLBACK = "WireGuard client DNS fell back to public resolvers";
 const HOOK_NOT_CLEARED = "resolver hook was not cleared";
@@ -68,6 +72,7 @@ beforeEach(() => {
 
 afterEach(() => {
   _setTunnelDnsProbeForTests(null);
+  _setLanHostForTests(null);
   if (savedPath !== undefined) {
     process.env.PATH = savedPath;
     savedPath = undefined;
@@ -102,7 +107,7 @@ describe("wireguard helpers", () => {
       d: 0,
       prefix: 24,
     });
-    expect(lanCidrFromHost("192.168.0.201")).toBe("192.168.0.0/24");
+    expect(lanCidrFromHost("192.0.2.201")).toBe("192.0.2.0/24");
   });
 
   test("nextClientAddress skips used hosts", () => {
@@ -142,11 +147,11 @@ describe("wireguard helpers", () => {
       serverPublicKey: "SERVERPUB",
       endpoint: "192.0.2.1:51820",
       vpnCidr: "10.6.0.0/24",
-      lanCidr: "192.168.0.0/24",
+      lanCidr: "198.51.100.0/24",
     });
     expect(conf).toContain("PrivateKey = CLIENTPRIV");
     expect(conf).toContain("Endpoint = 192.0.2.1:51820");
-    expect(conf).toContain("AllowedIPs = 10.6.0.0/24, 192.168.0.0/24");
+    expect(conf).toContain("AllowedIPs = 10.6.0.0/24, 198.51.100.0/24");
     expect(conf).toContain("PersistentKeepalive = 25");
   });
 
@@ -192,7 +197,7 @@ function seedPeer(overrides: Record<string, unknown> = {}): void {
   // Fixed test key; getWireguardClientConfig derives the server public key from it via wg pubkey.
   writeFileSync(
     join(wgDir, "wg0.conf"),
-    "[Interface]\nPrivateKey = wM8Zkf+oRlp9wa5/HDSRIOMfy2ojFf0FA5DGm5SKAEc=\n",
+    `[Interface]\nPrivateKey = ${FAKE_WG_PRIVATE_KEY}\n`,
   );
   mkdirSync(join(dir, "clients"), { recursive: true });
   writeFileSync(
@@ -202,9 +207,9 @@ function seedPeer(overrides: Record<string, unknown> = {}): void {
       listenPort: 51820,
       vpnCidr: "10.6.0.0/24",
       serverAddress: "10.6.0.1/24",
-      endpoint: "192.0.2.10:51820",
-      lanCidr: "192.168.0.0/24",
-      lanHost: "192.168.0.201",
+      endpoint: "203.0.113.10:51820",
+      publicHost: "203.0.113.10",
+      lanCidr: "198.51.100.0/24",
       outboundIface: "eth0",
       managedByHomebase: true,
       createdAt: 1,
@@ -228,7 +233,7 @@ function seedPeer(overrides: Record<string, unknown> = {}): void {
 function readSavedState(): {
   endpoint: string;
   lanCidr: string;
-  lanHost: string;
+  lanHost?: string;
   endpointPinned?: boolean;
 } {
   return JSON.parse(
@@ -236,7 +241,7 @@ function readSavedState(): {
   ) as {
     endpoint: string;
     lanCidr: string;
-    lanHost: string;
+    lanHost?: string;
     endpointPinned?: boolean;
   };
 }
@@ -365,7 +370,7 @@ describe("client config DNS", () => {
     serverPublicKey: "SERVERPUB",
     endpoint: "192.0.2.1:51820",
     vpnCidr: "10.6.0.0/24",
-    lanCidr: "192.168.0.0/24",
+    lanCidr: "198.51.100.0/24",
   };
 
   test("new peer config uses public DNS", () => {
@@ -375,40 +380,47 @@ describe("client config DNS", () => {
   test("existing peer whose stored dns is a LAN address still gets public DNS", async () => {
     seedPeer({
       endpoint: "203.0.113.5:51820",
-      dns: "172.30.0.1",
+      publicHost: "203.0.113.5",
+      dns: "198.51.100.1",
     });
     const result = (await getWireguardClientConfig("phone", {
-      lanIp: "192.168.0.201",
+      lanIp: "192.0.2.20",
     })) as { client: { config: string } };
     expect(result.client.config).toContain("\nDNS = 1.1.1.1, 8.8.8.8\n");
-    expect(result.client.config).not.toContain("172.30.0.1");
+    expect(result.client.config).not.toContain("198.51.100.1");
   });
 });
 
 describe("client config endpoint", () => {
-  test("uses the LAN address and does not write state", async () => {
+  test("uses the saved public host and does not write the live LAN address", async () => {
     seedPeer();
+    _setLanHostForTests(() => "192.0.2.20");
     const before = readSavedState();
-    const result = (await getWireguardClientConfig("phone", currentLan)) as {
+    const result = (await getWireguardClientConfig("phone", {
+      lanIp: "198.51.100.20",
+    })) as {
       client: { config: string };
     };
     const config = result.client.config;
-    expect(config).toContain("Endpoint = 192.0.2.20:51820");
-    expect(config).toContain("AllowedIPs = 10.6.0.0/24, 192.0.2.0/24");
-    expect(config).not.toContain("192.0.2.10");
+    const endpoint = config.split("\n").find((line) => line.startsWith("Endpoint ="));
+    expect(endpoint).toBe("Endpoint = 203.0.113.10:51820");
+    expect(config).toContain("AllowedIPs = 10.6.0.0/24, 198.51.100.0/24");
+    expect(endpoint).not.toContain("192.0.2.20");
+    expect(endpoint).not.toContain("198.51.100.20");
     const saved = readSavedState();
     expect(saved.endpoint).toBe(before.endpoint);
-    expect(saved.lanCidr).toBe(before.lanCidr);
+    expect(saved.lanHost).toBeUndefined();
+    expect(JSON.stringify(saved)).not.toContain("192.0.2.20");
   });
 
-  test("uses the tailnet name when Tailscale is up", async () => {
-    seedPeer();
+  test("does not use Tailscale or the LAN when no public host is saved", async () => {
+    seedPeer({ endpoint: "", publicHost: "", lanHost: "192.0.2.20" });
     const bin = process.env.PATH!.split(":")[0]!;
     writeFileSync(
       join(bin, "tailscale"),
       `#!/bin/sh
 if [ "$1" = "status" ]; then
-  echo '{"BackendState":"Running","Self":{"Online":true,"DNSName":"host.example.ts.net.","TailscaleIPs":["100.64.1.8"]}}'
+  echo '{"BackendState":"Running","Self":{"Online":true,"DNSName":"host.example.test.","TailscaleIPs":["192.0.2.8"]}}'
   exit 0
 fi
 exit 0
@@ -416,23 +428,24 @@ exit 0
       { mode: 0o755 },
     );
     chmodSync(join(bin, "tailscale"), 0o755);
-    const result = (await getWireguardClientConfig("phone", currentLan)) as {
-      client: { config: string };
-    };
-    expect(result.client.config).toContain("Endpoint = host.example.ts.net:51820");
-    expect(result.client.config).not.toContain("100.64.1.8");
-    const dns = result.client.config.split("\n").find((line) => line.startsWith("DNS ="));
-    expect(dns).toBe("DNS = 1.1.1.1, 8.8.8.8");
+    await expect(getWireguardClientConfig("phone", currentLan)).rejects.toThrow(PUBLIC_ENDPOINT_PROMPT);
   });
 
-  test("MagicDNS does not replace the public DNS in a client config", async () => {
-    seedPeer({ endpoint: "host.example.ts.net:51820", endpointPinned: true });
+  test("a saved hostname is the endpoint and DNS stays on the public resolvers", async () => {
+    seedPeer({
+      endpoint: "gw.example.test:51820",
+      publicHost: "gw.example.test",
+      endpointPinned: true,
+    });
     const result = (await getWireguardClientConfig("phone", currentLan)) as {
       client: { config: string };
     };
     const dns = result.client.config.split("\n").find((line) => line.startsWith("DNS ="));
     expect(dns).toBe("DNS = 1.1.1.1, 8.8.8.8");
-    expect(dns).not.toContain("ts.net");
-    expect(result.client.config).toContain("Endpoint = 192.0.2.20:51820");
+    expect(dns).not.toContain("example.test");
+    expect(result.client.config).toContain("Endpoint = gw.example.test:51820");
+    expect(result.client.config.split("\n").find((line) => line.startsWith("Endpoint ="))).not.toContain(
+      "192.0.2.20",
+    );
   });
 });

@@ -1,8 +1,11 @@
 import QRCode from 'qrcode'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
+import { wireguardQrPayload } from '../lib/wireguardQr'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import { HoldButton } from './HoldButton'
+
+const PUBLIC_ENDPOINT_PROMPT = 'Set your public endpoint (hostname or address) first'
 
 type WgStatus = Awaited<ReturnType<typeof api.wireguardStatus>>
 
@@ -57,8 +60,12 @@ export function WireGuardPanel() {
       setError('')
       setEndpoint((prev) => {
         if (prev) return prev
-        return s.access.suggestedEndpoint || s.state?.endpoint || ''
+        return s.access.publicEndpoint || ''
       })
+      if (!s.access.publicEndpoint) {
+        setConfigQr('')
+        setConfigText('')
+      }
       void toQr(s.appStore.ios, 160).then(setIosQr)
       void toQr(s.appStore.android, 160).then(setAndroidQr)
     } catch (e) {
@@ -75,7 +82,7 @@ export function WireGuardPanel() {
   async function showConfig(config: string, label: string) {
     setConfigText(config)
     setConfigLabel(label)
-    setConfigQr(await toQr(config, 240))
+    setConfigQr(await toQr(wireguardQrPayload(config), 240))
   }
 
   async function run(action: string, fn: () => Promise<unknown>) {
@@ -97,6 +104,8 @@ export function WireGuardPanel() {
   const installed = Boolean(status?.installed)
   const managed = Boolean(status?.managedByHomebase)
   const onboarding = !configured
+  const publicReady = Boolean(status?.access.publicEndpoint)
+  const endpointPrompt = status?.access.publicEndpointError || PUBLIC_ENDPOINT_PROMPT
 
   // Guided onboarding steps when not configured
   const onboardingSteps = [
@@ -196,12 +205,12 @@ export function WireGuardPanel() {
           {step === 1 && (
             <div className="space-y-2">
               <label className="block space-y-1">
-                <span className="text-[11px] text-mute">Public endpoint (IP or host:port)</span>
+                <span className="text-[11px] text-mute">Public endpoint (hostname or address)</span>
                 <input
                   className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2.5 text-sm font-mono"
                   value={endpoint}
                   onChange={(e) => setEndpoint(e.target.value)}
-                  placeholder={status.access.suggestedEndpoint || 'x.x.x.x:51820'}
+                  placeholder="hostname or public address"
                 />
               </label>
               <label className="block space-y-1">
@@ -214,9 +223,13 @@ export function WireGuardPanel() {
                 />
               </label>
               <p className="text-[11px] text-mute leading-relaxed">
-                LAN {status.access.lanHost || '—'} · via{' '}
-                {status.access.outboundIface || '—'} · VPN {status.defaults.serverAddress}
+                LAN IP {status.access.lanHost || '—'} · Public endpoint{' '}
+                {status.access.publicEndpoint || 'not set'} · Source{' '}
+                {status.access.publicEndpointSource === 'configured' ? 'configured' : 'not set'}
               </p>
+              {!endpoint.trim() && (
+                <p className="text-[11px] text-warn leading-relaxed">{PUBLIC_ENDPOINT_PROMPT}</p>
+              )}
               <button
                 type="button"
                 className="hb-btn hb-btn-primary text-sm !min-h-10 w-full"
@@ -279,10 +292,11 @@ export function WireGuardPanel() {
                 </div>
               </div>
               <p className="text-[11px] text-mute leading-relaxed">
-                Open WireGuard → Create from QR code, then scan the tunnel config below. Test on{' '}
-                <strong className="text-text font-semibold">cellular</strong>, not home Wi‑Fi.
+                Open WireGuard → Create from QR code, then scan the tunnel config below. The QR
+                stays off until a public endpoint is saved. UDP 51820 has to be reachable from the
+                internet, or use Tailscale.
               </p>
-              {configQr ? (
+              {publicReady && configQr ? (
                 <div className="rounded-xl border border-accent/30 bg-accent/5 p-3 text-center space-y-2">
                   <p className="text-xs font-semibold">Tunnel · {configLabel}</p>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -304,7 +318,9 @@ export function WireGuardPanel() {
                 </div>
               ) : (
                 <p className="text-[11px] text-mute">
-                  Finish step 2 to generate a phone config, or add a client after setup.
+                  {publicReady
+                    ? 'Finish step 2 to generate a phone config, or add a client after setup.'
+                    : PUBLIC_ENDPOINT_PROMPT}
                 </p>
               )}
             </div>
@@ -327,22 +343,31 @@ export function WireGuardPanel() {
                   {status.access.vpnHost}
                 </span>
               )}
-              {status.access.lanHost && (
-                <span>
-                  <span className="text-mute">lan </span>
-                  {status.access.lanHost}
-                </span>
-              )}
+              <span>
+                <span className="text-mute">LAN IP </span>
+                {status.access.lanHost || '—'}
+              </span>
+              <span>
+                <span className="text-mute">Public endpoint </span>
+                {status.access.publicEndpoint || 'not set'}
+              </span>
+              <span>
+                <span className="text-mute">Source </span>
+                {status.access.publicEndpointSource === 'configured' ? 'configured' : 'not set'}
+              </span>
             </div>
             <p className="text-[11px] text-mute leading-relaxed">
               iPhone Talk needs HTTPS on this VPN (default{' '}
               <span className="font-mono">:8443</span>). Trust the local CA once — see Voice check /
               docs/VOICE-IOS.md. HTTP stays available for MCP.
             </p>
-            {status.state?.endpoint && (
-              <p className="font-mono text-[11px] break-all">
-                <span className="text-mute">endpoint </span>
-                {status.state.endpoint}
+            {!publicReady && (
+              <p className="text-[11px] text-warn leading-relaxed">{endpointPrompt}</p>
+            )}
+            {status.access.reachabilityHint && (
+              <p className="text-[11px] leading-relaxed">
+                <span className="text-mute">Reachable from outside? </span>
+                {status.access.reachabilityHint}
               </p>
             )}
             {(status.interfaces[0]?.peersLive?.length || 0) > 0 && (
@@ -428,6 +453,28 @@ export function WireGuardPanel() {
 
           {managed && (
             <div className="space-y-2">
+              <label className="block space-y-1">
+                <span className="text-[11px] text-mute">Public endpoint (hostname or address)</span>
+                <input
+                  className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2.5 text-sm font-mono"
+                  value={endpoint}
+                  onChange={(e) => setEndpoint(e.target.value)}
+                  placeholder="hostname or public address"
+                />
+              </label>
+              <button
+                type="button"
+                className="hb-btn hb-btn-ghost text-sm !min-h-10 w-full"
+                disabled={!!busy || !status.root}
+                onClick={() =>
+                  void run('endpoint', async () => {
+                    await api.wireguardEndpoint(endpoint.trim())
+                    setMsg(endpoint.trim() ? 'Public endpoint saved' : PUBLIC_ENDPOINT_PROMPT)
+                  })
+                }
+              >
+                {busy === 'endpoint' ? 'Saving…' : 'Save public endpoint'}
+              </button>
               <h3 className="text-[11px] font-semibold uppercase tracking-wide text-mute">
                 Phones
               </h3>
@@ -447,7 +494,8 @@ export function WireGuardPanel() {
                     <button
                       type="button"
                       className="hb-btn hb-btn-ghost text-xs !min-h-9"
-                      disabled={!!busy}
+                      disabled={!!busy || !publicReady}
+                      title={publicReady ? 'Show the phone config QR' : endpointPrompt}
                       onClick={() =>
                         void run(`cfg-${c.id}`, async () => {
                           const r = await api.wireguardClientConfig(c.id)
@@ -464,9 +512,9 @@ export function WireGuardPanel() {
                       holdLabel="Hold…"
                       holdMs={1200}
                       tone="warn"
-                      disabled={!!busy || !status.root}
+                      disabled={!!busy || !status.root || !publicReady}
                       className="text-xs !min-h-9"
-                      title={`Hold to rotate keys for ${c.name}`}
+                      title={publicReady ? `Hold to rotate keys for ${c.name}` : endpointPrompt}
                       onConfirm={() =>
                         void run(`rot-${c.id}`, async () => {
                           const r = await api.wireguardAddClient({
@@ -511,7 +559,8 @@ export function WireGuardPanel() {
                 <button
                   type="button"
                   className="hb-btn hb-btn-primary text-sm !min-h-10 shrink-0"
-                  disabled={!!busy || !status.root}
+                  disabled={!!busy || !status.root || !publicReady}
+                  title={publicReady ? 'Add a phone' : endpointPrompt}
                   onClick={() =>
                     void run('add', async () => {
                       const r = await api.wireguardAddClient({
@@ -556,7 +605,7 @@ export function WireGuardPanel() {
             </div>
           </details>
 
-          {configQr && (
+          {publicReady && configQr && (
             <div className="rounded-xl border border-accent/30 bg-accent/5 p-3 text-center space-y-2">
               <p className="text-xs font-semibold">Tunnel QR · {configLabel}</p>
               {/* eslint-disable-next-line @next/next/no-img-element */}

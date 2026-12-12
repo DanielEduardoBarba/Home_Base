@@ -12,6 +12,8 @@ import { bindPort, RUNTIME_DIR } from "../../src/config";
 import { reconcileWireguardPeers } from "../../src/wireguard";
 import { useIsolatedPath } from "./isolated_path";
 
+const FAKE_WG_PRIVATE_KEY = "not-a-real-wireguard-private-key";
+
 const bins: string[] = [];
 const saved = {
   PATH: process.env.PATH,
@@ -120,7 +122,7 @@ function seedWg(): void {
   process.env.HB_WG_TEST = "1";
   writeFileSync(
     join(dir, "wg0.conf"),
-    "[Interface]\nPrivateKey = wM8Zkf+oRlp9wa5/HDSRIOMfy2ojFf0FA5DGm5SKAEc=\nListenPort = 51820\n",
+    `[Interface]\nPrivateKey = ${FAKE_WG_PRIVATE_KEY}\nListenPort = 51820\n`,
   );
   const state = join(RUNTIME_DIR, "wireguard");
   mkdirSync(join(state, "clients"), { recursive: true });
@@ -133,8 +135,7 @@ function seedWg(): void {
       serverAddress: "10.6.0.1/24",
       endpoint: "vpn.example.net:51820",
       endpointPinned: true,
-      lanCidr: "192.168.1.0/24",
-      lanHost: "192.0.2.10",
+      lanCidr: "192.0.2.0/24",
       outboundIface: "eth0",
       managedByHomebase: true,
       createdAt: 1,
@@ -221,7 +222,7 @@ describe("remote tools through the API", () => {
     expect(dns).not.toContain("ts.net");
     expect(readFileSync(log, "utf8")).toContain("set");
     const key = readFileSync(join(process.env.HB_WG_DIR || "", "wg0.conf"), "utf8");
-    expect(key).toContain("PrivateKey = wM8Zkf+oRlp9wa5/HDSRIOMfy2ojFf0FA5DGm5SKAEc=");
+    expect(key).toContain(`PrivateKey = ${FAKE_WG_PRIVATE_KEY}`);
   });
 
   test("cloudflare alone, with tailscale and wireguard missing", async () => {
@@ -348,7 +349,7 @@ exit 1
     ];
     const conf = [
       "[Interface]",
-      "PrivateKey = wM8Zkf+oRlp9wa5/HDSRIOMfy2ojFf0FA5DGm5SKAEc=",
+      `PrivateKey = ${FAKE_WG_PRIVATE_KEY}`,
       "ListenPort = 51821",
       "",
       ...peers.flatMap(([key, ip]) => ["[Peer]", `PublicKey = ${key}`, `AllowedIPs = ${ip}`, ""]),
@@ -356,7 +357,7 @@ exit 1
     writeFileSync(join(dir, "wg0.conf"), conf);
     const result = reconcileWireguardPeers();
     const written = readFileSync(join(dir, "wg0.conf"), "utf8");
-    expect(written).toContain("PrivateKey = wM8Zkf+oRlp9wa5/HDSRIOMfy2ojFf0FA5DGm5SKAEc=");
+    expect(written).toContain(`PrivateKey = ${FAKE_WG_PRIVATE_KEY}`);
     expect(written).toContain("ListenPort = 51820");
     expect(written).not.toContain("51821");
     for (const [key] of peers) expect(written).toContain(key);
