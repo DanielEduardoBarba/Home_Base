@@ -15,7 +15,6 @@ import { addFactoryBot, getFloorAuditor, listFloorBots } from "./bots";
 import { verifiedFactoryBotFromCredential } from "./bot_actor";
 import {
   archiveFloor,
-  createFloor,
   getFloor,
   listFloors,
   restoreFloor,
@@ -32,6 +31,11 @@ import {
   startFactoryFloor,
   type DanGate,
 } from "./lifecycle";
+import {
+  DEFAULT_USAGE_PAUSE_PERCENT,
+  loadUsagePausePercent,
+  saveUsagePausePercent,
+} from "./usage_pause";
 import { isDevcon1Instance } from "./instance";
 import { appendEntry, readEntries, verifyChain, type EvidenceRef } from "./ledger";
 import { evaluateFloorAction } from "./policy";
@@ -343,6 +347,21 @@ export function registerFactoryRoutes(app: Hono): void {
     return c.json({ floors });
   });
 
+  app.get("/api/factory/usage-pause", async (c) => {
+    await humanActor(c);
+    return c.json({
+      percent: loadUsagePausePercent(),
+      default: DEFAULT_USAGE_PAUSE_PERCENT,
+    });
+  });
+
+  app.put("/api/factory/usage-pause", async (c) => {
+    await mutationActor(c);
+    const body = await readBody(c);
+    const percent = saveUsagePausePercent(Number(body.percent));
+    return c.json({ percent, default: DEFAULT_USAGE_PAUSE_PERCENT });
+  });
+
   app.post("/api/factory/floors", async (c) => {
     const human = await mutationActor(c);
     const body = await readBody(c);
@@ -351,24 +370,12 @@ export function registerFactoryRoutes(app: Hono): void {
       : body.projectId
         ? String(body.projectId)
         : "";
-    // Project-targeted create shares lifecycle with MCP (duplicate / unknown checks).
-    if (projectId && (body.title != null || body.brief != null || body.name != null)) {
-      const floor = createFactoryFloor({
-        projectId,
-        title: String(body.title ?? body.name ?? ""),
-        brief: String(body.brief ?? body.idea ?? ""),
-        actor: plainHuman(human),
-        ...(typeof body.isDevcon1 === "boolean" ? { isDevcon1: body.isDevcon1 } : {}),
-      });
-      return c.json({
-        floor,
-        manager: listFloorBots(floor.id).find((b) => b.factoryRole === "floor_manager") ?? null,
-      });
-    }
-    const floor = createFloor({
-      name: String(body.name ?? ""),
-      idea: String(body.idea ?? ""),
-      createdBy: plainHuman(human),
+    // Single create path (UI + MCP share createFactoryFloor).
+    const floor = createFactoryFloor({
+      ...(projectId ? { projectId } : {}),
+      title: String(body.title ?? body.name ?? ""),
+      brief: String(body.brief ?? body.idea ?? ""),
+      actor: plainHuman(human),
       ...(typeof body.isDevcon1 === "boolean" ? { isDevcon1: body.isDevcon1 } : {}),
       ...(body.settings && typeof body.settings === "object" && !Array.isArray(body.settings)
         ? { settings: body.settings as Record<string, unknown> }
@@ -376,16 +383,16 @@ export function registerFactoryRoutes(app: Hono): void {
       ...(body.spendCap && typeof body.spendCap === "object"
         ? { spendCap: body.spendCap as Floor["spendCap"] }
         : {}),
-      ...(body.workspaceProjectId
-        ? { workspaceProjectId: String(body.workspaceProjectId) }
-        : {}),
       ...(body.workspacePath ? { workspacePath: String(body.workspacePath) } : {}),
       ...(body.workspaceRemoteUrl
         ? { workspaceRemoteUrl: String(body.workspaceRemoteUrl) }
         : {}),
       ...(body.workspaceName ? { workspaceName: String(body.workspaceName) } : {}),
     });
-    return c.json({ floor, manager: listFloorBots(floor.id).find((b) => b.factoryRole === "floor_manager") ?? null });
+    return c.json({
+      floor,
+      manager: listFloorBots(floor.id).find((b) => b.factoryRole === "floor_manager") ?? null,
+    });
   });
 
   app.post("/api/factory/floors/:id/start", async (c) => {

@@ -3,7 +3,7 @@
  * Each case must fail on ea844e1 and pass after the fix.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -49,7 +49,8 @@ import {
 } from "../../src/homebase_tools";
 import { mcpRequestContext } from "../../src/mcp_context";
 import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
-import { _setUsageOverviewForTests } from "../../src/usage_stats";
+import { usageOverviewPort } from "../../src/usage_stats";
+import { usagePauseSettingsPath, DEFAULT_USAGE_PAUSE_PERCENT, loadUsagePausePercent, saveUsagePausePercent } from "../../src/factory/usage_pause";
 
 const PASSWORD = "Mcp-usage-floor-1.29.22!";
 const featuresAll = {
@@ -115,6 +116,36 @@ function uiWrite(path: string, token: string, body: unknown) {
   );
 }
 
+const builtInUsageOverview = usageOverviewPort.current;
+
+function setUsageOverview(fn: typeof usageOverviewPort.current | null): void {
+  usageOverviewPort.current = fn || builtInUsageOverview;
+}
+
+function resetUsagePauseFile(): void {
+  try {
+    unlinkSync(usagePauseSettingsPath());
+  } catch {
+    /* missing ok */
+  }
+}
+
+function uiWriteMethod(method: string, path: string, token: string, body: unknown = {}) {
+  const csrf = "csrf-muf-ok";
+  return app.request(
+    new Request(`http://127.0.0.1${path}`, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        cookie: `${SESSION_COOKIE}=${token}; ${CSRF_COOKIE}=${csrf}`,
+        origin: "http://127.0.0.1",
+        [CSRF_HEADER]: csrf,
+      },
+      body: method === "GET" ? undefined : JSON.stringify(body),
+    }),
+  );
+}
+
 beforeEach(() => {
   _resetFloorsForTests();
   _resetLedgerForTests();
@@ -126,7 +157,8 @@ beforeEach(() => {
   _setAgentFactoryForTests(null);
   _setFactoryInstanceForTests(false);
   _setCursorSpendingCacheForTests(null);
-  _setUsageOverviewForTests(null);
+  setUsageOverview(null);
+  resetUsagePauseFile();
   if (!auth.passwordIsSet()) auth.bootstrapPassword(PASSWORD);
 });
 
@@ -136,7 +168,8 @@ afterEach(() => {
   _setAgentFactoryForTests(null);
   _setFactoryInstanceForTests(null);
   _setCursorSpendingCacheForTests(null);
-  _setUsageOverviewForTests(null);
+  setUsageOverview(null);
+  resetUsagePauseFile();
   for (const dir of dirs.splice(0)) {
     try {
       purgeProjectWorkspace(dir);
@@ -198,7 +231,7 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
       generatedAt: 1_700_000_000_000,
     };
 
-    _setUsageOverviewForTests(async () => stub);
+    setUsageOverview(async () => stub);
 
     const token = await sessionCookie();
     const http = await app.request("http://127.0.0.1/api/usage", {
@@ -218,8 +251,8 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
     expect(viaMcp).not.toHaveProperty("status", "UNKNOWN");
 
     // Failure path: usageOverview throws → UNKNOWN, no numeric percent.
-    _setUsageOverviewForTests(async () => {
-      throw new Error("upstream timeout");
+    setUsageOverview(async () => {
+      throw new Error("upstream failed");
     });
     _setCursorSpendingCacheForTests(null);
     const failed = JSON.parse(
@@ -230,12 +263,12 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
       ),
     ) as Record<string, unknown>;
     expect(failed.status).toBe("UNKNOWN");
-    expect(failed.reason).toMatch(/timeout|failed|upstream/i);
+    expect(failed.reason).toMatch(/failed|upstream/i);
     expect(failed).not.toHaveProperty("percent");
     expect(JSON.stringify(failed)).not.toMatch(/"percent"\s*:\s*0/);
 
     // Stale cache only with timestamp + stale:true (never labeled current).
-    _setUsageOverviewForTests(async () => {
+    setUsageOverview(async () => {
       throw new Error("auth failed");
     });
     const staleSpend = emptySpending(null);
@@ -261,6 +294,47 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
     expect(stale.stale).toBe(true);
     expect(stale.timestamp).toBe(1_234_567_890);
     expect(stale).not.toHaveProperty("generatedAt");
+  });
+
+  test("empty usage overview → UNKNOWN with no numeric percent", async () => {
+    const tools = buildMcpTools(featuresAll);
+    setUsageOverview(async () => ({}) as never);
+    _setCursorSpendingCacheForTests(null);
+    const empty = JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_cursor_usage_get!.execute({ refresh: true }),
+        ),
+      ),
+    ) as Record<string, unknown>;
+    expect(empty.status).toBe("UNKNOWN");
+    expect(String(empty.reason || "")).toMatch(/nothing|empty|unavailable/i);
+    expect(empty).not.toHaveProperty("percent");
+    expect(JSON.stringify(empty)).not.toMatch(/"percent"\s*:\s*0/);
+  });
+
+  test("real AbortSignal timeout → UNKNOWN with no numeric percent", async () => {
+    const tools = buildMcpTools(featuresAll);
+    setUsageOverview(async () => {
+      const signal = AbortSignal.timeout(5);
+      await new Promise<never>((_resolve, reject) => {
+        signal.addEventListener("abort", () => {
+          reject(signal.reason ?? new Error("The operation was aborted due to timeout"));
+        });
+      });
+    });
+    _setCursorSpendingCacheForTests(null);
+    const timed = JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_cursor_usage_get!.execute({ refresh: true }),
+        ),
+      ),
+    ) as Record<string, unknown>;
+    expect(timed.status).toBe("UNKNOWN");
+    expect(String(timed.reason || "")).toMatch(/timeout|timed out|aborted|abort|TimeoutError/i);
+    expect(timed).not.toHaveProperty("percent");
+    expect(JSON.stringify(timed)).not.toMatch(/"percent"\s*:\s*0/);
   });
 
   test("call without MCP token / admin context is refused", async () => {
@@ -338,7 +412,7 @@ describe("QA2 Floor create / start", () => {
     const tools = buildMcpTools(featuresAll);
 
     // UNKNOWN → waiting_on_dan
-    _setUsageOverviewForTests(async () => {
+    setUsageOverview(async () => {
       throw new Error("no session");
     });
     const pausedUnknown = JSON.parse(
@@ -353,7 +427,7 @@ describe("QA2 Floor create / start", () => {
     expect(getFloor(floor.id)?.stage).toBe("feasibility");
 
     // >= pause line → waiting_on_dan
-    _setUsageOverviewForTests(async () => ({
+    setUsageOverview(async () => ({
       spending: mapCursorSpending({
         period: {
           planUsage: {
@@ -382,7 +456,7 @@ describe("QA2 Floor create / start", () => {
     expect(pausedHigh.gate).toBe("usage");
 
     // Below pause line → job with writes off + feature branch, never DEFAULT_BRANCH
-    _setUsageOverviewForTests(async () => ({
+    setUsageOverview(async () => ({
       spending: mapCursorSpending({
         period: { planUsage: { autoPercentUsed: 5, apiPercentUsed: 2 } },
         plan: { planInfo: { planName: "Ultra" } },
@@ -600,6 +674,25 @@ describe("QA3 / CQ2 advance Dan gates", () => {
     expect(String(skip.reason || "")).toMatch(/skip/i);
     expect(getFloor(floorId)?.stage).toBe("feasibility");
 
+    // Real backward: approve brief, advance to spec1, then try feasibility.
+    const token = await sessionCookie();
+    const approveBrief = await uiWrite(
+      `/api/factory/floors/${floorId}/dan-gates/brief`,
+      token,
+      {},
+    );
+    expect(approveBrief.status).toBe(200);
+    const advanced = JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_factory_floor_advance!.execute({ floorId }),
+        ),
+      ),
+    ) as { status: string; to?: string };
+    expect(advanced.status).toBe("advanced");
+    expect(getFloor(floorId)?.stage).toBe("spec1");
+    const beforeBack = structuredClone(getFloor(floorId)!);
+    const beforeBackLedger = readEntries(floorId).length;
     const back = JSON.parse(
       String(
         await asAdmin(() =>
@@ -609,13 +702,18 @@ describe("QA3 / CQ2 advance Dan gates", () => {
           }),
         ),
       ),
-    ) as { status: string; reason?: string };
-    // Same stage as current with explicit toStage that isn't "next" — treat as
-    // refused backward/noop when wantIdx < idx is false and wantIdx === idx:
-    // wantIdx === idx means not next → our code only checks wantIdx < idx for
-    // backward. Equal stage: wantIdx === idx, not > idx+1, not < idx — falls
-    // through to gate check. Use a real backward from a later stage instead.
-    expect(back.status === "refused" || back.status === "waiting_on_dan").toBe(true);
+    ) as { status: string; reason?: string; floor?: { stage: string; status: string } };
+    expect(back.status).toBe("refused");
+    expect(String(back.reason || "")).toMatch(/backward/i);
+    const afterBack = getFloor(floorId)!;
+    expect(afterBack.stage).toBe(beforeBack.stage);
+    expect(afterBack.status).toBe(beforeBack.status);
+    expect(afterBack.stage).toBe("spec1");
+    const afterBackEntries = readEntries(floorId);
+    expect(afterBackEntries.length).toBe(beforeBackLedger + 1);
+    expect(afterBackEntries.at(-1)?.actor.id).toBe("mcp");
+    expect(String(afterBackEntries.at(-1)?.evidenceNote || "")).toMatch(/backward/i);
+    expect(afterBack.ledgerHead.seq).toBe(afterBackEntries.at(-1)!.seq);
 
     // Grep-style: no approve/bypass param on advance tool or lifecycle.
     const toolsSrc = readFileSync(
@@ -727,7 +825,7 @@ describe("CQ3 scope + tool count", () => {
 
 describe("1.29.22 follow-up: usage override + refused start floor unchanged", () => {
   function stubHighUsage() {
-    _setUsageOverviewForTests(async () => ({
+    setUsageOverview(async () => ({
       spending: mapCursorSpending({
         period: {
           planUsage: {
@@ -774,7 +872,7 @@ describe("1.29.22 follow-up: usage override + refused start floor unchanged", ()
     process.env.CURSOR_API_KEY = "test-key-not-sent";
   }
 
-  test("(a) refused start leaves Floor unchanged; only mcp refusal row; no Start paused note", async () => {
+  test("(a) refused start keeps stage/status/config; ledgerHead syncs; refusal deduped", async () => {
     const repo = initRepo();
     registerMonofone(repo);
     const floor = createFactoryFloor({
@@ -798,10 +896,13 @@ describe("1.29.22 follow-up: usage override + refused start floor unchanged", ()
     expect(paused.gate).toBe("usage");
 
     const afterFloor = getFloor(floor.id)!;
-    expect(afterFloor).toEqual(beforeFloor);
-    expect(afterFloor.ledgerHead).toEqual(beforeFloor.ledgerHead);
-    expect(afterFloor.updatedAt).toBe(beforeFloor.updatedAt);
+    // "Unchanged" covers stage, status, and config — not ledgerHead/updatedAt.
     expect(afterFloor.stage).toBe(beforeFloor.stage);
+    expect(afterFloor.status).toBe(beforeFloor.status);
+    expect(afterFloor.settings).toEqual(beforeFloor.settings);
+    expect(afterFloor.name).toBe(beforeFloor.name);
+    expect(afterFloor.idea).toBe(beforeFloor.idea);
+    expect(afterFloor.workspaceProjectId).toBe(beforeFloor.workspaceProjectId);
 
     const entries = readEntries(floor.id);
     expect(entries.length).toBe(beforeLedger + 1);
@@ -811,6 +912,20 @@ describe("1.29.22 follow-up: usage override + refused start floor unchanged", ()
     expect(String(row.evidenceNote || "")).not.toMatch(/Start paused/i);
     expect(String(row.evidenceNote || "")).toMatch(/refused|waiting on Dan/i);
     expect((row.data as { refused?: boolean } | undefined)?.refused).toBe(true);
+    expect(afterFloor.ledgerHead).toEqual({ seq: row.seq, hash: row.hash });
+    expect(afterFloor.updatedAt).toBeGreaterThanOrEqual(beforeFloor.updatedAt);
+
+    // Consecutive identical refusals are capped (no second row).
+    const paused2 = JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_factory_floor_start!.execute({ floorId: floor.id }),
+        ),
+      ),
+    ) as { status: string };
+    expect(paused2.status).toBe("waiting_on_dan");
+    expect(readEntries(floor.id).length).toBe(beforeLedger + 1);
+    expect(getFloor(floor.id)!.ledgerHead).toEqual(afterFloor.ledgerHead);
   });
 
   test("(b) after Dan UI usage approval, same MCP start succeeds", async () => {
@@ -929,12 +1044,12 @@ describe("1.29.22 follow-up: usage override + refused start floor unchanged", ()
     );
     expect(afterOverrideEntries.length).toBe(beforeOverrideEntries);
 
-    // Floor record unchanged except we allow the refusal mcp note in ledger —
-    // override itself must write nothing (no signoff / no Floor mutation for override).
+    // Override itself must write nothing (no signoff). Refusal may sync ledgerHead.
     const afterFloor = getFloor(floor.id)!;
-    expect(afterFloor.ledgerHead).toEqual(beforeFloor.ledgerHead);
-    expect(afterFloor.updatedAt).toBe(beforeFloor.updatedAt);
+    expect(afterFloor.stage).toBe(beforeFloor.stage);
+    expect(afterFloor.status).toBe(beforeFloor.status);
     expect(afterFloor.settings).toEqual(beforeFloor.settings);
+    expect(hasUsageOverride(floor.id)).toBe(false);
   });
 
   test("(d) usage override applies to that Floor only", async () => {
@@ -1006,7 +1121,10 @@ describe("1.29.22 follow-up: usage override + refused start floor unchanged", ()
       ) as { status: string; gate: string };
       expect(pausedB.status).toBe("waiting_on_dan");
       expect(pausedB.gate).toBe("usage");
-      expect(getFloor(floorB.id)).toEqual(beforeB);
+      const afterB = getFloor(floorB.id)!;
+      expect(afterB.stage).toBe(beforeB.stage);
+      expect(afterB.status).toBe(beforeB.status);
+      expect(afterB.settings).toEqual(beforeB.settings);
       expect(hasUsageOverride(floorB.id)).toBe(false);
     } finally {
       delete process.env.CURSOR_API_KEY;
@@ -1031,7 +1149,7 @@ describe("CQ4 no copied logic / no new deps / gitleaks fixtures", () => {
     );
     expect(lifeSrc).toMatch(/createFloor\(/);
     expect(lifeSrc).toMatch(/startCursorJob\(/);
-    expect(lifeSrc).toMatch(/usageOverview/);
+    expect(lifeSrc).toMatch(/cursorUsageGet|readUsagePausePercent/);
 
     // No duplicated usageOverview body in homebase_tools.
     expect(toolsSrc).not.toMatch(/collectHomebaseUsage/);
@@ -1047,5 +1165,236 @@ describe("CQ4 no copied logic / no new deps / gitleaks fixtures", () => {
     }
     const pkg = JSON.parse(pkgRaw) as { dependencies?: Record<string, string> };
     expect(pkg.dependencies || {}).not.toHaveProperty("mcp-usage-floor");
+
+    // Production must not export floorStartJob / usageOverviewOverride test hooks.
+    expect(lifeSrc).not.toMatch(/\bfloorStartJob\b/);
+    const usageSrc = readFileSync(
+      join(import.meta.dir, "../../src/usage_stats.ts"),
+      "utf8",
+    );
+    expect(usageSrc).not.toMatch(/usageOverviewOverride|_setUsageOverviewForTests/);
+  });
+});
+
+describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
+  function stubLowUsage() {
+    setUsageOverview(async () => ({
+      spending: mapCursorSpending({
+        period: { planUsage: { autoPercentUsed: 5, apiPercentUsed: 2 } },
+        plan: { planInfo: { planName: "Ultra" } },
+        summary: { individualUsage: { onDemand: { enabled: false } } },
+        hard: { noUsageBasedAllowed: true },
+      }),
+      homebase: {} as never,
+      cursor: {} as never,
+      ai: {} as never,
+      projects: 1,
+      generatedAt: Date.now(),
+    }));
+  }
+
+  function stubStartJob(repo: string) {
+    _setAgentFactoryForTests(async () => ({
+      agent: {
+        agentId: "agent-ui-src",
+        send: async () => ({
+          id: "run-ui-src",
+          stream: async function* () {},
+          wait: async () => ({ status: "finished", result: "done" }),
+          cancel: async () => undefined,
+        }),
+      },
+    }));
+    _setCursorJobDepsForTests({
+      configured: () => true,
+      getProject: (id) => (id === "monofone" ? { path: repo } : undefined),
+      createChat: createChat as never,
+      workspace: getWorkspace as never,
+      runner: async (pid, opts) => {
+        await startCursorRun(pid, opts);
+      },
+      validateModel: async () => {},
+      lastRunError: getLastCursorRunError,
+      modelIds: async () => ["composer-2.5"],
+    });
+    process.env.CURSOR_API_KEY = "test-key-not-sent";
+  }
+
+  test("UI start/advance routes; UI start ledger/job source is dan", async () => {
+    const repo = initRepo();
+    registerMonofone(repo);
+    const token = await sessionCookie();
+    const createRes = await uiWrite("/api/factory/floors", token, {
+      workspaceProjectId: "monofone",
+      title: "UI start floor",
+      brief: "ui source dan",
+    });
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { floor: { id: string } };
+    const floorId = created.floor.id;
+
+    stubLowUsage();
+    stubStartJob(repo);
+    try {
+      const startRes = await uiWrite(`/api/factory/floors/${floorId}/start`, token, {});
+      expect(startRes.status).toBe(200);
+      const started = (await startRes.json()) as {
+        status: string;
+        job: { id: string; source?: string };
+      };
+      expect(started.status).toBe("started");
+      expect(started.job.source).toBe("dan");
+      expect(getCursorJob(started.job.id)?.source).toBe("dan");
+      const startRow = readEntries(floorId).at(-1)!;
+      expect((startRow.data as { source?: string } | undefined)?.source).toBe("dan");
+    } finally {
+      delete process.env.CURSOR_API_KEY;
+    }
+
+    const advanceRes = await uiWrite(`/api/factory/floors/${floorId}/advance`, token, {});
+    expect(advanceRes.status).toBe(200);
+    const advanced = (await advanceRes.json()) as { status: string; gate?: string };
+    expect(advanced.status === "waiting_on_dan" || advanced.status === "advanced").toBe(true);
+  });
+
+  test("stale usage cache makes Floor start waiting_on_dan (UNKNOWN)", async () => {
+    const repo = initRepo();
+    registerMonofone(repo);
+    const floor = createFactoryFloor({
+      projectId: "monofone",
+      title: "Stale gate",
+      brief: "stale is unknown",
+      actor: MCP_ACTOR,
+    });
+    setUsageOverview(async () => {
+      throw new Error("auth failed");
+    });
+    const staleSpend = emptySpending(null);
+    staleSpend.ok = true;
+    staleSpend.cursorModels = {
+      label: "Cursor Models",
+      percent: 12,
+      width: 12,
+      detail: null,
+    };
+    _setCursorSpendingCacheForTests({
+      at: 9_999,
+      fingerprint: "stub",
+      data: staleSpend,
+    });
+    const tools = buildMcpTools(featuresAll);
+    const paused = JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_factory_floor_start!.execute({ floorId: floor.id }),
+        ),
+      ),
+    ) as { status: string; gate: string; reason?: string };
+    expect(paused.status).toBe("waiting_on_dan");
+    expect(paused.gate).toBe("usage");
+    expect(String(paused.reason || "")).toMatch(/stale/i);
+    expect(getFloor(floor.id)?.stage).toBe("feasibility");
+  });
+
+  test("usage pause percent is Dan-only UI setting (default 40); MCP cannot set it", async () => {
+    expect(loadUsagePausePercent()).toBe(DEFAULT_USAGE_PAUSE_PERCENT);
+    expect(USAGE_PAUSE_LINE).toBe(40);
+    const token = await sessionCookie();
+    const getRes = await uiWriteMethod("GET", "/api/factory/usage-pause", token);
+    expect(getRes.status).toBe(200);
+    const got = (await getRes.json()) as { percent: number; default: number };
+    expect(got.percent).toBe(40);
+    expect(got.default).toBe(40);
+
+    const putRes = await uiWriteMethod("PUT", "/api/factory/usage-pause", token, {
+      percent: 55,
+    });
+    expect(putRes.status).toBe(200);
+    expect(loadUsagePausePercent()).toBe(55);
+
+    const tools = buildMcpTools(featuresAll);
+    expect(tools.homebase_factory_usage_pause_set).toBeUndefined();
+    expect(tools.homebase_set_usage_pause).toBeUndefined();
+    const toolsSrc = readFileSync(
+      join(import.meta.dir, "../../src/homebase_tools.ts"),
+      "utf8",
+    );
+    expect(toolsSrc).not.toMatch(/usage-pause|usagePausePercent|saveUsagePausePercent/);
+
+    // MCP start respects the saved pause line.
+    const repo = initRepo();
+    registerMonofone(repo);
+    const floor = createFactoryFloor({
+      projectId: "monofone",
+      title: "Pause setting",
+      brief: "respects 55",
+      actor: MCP_ACTOR,
+    });
+    setUsageOverview(async () => ({
+      spending: mapCursorSpending({
+        period: {
+          planUsage: { autoPercentUsed: 50, apiPercentUsed: 1 },
+        },
+        plan: { planInfo: { planName: "Ultra" } },
+        summary: { individualUsage: { onDemand: { enabled: false } } },
+        hard: { noUsageBasedAllowed: true },
+      }),
+      homebase: {} as never,
+      cursor: {} as never,
+      ai: {} as never,
+      projects: 1,
+      generatedAt: Date.now(),
+    }));
+    // 50 < 55 → should start if we had job deps; first assert not waiting for usage.
+    // With pause at 55, 50 is under — waiting only if UNKNOWN. Stub is ok.
+    stubStartJob(repo);
+    try {
+      const started = JSON.parse(
+        String(
+          await asAdmin(() =>
+            tools.homebase_factory_floor_start!.execute({ floorId: floor.id }),
+          ),
+        ),
+      ) as { status: string };
+      expect(started.status).toBe("started");
+    } finally {
+      delete process.env.CURSOR_API_KEY;
+    }
+
+    // Reset pause to 40; 50% usage must wait on Dan.
+    saveUsagePausePercent(40);
+    const repo2 = initRepo();
+    upsertProjectFromInput({ path: repo2, id: "pause-b", name: "Pause B" });
+    const floor2 = createFactoryFloor({
+      projectId: "pause-b",
+      title: "Pause default",
+      brief: "40 blocks 50",
+      actor: MCP_ACTOR,
+    });
+    setUsageOverview(async () => ({
+      spending: mapCursorSpending({
+        period: {
+          planUsage: { autoPercentUsed: 50, apiPercentUsed: 1 },
+        },
+        plan: { planInfo: { planName: "Ultra" } },
+        summary: { individualUsage: { onDemand: { enabled: false } } },
+        hard: { noUsageBasedAllowed: true },
+      }),
+      homebase: {} as never,
+      cursor: {} as never,
+      ai: {} as never,
+      projects: 1,
+      generatedAt: Date.now(),
+    }));
+    const paused = JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_factory_floor_start!.execute({ floorId: floor2.id }),
+        ),
+      ),
+    ) as { status: string; gate: string; reason?: string };
+    expect(paused.status).toBe("waiting_on_dan");
+    expect(paused.gate).toBe("usage");
+    expect(String(paused.reason || "")).toMatch(/50%|pause line 40%/i);
   });
 });

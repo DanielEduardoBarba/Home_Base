@@ -79,7 +79,7 @@ export type ChatTodoItem = {
 };
 
 /** Origin of a chat bubble. Missing / unknown → treat as human (web GUI). */
-export type ChatMsgSource = "web" | "mcp" | "system";
+export type ChatMsgSource = "web" | "mcp" | "system" | "dan";
 
 export type ChatMsg = {
   id: string;

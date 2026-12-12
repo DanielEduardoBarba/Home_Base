@@ -4,8 +4,9 @@
  */
 import { HttpError } from "../auth";
 import { loadProjects } from "../config";
-import { startCursorJob, getCursorJob, type CursorJob } from "../cursor_jobs";
-import { usageOverview } from "../usage_stats";
+import { startCursorJob, type CursorJob } from "../cursor_jobs";
+import { protectedPushBranches } from "../operator_push";
+import { cursorUsageGet } from "../usage_stats";
 import {
   createFloor,
   getFloor,
@@ -17,12 +18,16 @@ import {
 } from "./floors";
 import { appendEntry, readEntries } from "./ledger";
 import { STAGE_ORDER } from "./progress";
+import {
+  DEFAULT_USAGE_PAUSE_PERCENT,
+  loadUsagePausePercent,
+} from "./usage_pause";
 
-/** Jobs must never pin this branch when writes are off. */
+/** Preferred non-feature branch name (also in protectedPushBranches). */
 export const DEFAULT_BRANCH = "development_grok";
 
-/** Pause Floor start at or above this included-usage percent. */
-export const USAGE_PAUSE_LINE = 40;
+/** @deprecated Prefer loadUsagePausePercent(); kept as the install default. */
+export const USAGE_PAUSE_LINE = DEFAULT_USAGE_PAUSE_PERCENT;
 
 export type DanGate = "brief" | "spec" | "plan" | "usage";
 
@@ -49,11 +54,17 @@ export type WaitingOnDan = {
 };
 
 export type CreateFloorParams = {
-  projectId: string;
+  /** When set, refuses unknown projects and a second active Floor on that project. */
+  projectId?: string;
   title: string;
   brief: string;
   actor: Actor;
   isDevcon1?: boolean;
+  settings?: Record<string, unknown>;
+  spendCap?: Floor["spendCap"];
+  workspacePath?: string;
+  workspaceRemoteUrl?: string;
+  workspaceName?: string;
 };
 
 export type StartFloorParams = {
@@ -90,13 +101,7 @@ function featureBranchFor(floor: Floor): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
   const branch = `feature/${slug || "floor"}`;
-  if (
-    !branch ||
-    branch === DEFAULT_BRANCH ||
-    branch === "development" ||
-    branch === "main" ||
-    branch === "master"
-  ) {
+  if (!branch || protectedPushBranches().has(branch.toLowerCase())) {
     throw new HttpError(400, "feature branch could not be pinned");
   }
   return branch;
@@ -139,16 +144,42 @@ function appendMcpNote(
   });
 }
 
+function refusalFingerprint(
+  note: string,
+  data?: Record<string, unknown>,
+): string {
+  const gate = String(data?.gate || "");
+  const action = String(data?.action || "");
+  return `${action}|${gate}|${note}`;
+}
+
 /**
- * MCP refusal ledger row only — does not touch Floor state (ledgerHead / updatedAt).
+ * MCP refusal ledger row — keeps ledgerHead in sync. Consecutive identical
+ * refusals are deduped (no extra row / no ledgerHead bump).
  */
 function appendMcpRefusalRow(
   floor: Floor,
   actor: Actor,
   note: string,
   data?: Record<string, unknown>,
-): void {
-  appendEntry({
+): Floor {
+  const entries = readEntries(floor.id);
+  const last = entries.at(-1);
+  const fp = refusalFingerprint(note, data);
+  if (
+    last &&
+    last.kind === "note" &&
+    (last.data as { refused?: boolean; via?: string } | undefined)?.refused ===
+      true &&
+    (last.data as { via?: string } | undefined)?.via === "lifecycle" &&
+    refusalFingerprint(
+      String(last.evidenceNote || ""),
+      last.data as Record<string, unknown> | undefined,
+    ) === fp
+  ) {
+    return floor;
+  }
+  const entry = appendEntry({
     floorId: floor.id,
     kind: "note",
     actor,
@@ -158,62 +189,95 @@ function appendMcpRefusalRow(
     data: { ...(data || {}), refused: true, via: "lifecycle" },
     source: actor.type === "bot" ? "bot" : "human",
   });
+  return _replaceFloorRecord({
+    ...floor,
+    ledgerHead: { seq: entry.seq, hash: entry.hash },
+    updatedAt: Date.now(),
+  });
 }
 
-/** Included-usage percent for the pause line, or UNKNOWN. */
+/**
+ * Included-usage percent for the pause line, or UNKNOWN.
+ * Shares cursorUsageGet so empty / timeout / stale map the same way.
+ * Stale cache is treated as UNKNOWN for the Floor start gate.
+ */
 export async function readUsagePausePercent(opts?: {
   force?: boolean;
 }): Promise<
   | { status: "ok"; percent: number }
   | { status: "UNKNOWN"; reason: string }
 > {
-  try {
-    const overview = await usageOverview({ force: opts?.force === true });
-    if (!overview || typeof overview !== "object") {
-      return { status: "UNKNOWN", reason: "usage overview returned nothing" };
-    }
-    const spending = overview.spending;
-    if (!spending || spending.ok !== true) {
-      return {
-        status: "UNKNOWN",
-        reason: String(spending?.error || "usage unavailable"),
-      };
-    }
-    const a = spending.cursorModels?.percent;
-    const b = spending.otherModels?.percent;
-    if (a == null && b == null) {
-      return { status: "UNKNOWN", reason: "usage percent unavailable" };
-    }
-    return { status: "ok", percent: Math.max(a ?? 0, b ?? 0) };
-  } catch (e) {
+  const result = await cursorUsageGet({ refresh: opts?.force === true });
+  if ("status" in result && result.status === "UNKNOWN") {
+    return { status: "UNKNOWN", reason: result.reason };
+  }
+  if ("status" in result && result.status === "stale") {
     return {
       status: "UNKNOWN",
-      reason: e instanceof Error ? e.message : String(e),
+      reason: "usage cache is stale",
     };
   }
+  if (!result || typeof result !== "object") {
+    return { status: "UNKNOWN", reason: "usage overview returned nothing" };
+  }
+  const spending = result.spending;
+  if (!spending || spending.ok !== true) {
+    return {
+      status: "UNKNOWN",
+      reason: String(spending?.error || "usage unavailable"),
+    };
+  }
+  const a = spending.cursorModels?.percent;
+  const b = spending.otherModels?.percent;
+  if (a == null && b == null) {
+    return { status: "UNKNOWN", reason: "usage percent unavailable" };
+  }
+  return { status: "ok", percent: Math.max(a ?? 0, b ?? 0) };
 }
 
 /**
- * Create a Floor targeting a registered project (UI + MCP).
- * Refuses unknown projectId and a second active Floor on the same project.
+ * Create a Floor (UI + MCP). Optional projectId applies unknown/duplicate checks.
  */
 export function createFactoryFloor(input: CreateFloorParams): Floor {
-  const project = requireProject(input.projectId);
-  if (activeFloorForProject(project.id)) {
-    throw new HttpError(409, "floor already exists for project");
-  }
   const title = String(input.title || "").trim();
   const brief = String(input.brief || "").trim();
   if (!title || !brief) throw new HttpError(400, "title and brief are required");
+
+  const projectId = String(input.projectId || "").trim();
+  let project: ReturnType<typeof requireProject> | undefined;
+  if (projectId) {
+    project = requireProject(projectId);
+    if (activeFloorForProject(project.id)) {
+      throw new HttpError(409, "floor already exists for project");
+    }
+  }
+
   return createFloor({
     name: title,
     idea: brief,
     createdBy: input.actor,
-    workspaceProjectId: project.id,
-    workspacePath: project.path,
-    workspaceName: project.name,
+    ...(project
+      ? {
+          workspaceProjectId: project.id,
+          workspacePath: input.workspacePath || project.path,
+          workspaceName: input.workspaceName || project.name,
+        }
+      : {
+          ...(input.workspacePath ? { workspacePath: input.workspacePath } : {}),
+          ...(input.workspaceName ? { workspaceName: input.workspaceName } : {}),
+        }),
+    ...(input.workspaceRemoteUrl
+      ? { workspaceRemoteUrl: input.workspaceRemoteUrl }
+      : {}),
     ...(typeof input.isDevcon1 === "boolean" ? { isDevcon1: input.isDevcon1 } : {}),
+    ...(input.settings ? { settings: input.settings } : {}),
+    ...(input.spendCap ? { spendCap: input.spendCap } : {}),
   });
+}
+
+function jobSourceFor(actor: Actor): "dan" | "mcp" {
+  if (actor.type === "human" && actor.id !== "mcp") return "dan";
+  return "mcp";
 }
 
 /**
@@ -234,44 +298,46 @@ export async function startFactoryFloor(
   if (!projectId) throw new HttpError(400, "floor has no workspace project");
   requireProject(projectId);
 
+  const pauseLine = loadUsagePausePercent();
   const usage = await readUsagePausePercent({ force: true });
   const overPause =
-    usage.status === "UNKNOWN" || usage.percent >= USAGE_PAUSE_LINE;
+    usage.status === "UNKNOWN" || usage.percent >= pauseLine;
   if (overPause && !hasUsageOverride(floor.id)) {
     const gate = "usage" as const;
-    // Refused start: ledger gets an mcp refusal row only — Floor unchanged.
     appendMcpRefusalRow(floor, input.actor, "Start refused: waiting on Dan (usage)", {
       action: "start",
       gate,
       usage,
     });
+    const current = getFloor(floor.id) || floor;
     return {
       status: "waiting_on_dan",
       gate,
-      floorId: floor.id,
-      stage: floor.stage,
+      floorId: current.id,
+      stage: current.stage,
       reason:
         usage.status === "UNKNOWN"
           ? usage.reason
-          : `usage ${usage.percent}% at or above pause line ${USAGE_PAUSE_LINE}%`,
+          : `usage ${usage.percent}% at or above pause line ${pauseLine}%`,
     };
   }
 
   const branch = featureBranchFor(floor);
+  const source = jobSourceFor(input.actor);
   const job = await startCursorJob({
     projectId,
     prompt: `Factory Floor "${floor.name}": ${floor.idea}`.slice(0, 4000),
     title: `Floor · ${floor.name}`.slice(0, 80),
     branch,
-    // git writes stay off — never allowGitWrites, never DEFAULT_BRANCH
-    source: "mcp",
+    // git writes stay off — never allowGitWrites, never protected branches
+    source,
     cwd: loadProjects().get(projectId)?.path,
   });
 
   if (job.allowGitWrites === true) {
     throw new HttpError(500, "Floor start must not enable git writes");
   }
-  if (!job.branch || job.branch === DEFAULT_BRANCH) {
+  if (!job.branch || protectedPushBranches().has(job.branch.toLowerCase())) {
     throw new HttpError(500, "Floor start must pin a feature branch");
   }
 
@@ -279,6 +345,7 @@ export async function startFactoryFloor(
     action: "start",
     jobId: job.id,
     branch,
+    source,
   });
   return { status: "started", floor: updated, job, branch };
 }
@@ -428,9 +495,4 @@ export function approveDanGate(input: {
 
 export function danGateForStage(stage: FloorStage): Exclude<DanGate, "usage"> | undefined {
   return GATE_FOR_STAGE[stage];
-}
-
-/** Test helper — re-read a job started by Floor start. */
-export function floorStartJob(jobId: string): CursorJob | null {
-  return getCursorJob(jobId);
 }

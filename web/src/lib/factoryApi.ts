@@ -213,5 +213,22 @@ export const postFactoryDanGate = (id: string, gate: 'brief' | 'spec' | 'plan' |
     {},
   )
 
+/** Dan-only usage pause line (default 40). Not settable via MCP. */
+export const fetchUsagePause = () =>
+  call<{ percent: number; default: number }>('GET', '/api/factory/usage-pause')
+
+export const putUsagePause = (percent: number) =>
+  call<{ percent: number; default: number }>('PUT', '/api/factory/usage-pause', { percent })
+
+export const postFactoryFloorStart = (id: string) =>
+  call<Record<string, unknown>>('POST', `/api/factory/floors/${encodeURIComponent(id)}/start`, {})
+
+export const postFactoryFloorAdvance = (id: string, body: { toStage?: string } = {}) =>
+  call<Record<string, unknown>>(
+    'POST',
+    `/api/factory/floors/${encodeURIComponent(id)}/advance`,
+    body,
+  )
+
 export const fetchCursorModels = () =>
   call<{ models?: Array<{ id: string; displayName?: string }> }>('GET', '/api/cursor/models')

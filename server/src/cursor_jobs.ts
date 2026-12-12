@@ -241,7 +241,7 @@ export type CursorJobRunOpts = {
   mode: string;
   cwd?: string;
   queueIfBusy?: boolean;
-  source?: "web" | "mcp" | "system";
+  source?: "web" | "mcp" | "system" | "dan";
   sourceLabel?: string;
   jobId?: string;
   /** Recursive worker runs keep the chat's picked mode instead of resetting it to "agent". */
@@ -1620,7 +1620,11 @@ export async function startCursorJob(opts: {
 
   const start = { started: false, error: null as unknown, settled: false };
   const source =
-    opts.source === "web" || opts.source === "system" ? opts.source : "mcp";
+    opts.source === "web" ||
+    opts.source === "system" ||
+    opts.source === "dan"
+      ? opts.source
+      : "mcp";
   const sourceLabel = String(opts.sourceLabel || "")
     .trim()
     .slice(0, 64);
@@ -2661,7 +2665,7 @@ function recursiveSummary(report: RecursiveReport): string {
 function launchRecursiveJob(a: {
   job: CursorJob;
   options: RecursiveOptions;
-  source: "web" | "mcp" | "system";
+  source: "web" | "mcp" | "system" | "dan";
   sourceLabel: string;
   waitMs: number;
   /**

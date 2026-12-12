@@ -4705,7 +4705,7 @@ export function buildHomebaseTools(
     tools.homebase_factory_floor_start = {
       description:
         "Start a Factory Floor: launches a Cursor job with git writes off and a pinned feature branch. " +
-        "Refuses when usage is UNKNOWN or at/above the pause line (40%) — returns waiting_on_dan " +
+        "Refuses when usage is UNKNOWN or at/above Dan's usage pause line (Settings default 40%) — returns waiting_on_dan " +
         "unless Dan set a per-Floor usage override in the web UI. " +
         "Same start path as the Floor UI. Does not approve Dan gates or set usage overrides.",
       parameters: {

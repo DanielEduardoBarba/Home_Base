@@ -1177,7 +1177,7 @@ function buildAiBundle(homebase: HomebaseUsage, cursor: CursorAccount): AiUsageB
   };
 }
 
-type UsageOverviewFn = (opts?: {
+export type UsageOverviewFn = (opts?: {
   force?: boolean;
 }) => Promise<{
   homebase: HomebaseUsage;
@@ -1188,14 +1188,7 @@ type UsageOverviewFn = (opts?: {
   generatedAt: number;
 }>;
 
-let usageOverviewOverride: UsageOverviewFn | null = null;
-
-/** Test hook: replace usageOverview (network-boundary stubbing in production path). */
-export function _setUsageOverviewForTests(fn: UsageOverviewFn | null): void {
-  usageOverviewOverride = fn;
-}
-
-export async function usageOverview(opts?: { force?: boolean }): Promise<{
+async function builtInUsageOverview(opts?: { force?: boolean }): Promise<{
   homebase: HomebaseUsage;
   cursor: CursorAccount;
   ai: AiUsageBundle;
@@ -1203,7 +1196,6 @@ export async function usageOverview(opts?: { force?: boolean }): Promise<{
   projects: number;
   generatedAt: number;
 }> {
-  if (usageOverviewOverride) return usageOverviewOverride(opts);
   const [homebase, cursor, spending] = await Promise.all([
     Promise.resolve(collectHomebaseUsage()),
     fetchCursorAccount(opts),
@@ -1217,6 +1209,25 @@ export async function usageOverview(opts?: { force?: boolean }): Promise<{
     projects: loadProjects().size,
     generatedAt: Date.now(),
   };
+}
+
+/**
+ * Replaceable port for usageOverview. Tests assign `.current` in setup;
+ * production always uses the built-in implementation.
+ */
+export const usageOverviewPort: { current: UsageOverviewFn } = {
+  current: builtInUsageOverview,
+};
+
+export async function usageOverview(opts?: { force?: boolean }): Promise<{
+  homebase: HomebaseUsage;
+  cursor: CursorAccount;
+  ai: AiUsageBundle;
+  spending: CursorSpending;
+  projects: number;
+  generatedAt: number;
+}> {
+  return usageOverviewPort.current(opts);
 }
 
 export type CursorUsageUnknown = {
@@ -1248,6 +1259,10 @@ export async function cursorUsageGet(opts?: {
   try {
     const overview = await usageOverview({ force });
     if (!overview || typeof overview !== "object") {
+      return { status: "UNKNOWN", reason: "usage overview returned nothing" };
+    }
+    // Empty / incomplete payload → UNKNOWN (never invent a percent).
+    if (!("spending" in overview) || !("generatedAt" in overview)) {
       return { status: "UNKNOWN", reason: "usage overview returned nothing" };
     }
     return overview;

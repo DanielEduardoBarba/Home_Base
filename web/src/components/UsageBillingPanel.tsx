@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
+import { fetchUsagePause, putUsagePause } from '../lib/factoryApi'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import { AccessibleDialog } from './AccessibleDialog'
 
@@ -71,6 +72,9 @@ export function UsageBillingPanel() {
   const [limitDollars, setLimitDollars] = useState('50')
   const [limitBusy, setLimitBusy] = useState(false)
   const [limitMsg, setLimitMsg] = useState('')
+  const [pausePercent, setPausePercent] = useState('40')
+  const [pauseBusy, setPauseBusy] = useState(false)
+  const [pauseMsg, setPauseMsg] = useState('')
 
   const load = useCallback(async (refresh = false) => {
     setBusy(true)
@@ -86,6 +90,12 @@ export function UsageBillingPanel() {
       const tier = planTier(next.spending?.planName)
       if (tier) setPlanPick(tier)
       if (!next.spending?.ok && next.spending?.error) setError(next.spending.error)
+      try {
+        const pause = await fetchUsagePause()
+        setPausePercent(String(pause.percent))
+      } catch {
+        /* Floor setting is optional when Factory is off */
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -178,6 +188,49 @@ export function UsageBillingPanel() {
       </div>
 
       {error ? <p className="text-sm text-danger">{error}</p> : null}
+
+      <section className="hb-surface p-4 space-y-2" data-testid="usage-pause-setting">
+        <p className="text-[11px] uppercase tracking-wide text-mute">Factory usage pause</p>
+        <p className="text-sm text-mute">
+          Floor start waits on Dan when included usage is at or above this percent (default 40).
+          Not settable via MCP.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="number"
+            min={1}
+            max={100}
+            className="hb-input w-20"
+            value={pausePercent}
+            disabled={pauseBusy}
+            data-testid="usage-pause-percent"
+            onChange={(e) => setPausePercent(e.target.value)}
+          />
+          <span className="text-sm text-mute">%</span>
+          <button
+            type="button"
+            className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-sm"
+            disabled={pauseBusy}
+            data-testid="usage-pause-save"
+            onClick={() => {
+              setPauseBusy(true)
+              setPauseMsg('')
+              void putUsagePause(Number(pausePercent))
+                .then((res) => {
+                  setPausePercent(String(res.percent))
+                  setPauseMsg(`Saved · pause at ${res.percent}%`)
+                })
+                .catch((e: unknown) => {
+                  setPauseMsg(e instanceof Error ? e.message : 'Could not save')
+                })
+                .finally(() => setPauseBusy(false))
+            }}
+          >
+            Save
+          </button>
+        </div>
+        {pauseMsg ? <p className="text-xs text-mute">{pauseMsg}</p> : null}
+      </section>
 
       <section className="hb-surface p-4 space-y-2">
         <p className="text-[11px] uppercase tracking-wide text-mute">Current plan</p>
