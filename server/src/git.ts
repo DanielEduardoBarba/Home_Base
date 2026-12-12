@@ -281,6 +281,7 @@ function refuseIfDirty(cwd: string): GitResult | null {
 function refuseIfCursorJob(projectId: string): GitResult | null {
   const active = projectHasActiveCursorJob(projectId);
   if (!active) return null;
+  if (active.allowGitWrites === true) return null;
   return plainError(
     `A Cursor job is ${active.status} for this project (id ${active.id}). ` +
       `Finish or wait for it before git write actions.`,
@@ -433,7 +434,18 @@ export type GitStatusSnapshot = {
   remotes: string[];
   /** Origin fetch URL when configured (never includes credentials we strip). */
   originUrl: string | null;
+  /** `git stash list` lines. Read-only. */
+  stashes: string[];
 };
+
+function stashList(cwd: string): string[] {
+  const r = runGitRaw(cwd, ["stash", "list"]);
+  if (r.code !== 0) return [];
+  return r.stdout
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 export function gitStatusSnapshot(project: Project): GitResult {
   const cwd = projectRoot(project);
@@ -468,6 +480,7 @@ export function gitStatusSnapshot(project: Project): GitResult {
       .map((s) => s.trim())
       .filter(Boolean),
     originUrl,
+    stashes: stashList(cwd),
   };
   appendProjectLog(project, `git status (branch ${data.branch})`);
   return { ok: true, data: data as unknown as Record<string, unknown> };

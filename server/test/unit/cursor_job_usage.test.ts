@@ -147,7 +147,7 @@ describe("cursor job CLI usage", () => {
     });
   });
 
-  test("a missing CLI field is null and is not filled from another field", async () => {
+  test("a missing token count stays null and is not filled from another field", async () => {
     const partial = await runJob({
       status: "finished",
       result: "Job finished.\nTests: pass",
@@ -157,7 +157,7 @@ describe("cursor job CLI usage", () => {
       inputTokens: 8,
       outputTokens: null,
       totalTokens: null,
-      model: null,
+      model: "composer-2.5",
     });
 
     _resetCursorJobsForTests();
@@ -170,8 +170,67 @@ describe("cursor job CLI usage", () => {
       inputTokens: null,
       outputTokens: null,
       totalTokens: null,
-      model: null,
+      model: "composer-2.5",
     });
+  });
+
+  test("CLI model default maps back to the requested model and the webhook carries it", async () => {
+    const calls: { body: { type?: string; job?: { model?: string; usage?: Record<string, unknown> } } }[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ body: JSON.parse(String(init?.body || "{}")) });
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    try {
+      arm({
+        status: "finished",
+        result: "Job finished.\nTests: pass",
+        usage: { inputTokens: 9, outputTokens: 3, totalTokens: 12 },
+        model: { id: "default" },
+      });
+      const job = await startCursorJob({
+        projectId: PROJECT,
+        prompt: "Say the job is done",
+        model: "auto",
+        mode: "agent",
+        cwd,
+        waitMs: 20_000,
+        source: "mcp",
+        callbackUrl: "http://127.0.0.1:9/hook",
+      });
+      expect(job.usage?.model).toBe("auto");
+      expect(job.usage?.model).not.toBe("default");
+      expect(calls[0]?.body.type).toBe("homebase.cursor_job");
+      expect(calls[0]?.body.job?.model).toBe("auto");
+      expect(calls[0]?.body.job?.usage).toEqual({
+        inputTokens: 9,
+        outputTokens: 3,
+        totalTokens: 12,
+        model: "auto",
+      });
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  test("a resolved CLI model is kept when the job asked for auto", async () => {
+    arm({
+      status: "finished",
+      result: "Job finished.\nTests: pass",
+      usage: { inputTokens: 2, outputTokens: 2, totalTokens: 4 },
+      model: { id: "composer-2.5" },
+    });
+    const job = await startCursorJob({
+      projectId: PROJECT,
+      prompt: "Say the job is done",
+      model: "auto",
+      mode: "agent",
+      cwd,
+      waitMs: 20_000,
+      source: "mcp",
+    });
+    expect(job.model).toBe("auto");
+    expect(job.usage?.model).toBe("composer-2.5");
   });
 
   test("the worker forwards run.wait() usage and model, and omits them when absent", () => {

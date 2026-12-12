@@ -73,7 +73,31 @@ function JobCard({
           {j.usage ? (
             <p className="text-[11px] font-mono text-mute truncate" title={jobUsageText(j.usage)}>
               {jobUsageText(j.usage)}
+              {j.overTokenCap ? ' · over cap' : ''}
             </p>
+          ) : null}
+          {j.codeQuality ? (
+            <p className="text-[11px] font-mono text-mute">
+              Code quality {j.codeQuality.ok ? 'pass' : j.codeQuality.reason}
+            </p>
+          ) : null}
+          {j.status === 'needs_you' && j.codeQuality && j.codeQuality.slop.length > 0 ? (
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost !min-h-8 !px-2 text-[11px]"
+              disabled={!!busyId}
+              onClick={() => {
+                void api
+                  .acceptCodeQuality(
+                    projectId,
+                    j.id,
+                    j.codeQuality?.slop.map((f) => f.id) || [],
+                  )
+                  .then(() => onChanged())
+              }}
+            >
+              Accept slop findings
+            </button>
           ) : null}
           {j.dismissedAt && j.dismissedBy ? (
             <p className="text-[11px] text-mute">Dismissed by {j.dismissedBy}</p>

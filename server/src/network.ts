@@ -152,16 +152,12 @@ export function advertiseHost(): string | null {
   );
 }
 
-let lanHostForTests: (() => string | null) | null = null;
-
-/** Tests substitute the live LAN read. Production always reads the interfaces. */
-export function _setLanHostForTests(fn: (() => string | null) | null): void {
-  lanHostForTests = fn;
-}
-
-/** Best non-VPN private IPv4 (Wi‑Fi / Ethernet), or null. */
-export function lanHost(): string | null {
-  if (lanHostForTests) return lanHostForTests();
+/**
+ * Best non-VPN private IPv4 (Wi‑Fi / Ethernet), or null.
+ * Pass `read` to supply the host (tests). Production calls it with no argument.
+ */
+export function lanHost(read?: () => string | null): string | null {
+  if (read) return read();
   const lan = listIpv4Interfaces()
     .filter((a) => !isVpnIface(a.iface) && isPrivateIpv4(a.ip))
     .sort((a, b) => lanScore(b.iface, b.ip) - lanScore(a.iface, a.ip));

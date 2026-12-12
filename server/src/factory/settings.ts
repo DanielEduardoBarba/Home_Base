@@ -65,6 +65,10 @@ export type FloorSettings = {
   phase5RunCap: number;
   /** Phase 4 release plan. Default off. Dry-run only while this phase is gated. */
   phase4Enabled: boolean;
+  /** Floor code-quality gate. Default on. False skips the check. */
+  codeQualityEnabled: boolean;
+  /** When set, a finished job whose totalTokens exceeds this is flagged. Unset means no cap. */
+  maxTokensPerJob?: number;
   /** Fixed `["test","staging"]` for DevCon1-scoped toggles when isDevcon1. */
   environmentScope: Devcon1Environment[];
   /**
@@ -96,6 +100,7 @@ export const TOGGLE_KEYS = [
   "finalProvingEnabled",
   "changeLanesEnabled",
   "phase4Enabled",
+  "codeQualityEnabled",
 ] as const;
 
 export type ToggleKey = (typeof TOGGLE_KEYS)[number];
@@ -164,6 +169,7 @@ const KNOWN_SETTING_KEYS = new Set<string>([
   "stageWeights",
   "phase5SpendCap",
   "phase5RunCap",
+  "maxTokensPerJob",
   ...TOGGLE_KEYS,
 ]);
 
@@ -194,6 +200,7 @@ function productDefaults(): FloorSettings {
     phase5SpendCap: 0,
     phase5RunCap: 0,
     phase4Enabled: false,
+    codeQualityEnabled: true,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
     stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };
@@ -227,6 +234,7 @@ function devcon1Defaults(): FloorSettings {
     phase5SpendCap: 0,
     phase5RunCap: 0,
     phase4Enabled: false,
+    codeQualityEnabled: true,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
     stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };
@@ -297,6 +305,12 @@ export function validateSettings(settings: FloorSettings): void {
   }
   if (settings.stageWeights != null) {
     validateStageWeights(settings.stageWeights);
+  }
+  if (settings.maxTokensPerJob != null) {
+    const n = settings.maxTokensPerJob;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1) {
+      throw new HttpError(400, "maxTokensPerJob must be a positive integer");
+    }
   }
 }
 

@@ -52,6 +52,7 @@ import {
   defaultModel,
   getLastCursorRunError,
   getWorkspace,
+  saveWorkspace,
   listModels,
   listedModelIds,
   startCursorRun,
@@ -204,6 +205,24 @@ export type CursorJob = {
    * runs of the same job add the counts the CLI did report.
    */
   usage?: CursorJobUsage;
+  /** `git rev-parse HEAD` when the job started. Same owner rules as `gitTip`. */
+  startingSha?: string;
+  /**
+   * Explicit opt-in. Default off. Commit, push, branch, and stash stay off
+   * unless the request sets this.
+   */
+  allowGitWrites?: boolean;
+  /** Branch the request named. Absent when the caller left branch unset. */
+  namedBranch?: string;
+  /** Set when a Floor cap is configured and totalTokens is a number over it. */
+  overTokenCap?: boolean;
+  codeQuality?: {
+    ok: boolean;
+    reason: "pass" | "empty" | "secret" | "slop" | "gitleaks_missing";
+    secrets: Array<{ id: string; path: string; line: number; rule: string; text: string }>;
+    slop: Array<{ id: string; path: string; line: number; rule: string; text: string }>;
+    at: number;
+  };
   /** Derived for the Work > Apps list — never persisted. Never written as status. */
   resolved?: boolean;
   listLabel?: string;
@@ -418,6 +437,47 @@ function persistJobsNow(): void {
   }
 }
 
+function parseStoredCodeQuality(raw: unknown): CursorJob["codeQuality"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const reason = String(o.reason || "");
+  if (
+    reason !== "pass" &&
+    reason !== "empty" &&
+    reason !== "secret" &&
+    reason !== "slop" &&
+    reason !== "gitleaks_missing"
+  ) {
+    return undefined;
+  }
+  const findings = (v: unknown) => {
+    if (!Array.isArray(v)) return [];
+    return v
+      .map((row) => {
+        if (!row || typeof row !== "object") return null;
+        const f = row as Record<string, unknown>;
+        const id = String(f.id || "").trim().slice(0, 64);
+        if (!id) return null;
+        return {
+          id,
+          path: String(f.path || "").slice(0, 200),
+          line: Number(f.line) || 0,
+          rule: String(f.rule || "").slice(0, 80),
+          text: String(f.text || "").slice(0, 160),
+        };
+      })
+      .filter((f): f is NonNullable<typeof f> => !!f)
+      .slice(0, 20);
+  };
+  return {
+    ok: o.ok === true,
+    reason,
+    secrets: findings(o.secrets),
+    slop: findings(o.slop),
+    at: Number(o.at) || 0,
+  };
+}
+
 function hydrateJobsFromDisk(): void {
   if (jobsHydrated) return;
   jobsHydrated = true;
@@ -500,6 +560,17 @@ function hydrateJobsFromDisk(): void {
         dismissHistory: parseDismissHistory(raw.dismissHistory),
         itemVerifications: parseItemVerifications(raw.itemVerifications),
         usage: parseStoredJobUsage(raw.usage),
+        startingSha:
+          typeof raw.startingSha === "string" && /^[0-9a-f]{7,40}$/i.test(raw.startingSha)
+            ? raw.startingSha
+            : undefined,
+        allowGitWrites: raw.allowGitWrites === true ? true : undefined,
+        namedBranch:
+          typeof raw.namedBranch === "string" && raw.namedBranch.trim()
+            ? raw.namedBranch.trim().slice(0, 200)
+            : undefined,
+        overTokenCap: raw.overTokenCap === true ? true : undefined,
+        codeQuality: parseStoredCodeQuality(raw.codeQuality),
       };
       // Prefer the dedicated recursive report file when the job JSON lacks it
       // (older persists / restart) so needs_you recursive jobs keep their detail.
@@ -603,6 +674,20 @@ function trimJobs(): void {
   persistJobsNow();
 }
 
+/** HEAD at job start. Same owner rules as gitTip. Missing git stays unset. */
+export function readStartingSha(cwd: string): string | undefined {
+  if (!cwd || !existsSync(cwd)) return undefined;
+  try {
+    const hash = runOperatorCmd("git", ["rev-parse", "HEAD"], { cwd, timeoutMs: 8_000 });
+    if (hash.code !== 0) return undefined;
+    const h = String(hash.stdout || "").trim();
+    if (!/^[0-9a-f]{7,40}$/i.test(h)) return undefined;
+    return h;
+  } catch {
+    return undefined;
+  }
+}
+
 export function gitTip(cwd: string): CursorJobCommit | null {
   if (!cwd || !existsSync(cwd)) return null;
   try {
@@ -680,21 +765,25 @@ function detach(work: () => void): void {
   setImmediate(work);
 }
 
-function handoffPrompt(userPrompt: string, branch: string): string {
-  return (
-    `${userPrompt.trim()}\n\n` +
-    `---\n` +
-    `Home Base MCP handoff rules (mandatory):\n` +
-    `1) Git source of truth: fetch/pull latest \`${branch}\` on this laptop repo first; do the work on \`${branch}\`; ` +
-    `commit and push \`${branch}\` when done so the Grok host copy (~/APP_PROJECTS) can pull the same tip. ` +
-    `Do not leave laptop-only commits unpushed.\n` +
-    `2) Final reply ONLY — at most ${MAX_SUMMARY_LINES} short lines, no logs dumps:\n` +
-    `   - What changed (1–3 lines)\n` +
-    `   - Tests/commands run + pass/fail\n` +
-    `   - Commit hash (short) + branch\n` +
-    `   - Blocker / human next step (or "none")\n` +
-    `The Grok bot pays tokens to re-read your summary — keep it tiny.`
-  );
+/**
+ * Rules appended to a job prompt. Git writes are off unless the request opts in.
+ * The push target is never a hardcoded branch name.
+ */
+export function handoffPrompt(
+  userPrompt: string,
+  opts: { allowGitWrites?: boolean; branch?: string; lean?: boolean } = {},
+): string {
+  const named = String(opts.branch || "").trim();
+  const git = opts.allowGitWrites
+    ? named
+      ? `Git writes are allowed for this job. You may commit, push, create or switch branches, and stash. Push only \`${named}\`. Do not force-push.`
+      : `Git writes are allowed for this job. You may commit, push, create or switch branches, and stash. Push only the branch already checked out. Do not force-push.`
+    : `Do not commit. Do not push. Do not create or switch branches. Do not stash.`;
+  const summary = opts.allowGitWrites
+    ? `Final reply, at most ${MAX_SUMMARY_LINES} lines: what changed, tests, commit, blocker.`
+    : `Final reply, at most ${MAX_SUMMARY_LINES} lines: what changed, tests, blocker.`;
+  if (opts.lean) return `${userPrompt.trim()}\n\n${git}\n${summary}`;
+  return `${userPrompt.trim()}\n\n---\nHome Base job rules:\n1) ${git}\n2) ${summary}`;
 }
 
 function normalizeCallbackUrl(raw: unknown): string | undefined {
@@ -993,8 +1082,11 @@ async function finishJob(
 export function evaluateIdleJobOutcome(opts: {
   summary: string;
   lastError?: string;
-}): { status: "done" | "error"; error?: string } {
+}): { status: "done" | "error" | "timeout"; error?: string } {
   const err = trimAgentError(opts.lastError || "");
+  if (err && (err.includes("produced no tokens") || err.startsWith("Timed out"))) {
+    return { status: "timeout", error: err };
+  }
   if (err) return { status: "error", error: err };
   if (!String(opts.summary || "").trim()) {
     return {
@@ -1006,12 +1098,64 @@ export function evaluateIdleJobOutcome(opts: {
   return { status: "done" };
 }
 
-async function finishIdleJob(job: CursorJob): Promise<CursorJob> {
+function floorIdForProject(projectId: string): string {
+  const { projectFloorId } = require("./factory/bots") as typeof import("./factory/bots");
+  return projectFloorId(projectId);
+}
+
+function noteCodeQuality(job: CursorJob, text: string): void {
+  const ws = deps.workspace(job.projectId);
+  const tab = ws.tabs.find((t) => t.id === job.chatId);
+  if (!tab) return;
+  const id = `cq-${job.id}`;
+  if (tab.messages.some((m) => m.id === id)) return;
+  tab.messages.push({
+    id,
+    role: "system",
+    note: "info",
+    text,
+    at: Date.now(),
+  });
+  tab.updatedAt = Date.now();
+  if (deps.workspace === getWorkspace) saveWorkspace(job.projectId);
+}
+
+function flagTokenCap(job: CursorJob, floorId: string): void {
+  if (!floorId) return;
+  const { getFloor } = require("./factory/floors") as typeof import("./factory/floors");
+  const cap = (getFloor(floorId)?.settings as { maxTokensPerJob?: number } | undefined)
+    ?.maxTokensPerJob;
+  const total = job.usage?.totalTokens;
+  if (typeof cap === "number" && typeof total === "number" && total > cap) {
+    job.overTokenCap = true;
+  }
+}
+
+export async function finishIdleJob(job: CursorJob): Promise<CursorJob> {
   const summary = lastAssistantSummary(job.projectId, job.chatId);
   const lastError = deps.lastRunError(job.projectId, job.chatId);
   const outcome = evaluateIdleJobOutcome({ summary, lastError });
-  if (outcome.status === "error") {
-    return finishJob(job, "error", outcome.error);
+  const floorId = floorIdForProject(job.projectId);
+  flagTokenCap(job, floorId);
+  if (outcome.status === "timeout") return finishJob(job, "timeout", outcome.error);
+  if (outcome.status === "error") return finishJob(job, "error", outcome.error);
+  if (floorId) {
+    const { getFloor } = require("./factory/floors") as typeof import("./factory/floors");
+    const enabled =
+      (getFloor(floorId)?.settings as { codeQualityEnabled?: boolean } | undefined)
+        ?.codeQualityEnabled !== false;
+    if (enabled) {
+      const { checkFactoryCodeQuality, formatCodeQualityNote } = await import(
+        "./factory/code_quality"
+      );
+      const report = await checkFactoryCodeQuality({
+        cwd: job.cwd,
+        startingSha: job.startingSha || "",
+      });
+      job.codeQuality = report;
+      noteCodeQuality(job, formatCodeQualityNote(report));
+      if (!report.ok) return finishJob(job, "needs_you");
+    }
   }
   return finishJob(job, "done");
 }
@@ -1023,9 +1167,11 @@ async function finishIdleJob(job: CursorJob): Promise<CursorJob> {
  */
 async function watchUntilIdle(job: CursorJob): Promise<CursorJob> {
   while (true) {
-    if (isTerminalStatus(job.status)) return publicJob(job);
-    if (!chatRunning(job.projectId, job.chatId)) {
-      return finishIdleJob(job);
+    const current = jobs.get(job.id);
+    if (!current) return publicJob(job);
+    if (isTerminalStatus(current.status)) return publicJob(current);
+    if (!chatRunning(current.projectId, current.chatId)) {
+      return finishIdleJob(current);
     }
     await Bun.sleep(IDLE_POLL_MS);
   }
@@ -1092,11 +1238,10 @@ async function waitForKickoff(
       return null;
     }
     if (start.error) {
-      return finishJob(
-        job,
-        "error",
-        start.error instanceof Error ? start.error.message : String(start.error),
-      );
+      const msg = start.error instanceof Error ? start.error.message : String(start.error);
+      const status =
+        msg.includes("produced no tokens") || msg.startsWith("Timed out") ? "timeout" : "error";
+      return finishJob(job, status, msg);
     }
     if (start.settled) {
       return finishJob(
@@ -1109,7 +1254,7 @@ async function waitForKickoff(
   }
   return finishJob(
     job,
-    "error",
+    "timeout",
     "Timed out waiting for the Cursor chat run to start",
   );
 }
@@ -1156,6 +1301,12 @@ export async function startCursorJob(opts: {
    * wake). When omitted, finish still wakes findBotByProjectId(projectId) if any.
    */
   wakeBotId?: string;
+  /**
+   * Default false. When true, the prompt may commit, push, create or switch
+   * branches, and stash. The push target is the branch already checked out,
+   * or `branch` when the request named one. Never a hardcoded branch.
+   */
+  allowGitWrites?: boolean;
 }): Promise<CursorJob> {
   const projectId = String(opts.projectId || "").trim();
   const prompt = String(opts.prompt || "").trim();
@@ -1184,14 +1335,18 @@ export async function startCursorJob(opts: {
 
   const cwd = String(opts.cwd || project.path || "").trim() || project.path;
   const model = String(opts.model || defaultModel()).trim() || defaultModel();
+  const floorBot = Boolean(floorIdForProject(projectId));
   const modeGiven = opts.mode == null ? "" : String(opts.mode).trim();
   let mode = modeGiven || "agent";
-  if (!modeGiven) {
+  if (floorBot) {
+    mode = "agent";
+  } else if (!modeGiven) {
     const preset = (recursiveSettingsOverride || loadRecursiveSettings)();
     if (resolveRecursiveEnabled({ defaultForNewChats: preset.defaultForNewChats })) mode = "recursive";
   }
-  const branch =
-    String(opts.branch || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
+  const branchExplicit = String(opts.branch || "").trim();
+  const branch = branchExplicit || DEFAULT_BRANCH;
+  const startingSha = readStartingSha(cwd);
   const callbackUrl = resolveJobCallbackUrl(opts.callbackUrl);
   const callbackAuth = resolveCallbackAuth(opts.callbackAuth);
   const title =
@@ -1280,6 +1435,9 @@ export async function startCursorJob(opts: {
     source: opts.source || "mcp",
     callbackUrl,
     ...(wakeBotId ? { wakeBotId } : {}),
+    ...(startingSha ? { startingSha } : {}),
+    ...(opts.allowGitWrites === true ? { allowGitWrites: true } : {}),
+    ...(branchExplicit ? { namedBranch: branchExplicit } : {}),
   };
   jobs.set(job.id, job);
   if (callbackUrl) {
@@ -1319,7 +1477,11 @@ export async function startCursorJob(opts: {
     void deps
       .runner(projectId, {
         chatId: tab.id,
-        prompt: handoffPrompt(prompt, branch),
+        prompt: handoffPrompt(prompt, {
+          allowGitWrites: opts.allowGitWrites === true,
+          branch: branchExplicit || undefined,
+          lean: floorBot,
+        }),
         model,
         ...(job.modelParams?.length ? { modelParams: job.modelParams } : {}),
         mode,
@@ -1340,7 +1502,10 @@ export async function startCursorJob(opts: {
           start.error = e;
           start.settled = true;
           if (job.status === "queued" || job.status === "running") {
-            void finishJob(job, "error", e instanceof Error ? e.message : String(e));
+            const msg = e instanceof Error ? e.message : String(e);
+            const status =
+              msg.includes("produced no tokens") || msg.startsWith("Timed out") ? "timeout" : "error";
+            void finishJob(job, status, msg);
           }
         },
       );
@@ -1452,10 +1617,68 @@ export function recordCursorJobUsage(jobId: string, usage: CursorJobUsage): Curs
   hydrateJobsFromDisk();
   const job = jobs.get(String(jobId || "").trim());
   if (!job) return null;
-  job.usage = mergeCursorJobUsage(job.usage, usage);
+  const merged = mergeCursorJobUsage(job.usage, usage);
+  if (
+    merged.inputTokens == null &&
+    merged.outputTokens == null &&
+    merged.totalTokens == null &&
+    merged.model == null
+  ) {
+    return null;
+  }
+  job.usage = merged;
   jobs.set(job.id, job);
   persistJobsNow();
   return job.usage;
+}
+
+/** Jobs for one project, newest first. Used by the Floor spend view. */
+export function listProjectCursorJobs(projectId: string): CursorJob[] {
+  hydrateJobsFromDisk();
+  const pid = String(projectId || "").trim();
+  return [...jobs.values()]
+    .filter((j) => j.projectId === pid)
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .map((j) => publicJob(j));
+}
+
+/**
+ * Accept slop finding ids. A secret id is refused. The last open slop id
+ * sets the job to done. This does not start a Cursor job.
+ */
+export function acceptCodeQualityFindings(
+  projectId: string,
+  jobId: string,
+  ids: string[],
+): { ok: true; job: CursorJob } | { ok: false; error: string; httpStatus: number } {
+  hydrateJobsFromDisk();
+  const job = jobs.get(String(jobId || "").trim());
+  if (!job || job.projectId !== projectId) {
+    return { ok: false, error: "job not found", httpStatus: 404 };
+  }
+  const report = job.codeQuality;
+  if (!report) return { ok: false, error: "no code quality report", httpStatus: 400 };
+  const wanted = [...new Set(ids.map((id) => String(id || "").trim()).filter(Boolean))];
+  if (!wanted.length) return { ok: false, error: "ids required", httpStatus: 400 };
+  const secretIds = new Set(report.secrets.map((f) => f.id));
+  if (wanted.some((id) => secretIds.has(id))) {
+    return { ok: false, error: "secret findings cannot be accepted", httpStatus: 400 };
+  }
+  const slopIds = new Set(report.slop.map((f) => f.id));
+  if (wanted.some((id) => !slopIds.has(id))) {
+    return { ok: false, error: "unknown code quality finding", httpStatus: 400 };
+  }
+  report.slop = report.slop.filter((f) => !wanted.includes(f.id));
+  if (report.secrets.length === 0 && report.slop.length === 0 && report.reason === "slop") {
+    report.ok = true;
+    report.reason = "pass";
+    job.status = "done";
+    job.finishedAt = job.finishedAt || Date.now();
+  }
+  job.codeQuality = report;
+  jobs.set(job.id, job);
+  persistJobsNow();
+  return { ok: true, job: publicJob(job) };
 }
 
 export function getCursorJob(
@@ -2096,6 +2319,7 @@ export async function recoverInterruptedCallbacks(): Promise<{
   resumed: number;
   expired: number;
   lost: number;
+  interrupted: number;
 }> {
   hydrateJobsFromDisk();
   recoverInterruptedRecursiveReports();
@@ -2169,7 +2393,18 @@ export async function recoverInterruptedCallbacks(): Promise<{
     syncPendingFromJob(job, auth);
     await deliverWebhook(job);
   }
-  return { recovered, resumed, expired, lost };
+  let interrupted = 0;
+  for (const job of jobs.values()) {
+    if (job.status !== "queued" && job.status !== "running") continue;
+    job.status = "interrupted";
+    job.finishedAt = Date.now();
+    job.error = job.error || "Home Base restarted while this job was running";
+    job.summary = job.summary || INTERRUPTED_SUMMARY;
+    jobs.set(job.id, job);
+    interrupted += 1;
+  }
+  if (interrupted) persistJobsNow();
+  return { recovered, resumed, expired, lost, interrupted };
 }
 
 export { INTERRUPTED_SUMMARY, WEBHOOK_MAX_ATTEMPTS, redactCallbackUrl };
@@ -2330,7 +2565,12 @@ function launchRecursiveJob(a: {
             firstWorker = false;
             await deps.runner(job.projectId, {
               chatId: job.chatId,
-              prompt: a.plainWorker ? prompt : handoffPrompt(prompt, job.branch),
+              prompt: a.plainWorker
+                ? prompt
+                : handoffPrompt(prompt, {
+                    allowGitWrites: job.allowGitWrites === true,
+                    branch: job.namedBranch,
+                  }),
               model: job.model,
               ...(job.modelParams?.length ? { modelParams: job.modelParams } : {}),
               // Recursive overlays the selected base mode (plan/ask/debug/agent).

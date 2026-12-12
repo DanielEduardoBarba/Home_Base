@@ -446,6 +446,15 @@ export interface CursorJobRow {
   error?: string
   mode?: string
   usage?: CursorJobUsage
+  startingSha?: string
+  overTokenCap?: boolean
+  codeQuality?: {
+    ok: boolean
+    reason: 'pass' | 'empty' | 'secret' | 'slop' | 'gitleaks_missing'
+    secrets: Array<{ id: string; path: string; line: number; rule: string; text: string }>
+    slop: Array<{ id: string; path: string; line: number; rule: string; text: string }>
+    at: number
+  }
   recursive?: RecursiveInfo
   dismissedAt?: number
   dismissedBy?: string

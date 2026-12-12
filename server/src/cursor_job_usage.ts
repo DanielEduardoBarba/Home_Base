@@ -43,10 +43,28 @@ function modelId(v: unknown): string | null {
 }
 
 /**
+ * The CLI calls the auto route "default" (see listModels, which aliases that
+ * id to "auto"). Store the requested name instead of "default". A real id
+ * from the CLI is kept. When the CLI sends no model, use the requested model.
+ */
+export function mapUsageModel(reported: string | null, requested?: string | null): string | null {
+  const req = String(requested || "").trim().slice(0, 128);
+  if (!reported) return req || null;
+  if (reported === "default") {
+    if (!req || req === "default" || req === "auto") return "auto";
+    return req;
+  }
+  return reported;
+}
+
+/**
  * Read `usage` and `model` off a `run.wait()` result (also the worker's
  * `send_done.result`, which forwards those two fields).
  */
-export function usageFromCliResult(cliResult: unknown): CursorJobUsage {
+export function usageFromCliResult(
+  cliResult: unknown,
+  requestedModel?: string | null,
+): CursorJobUsage {
   const r =
     cliResult && typeof cliResult === "object" && !Array.isArray(cliResult)
       ? (cliResult as Record<string, unknown>)
@@ -55,14 +73,15 @@ export function usageFromCliResult(cliResult: unknown): CursorJobUsage {
     r.usage && typeof r.usage === "object" && !Array.isArray(r.usage)
       ? (r.usage as Record<string, unknown>)
       : null;
+  const model = mapUsageModel(modelId(r.model), requestedModel);
   if (!u) {
-    return { ...EMPTY_JOB_USAGE, model: modelId(r.model) };
+    return { ...EMPTY_JOB_USAGE, model };
   }
   return {
     inputTokens: finiteToken(u.inputTokens ?? u.input_tokens),
     outputTokens: finiteToken(u.outputTokens ?? u.output_tokens),
     totalTokens: finiteToken(u.totalTokens ?? u.total_tokens),
-    model: modelId(r.model),
+    model,
   };
 }
 

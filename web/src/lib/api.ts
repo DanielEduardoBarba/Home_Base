@@ -840,7 +840,6 @@ export const api = {
       access: {
         lanHost: string | null
         vpnHost: string | null
-        publicIp: string | null
         publicEndpoint: string | null
         publicEndpointSource: 'configured' | null
         publicEndpointError: string | null
@@ -1798,6 +1797,11 @@ export const api = {
     ),
   cursorJobs: (id: string) =>
     request<{ jobs: CursorJobRow[] }>(`/api/projects/${id}/cursor-jobs`),
+  acceptCodeQuality: (id: string, jobId: string, ids: string[]) =>
+    request<{ ok: boolean; job: CursorJobRow }>(
+      `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}/code-quality/accept`,
+      { method: 'POST', body: JSON.stringify({ ids }) },
+    ),
   cursorJob: (id: string, jobId: string, detail = false) =>
     request<{ job: CursorJobRow }>(
       `/api/projects/${id}/cursor-jobs/${encodeURIComponent(jobId)}${detail ? '?detail=1' : ''}`,

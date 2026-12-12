@@ -1011,7 +1011,7 @@ export function buildHomebaseTools(
 
   tools.homebase_git_status = {
     description:
-      "Git status for a registered project: branch, ahead/behind, changed files, recent commits. Read-only.",
+      "Git status for a registered project: branch, ahead/behind, changed files, recent commits, and stash entries. Read-only. Does not pop or drop stashes.",
     parameters: {
       type: "object",
       properties: { projectId: { type: "string" } },
@@ -1668,7 +1668,13 @@ export function buildHomebaseTools(
           title: { type: "string", description: "Optional chat title in Home Base" },
           branch: {
             type: "string",
-            description: "Git branch to pull/push (default development_grok)",
+            description:
+              "Branch name to record. Omit to leave the checkout alone. Not a push target unless allowGitWrites is true.",
+          },
+          allowGitWrites: {
+            type: "boolean",
+            description:
+              "Default false. When true, the job may commit, push, create or switch branches, and stash. Push only the named branch, or the branch already checked out. Does not target development_grok unless that name was passed as branch.",
           },
           callbackUrl: {
             type: "string",
@@ -1740,6 +1746,7 @@ export function buildHomebaseTools(
             cwd: args.cwd != null ? String(args.cwd) : undefined,
             title: args.title != null ? String(args.title) : undefined,
             branch: args.branch != null ? String(args.branch) : undefined,
+            allowGitWrites: args.allowGitWrites === true,
             callbackUrl:
               args.callbackUrl != null ? String(args.callbackUrl) : undefined,
             callbackAuth:

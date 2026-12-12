@@ -9,8 +9,7 @@ import { join } from "node:path";
 import { app } from "../../src/app";
 import { bootstrapPassword, issueJwt, passwordIsSet } from "../../src/auth";
 import { RUNTIME_DIR } from "../../src/config";
-import { _setLanHostForTests } from "../../src/network";
-import { PUBLIC_ENDPOINT_PROMPT } from "../../src/wireguard";
+import { PUBLIC_ENDPOINT_PROMPT, wireguardStatus } from "../../src/wireguard";
 import { useIsolatedPath } from "./isolated_path";
 
 const FAKE_WG_PRIVATE_KEY = "not-a-real-wireguard-private-key";
@@ -22,7 +21,6 @@ const saved = {
 };
 
 afterEach(() => {
-  _setLanHostForTests(null);
   process.env.PATH = saved.PATH;
   if (saved.HB_WG_DIR === undefined) delete process.env.HB_WG_DIR;
   else process.env.HB_WG_DIR = saved.HB_WG_DIR;
@@ -112,7 +110,6 @@ describe("wireguard public endpoint routes", () => {
   test("a saved public host is the only client Endpoint, and the QR text matches it", async () => {
     fakeWg("");
     seed({ endpoint: "203.0.113.10:51820", publicHost: "203.0.113.10" });
-    _setLanHostForTests(() => "192.0.2.20");
     const headers = await session();
     const saved = await app.request("http://127.0.0.1/api/wireguard/endpoint", {
       method: "POST",
@@ -155,7 +152,6 @@ describe("wireguard public endpoint routes", () => {
   test("no public host means no client config and no LAN endpoint", async () => {
     fakeWg("");
     seed();
-    _setLanHostForTests(() => "192.0.2.20");
     const headers = await session();
     const config = await app.request("http://127.0.0.1/api/wireguard/clients/phone/config", { headers });
     expect(config.status).toBe(400);
@@ -174,18 +170,23 @@ describe("wireguard public endpoint routes", () => {
     fakeWg("");
     seed({ endpoint: "203.0.113.10:51820", publicHost: "203.0.113.10" });
     const headers = await session();
-    _setLanHostForTests(() => "192.0.2.10");
-    const first = await app.request("http://127.0.0.1/api/wireguard/status", { headers });
-    const firstBody = (await first.json()) as { access: { lanHost: string | null } };
+    const firstBody = (await wireguardStatus({
+      readLan: () => "192.0.2.10",
+    })) as { access: { lanHost: string | null; publicIp?: unknown } };
     expect(firstBody.access.lanHost).toBe("192.0.2.10");
-    _setLanHostForTests(() => "198.51.100.20");
-    const second = await app.request("http://127.0.0.1/api/wireguard/status", { headers });
-    const secondBody = (await second.json()) as {
+    expect(firstBody.access.publicIp).toBeUndefined();
+    const secondBody = (await wireguardStatus({
+      readLan: () => "198.51.100.20",
+    })) as {
       access: { lanHost: string | null; publicEndpoint: string | null; publicEndpointSource: string | null };
     };
     expect(secondBody.access.lanHost).toBe("198.51.100.20");
     expect(secondBody.access.publicEndpoint).toBe("203.0.113.10:51820");
     expect(secondBody.access.publicEndpointSource).toBe("configured");
+    const http = await app.request("http://127.0.0.1/api/wireguard/status", { headers });
+    const httpBody = (await http.json()) as { access: Record<string, unknown> };
+    expect(httpBody.access.publicIp).toBeUndefined();
+    expect("publicIp" in httpBody.access).toBe(false);
     const stored = readFileSync(join(RUNTIME_DIR, "wireguard", "state.json"), "utf8");
     expect(stored).not.toContain("192.0.2.10");
     expect(stored).not.toContain("198.51.100.20");

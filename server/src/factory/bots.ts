@@ -6,6 +6,7 @@ import { HttpError } from "../auth";
 import {
   createHiddenFactoryBot,
   FACTORY_BOTS_PER_FLOOR,
+  findBotByProjectId,
   findFactoryBot,
   listFactoryBotsForFloor,
   type BotProfile,
@@ -249,6 +250,11 @@ export function runFloorManagerStub(
   });
   const gate = evaluateStageGate(getFloor(floor.id) || floor);
   return { ...result, botId: mgr.id, gate };
+}
+
+/** Floor id for a bot workspace project. Empty when the project is not a Floor bot. */
+export function projectFloorId(projectId: string): string {
+  return String(findBotByProjectId(projectId)?.factoryFloorId || "").trim();
 }
 
 export function floorManagerChatExists(botId: string): boolean {

@@ -1,7 +1,6 @@
 import QRCode from 'qrcode'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
-import { wireguardQrPayload } from '../lib/wireguardQr'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import { HoldButton } from './HoldButton'
 
@@ -82,7 +81,7 @@ export function WireGuardPanel() {
   async function showConfig(config: string, label: string) {
     setConfigText(config)
     setConfigLabel(label)
-    setConfigQr(await toQr(wireguardQrPayload(config), 240))
+    setConfigQr(await toQr(config, 240))
   }
 
   async function run(action: string, fn: () => Promise<unknown>) {

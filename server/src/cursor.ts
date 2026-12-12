@@ -817,7 +817,7 @@ export function scrubBotTranscriptSecrets(projectId: string, ws: unknown): boole
 }
 
 /** Immediate durable write (cancels a pending debounce for this project). */
-function saveWorkspace(projectId: string): void {
+export function saveWorkspace(projectId: string): void {
   const pending = saveTimers.get(projectId);
   if (pending) {
     clearTimeout(pending);
@@ -4401,7 +4401,7 @@ async function startRun(
     try {
       const { usageFromCliResult } = await import("./cursor_job_usage");
       const { recordCursorJobUsage } = await import("./cursor_jobs");
-      recordCursorJobUsage(opts.jobId, usageFromCliResult(cliResult));
+      recordCursorJobUsage(opts.jobId, usageFromCliResult(cliResult, opts.model));
     } catch {
       /* a usage write must not fail the run */
     }

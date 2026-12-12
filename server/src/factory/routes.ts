@@ -36,6 +36,7 @@ import { registerFactoryPhase4Routes } from "./phase4_routes";
 import { registerFactoryPhase5Routes } from "../factory_phase5_routes";
 import { registerFactorySecretRoutes } from "./secrets_routes";
 import { repairFloorClaimsLedger } from "../factory_proving";
+import { listProjectCursorJobs, acceptCodeQualityFindings } from "../cursor_jobs";
 
 const STAGES = new Set<FloorStage>([
   "feasibility",
@@ -133,6 +134,50 @@ function floorSpend(floorId: string): { tokens: number; turns: number } {
   return { tokens, turns };
 }
 
+function floorJobUsage(floorId: string) {
+  const jobs = listFloorBots(floorId).flatMap((b) => listProjectCursorJobs(b.projectId));
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let complete = true;
+  const rows: Array<Record<string, unknown>> = [];
+  const overCap: Array<{ id: string; totalTokens: number }> = [];
+  for (const job of jobs) {
+    const total = job.usage?.totalTokens;
+    if (typeof total !== "number") {
+      complete = false;
+      continue;
+    }
+    const input = job.usage?.inputTokens;
+    const output = job.usage?.outputTokens;
+    if (typeof input === "number") inputTokens += input;
+    if (typeof output === "number") outputTokens += output;
+    totalTokens += total;
+    rows.push({
+      id: job.id,
+      ...(typeof input === "number" ? { inputTokens: input } : {}),
+      ...(typeof output === "number" ? { outputTokens: output } : {}),
+      totalTokens: total,
+      ...(job.usage?.model ? { model: job.usage.model } : {}),
+      ...(job.overTokenCap ? { overTokenCap: true } : {}),
+    });
+    if (job.overTokenCap) overCap.push({ id: job.id, totalTokens: total });
+  }
+  return { inputTokens, outputTokens, totalTokens, complete, jobs: rows, overCap };
+}
+
+function floorCodeQuality(floorId: string): { status: "pass" | "needs_you"; reasons: string[] } {
+  const jobs = listFloorBots(floorId).flatMap((b) => listProjectCursorJobs(b.projectId));
+  const latest = jobs.find((j) => j.codeQuality);
+  if (!latest?.codeQuality || latest.codeQuality.ok) return { status: "pass", reasons: [] };
+  const reasons = [
+    latest.codeQuality.reason,
+    ...latest.codeQuality.secrets.map((f) => `${f.path}:${f.line} ${f.rule}`),
+    ...latest.codeQuality.slop.map((f) => `${f.path}:${f.line} ${f.rule}`),
+  ];
+  return { status: "needs_you", reasons };
+}
+
 function floorView(floor: Floor) {
   const progress = getProgress(floor.id);
   const ledgerIntegrity = verifyChain(floor.id);
@@ -150,6 +195,8 @@ function floorView(floor: Floor) {
     floor,
     team,
     spend: floorSpend(floor.id),
+    jobUsage: floorJobUsage(floor.id),
+    codeQuality: floorCodeQuality(floor.id),
     spendCap: floor.spendCap ?? null,
     blocked,
     needsYou: attention.needsYou,
@@ -657,6 +704,15 @@ export function registerFactoryRoutes(app: Hono): void {
   });
 
   registerFactoryPhase5Routes(app);
+  app.post("/api/projects/:projectId/cursor-jobs/:jobId/code-quality/accept", async (c) => {
+    await mutationActor(c);
+    const body = await readBody(c);
+    const ids = Array.isArray(body.ids) ? body.ids.map((id) => String(id)) : [];
+    const res = acceptCodeQualityFindings(c.req.param("projectId"), c.req.param("jobId"), ids);
+    if (!res.ok) throw new HttpError(res.httpStatus, res.error);
+    return c.json({ ok: true, job: res.job });
+  });
+
   registerFactoryPhase4Routes(app);
   registerFactorySecretRoutes(app);
 

@@ -8,3 +8,10 @@ f05d0b70e6270c2c023832b39da24b320b803df3:server/test/unit/bot_med_fixes.test.ts:
 6e74f5892066601fa04c370685c494b8e4c51782:server/test/unit/bots.test.ts:stripe-access-token:272
 ef87e43a9f1118149e7fecc1c0dd7651a962105f:server/test/unit/callback_auth_r8b.test.ts:generic-api-key:213
 3f1c446eeb56b7df47367ea486082cb6e3ec6a5d:server/test/unit/lockout_recovery.test.ts:generic-api-key:531
+2cd685600de82a92326f7408b5b9479c66dc616c:server/test/unit/wireguard.test.ts:generic-api-key:162
+e7ef990c78e2d3487a8808fc9596abe917698c90:server/test/unit/wireguard.test.ts:generic-api-key:145
+2c7fa9e22a5d8a2a1a8b71b8565f1b6f8e8cf3ca:server/test/unit/remote_tools.test.ts:generic-api-key:124
+2c7fa9e22a5d8a2a1a8b71b8565f1b6f8e8cf3ca:server/test/unit/remote_tools.test.ts:generic-api-key:225
+2c7fa9e22a5d8a2a1a8b71b8565f1b6f8e8cf3ca:server/test/unit/remote_tools.test.ts:generic-api-key:354
+2c7fa9e22a5d8a2a1a8b71b8565f1b6f8e8cf3ca:server/test/unit/remote_tools.test.ts:generic-api-key:362
+effb2b7e61a7fad4920112535d60b2ab2d1d8de4:web/dist.unwritable.1791511197/assets/index-B3KgOQA1.js:generic-api-key:80

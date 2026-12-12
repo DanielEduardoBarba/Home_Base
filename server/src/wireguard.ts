@@ -1319,7 +1319,9 @@ export function wireguardHealthSummary(): {
   };
 }
 
-export async function wireguardStatus(): Promise<Record<string, unknown>> {
+export async function wireguardStatus(opts?: {
+  readLan?: () => string | null;
+}): Promise<Record<string, unknown>> {
   const tools = toolsInstalled();
   const installed = tools.wg && tools.wgQuick;
   const state = loadState();
@@ -1374,7 +1376,7 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
   const primary =
     interfaces.find((i) => i.id === (state?.iface || DEFAULT_IFACE)) ||
     interfaces[0];
-  const lan = lanHost();
+  const lan = lanHost(opts?.readLan);
   const outbound = detectOutboundIface();
   const port = state?.listenPort || DEFAULT_LISTEN_PORT;
   const publicHost = state ? publicHostOf(state) : "";
@@ -1392,7 +1394,6 @@ export async function wireguardStatus(): Promise<Record<string, unknown>> {
   const access = {
     lanHost: lan,
     vpnHost: vpnHost(),
-    publicIp: null,
     publicEndpoint,
     publicEndpointSource: publicHost ? ("configured" as const) : null,
     publicEndpointError: publicHost ? null : PUBLIC_ENDPOINT_PROMPT,

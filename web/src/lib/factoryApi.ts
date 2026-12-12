@@ -82,6 +82,15 @@ export type FactoryFloorDetail = {
   floor: FactoryFloor & { settings?: FactorySettings }
   team: FactoryTeamBot[]
   spend: { tokens: number; turns: number }
+  jobUsage?: {
+    inputTokens: number
+    outputTokens: number
+    totalTokens: number
+    complete: boolean
+    jobs: Array<Record<string, unknown>>
+    overCap: Array<{ id: string; totalTokens: number }>
+  }
+  codeQuality?: { status: 'pass' | 'needs_you'; reasons: string[] }
   spendCap: FactorySpendCap
   blocked: boolean
   needsYou?: boolean

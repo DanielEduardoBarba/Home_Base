@@ -27,7 +27,6 @@ const {
   stripInterfaceDns,
 } = await import("../../src/wireguard");
 const { RUNTIME_DIR } = await import("../../src/config");
-const { _setLanHostForTests } = await import("../../src/network");
 const { listTrace } = await import("../../src/trace");
 
 const FAKE_WG_PRIVATE_KEY = "not-a-real-wireguard-private-key";
@@ -72,7 +71,6 @@ beforeEach(() => {
 
 afterEach(() => {
   _setTunnelDnsProbeForTests(null);
-  _setLanHostForTests(null);
   if (savedPath !== undefined) {
     process.env.PATH = savedPath;
     savedPath = undefined;
@@ -394,7 +392,6 @@ describe("client config DNS", () => {
 describe("client config endpoint", () => {
   test("uses the saved public host and does not write the live LAN address", async () => {
     seedPeer();
-    _setLanHostForTests(() => "192.0.2.20");
     const before = readSavedState();
     const result = (await getWireguardClientConfig("phone", {
       lanIp: "198.51.100.20",

@@ -38,7 +38,8 @@ export function FloorView({
   onAdd: (role: string, name: string) => Promise<void>
   onReload: () => void
 }) {
-  const { floor, progress, spend, spendCap, blocked, needsYou, needsYouMessage, team } = detail
+  const { floor, progress, spend, spendCap, blocked, needsYou, needsYouMessage, team, jobUsage, codeQuality } =
+    detail
   const percent = formatStoredPercent(progress?.percentVerified ?? 0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [signoffOpen, setSignoffOpen] = useState(false)
@@ -105,6 +106,23 @@ export function FloorView({
           {cap?.over ? (
             <span className="text-warn break-words">Above the shown cap. This does not block the Floor.</span>
           ) : null}
+        </p>
+        <p className="text-sm flex flex-wrap gap-x-3 gap-y-1" data-testid="floor-code-quality">
+          <span>Code quality {codeQuality?.status === 'needs_you' ? 'needs you' : 'pass'}</span>
+          {jobUsage ? (
+            <span className="font-mono text-xs">
+              Job tokens {jobUsage.totalTokens}
+              {jobUsage.complete ? '' : ' (incomplete)'}
+              {jobUsage.overCap.length ? ` · ${jobUsage.overCap.length} over cap` : ''}
+            </span>
+          ) : null}
+          {codeQuality?.status === 'needs_you'
+            ? codeQuality.reasons.slice(0, 4).map((reason) => (
+                <span key={reason} className="text-warn break-words">
+                  {reason}
+                </span>
+              ))
+            : null}
         </p>
         <div className="relative flex flex-wrap gap-2">
           <button
