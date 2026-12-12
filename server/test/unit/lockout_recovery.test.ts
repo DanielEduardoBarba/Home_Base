@@ -533,7 +533,7 @@ describeIso("session output redaction and MCP tool", () => {
       "jwt eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signaturepart",
       "password=Hunter2!",
       "api_key: sk-live-abcdef",
-      "-----BEGIN PRIVATE KEY-----\nMINIKEY\n-----END PRIVATE KEY-----",
+      "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKBxFAKE\n-----END PRIVATE KEY-----",
     ].join("\n");
     const out = slog.redactSecrets(raw);
     expect(out).not.toContain("hb_mcp_abcDEF123");

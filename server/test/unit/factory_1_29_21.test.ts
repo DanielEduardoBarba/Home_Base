@@ -46,7 +46,7 @@ const savedPath = process.env.PATH;
 const savedFirst = process.env.HOMEBASE_BOT_FIRST_TOKEN_MS;
 const savedOpGit = process.env.HOMEBASE_OPERATOR_GIT_ENV;
 const FIXTURE_DIFF = join(import.meta.dir, "../fixtures/cursor_jobs_4f664f5.diff");
-const FIXTURE_OLD = join(import.meta.dir, "../fixtures/cursor_jobs_3b46255.ts");
+const FIXTURE_OLD = join(import.meta.dir, "../fixtures/cursor_jobs_3b46255.ts.txt");
 
 beforeEach(() => {
   _resetCursorJobsForTests();
@@ -776,5 +776,66 @@ describe("1.29.21 DEFAULT_BRANCH / allowGitWrites", () => {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve())),
     );
+  });
+
+  test("git writes off and git cannot name branch: job.branch is empty, not development_grok", async () => {
+    const repo = initRepo("feature/orphan-name");
+    writeGitleaks("clean");
+    // Detached HEAD so rev-parse --abbrev-ref returns "HEAD" → unknown/empty.
+    execFileSync("git", ["checkout", "--detach", "HEAD"], { cwd: repo });
+    const h = stubRunnerHarness(repo);
+    const job = await startCursorJob({
+      projectId: "demo",
+      prompt: "no branch name",
+      cwd: repo,
+      waitMs: 0,
+      source: "mcp",
+    });
+    expect(job.branch).toBe("");
+    expect(job.branch).not.toBe("development_grok");
+    await h.finish(job.chatId);
+    await Bun.sleep(80);
+    expect(getCursorJob(job.id)?.branch).toBe("");
+  });
+});
+
+describe("1.29.21 fail-closed git snapshot", () => {
+  test("removing .git mid-job ends needs_you naming git snapshot failure", async () => {
+    const repo = initRepo();
+    writeGitleaks("clean");
+    const h = stubRunnerHarness(repo);
+    const job = await startCursorJob({
+      projectId: "demo",
+      prompt: "Do not break git",
+      cwd: repo,
+      waitMs: 0,
+      source: "mcp",
+    });
+    expect(job.status).toBe("running");
+    expect(job.gitStart?.head).toBeTruthy();
+    rmSync(join(repo, ".git"), { recursive: true, force: true });
+    await h.finish(job.chatId);
+    await Bun.sleep(80);
+    const done = getCursorJob(job.id)!;
+    expect(done.status).toBe("needs_you");
+    expect(done.error || "").toMatch(/Git snapshot failed/i);
+  });
+
+  test("corrupt .git at start ends needs_you naming git snapshot failure", async () => {
+    const repo = initRepo();
+    writeGitleaks("clean");
+    stubRunnerHarness(repo);
+    rmSync(join(repo, ".git"), { recursive: true, force: true });
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/broken\n");
+    const job = await startCursorJob({
+      projectId: "demo",
+      prompt: "Broken git",
+      cwd: repo,
+      waitMs: 0,
+      source: "mcp",
+    });
+    expect(job.status).toBe("needs_you");
+    expect(job.error || "").toMatch(/Git snapshot failed/i);
   });
 });

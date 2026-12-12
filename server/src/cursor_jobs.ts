@@ -11,6 +11,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { loadProjects, readBuildInfo } from "./config";
 import { runOperatorCmd } from "./operator_git_env";
 import { protectedPushBranches } from "./operator_push";
@@ -395,7 +396,6 @@ const callbackAuthByJobId = new Map<string, string>();
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let jobsHydrated = false;
 const MAX_JOBS = 40;
-const DEFAULT_BRANCH = "development_grok";
 const MAX_SUMMARY_LINES = 10;
 const MAX_SUMMARY_CHARS = 1200;
 const KICKOFF_WAIT_MS = 15_000;
@@ -693,18 +693,31 @@ export function readStartingSha(cwd: string): string | undefined {
   }
 }
 
+class GitSnapshotError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GitSnapshotError";
+  }
+}
+
 function gitList(cwd: string, args: string[]): string {
   try {
     const r = runOperatorCmd("git", args, { cwd, timeoutMs: 8_000 });
-    if (r.code !== 0) return "";
+    if (r.code !== 0) {
+      const detail = String(r.stderr || r.stdout || "").trim().slice(0, 200);
+      throw new GitSnapshotError(
+        `git ${args[0] || "command"} failed${detail ? `: ${detail}` : ""}`,
+      );
+    }
     return String(r.stdout || "")
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean)
       .sort()
       .join("\n");
-  } catch {
-    return "";
+  } catch (e) {
+    if (e instanceof GitSnapshotError) throw e;
+    throw new GitSnapshotError(e instanceof Error ? e.message : String(e));
   }
 }
 
@@ -738,9 +751,17 @@ function parseBranchTips(raw: string): Map<string, string> {
   return out;
 }
 
+function cwdHasGitDir(cwd: string): boolean {
+  return Boolean(cwd) && existsSync(join(cwd, ".git"));
+}
+
 function gitStartSnapshot(cwd: string): NonNullable<CursorJob["gitStart"]> {
+  const head = readStartingSha(cwd);
+  if (!head) {
+    throw new GitSnapshotError("git rev-parse HEAD failed at job snapshot");
+  }
   return {
-    head: readStartingSha(cwd) || "",
+    head,
     branches: gitList(cwd, [
       "for-each-ref",
       "--format=%(refname:short) %(objectname)",
@@ -755,9 +776,19 @@ function gitStartSnapshot(cwd: string): NonNullable<CursorJob["gitStart"]> {
   };
 }
 
+function formatGitFailure(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  return `Git snapshot failed (${msg})`;
+}
+
 function gitDrift(job: CursorJob): string {
   if (!job.gitStart) return "";
-  const now = gitStartSnapshot(job.cwd);
+  let now: NonNullable<CursorJob["gitStart"]>;
+  try {
+    now = gitStartSnapshot(job.cwd);
+  } catch (e) {
+    return formatGitFailure(e);
+  }
   const start = job.gitStart;
   if (job.allowGitWrites) {
     const allowed = String(job.namedBranch || "").trim();
@@ -1461,7 +1492,7 @@ export async function startCursorJob(opts: {
   const branch =
     opts.allowGitWrites === true
       ? branchExplicit
-      : rawBranch || currentBranchName(cwd) || DEFAULT_BRANCH;
+      : rawBranch || currentBranchName(cwd) || "";
   const startingSha = readStartingSha(cwd);
   const callbackUrl = resolveJobCallbackUrl(opts.callbackUrl);
   const callbackAuth = resolveCallbackAuth(opts.callbackAuth);
@@ -1536,6 +1567,17 @@ export async function startCursorJob(opts: {
         .slice(0, 16)
     : undefined;
   const wakeBotId = String(opts.wakeBotId || "").trim().slice(0, 64) || undefined;
+  let gitStart: NonNullable<CursorJob["gitStart"]> | undefined;
+  let gitStartError: string | undefined;
+  // Only require a snapshot when the cwd already has a .git (corrupt/broken
+  // repos fail closed). Plain non-git folders stay unchecked at start.
+  if (cwdHasGitDir(cwd)) {
+    try {
+      gitStart = gitStartSnapshot(cwd);
+    } catch (e) {
+      gitStartError = formatGitFailure(e);
+    }
+  }
   const job: CursorJob = {
     id: randomBytes(6).toString("hex"),
     projectId,
@@ -1552,7 +1594,7 @@ export async function startCursorJob(opts: {
     callbackUrl,
     ...(wakeBotId ? { wakeBotId } : {}),
     ...(startingSha ? { startingSha } : {}),
-    gitStart: gitStartSnapshot(cwd),
+    ...(gitStart ? { gitStart } : {}),
     ...(opts.allowGitWrites === true ? { allowGitWrites: true } : {}),
     ...(branchExplicit ? { namedBranch: branchExplicit } : {}),
   };
@@ -1570,6 +1612,11 @@ export async function startCursorJob(opts: {
     `cursor job ${job.id} start project=${projectId} branch=${branch} chat=${tab.id}`,
     "cursor-job",
   );
+
+  if (gitStartError) {
+    noteCodeQuality(job, gitStartError, `git-${job.id}`);
+    return await finishJob(job, "needs_you", gitStartError);
+  }
 
   const start = { started: false, error: null as unknown, settled: false };
   const source =

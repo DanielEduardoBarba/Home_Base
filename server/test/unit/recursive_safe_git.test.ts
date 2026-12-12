@@ -58,8 +58,31 @@ function plant(fx: ReturnType<typeof makeFixture>, source: "include" | "includeI
   for (const key of Object.keys(clean)) {
     if (key.startsWith("GIT_CONFIG_")) delete clean[key];
   }
-  const raw = spawnSync("git", ["status", "--short"], { cwd: fx.repo, encoding: "utf8", env: clean });
-  if (raw.status !== 0 && !existsSync(marker)) throw new Error(raw.stderr || "poison did not load");
+  // Poisoned core.fsmonitor speaks a long-lived protocol; plain `git status`
+  // starts the driver then waits forever. Bound it and reap leftovers.
+  const raw = spawnSync("git", ["status", "--short"], {
+    cwd: fx.repo,
+    encoding: "utf8",
+    env: clean,
+    timeout: 3_000,
+    killSignal: "SIGKILL",
+  });
+  if (raw.pid) {
+    try {
+      process.kill(-raw.pid, "SIGKILL");
+    } catch {
+      try {
+        process.kill(raw.pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+  // Reap any driver still attached to this fixture path.
+  spawnSync("pkill", ["-9", "-f", cmd], { encoding: "utf8", timeout: 2_000 });
+  if (raw.status !== 0 && !existsSync(marker) && !raw.error) {
+    throw new Error(raw.stderr || "poison did not load");
+  }
   if (!existsSync(marker)) throw new Error(`${source} config did not run the driver under plain git`);
   rmSync(marker, { force: true });
   return marker;
@@ -130,7 +153,25 @@ printf '%s\\n' "-----BEGIN PGP SIGNATURE-----" "Version: test" "" "aG9tZWJhc2U="
     writeFileSync(empty, "");
     proofEnv.GIT_CONFIG_GLOBAL = empty;
     rmSync(marker, { force: true });
-    spawnSync("git", ["log", "--show-signature", "-1"], { cwd: fx.repo, encoding: "utf8", env: proofEnv });
+    const proof = spawnSync("git", ["log", "--show-signature", "-1"], {
+      cwd: fx.repo,
+      encoding: "utf8",
+      env: proofEnv,
+      timeout: 5_000,
+      killSignal: "SIGKILL",
+    });
+    if (proof.pid) {
+      try {
+        process.kill(-proof.pid, "SIGKILL");
+      } catch {
+        try {
+          process.kill(proof.pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+      }
+    }
+    spawnSync("pkill", ["-9", "-f", cmd], { encoding: "utf8", timeout: 2_000 });
     if (!existsSync(marker)) throw new Error("plain git log --show-signature did not run gpg.program");
     rmSync(marker, { force: true });
     await exerciseAllThree(fx);
