@@ -450,7 +450,14 @@ export interface CursorJobRow {
   overTokenCap?: boolean
   codeQuality?: {
     ok: boolean
-    reason: 'pass' | 'empty' | 'secret' | 'slop' | 'gitleaks_missing'
+    reason:
+      | 'pass'
+      | 'empty'
+      | 'secret'
+      | 'slop'
+      | 'gitleaks_missing'
+      | 'gitleaks_report'
+      | 'diff_failed'
     secrets: Array<{ id: string; path: string; line: number; rule: string; text: string }>
     slop: Array<{ id: string; path: string; line: number; rule: string; text: string }>
     at: number

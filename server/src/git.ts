@@ -9,7 +9,7 @@ import { projectHasActiveCursorJob } from "./cursor_jobs";
 import { pushNotification } from "./notifications";
 import { appendTrace } from "./trace";
 import { pinHomebaseGitEnv, runOperatorCmd } from "./operator_git_env";
-import { explicitPushPlan } from "./operator_push";
+import { explicitPushPlan, protectedPushBranches } from "./operator_push";
 import {
   ensureProjectOwnership,
   ownershipQaAfterGitOp,
@@ -278,10 +278,32 @@ function refuseIfDirty(cwd: string): GitResult | null {
   );
 }
 
-function refuseIfCursorJob(projectId: string): GitResult | null {
+function protectedBranch(name: string): boolean {
+  const key = name.trim().toLowerCase();
+  return Boolean(key) && key !== "head" && protectedPushBranches().has(key);
+}
+
+function refuseIfCursorJob(
+  projectId: string,
+  cwd: string,
+  targetBranch?: string,
+): GitResult | null {
   const active = projectHasActiveCursorJob(projectId);
   if (!active) return null;
-  if (active.allowGitWrites === true) return null;
+  if (active.allowGitWrites === true) {
+    const current = currentBranchName(cwd);
+    const blocked = [targetBranch || "", current, active.namedBranch || ""].find((name) =>
+      protectedBranch(name),
+    );
+    if (blocked || !active.namedBranch) {
+      return plainError(
+        blocked
+          ? `refusing git writes on protected branch ${blocked.trim()}`
+          : "git writes require an explicit non-protected branch",
+      );
+    }
+    return null;
+  }
   return plainError(
     `A Cursor job is ${active.status} for this project (id ${active.id}). ` +
       `Finish or wait for it before git write actions.`,
@@ -531,7 +553,13 @@ export function runGitAction(
   if (isWrite) {
     const mcpBlock = refuseMcpWrite(surface, opts.mcpWriteAllowed === true);
     if (mcpBlock) return mcpBlock;
-    const jobBlock = refuseIfCursorJob(project.id);
+    const targetBranch =
+      action.action === "push" || action.action === "checkout" || action.action === "merge"
+        ? action.branch
+        : action.action === "create_branch"
+          ? action.name
+          : undefined;
+    const jobBlock = refuseIfCursorJob(project.id, cwd, targetBranch);
     if (jobBlock) return jobBlock;
   }
 

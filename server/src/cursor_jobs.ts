@@ -13,6 +13,11 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { loadProjects, readBuildInfo } from "./config";
 import { runOperatorCmd } from "./operator_git_env";
+import { protectedPushBranches } from "./operator_push";
+import {
+  isCodeQualityReason,
+  type CodeQualityReport,
+} from "./factory/code_quality";
 import {
   ownershipQaAfterGitOp,
   repairProjectOwnership,
@@ -207,6 +212,8 @@ export type CursorJob = {
   usage?: CursorJobUsage;
   /** `git rev-parse HEAD` when the job started. Same owner rules as `gitTip`. */
   startingSha?: string;
+  /** HEAD, local branches, and stashes at start. Compared at finish when writes are off. */
+  gitStart?: { head: string; branches: string; stashes: string };
   /**
    * Explicit opt-in. Default off. Commit, push, branch, and stash stay off
    * unless the request sets this.
@@ -216,13 +223,7 @@ export type CursorJob = {
   namedBranch?: string;
   /** Set when a Floor cap is configured and totalTokens is a number over it. */
   overTokenCap?: boolean;
-  codeQuality?: {
-    ok: boolean;
-    reason: "pass" | "empty" | "secret" | "slop" | "gitleaks_missing";
-    secrets: Array<{ id: string; path: string; line: number; rule: string; text: string }>;
-    slop: Array<{ id: string; path: string; line: number; rule: string; text: string }>;
-    at: number;
-  };
+  codeQuality?: CodeQualityReport;
   /** Derived for the Work > Apps list — never persisted. Never written as status. */
   resolved?: boolean;
   listLabel?: string;
@@ -437,19 +438,21 @@ function persistJobsNow(): void {
   }
 }
 
+function parseGitStart(raw: unknown): CursorJob["gitStart"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  return {
+    head: String(o.head || ""),
+    branches: String(o.branches || ""),
+    stashes: String(o.stashes || ""),
+  };
+}
+
 function parseStoredCodeQuality(raw: unknown): CursorJob["codeQuality"] {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const o = raw as Record<string, unknown>;
   const reason = String(o.reason || "");
-  if (
-    reason !== "pass" &&
-    reason !== "empty" &&
-    reason !== "secret" &&
-    reason !== "slop" &&
-    reason !== "gitleaks_missing"
-  ) {
-    return undefined;
-  }
+  if (!isCodeQualityReason(reason)) return undefined;
   const findings = (v: unknown) => {
     if (!Array.isArray(v)) return [];
     return v
@@ -564,6 +567,7 @@ function hydrateJobsFromDisk(): void {
           typeof raw.startingSha === "string" && /^[0-9a-f]{7,40}$/i.test(raw.startingSha)
             ? raw.startingSha
             : undefined,
+        gitStart: parseGitStart(raw.gitStart),
         allowGitWrites: raw.allowGitWrites === true ? true : undefined,
         namedBranch:
           typeof raw.namedBranch === "string" && raw.namedBranch.trim()
@@ -688,6 +692,41 @@ export function readStartingSha(cwd: string): string | undefined {
   }
 }
 
+function gitList(cwd: string, args: string[]): string {
+  try {
+    const r = runOperatorCmd("git", args, { cwd, timeoutMs: 8_000 });
+    if (r.code !== 0) return "";
+    return String(r.stdout || "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .sort()
+      .join("\n");
+  } catch {
+    return "";
+  }
+}
+
+function gitStartSnapshot(cwd: string): NonNullable<CursorJob["gitStart"]> {
+  return {
+    head: readStartingSha(cwd) || "",
+    branches: gitList(cwd, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]),
+    stashes: gitList(cwd, ["stash", "list"]),
+  };
+}
+
+function gitDrift(job: CursorJob): string {
+  if (job.allowGitWrites || !job.gitStart) return "";
+  const now = gitStartSnapshot(job.cwd);
+  const start = job.gitStart;
+  const parts: string[] = [];
+  if (now.head !== start.head) parts.push("HEAD changed");
+  if (now.branches !== start.branches) parts.push("branch list changed");
+  if (now.stashes !== start.stashes) parts.push("stash list changed");
+  if (!parts.length) return "";
+  return `Git writes are not allowed for this job (${parts.join(", ")}).`;
+}
+
 export function gitTip(cwd: string): CursorJobCommit | null {
   if (!cwd || !existsSync(cwd)) return null;
   try {
@@ -769,16 +808,22 @@ function detach(work: () => void): void {
  * Rules appended to a job prompt. Git writes are off unless the request opts in.
  * The push target is never a hardcoded branch name.
  */
+function explicitJobBranch(name: string): string {
+  const branch = name.trim();
+  if (!branch || protectedPushBranches().has(branch.toLowerCase())) return "";
+  return branch;
+}
+
 export function handoffPrompt(
   userPrompt: string,
   opts: { allowGitWrites?: boolean; branch?: string; lean?: boolean } = {},
 ): string {
-  const named = String(opts.branch || "").trim();
-  const git = opts.allowGitWrites
-    ? named
-      ? `Git writes are allowed for this job. You may commit, push, create or switch branches, and stash. Push only \`${named}\`. Do not force-push.`
-      : `Git writes are allowed for this job. You may commit, push, create or switch branches, and stash. Push only the branch already checked out. Do not force-push.`
-    : `Do not commit. Do not push. Do not create or switch branches. Do not stash.`;
+  const named = explicitJobBranch(String(opts.branch || ""));
+  const git = opts.allowGitWrites && named
+    ? `Git writes are allowed for this job. You may commit, push, create or switch branches, and stash. Push only \`${named}\`. Do not force-push.`
+    : opts.allowGitWrites
+      ? `Git writes are refused without an explicit non-protected branch. Do not commit. Do not push. Do not create or switch branches. Do not stash.`
+      : `Do not commit. Do not push. Do not create or switch branches. Do not stash.`;
   const summary = opts.allowGitWrites
     ? `Final reply, at most ${MAX_SUMMARY_LINES} lines: what changed, tests, commit, blocker.`
     : `Final reply, at most ${MAX_SUMMARY_LINES} lines: what changed, tests, blocker.`;
@@ -1078,13 +1123,18 @@ async function finishJob(
   return publicJob(job);
 }
 
+function isTimeoutRunError(message: string): boolean {
+  const msg = trimAgentError(message);
+  return msg.includes("produced no tokens") || msg.startsWith("Timed out");
+}
+
 /** After the chat goes idle: fail on run error or empty assistant output. */
 export function evaluateIdleJobOutcome(opts: {
   summary: string;
   lastError?: string;
 }): { status: "done" | "error" | "timeout"; error?: string } {
   const err = trimAgentError(opts.lastError || "");
-  if (err && (err.includes("produced no tokens") || err.startsWith("Timed out"))) {
+  if (err && isTimeoutRunError(err)) {
     return { status: "timeout", error: err };
   }
   if (err) return { status: "error", error: err };
@@ -1103,11 +1153,10 @@ function floorIdForProject(projectId: string): string {
   return projectFloorId(projectId);
 }
 
-function noteCodeQuality(job: CursorJob, text: string): void {
+function noteCodeQuality(job: CursorJob, text: string, id = `cq-${job.id}`): void {
   const ws = deps.workspace(job.projectId);
   const tab = ws.tabs.find((t) => t.id === job.chatId);
   if (!tab) return;
-  const id = `cq-${job.id}`;
   if (tab.messages.some((m) => m.id === id)) return;
   tab.messages.push({
     id,
@@ -1137,8 +1186,11 @@ export async function finishIdleJob(job: CursorJob): Promise<CursorJob> {
   const outcome = evaluateIdleJobOutcome({ summary, lastError });
   const floorId = floorIdForProject(job.projectId);
   flagTokenCap(job, floorId);
-  if (outcome.status === "timeout") return finishJob(job, "timeout", outcome.error);
-  if (outcome.status === "error") return finishJob(job, "error", outcome.error);
+  const drift = gitDrift(job);
+  if (drift) noteCodeQuality(job, drift, `git-${job.id}`);
+  const withDrift = (message?: string) => [message, drift].filter(Boolean).join(" ");
+  if (outcome.status === "timeout") return finishJob(job, "timeout", withDrift(outcome.error));
+  if (outcome.status === "error") return finishJob(job, "error", withDrift(outcome.error));
   if (floorId) {
     const { getFloor } = require("./factory/floors") as typeof import("./factory/floors");
     const enabled =
@@ -1154,9 +1206,10 @@ export async function finishIdleJob(job: CursorJob): Promise<CursorJob> {
       });
       job.codeQuality = report;
       noteCodeQuality(job, formatCodeQualityNote(report));
-      if (!report.ok) return finishJob(job, "needs_you");
+      if (!report.ok || drift) return finishJob(job, "needs_you", drift || undefined);
     }
   }
+  if (drift) return finishJob(job, "needs_you", drift);
   return finishJob(job, "done");
 }
 
@@ -1239,9 +1292,7 @@ async function waitForKickoff(
     }
     if (start.error) {
       const msg = start.error instanceof Error ? start.error.message : String(start.error);
-      const status =
-        msg.includes("produced no tokens") || msg.startsWith("Timed out") ? "timeout" : "error";
-      return finishJob(job, status, msg);
+      return finishJob(job, isTimeoutRunError(msg) ? "timeout" : "error", msg);
     }
     if (start.settled) {
       return finishJob(
@@ -1344,7 +1395,12 @@ export async function startCursorJob(opts: {
     const preset = (recursiveSettingsOverride || loadRecursiveSettings)();
     if (resolveRecursiveEnabled({ defaultForNewChats: preset.defaultForNewChats })) mode = "recursive";
   }
-  const branchExplicit = String(opts.branch || "").trim();
+  const branchExplicit = explicitJobBranch(String(opts.branch || ""));
+  if (opts.allowGitWrites === true && !branchExplicit) {
+    throw new Error(
+      "allowGitWrites requires an explicit branch other than development, development_grok, main, or master",
+    );
+  }
   const branch = branchExplicit || DEFAULT_BRANCH;
   const startingSha = readStartingSha(cwd);
   const callbackUrl = resolveJobCallbackUrl(opts.callbackUrl);
@@ -1436,6 +1492,7 @@ export async function startCursorJob(opts: {
     callbackUrl,
     ...(wakeBotId ? { wakeBotId } : {}),
     ...(startingSha ? { startingSha } : {}),
+    gitStart: gitStartSnapshot(cwd),
     ...(opts.allowGitWrites === true ? { allowGitWrites: true } : {}),
     ...(branchExplicit ? { namedBranch: branchExplicit } : {}),
   };
@@ -1503,9 +1560,7 @@ export async function startCursorJob(opts: {
           start.settled = true;
           if (job.status === "queued" || job.status === "running") {
             const msg = e instanceof Error ? e.message : String(e);
-            const status =
-              msg.includes("produced no tokens") || msg.startsWith("Timed out") ? "timeout" : "error";
-            void finishJob(job, status, msg);
+            void finishJob(job, isTimeoutRunError(msg) ? "timeout" : "error", msg);
           }
         },
       );

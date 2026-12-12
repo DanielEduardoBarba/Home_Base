@@ -15,3 +15,9 @@ e7ef990c78e2d3487a8808fc9596abe917698c90:server/test/unit/wireguard.test.ts:gene
 2c7fa9e22a5d8a2a1a8b71b8565f1b6f8e8cf3ca:server/test/unit/remote_tools.test.ts:generic-api-key:354
 2c7fa9e22a5d8a2a1a8b71b8565f1b6f8e8cf3ca:server/test/unit/remote_tools.test.ts:generic-api-key:362
 effb2b7e61a7fad4920112535d60b2ab2d1d8de4:web/dist.unwritable.1791511197/assets/index-B3KgOQA1.js:generic-api-key:80
+4d255041e59af2fea0cefe74e087c274ffc0de3c:server/test/unit/factory_floors.test.ts:generic-api-key:22
+4d255041e59af2fea0cefe74e087c274ffc0de3c:server/test/unit/factory_floors.test.ts:github-pat:23
+7bf4b0b945ed1234785a2f0a06c286bf84fab3fc:server/test/unit/factory_settings.test.ts:generic-api-key:25
+7bf4b0b945ed1234785a2f0a06c286bf84fab3fc:server/test/unit/factory_settings.test.ts:github-pat:26
+e8c7f88eff399862d235976e0ad6e65f5a1eaf26:server/test/unit/factory_ledger.test.ts:generic-api-key:133
+e8c7f88eff399862d235976e0ad6e65f5a1eaf26:server/test/unit/factory_ledger.test.ts:github-pat:134

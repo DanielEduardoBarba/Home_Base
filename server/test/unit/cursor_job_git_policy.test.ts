@@ -128,7 +128,7 @@ describe("cursor job git policy", () => {
     expect(text).not.toContain("development_grok");
     const unnamed = handoffPrompt("Ship the fix", { allowGitWrites: true });
     expect(unnamed).not.toContain("development_grok");
-    expect(unnamed).toContain("already checked out");
+    expect(unnamed).toContain("explicit non-protected branch");
   });
 
   test("git status lists stashes and does not pop them", () => {

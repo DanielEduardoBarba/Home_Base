@@ -13,7 +13,21 @@ import { RUNTIME_DIR } from "../config";
 import { runOperatorCmd } from "../operator_git_env";
 import { redactSecrets } from "../redact";
 
-export type CodeQualityReason = "pass" | "empty" | "secret" | "slop" | "gitleaks_missing";
+export const CODE_QUALITY_REASONS = [
+  "pass",
+  "empty",
+  "secret",
+  "slop",
+  "gitleaks_missing",
+  "gitleaks_report",
+  "diff_failed",
+] as const;
+
+export type CodeQualityReason = (typeof CODE_QUALITY_REASONS)[number];
+
+export function isCodeQualityReason(value: string): value is CodeQualityReason {
+  return (CODE_QUALITY_REASONS as readonly string[]).includes(value);
+}
 
 export type CodeQualityFinding = {
   id: string;
@@ -67,12 +81,16 @@ function gitIndexPath(cwd: string): string | null {
 export function diffAgainstStartingSha(
   cwd: string,
   startingSha: string,
-): { diff: string; porcelainSame: boolean } {
+): { diff: string; porcelainSame: boolean; error?: string } {
+  if (!/^[0-9a-f]{7,40}$/i.test(startingSha)) {
+    return { diff: "", porcelainSame: true, error: "missing startingSha" };
+  }
   const before = porcelain(cwd);
   const dir = join(RUNTIME_DIR, "code-quality");
   mkdirSync(dir, { recursive: true });
   const indexCopy = join(dir, `index-${randomBytes(6).toString("hex")}`);
   let diff = "";
+  let error = "";
   try {
     const realIndex = gitIndexPath(cwd);
     if (realIndex && existsSync(realIndex)) copyFileSync(realIndex, indexCopy);
@@ -88,24 +106,34 @@ export function diffAgainstStartingSha(
       .map((p) => p.trim())
       .filter(Boolean);
     if (paths.length) {
-      runOperatorCmd("git", ["add", "-N", "--", ...paths], {
+      const added = runOperatorCmd("git", ["add", "-N", "--", ...paths], {
         cwd,
         timeoutMs: 20_000,
         extraEnv,
       });
+      if (added.code !== 0) {
+        error = String(added.stderr || added.stdout || "git add failed").trim() || "git add failed";
+      }
     }
-    const spec = /^[0-9a-f]{7,40}$/i.test(startingSha) ? startingSha : "HEAD";
-    const out = runOperatorCmd("git", ["diff", "--no-ext-diff", "--binary", spec], {
-      cwd,
-      timeoutMs: 20_000,
-      extraEnv,
-    });
-    diff = out.code === 0 ? String(out.stdout || "") : "";
+    if (!error) {
+      const out = runOperatorCmd("git", ["diff", "--no-ext-diff", "--binary", startingSha], {
+        cwd,
+        timeoutMs: 20_000,
+        extraEnv,
+      });
+      if (out.code !== 0) {
+        error = String(out.stderr || out.stdout || "git diff failed").trim() || "git diff failed";
+      } else {
+        diff = String(out.stdout || "");
+      }
+    }
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
   } finally {
     rmSync(indexCopy, { force: true });
   }
   const after = porcelain(cwd);
-  return { diff, porcelainSame: before === after };
+  return { diff, porcelainSame: before === after, ...(error ? { error } : {}) };
 }
 
 type AddedLine = { path: string; line: number; text: string };
@@ -155,6 +183,30 @@ function pushSlop(
   });
 }
 
+/** Braces, punctuation, and short lines repeat in real diffs and are not copies. */
+function trivialAddedLine(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 8) return true;
+  return !/[A-Za-z]{2,}/.test(t);
+}
+
+function duplicateBlocks(lines: AddedLine[], slop: CodeQualityFinding[]): void {
+  const rows = lines.filter((row) => !trivialAddedLine(row.text));
+  const texts = rows.map((row) => row.text.trim());
+  const seen = new Set<string>();
+  for (let i = 0; i + DUP_LINE_MIN <= texts.length; i++) {
+    const block = texts.slice(i, i + DUP_LINE_MIN).join("\n");
+    if (seen.has(block)) continue;
+    for (let j = i + DUP_LINE_MIN; j + DUP_LINE_MIN <= texts.length; j++) {
+      if (texts.slice(j, j + DUP_LINE_MIN).join("\n") !== block) continue;
+      seen.add(block);
+      const at = rows[j];
+      if (at) pushSlop(slop, at.path, at.line, "duplicate-block", block.split("\n")[0] || "block");
+      break;
+    }
+  }
+}
+
 function slopFromDiff(diff: string): CodeQualityFinding[] {
   const slop: CodeQualityFinding[] = [];
   const lines = addedLines(diff);
@@ -175,7 +227,7 @@ function slopFromDiff(diff: string): CodeQualityFinding[] {
   const counts = new Map<string, { n: number; path: string; line: number }>();
   for (const row of lines) {
     const key = row.text.trim();
-    if (!key) continue;
+    if (!key || trivialAddedLine(key)) continue;
     const prev = counts.get(key);
     if (prev) prev.n += 1;
     else counts.set(key, { n: 1, path: row.path, line: row.line });
@@ -183,6 +235,7 @@ function slopFromDiff(diff: string): CodeQualityFinding[] {
   for (const [text, info] of counts) {
     if (info.n >= DUP_LINE_MIN) pushSlop(slop, info.path, info.line, "duplicate-lines", text);
   }
+  duplicateBlocks(lines, slop);
 
   const byPath = new Map<string, string[]>();
   for (const row of lines) {
@@ -218,8 +271,6 @@ function slopFromDiff(diff: string): CodeQualityFinding[] {
 }
 
 function findGitleaks(): string | null {
-  const fromWhich = Bun.which("gitleaks", { PATH: process.env.PATH || "" });
-  if (fromWhich) return fromWhich;
   for (const dir of (process.env.PATH || "").split(":")) {
     if (!dir) continue;
     const candidate = join(dir, "gitleaks");
@@ -228,9 +279,11 @@ function findGitleaks(): string | null {
   return null;
 }
 
-async function runGitleaks(diff: string): Promise<{ missing: boolean; secrets: CodeQualityFinding[] }> {
+async function runGitleaks(
+  diff: string,
+): Promise<{ state: "ok" | "missing" | "report"; secrets: CodeQualityFinding[] }> {
   const bin = findGitleaks();
-  if (!bin) return { missing: true, secrets: [] };
+  if (!bin) return { state: "missing", secrets: [] };
   const dir = join(RUNTIME_DIR, "code-quality");
   mkdirSync(dir, { recursive: true });
   const patch = join(dir, `patch-${randomBytes(6).toString("hex")}`);
@@ -258,15 +311,15 @@ async function runGitleaks(diff: string): Promise<{ missing: boolean; secrets: C
       env: process.env,
     });
     const code = await proc.exited;
-    if (code !== 0 && code !== 1) return { missing: true, secrets: [] };
-    if (!existsSync(report)) return { missing: false, secrets: [] };
+    if (code !== 0 && code !== 1) return { state: "report", secrets: [] };
+    if (!existsSync(report)) return { state: "ok", secrets: [] };
     let parsed: unknown;
     try {
       parsed = JSON.parse(readFileSync(report, "utf8") || "[]");
     } catch {
-      return { missing: true, secrets: [] };
+      return { state: "report", secrets: [] };
     }
-    if (!Array.isArray(parsed)) return { missing: false, secrets: [] };
+    if (!Array.isArray(parsed)) return { state: "report", secrets: [] };
     const secrets: CodeQualityFinding[] = [];
     for (const row of parsed) {
       if (!row || typeof row !== "object") continue;
@@ -283,9 +336,9 @@ async function runGitleaks(diff: string): Promise<{ missing: boolean; secrets: C
         text: rule,
       });
     }
-    return { missing: false, secrets };
+    return { state: "ok", secrets };
   } catch {
-    return { missing: true, secrets: [] };
+    return { state: "missing", secrets: [] };
   } finally {
     rmSync(patch, { force: true });
     rmSync(report, { force: true });
@@ -307,6 +360,23 @@ export async function checkFactoryCodeQuality(opts: {
 }): Promise<CodeQualityReport> {
   const at = Date.now();
   const scanned = diffAgainstStartingSha(opts.cwd, opts.startingSha);
+  if (scanned.error) {
+    return {
+      ok: false,
+      reason: "diff_failed",
+      secrets: [],
+      slop: [
+        {
+          id: findingId(opts.cwd, 0, "diff"),
+          path: ".",
+          line: 0,
+          rule: "diff",
+          text: shortText(scanned.error),
+        },
+      ],
+      at,
+    };
+  }
   if (!scanned.porcelainSame) {
     return {
       ok: false,
@@ -330,8 +400,11 @@ export async function checkFactoryCodeQuality(opts: {
   if (leaks.secrets.length) {
     return { ok: false, reason: "secret", secrets: leaks.secrets, slop, at };
   }
-  if (leaks.missing) {
+  if (leaks.state === "missing") {
     return { ok: false, reason: "gitleaks_missing", secrets: [], slop, at };
+  }
+  if (leaks.state === "report") {
+    return { ok: false, reason: "gitleaks_report", secrets: [], slop, at };
   }
   if (slop.length) {
     return { ok: false, reason: "slop", secrets: [], slop, at };
