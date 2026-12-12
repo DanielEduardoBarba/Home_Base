@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { RUNTIME_DIR, currentRuntimeDir, ensureRuntimeDirs, bindPort } from "./config";
+import { RUNTIME_DIR, ensureRuntimeDirs, bindPort } from "./config";
 import { ensureHookSecret } from "./approvals";
 import { appendTrace } from "./trace";
 
@@ -25,22 +25,22 @@ import { appendTrace } from "./trace";
 export const ASKPASS_MODE = 0o750;
 
 function passPath(): string {
-  return join(currentRuntimeDir(), "sudo_askpass.pass");
+  return join(RUNTIME_DIR, "sudo_askpass.pass");
 }
 function metaPath(): string {
-  return join(currentRuntimeDir(), "sudo_askpass.meta");
+  return join(RUNTIME_DIR, "sudo_askpass.meta");
 }
 function pendingPath(): string {
-  return join(currentRuntimeDir(), "sudo_askpass.pending");
+  return join(RUNTIME_DIR, "sudo_askpass.pending");
 }
 function askpassFile(): string {
-  return join(currentRuntimeDir(), "sudo-askpass");
+  return join(RUNTIME_DIR, "sudo-askpass");
 }
 function keyPath(): string {
-  return join(currentRuntimeDir(), "sudo_vault.key");
+  return join(RUNTIME_DIR, "sudo_vault.key");
 }
 function persistPath(): string {
-  return join(currentRuntimeDir(), "sudo_vault.enc");
+  return join(RUNTIME_DIR, "sudo_vault.enc");
 }
 const DEFAULT_TTL = 600;
 
@@ -320,9 +320,9 @@ function syncPendingFromDisk(): SudoPending | null {
 /** Install / refresh the SUDO_ASKPASS helper (safe to call often). */
 export function ensureAskpass(): string {
   ensureRuntimeDirs();
-  mkdirSync(currentRuntimeDir(), { recursive: true });
+  mkdirSync(RUNTIME_DIR, { recursive: true });
   // Must exist before askpass runs — empty SECRET_FILE → every release is 403.
-  const secretPath = join(currentRuntimeDir(), "hook_secret");
+  const secretPath = join(RUNTIME_DIR, "hook_secret");
   ensureHookSecret();
   const port = String(bindPort() || process.env.HOMEBASE_PORT || "8888");
   // Askpass never prints the password itself from disk plaintext —

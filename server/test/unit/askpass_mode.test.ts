@@ -3,18 +3,16 @@
  * A seat grant of 0750 is not tampering. A world bit, the wrong group,
  * or a group write bit is.
  */
-import { chmodSync, chownSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, chownSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { RUNTIME_DIR } from "../../src/config";
 import { listNotifications } from "../../src/notifications";
 import { runSecurityCheck } from "../../src/security";
 import { ASKPASS_MODE, askpassMatchesIntent, ensureAskpass } from "../../src/sudo";
 
 const seat = process.env.USER || "ubuntu";
 const savedSeat = process.env.HOMEBASE_SEAT_USER;
-const savedRuntime = process.env.HOMEBASE_RUNTIME;
-let runtime = "";
 
 function otherGroup(): number | null {
   const primary = process.getgid?.() ?? 0;
@@ -27,17 +25,15 @@ function askpassAlerts(): { title: string }[] {
 }
 
 beforeEach(() => {
-  runtime = mkdtempSync(join(tmpdir(), "hb-askpass-"));
-  process.env.HOMEBASE_RUNTIME = runtime;
   process.env.HOMEBASE_SEAT_USER = seat;
+  for (const name of ["notifications.jsonl", "security_monitor.json", "sudo-askpass"]) {
+    rmSync(join(RUNTIME_DIR, name), { force: true });
+  }
 });
 
 afterEach(() => {
   if (savedSeat === undefined) delete process.env.HOMEBASE_SEAT_USER;
   else process.env.HOMEBASE_SEAT_USER = savedSeat;
-  if (savedRuntime === undefined) delete process.env.HOMEBASE_RUNTIME;
-  else process.env.HOMEBASE_RUNTIME = savedRuntime;
-  rmSync(runtime, { recursive: true, force: true });
 });
 
 describe("askpass mode", () => {

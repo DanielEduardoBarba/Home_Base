@@ -1,19 +1,13 @@
 import {
   chmodSync,
   existsSync,
-  mkdirSync,
   readFileSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { currentRuntimeDir, ensureRuntimeDirs } from "./config";
+import { NOTIFICATIONS_PATH, ensureRuntimeDirs } from "./config";
 import { redactDeep, redactSecrets } from "./redact";
-
-function notificationsPath(): string {
-  return join(currentRuntimeDir(), "notifications.jsonl");
-}
 
 const MAX_NOTIFICATIONS = 2000;
 
@@ -29,9 +23,9 @@ export type NotificationItem = {
 };
 
 function readAll(): NotificationItem[] {
-  if (!existsSync(notificationsPath())) return [];
+  if (!existsSync(NOTIFICATIONS_PATH)) return [];
   const items: NotificationItem[] = [];
-  for (const line of readFileSync(notificationsPath(), "utf8").split("\n")) {
+  for (const line of readFileSync(NOTIFICATIONS_PATH, "utf8").split("\n")) {
     const t = line.trim();
     if (!t) continue;
     try {
@@ -45,18 +39,17 @@ function readAll(): NotificationItem[] {
 
 function rewrite(items: NotificationItem[]): void {
   ensureRuntimeDirs();
-  mkdirSync(currentRuntimeDir(), { recursive: true });
   const kept = items.length > MAX_NOTIFICATIONS ? items.slice(-MAX_NOTIFICATIONS) : items;
-  const tmp = notificationsPath() + ".tmp";
+  const tmp = NOTIFICATIONS_PATH + ".tmp";
   writeFileSync(tmp, kept.map((i) => JSON.stringify(i)).join("\n") + (kept.length ? "\n" : ""));
   try {
     chmodSync(tmp, 0o600);
   } catch {
     /* ignore */
   }
-  renameSync(tmp, notificationsPath());
+  renameSync(tmp, NOTIFICATIONS_PATH);
   try {
-    chmodSync(notificationsPath(), 0o600);
+    chmodSync(NOTIFICATIONS_PATH, 0o600);
   } catch {
     /* ignore */
   }

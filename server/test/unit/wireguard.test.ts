@@ -3,15 +3,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
-// RUNTIME_DIR is fixed when config is first imported, and static imports are
-// hoisted above env assignments. Set a temp runtime before the dynamic import
-// so this file cannot bind the live checkout when it is the first importer.
-const isolatedRuntime = mkdtempSync(join(tmpdir(), "hb-wg-runtime-"));
+// The server binds RUNTIME_DIR when it loads (the suite preload already points
+// that at a throwaway directory). Each test clears WireGuard state and alerts
+// there so a previous test cannot leak into the next one.
 const savedEnv = {
   HB_WG_DIR: process.env.HB_WG_DIR,
   HOMEBASE_RUNTIME: process.env.HOMEBASE_RUNTIME,
 };
-process.env.HOMEBASE_RUNTIME = isolatedRuntime;
 
 const {
   _setTunnelDnsProbeForTests,
@@ -63,9 +61,9 @@ function isUnderTmp(path: string): boolean {
 }
 
 beforeEach(() => {
-  const dir = mkdtempSync(join(tmpdir(), "hb-wg-rt-"));
-  tempDirs.push(dir);
-  process.env.HOMEBASE_RUNTIME = dir;
+  rmSync(join(RUNTIME_DIR, "wireguard"), { recursive: true, force: true });
+  rmSync(join(RUNTIME_DIR, "notifications.jsonl"), { force: true });
+  rmSync(join(RUNTIME_DIR, "security_monitor.json"), { force: true });
 });
 
 afterEach(() => {
@@ -79,10 +77,7 @@ afterEach(() => {
     else process.env[key] = savedEnv[key];
   }
   for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
-  rmSync(isolatedRuntime, { recursive: true, force: true });
-  if (resolve(RUNTIME_DIR) !== resolve(isolatedRuntime) && isUnderTmp(RUNTIME_DIR)) {
-    rmSync(join(RUNTIME_DIR, "wireguard"), { recursive: true, force: true });
-  }
+  rmSync(join(RUNTIME_DIR, "wireguard"), { recursive: true, force: true });
 });
 
 describe("wireguard helpers", () => {
@@ -177,7 +172,7 @@ describe("wireguard helpers", () => {
 });
 
 function requireIsolatedRuntime(): string {
-  const root = resolve(process.env.HOMEBASE_RUNTIME || RUNTIME_DIR);
+  const root = resolve(RUNTIME_DIR);
   const tmp = resolve(tmpdir());
   if (!isUnderTmp(root)) {
     throw new Error(

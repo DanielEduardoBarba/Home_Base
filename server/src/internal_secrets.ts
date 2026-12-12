@@ -11,12 +11,10 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { RUNTIME_DIR, currentRuntimeDir, ensureRuntimeDirs } from "./config";
+import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { removeOwnerRunSecret, writeOwnerRunSecret, type RunSecretOwner } from "./run_secret_store";
 
-function adminPath(): string {
-  return join(currentRuntimeDir(), "hook_secret");
-}
+const ADMIN_PATH = join(RUNTIME_DIR, "hook_secret");
 const GATE_PATH = join(RUNTIME_DIR, "gate_secret");
 const RUN_DIR = join(RUNTIME_DIR, "hook_run_secrets");
 /** A few hours: a hung run that skipped cleanup must not leave a usable secret overnight. */
@@ -24,15 +22,15 @@ export const RUN_TTL_MS = 4 * 60 * 60 * 1000;
 
 export function ensureAdminSecret(): string {
   ensureRuntimeDirs();
-  mkdirSync(currentRuntimeDir(), { recursive: true });
-  if (existsSync(adminPath())) {
-    const val = readFileSync(adminPath(), "utf8").trim();
+  mkdirSync(RUNTIME_DIR, { recursive: true });
+  if (existsSync(ADMIN_PATH)) {
+    const val = readFileSync(ADMIN_PATH, "utf8").trim();
     if (val) return val;
   }
   const val = randomBytes(24).toString("hex");
-  writeFileSync(adminPath(), val, { mode: 0o600 });
+  writeFileSync(ADMIN_PATH, val, { mode: 0o600 });
   try {
-    chmodSync(adminPath(), 0o600);
+    chmodSync(ADMIN_PATH, 0o600);
   } catch {
     /* best effort */
   }

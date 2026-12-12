@@ -5,13 +5,13 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { RUNTIME_DIR, currentRuntimeDir, ensureRuntimeDirs } from "./config";
+import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { pushNotification } from "./notifications";
 import { askpassMatchesIntent, sudoVaultFingerprint } from "./sudo";
 import { lockoutStatus } from "./auth";
 
 function statePath(): string {
-  return join(currentRuntimeDir(), "security_monitor.json");
+  return join(RUNTIME_DIR, "security_monitor.json");
 }
 const CHECK_MS = 30_000;
 
@@ -66,7 +66,7 @@ function notifyOnce(
 }
 
 function askpassMeta(): { mode: number; size: number } | null {
-  const path = join(currentRuntimeDir(), "sudo-askpass");
+  const path = join(RUNTIME_DIR, "sudo-askpass");
   if (!existsSync(path)) return null;
   try {
     const st = statSync(path);
@@ -91,7 +91,7 @@ function checkVaultTamper(state: SecurityState): SecurityState {
 
 function checkAskpass(state: SecurityState): SecurityState {
   // Read without rewriting (askpassPath() would refresh the helper every tick).
-  const path = join(currentRuntimeDir(), "sudo-askpass");
+  const path = join(RUNTIME_DIR, "sudo-askpass");
   if (!existsSync(path)) {
     notifyOnce(
       "askpass-missing",
@@ -183,7 +183,7 @@ export function startSecurityMonitor(): void {
       vaultFp: fp,
       askpassMode: meta?.mode,
       askpassSize: meta?.size,
-      askpassHash: hashFile(join(currentRuntimeDir(), "sudo-askpass")) ?? undefined,
+      askpassHash: hashFile(join(RUNTIME_DIR, "sudo-askpass")) ?? undefined,
       lastLockoutFail: Number(lockoutStatus().failCount || 0),
     });
   }
