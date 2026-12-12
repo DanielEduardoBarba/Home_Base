@@ -16,6 +16,12 @@ function sudoShim(): boolean {
 }
 
 const sudoIsStub = process.getuid?.() !== 0 && sudoShim();
+const VAULT_DROP_SKIP =
+  "skipped: sudo is the hb-stub-refused shim and this process is not root, so privileges cannot be dropped";
+
+if (sudoIsStub) {
+  console.warn(`vault_drop_read: ${VAULT_DROP_SKIP}`);
+}
 
 function readAsDropped(path: string): { status: number | null; stdout: string; stderr: string } {
   const argv = argvWithVaultHide(

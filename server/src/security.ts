@@ -10,9 +10,7 @@ import { pushNotification } from "./notifications";
 import { askpassMatchesIntent, sudoVaultFingerprint } from "./sudo";
 import { lockoutStatus } from "./auth";
 
-function statePath(): string {
-  return join(RUNTIME_DIR, "security_monitor.json");
-}
+const STATE_PATH = join(RUNTIME_DIR, "security_monitor.json");
 const CHECK_MS = 30_000;
 
 type SecurityState = {
@@ -30,9 +28,9 @@ let lastNotifyKey = "";
 let lastNotifyAt = 0;
 
 function loadState(): SecurityState {
-  if (!existsSync(statePath())) return {};
+  if (!existsSync(STATE_PATH)) return {};
   try {
-    return JSON.parse(readFileSync(statePath(), "utf8")) as SecurityState;
+    return JSON.parse(readFileSync(STATE_PATH, "utf8")) as SecurityState;
   } catch {
     return {};
   }
@@ -41,7 +39,7 @@ function loadState(): SecurityState {
 function saveState(s: SecurityState): void {
   ensureRuntimeDirs();
   try {
-    writeFileSync(statePath(), JSON.stringify(s) + "\n", { mode: 0o600 });
+    writeFileSync(STATE_PATH, JSON.stringify(s) + "\n", { mode: 0o600 });
   } catch {
     /* ignore */
   }
