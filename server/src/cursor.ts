@@ -4422,6 +4422,9 @@ async function startRun(
     });
   };
 
+  const buildSdkMessage = (text: string) =>
+    images.length > 0 ? { text, images: toSdkImages(images) } : text;
+
   try {
     const ids = loadAgentIds();
     let storedId = ids[key] || tab.agentId || null;
@@ -4504,10 +4507,7 @@ async function startRun(
     }
 
     // Token-level streaming requires onDelta — run.stream() only emits coarse steps.
-    let sdkMessage =
-      images.length > 0
-        ? { text: wrapped, images: toSdkImages(images) }
-        : wrapped;
+    let sdkMessage = buildSdkMessage(wrapped);
     const textRole = assistantRoleForMode(opts.mode);
     const phase = () => runRecursivePhase.get(key);
     const sendOpts = {
@@ -4877,10 +4877,7 @@ async function startRun(
         }
         // Fresh agent after a stuck resume — restore earlier turns into the prompt.
         wrapped = buildWrapped(true);
-        sdkMessage =
-          images.length > 0
-            ? { text: wrapped, images: toSdkImages(images) }
-            : wrapped;
+        sdkMessage = buildSdkMessage(wrapped);
         run = await sendWithWatch(agent);
       }
     }

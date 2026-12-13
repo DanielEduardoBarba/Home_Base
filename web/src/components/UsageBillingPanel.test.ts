@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { act, createElement } from 'react'
+import { cleanup, render, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { createElement } from 'react'
 import { UsageBillingPanel } from './UsageBillingPanel'
 
 beforeAll(() => {
@@ -108,24 +109,12 @@ describe('UsageBillingPanel usage pause', () => {
     expect(await findByTestId('usage-pause-status')).toBeTruthy()
     const input = (await findByTestId('usage-pause-percent')) as HTMLInputElement
     const save = await findByTestId('usage-pause-save')
-    // React decides input-event support when react-dom loads, which is before
-    // this file's happy-dom register(). Call the panel's own onChange, then click Save.
-    const propsKey = Object.keys(input).find((key) => key.startsWith('__reactProps'))
-    const onChange = propsKey
-      ? (input as unknown as Record<string, { onChange?: (event: { target: { value: string } }) => void }>)[
-          propsKey
-        ]?.onChange
-      : undefined
-    expect(typeof onChange).toBe('function')
-    await act(async () => {
-      onChange?.({ target: { value: '62' } })
-    })
+    const user = userEvent.setup({ document: input.ownerDocument })
+    await user.type(input, '62')
     await waitFor(() => {
       expect(input.value).toBe('62')
     })
-    await act(async () => {
-      fireEvent.click(save)
-    })
+    await user.click(save)
     const put = requests.find(
       (row) => row.method === 'PUT' && row.url.includes('/api/factory/usage-pause'),
     )
