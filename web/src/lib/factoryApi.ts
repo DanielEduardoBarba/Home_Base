@@ -87,6 +87,14 @@ export type FactoryFloorDetail = {
     outputTokens: number
     totalTokens: number
     complete: boolean
+    bySource?: {
+      cursor: number
+      grok: number
+      other: number
+      unknown: number
+    }
+    byRun?: Array<Record<string, unknown>>
+    byDay?: Array<Record<string, unknown>>
     jobs: Array<Record<string, unknown>>
     overCap: Array<{ id: string; totalTokens: number }>
   }

@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { app } from "../../src/app";
 import * as auth from "../../src/auth";
 import { ROOT, upsertProjectFromInput } from "../../src/config";
@@ -268,32 +268,42 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
     expect(JSON.stringify(failed)).not.toMatch(/"percent"\s*:\s*0/);
 
     // Stale cache only with timestamp + stale:true (never labeled current).
-    setUsageOverview(async () => {
-      throw new Error("auth failed");
-    });
-    const staleSpend = emptySpending(null);
-    staleSpend.ok = true;
-    staleSpend.cursorModels = {
-      label: "Cursor Models",
-      percent: 17,
-      width: 17,
-      detail: null,
-    };
-    _setCursorSpendingCacheForTests({
-      at: 1_234_567_890,
-      fingerprint: "stub",
-      data: staleSpend,
-    });
-    const stale = JSON.parse(
-      String(
-        await asAdmin(() =>
-          tools.homebase_cursor_usage_get!.execute({ refresh: true }),
+    // Fake the clock — no sleeps — so "now" is far past the cached `at`.
+    setSystemTime(new Date(1_234_567_890 + 3_600_000));
+    try {
+      setUsageOverview(async () => {
+        throw new Error("auth failed");
+      });
+      const staleSpend = emptySpending(null);
+      staleSpend.ok = true;
+      staleSpend.cursorModels = {
+        label: "Cursor Models",
+        percent: 17,
+        width: 17,
+        detail: null,
+      };
+      _setCursorSpendingCacheForTests({
+        at: 1_234_567_890,
+        fingerprint: "stub",
+        data: staleSpend,
+      });
+      const stale = JSON.parse(
+        String(
+          await asAdmin(() =>
+            tools.homebase_cursor_usage_get!.execute({ refresh: true }),
+          ),
         ),
-      ),
-    ) as Record<string, unknown>;
-    expect(stale.stale).toBe(true);
-    expect(stale.timestamp).toBe(1_234_567_890);
-    expect(stale).not.toHaveProperty("generatedAt");
+      ) as Record<string, unknown>;
+      expect(stale.stale).toBe(true);
+      expect(stale.timestamp).toBe(1_234_567_890);
+      expect(
+        (stale.spending as { cursorModels?: { percent?: number } } | undefined)?.cursorModels
+          ?.percent,
+      ).toBe(17);
+      expect(stale).not.toHaveProperty("generatedAt");
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("empty usage overview → UNKNOWN with no numeric percent", async () => {
@@ -315,13 +325,15 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
 
   test("real AbortSignal timeout → UNKNOWN with no numeric percent", async () => {
     const tools = buildMcpTools(featuresAll);
-    setUsageOverview(async () => {
-      const signal = AbortSignal.timeout(5);
-      await new Promise<never>((_resolve, reject) => {
-        signal.addEventListener("abort", () => {
-          reject(signal.reason ?? new Error("The operation was aborted due to timeout"));
-        });
-      });
+    // No real sleep: throw a TimeoutError shaped like AbortSignal.timeout.
+    setUsageOverview(async (): Promise<never> => {
+      const err =
+        typeof DOMException === "function"
+          ? new DOMException("The operation was aborted due to timeout", "TimeoutError")
+          : Object.assign(new Error("The operation was aborted due to timeout"), {
+              name: "TimeoutError",
+            });
+      throw err;
     });
     _setCursorSpendingCacheForTests(null);
     const timed = JSON.parse(

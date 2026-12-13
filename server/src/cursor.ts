@@ -4401,7 +4401,10 @@ async function startRun(
     try {
       const { usageFromCliResult } = await import("./cursor_job_usage");
       const { recordCursorJobUsage } = await import("./cursor_jobs");
-      recordCursorJobUsage(opts.jobId, usageFromCliResult(cliResult, opts.model));
+      recordCursorJobUsage(
+        opts.jobId,
+        usageFromCliResult(cliResult, opts.model, { source: "cursor" }),
+      );
     } catch {
       /* a usage write must not fail the run */
     }

@@ -6,21 +6,58 @@
  * `totalTokens`, plus cache fields) and `model` (`{ id }` or a string).
  * Stream `token-delta` events are not counts of the job. A field the result
  * omits stays null — this module never fills a gap from another field.
+ *
+ * `source` is the AI provider lane: cursor | grok | other | unknown.
+ * Missing or unrecognized values become "unknown" — never dropped, never
+ * silently defaulted to "cursor".
  */
+
+export type UsageSource = "cursor" | "grok" | "other" | "unknown";
+
+export const USAGE_SOURCES: readonly UsageSource[] = [
+  "cursor",
+  "grok",
+  "other",
+  "unknown",
+] as const;
 
 export type CursorJobUsage = {
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
   model: string | null;
+  source: UsageSource;
 };
+
+export type UsageBySource = Record<UsageSource, number>;
 
 export const EMPTY_JOB_USAGE: CursorJobUsage = {
   inputTokens: null,
   outputTokens: null,
   totalTokens: null,
   model: null,
+  source: "unknown",
 };
+
+export function emptyUsageBySource(): UsageBySource {
+  return { cursor: 0, grok: 0, other: 0, unknown: 0 };
+}
+
+/** Missing / garbage → "unknown". Never invents "cursor". */
+export function normalizeUsageSource(raw: unknown): UsageSource {
+  if (raw == null) return "unknown";
+  const s = String(raw).trim().toLowerCase();
+  if (s === "cursor" || s === "grok" || s === "other" || s === "unknown") return s;
+  return "unknown";
+}
+
+export function sumBySource(bag: UsageBySource): number {
+  return bag.cursor + bag.grok + bag.other + bag.unknown;
+}
+
+export function usageDayKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
 
 /** A finite, non-negative count the CLI actually sent. Anything else is null. */
 export function finiteToken(v: unknown): number | null {
@@ -60,10 +97,13 @@ export function mapUsageModel(reported: string | null, requested?: string | null
 /**
  * Read `usage` and `model` off a `run.wait()` result (also the worker's
  * `send_done.result`, which forwards those two fields).
+ *
+ * Source: prefer `usage.source`, else `opts.source`. Absent → "unknown".
  */
 export function usageFromCliResult(
   cliResult: unknown,
   requestedModel?: string | null,
+  opts?: { source?: unknown },
 ): CursorJobUsage {
   const r =
     cliResult && typeof cliResult === "object" && !Array.isArray(cliResult)
@@ -74,15 +114,25 @@ export function usageFromCliResult(
       ? (r.usage as Record<string, unknown>)
       : null;
   const model = mapUsageModel(modelId(r.model), requestedModel);
+  const rawSource =
+    u && Object.prototype.hasOwnProperty.call(u, "source") ? u.source : opts?.source;
+  const source = normalizeUsageSource(rawSource);
   if (!u) {
-    return { ...EMPTY_JOB_USAGE, model };
+    return { ...EMPTY_JOB_USAGE, model, source };
   }
   return {
     inputTokens: finiteToken(u.inputTokens ?? u.input_tokens),
     outputTokens: finiteToken(u.outputTokens ?? u.output_tokens),
     totalTokens: finiteToken(u.totalTokens ?? u.total_tokens),
     model,
+    source,
   };
+}
+
+function pickSource(prev: UsageSource | undefined, next: UsageSource): UsageSource {
+  if (next !== "unknown") return next;
+  if (prev && prev !== "unknown") return prev;
+  return "unknown";
 }
 
 /** Add reported counts. A null on either side stays null until a real count arrives, and is never treated as zero. */
@@ -100,6 +150,7 @@ export function mergeCursorJobUsage(
     outputTokens: add(prev?.outputTokens, next.outputTokens),
     totalTokens: add(prev?.totalTokens, next.totalTokens),
     model: next.model ?? prev?.model ?? null,
+    source: pickSource(prev?.source, next.source),
   };
 }
 
@@ -112,5 +163,115 @@ export function parseStoredJobUsage(raw: unknown): CursorJobUsage | undefined {
     outputTokens: finiteToken(o.outputTokens),
     totalTokens: finiteToken(o.totalTokens),
     model: modelId(o.model),
+    source: normalizeUsageSource(o.source),
+  };
+}
+
+export type UsageJobLike = {
+  id: string;
+  startedAt: number;
+  finishedAt?: number;
+  usage?: CursorJobUsage;
+  overTokenCap?: boolean;
+};
+
+export type UsageRunRow = {
+  id: string;
+  totalTokens: number;
+  source: UsageSource;
+  bySource: UsageBySource;
+  model?: string;
+  day: string;
+};
+
+export type UsageDayRow = {
+  day: string;
+  totalTokens: number;
+  bySource: UsageBySource;
+};
+
+export type AggregatedJobUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  complete: boolean;
+  bySource: UsageBySource;
+  byRun: UsageRunRow[];
+  byDay: UsageDayRow[];
+  jobs: Array<Record<string, unknown>>;
+  overCap: Array<{ id: string; totalTokens: number }>;
+};
+
+/**
+ * Floor / API rollup: totals by source per job (row), per run, and per day.
+ * Parts in `bySource` always sum to `totalTokens`.
+ */
+export function aggregateJobsUsageBySource(jobs: UsageJobLike[]): AggregatedJobUsage {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let complete = true;
+  const bySource = emptyUsageBySource();
+  const byDayMap = new Map<string, UsageDayRow>();
+  const byRun: UsageRunRow[] = [];
+  const rows: Array<Record<string, unknown>> = [];
+  const overCap: Array<{ id: string; totalTokens: number }> = [];
+
+  for (const job of jobs) {
+    const total = job.usage?.totalTokens;
+    if (typeof total !== "number") {
+      complete = false;
+      continue;
+    }
+    const input = job.usage?.inputTokens;
+    const output = job.usage?.outputTokens;
+    if (typeof input === "number") inputTokens += input;
+    if (typeof output === "number") outputTokens += output;
+    totalTokens += total;
+    const source = normalizeUsageSource(job.usage?.source);
+    bySource[source] += total;
+    const day = usageDayKey(job.finishedAt ?? job.startedAt);
+    const runBag = emptyUsageBySource();
+    runBag[source] = total;
+    byRun.push({
+      id: job.id,
+      totalTokens: total,
+      source,
+      bySource: runBag,
+      ...(job.usage?.model ? { model: job.usage.model } : {}),
+      day,
+    });
+    let dayRow = byDayMap.get(day);
+    if (!dayRow) {
+      dayRow = { day, totalTokens: 0, bySource: emptyUsageBySource() };
+      byDayMap.set(day, dayRow);
+    }
+    dayRow.totalTokens += total;
+    dayRow.bySource[source] += total;
+    rows.push({
+      id: job.id,
+      ...(typeof input === "number" ? { inputTokens: input } : {}),
+      ...(typeof output === "number" ? { outputTokens: output } : {}),
+      totalTokens: total,
+      source,
+      bySource: { ...runBag },
+      ...(job.usage?.model ? { model: job.usage.model } : {}),
+      ...(job.overTokenCap ? { overTokenCap: true } : {}),
+      day,
+    });
+    if (job.overTokenCap) overCap.push({ id: job.id, totalTokens: total });
+  }
+
+  const byDay = [...byDayMap.values()].sort((a, b) => a.day.localeCompare(b.day));
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    complete,
+    bySource,
+    byRun,
+    byDay,
+    jobs: rows,
+    overCap,
   };
 }

@@ -21,6 +21,7 @@ __pycache__/
 # Frontend / Bun
 web/node_modules/
 server/node_modules/
+web/tsconfig.tsbuildinfo
 web/dist/
 web/dist.unwritable.*/
 dist.unwritable.*/

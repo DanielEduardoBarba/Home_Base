@@ -29,6 +29,36 @@ function detail(over: Partial<FactoryFloorDetail> = {}): FactoryFloorDetail {
   }
 }
 
+describe('FloorView usage by source', () => {
+  test('renders by-source token breakdown from jobUsage', () => {
+    const html = renderToStaticMarkup(
+      createElement(FloorView, {
+        detail: detail({
+          jobUsage: {
+            inputTokens: 10,
+            outputTokens: 5,
+            totalTokens: 100,
+            complete: true,
+            bySource: { cursor: 60, grok: 30, other: 5, unknown: 5 },
+            jobs: [],
+            overCap: [],
+          },
+        }),
+        instanceLocked: false,
+        reloadToken: 0,
+        onBack: () => undefined,
+        onArchive: () => undefined,
+        onRestore: () => undefined,
+        onAdd: async () => undefined,
+        onReload: () => undefined,
+      }),
+    )
+    expect(html).toContain('data-testid="floor-job-usage-by-source"')
+    expect(html).toContain('Job tokens 100')
+    expect(html).toContain('by source cursor 60 / grok 30 / other 5 / unknown 5')
+  })
+})
+
 describe('FloorView usage pause override', () => {
   test('shows Allow start over usage pause when override is off', () => {
     const html = renderToStaticMarkup(

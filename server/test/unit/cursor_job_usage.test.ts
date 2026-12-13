@@ -118,6 +118,7 @@ describe("cursor job CLI usage", () => {
       outputTokens: 340,
       totalTokens: 1600,
       model: "composer-2.5",
+      source: "cursor",
     });
 
     _forgetInMemoryJobsForTests();
@@ -144,6 +145,7 @@ describe("cursor job CLI usage", () => {
       outputTokens: 4,
       totalTokens: 14,
       model: "composer-2.5",
+      source: "cursor",
     });
   });
 
@@ -158,6 +160,7 @@ describe("cursor job CLI usage", () => {
       outputTokens: null,
       totalTokens: null,
       model: "composer-2.5",
+      source: "cursor",
     });
 
     _resetCursorJobsForTests();
@@ -171,6 +174,7 @@ describe("cursor job CLI usage", () => {
       outputTokens: null,
       totalTokens: null,
       model: "composer-2.5",
+      source: "cursor",
     });
   });
 
@@ -207,6 +211,7 @@ describe("cursor job CLI usage", () => {
         outputTokens: 3,
         totalTokens: 12,
         model: "auto",
+        source: "cursor",
       });
     } finally {
       globalThis.fetch = original;

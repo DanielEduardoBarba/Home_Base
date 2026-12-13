@@ -123,10 +123,17 @@ export function FloorView({
         <p className="text-sm flex flex-wrap gap-x-3 gap-y-1" data-testid="floor-code-quality">
           <span>Code quality {codeQuality?.status === 'needs_you' ? 'needs you' : 'pass'}</span>
           {jobUsage ? (
-            <span className="font-mono text-xs">
+            <span className="font-mono text-xs" data-testid="floor-job-usage">
               Job tokens {jobUsage.totalTokens}
               {jobUsage.complete ? '' : ' (incomplete)'}
               {jobUsage.overCap.length ? ` · ${jobUsage.overCap.length} over cap` : ''}
+              {jobUsage.bySource ? (
+                <span data-testid="floor-job-usage-by-source">
+                  {' '}
+                  · by source cursor {jobUsage.bySource.cursor} / grok {jobUsage.bySource.grok} /
+                  other {jobUsage.bySource.other} / unknown {jobUsage.bySource.unknown}
+                </span>
+              ) : null}
             </span>
           ) : null}
           {codeQuality?.status === 'needs_you'

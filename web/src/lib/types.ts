@@ -426,12 +426,16 @@ export interface RecursiveInfo {
   rounds?: RecursiveRoundInfo[]
 }
 
+/** AI provider lane for job tokens. Missing/unrecognized → unknown (never invents cursor). */
+export type UsageSource = 'cursor' | 'grok' | 'other' | 'unknown'
+
 /** Tokens the Cursor CLI reported for one job. Null means that field was omitted. */
 export interface CursorJobUsage {
   inputTokens: number | null
   outputTokens: number | null
   totalTokens: number | null
   model: string | null
+  source: UsageSource
 }
 
 export interface CursorJobRow {

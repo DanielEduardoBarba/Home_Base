@@ -48,6 +48,7 @@ import { registerFactoryPhase4Routes } from "./phase4_routes";
 import { registerFactoryPhase5Routes } from "../factory_phase5_routes";
 import { registerFactorySecretRoutes } from "./secrets_routes";
 import { repairFloorClaimsLedger } from "../factory_proving";
+import { aggregateJobsUsageBySource } from "../cursor_job_usage";
 import { listProjectCursorJobs, acceptCodeQualityFindings } from "../cursor_jobs";
 
 const STAGES = new Set<FloorStage>([
@@ -148,34 +149,7 @@ function floorSpend(floorId: string): { tokens: number; turns: number } {
 
 function floorJobUsage(floorId: string) {
   const jobs = listFloorBots(floorId).flatMap((b) => listProjectCursorJobs(b.projectId));
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let totalTokens = 0;
-  let complete = true;
-  const rows: Array<Record<string, unknown>> = [];
-  const overCap: Array<{ id: string; totalTokens: number }> = [];
-  for (const job of jobs) {
-    const total = job.usage?.totalTokens;
-    if (typeof total !== "number") {
-      complete = false;
-      continue;
-    }
-    const input = job.usage?.inputTokens;
-    const output = job.usage?.outputTokens;
-    if (typeof input === "number") inputTokens += input;
-    if (typeof output === "number") outputTokens += output;
-    totalTokens += total;
-    rows.push({
-      id: job.id,
-      ...(typeof input === "number" ? { inputTokens: input } : {}),
-      ...(typeof output === "number" ? { outputTokens: output } : {}),
-      totalTokens: total,
-      ...(job.usage?.model ? { model: job.usage.model } : {}),
-      ...(job.overTokenCap ? { overTokenCap: true } : {}),
-    });
-    if (job.overTokenCap) overCap.push({ id: job.id, totalTokens: total });
-  }
-  return { inputTokens, outputTokens, totalTokens, complete, jobs: rows, overCap };
+  return aggregateJobsUsageBySource(jobs);
 }
 
 function floorCodeQuality(floorId: string): { status: "pass" | "needs_you"; reasons: string[] } {

@@ -35,6 +35,7 @@ describe("boot replay keeps token usage", () => {
         outputTokens: 7,
         totalTokens: 18,
         model: "composer-2.5",
+        source: "unknown",
       },
     });
     _forgetInMemoryJobsForTests();
@@ -49,6 +50,7 @@ describe("boot replay keeps token usage", () => {
       outputTokens: 7,
       totalTokens: 18,
       model: "composer-2.5",
+      source: "unknown",
     });
   });
 });

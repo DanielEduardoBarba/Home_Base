@@ -4,12 +4,28 @@
  * includeIf.gitdir, or config.worktree.
  */
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createReviewWorktree, runGuardedReview } from "../../src/recursive/guard";
 import { gitCheckoutSeal } from "../../src/recursive/holdout";
 import { makeFixture } from "./_recursive_fixture";
+
+/** Reap a timed-out git child and any leftover driver matched by `cmd`. */
+function reapSpawnAndDriver(child: SpawnSyncReturns<string>, cmd: string): void {
+  if (child.pid) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      try {
+        process.kill(child.pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+  spawnSync("pkill", ["-9", "-f", cmd], { encoding: "utf8", timeout: 2_000 });
+}
 
 function plant(fx: ReturnType<typeof makeFixture>, source: "include" | "includeIf" | "worktree"): string {
   const marker = join(fx.root, `driver-ran-${source}`);
@@ -67,19 +83,7 @@ function plant(fx: ReturnType<typeof makeFixture>, source: "include" | "includeI
     timeout: 3_000,
     killSignal: "SIGKILL",
   });
-  if (raw.pid) {
-    try {
-      process.kill(-raw.pid, "SIGKILL");
-    } catch {
-      try {
-        process.kill(raw.pid, "SIGKILL");
-      } catch {
-        /* already gone */
-      }
-    }
-  }
-  // Reap any driver still attached to this fixture path.
-  spawnSync("pkill", ["-9", "-f", cmd], { encoding: "utf8", timeout: 2_000 });
+  reapSpawnAndDriver(raw, cmd);
   if (raw.status !== 0 && !existsSync(marker) && !raw.error) {
     throw new Error(raw.stderr || "poison did not load");
   }
@@ -160,18 +164,7 @@ printf '%s\\n' "-----BEGIN PGP SIGNATURE-----" "Version: test" "" "aG9tZWJhc2U="
       timeout: 5_000,
       killSignal: "SIGKILL",
     });
-    if (proof.pid) {
-      try {
-        process.kill(-proof.pid, "SIGKILL");
-      } catch {
-        try {
-          process.kill(proof.pid, "SIGKILL");
-        } catch {
-          /* gone */
-        }
-      }
-    }
-    spawnSync("pkill", ["-9", "-f", cmd], { encoding: "utf8", timeout: 2_000 });
+    reapSpawnAndDriver(proof, cmd);
     if (!existsSync(marker)) throw new Error("plain git log --show-signature did not run gpg.program");
     rmSync(marker, { force: true });
     await exerciseAllThree(fx);

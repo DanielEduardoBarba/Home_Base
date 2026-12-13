@@ -232,6 +232,7 @@ describe("factory efficiency and code quality", () => {
       outputTokens: 4,
       totalTokens: 14,
       model: "composer-2.5",
+      source: "cursor",
     });
     expect(full.usage && Object.values(full.usage).every((v) => v == null)).toBe(false);
 

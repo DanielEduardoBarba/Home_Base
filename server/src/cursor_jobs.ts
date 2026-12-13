@@ -1788,7 +1788,8 @@ export function recordCursorJobUsage(jobId: string, usage: CursorJobUsage): Curs
     merged.inputTokens == null &&
     merged.outputTokens == null &&
     merged.totalTokens == null &&
-    merged.model == null
+    merged.model == null &&
+    merged.source === "unknown"
   ) {
     return null;
   }

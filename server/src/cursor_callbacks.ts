@@ -15,7 +15,7 @@ import {
 import { join } from "node:path";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { decryptSecret, encryptSecret } from "./secrets_vault";
-import { parseStoredJobUsage } from "./cursor_job_usage";
+import { parseStoredJobUsage, type CursorJobUsage } from "./cursor_job_usage";
 
 export const PENDING_CALLBACKS_PATH = join(
   RUNTIME_DIR,
@@ -59,12 +59,7 @@ export type PendingCallbackRecord = {
   /** Job model, kept so a boot replay still names the model. */
   model?: string;
   /** CLI token counts, kept so a boot replay still sends usage. */
-  usage?: {
-    inputTokens: number | null;
-    outputTokens: number | null;
-    totalTokens: number | null;
-    model: string | null;
-  };
+  usage?: CursorJobUsage;
   /** Delivery bookkeeping — survives across attempts until success/final fail. */
   attempts: number;
   lastAttemptAt?: number;
