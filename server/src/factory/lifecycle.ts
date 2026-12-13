@@ -227,6 +227,25 @@ export async function readUsagePausePercent(opts?: {
 }
 
 /**
+ * True when Floor start would be refused for usage (at/over pause line,
+ * UNKNOWN, or stale) — independent of a per-Floor override.
+ */
+export async function isUsageStartGated(opts?: {
+  force?: boolean;
+}): Promise<boolean> {
+  const pause = loadUsagePause();
+  const usage =
+    pause.status === "UNKNOWN"
+      ? pause
+      : await readUsagePausePercent({ force: opts?.force === true });
+  const pauseLine = pause.status === "ok" ? pause.percent : undefined;
+  return (
+    usage.status === "UNKNOWN" ||
+    (pauseLine != null && usage.percent >= pauseLine)
+  );
+}
+
+/**
  * Create a Floor (UI + MCP). Optional projectId applies unknown/duplicate checks.
  */
 export function createFactoryFloor(input: CreateFloorParams): Floor {

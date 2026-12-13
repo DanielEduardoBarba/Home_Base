@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -15,6 +16,9 @@ import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
 import { logWarn } from "../console_log";
 
 export const DEFAULT_USAGE_PAUSE_PERCENT = 40;
+
+/** User-facing note when the pause file is corrupt or unreadable (never invent 40). */
+export const USAGE_PAUSE_FILE_UNREADABLE_NOTE = "file unreadable";
 
 const MIN = 1;
 const MAX = 100;
@@ -47,20 +51,51 @@ function corrupt(reason: string): UsagePauseLoad {
   return { status: "UNKNOWN", reason: `usage pause file corrupt: ${reason}` };
 }
 
+function isUnreadableFsError(e: unknown): boolean {
+  const err = e as { code?: string; message?: string };
+  const code = String(err?.code || "");
+  const msg = String(err?.message || e || "");
+  return (
+    code === "EACCES" ||
+    code === "EPERM" ||
+    code === "EISDIR" ||
+    /eacces|eperm|eisdir|permission denied|illegal operation|is a directory/i.test(
+      msg,
+    )
+  );
+}
+
 /**
  * Load Dan's usage pause percent. Missing file → default 40.
- * Corrupt / invalid file → UNKNOWN (no silent 40 fallback).
+ * Corrupt / invalid / unreadable file → UNKNOWN (no silent 40 fallback).
  */
 export function loadUsagePause(): UsagePauseLoad {
   const path = usagePauseSettingsPath();
   if (!existsSync(path)) {
     return { status: "ok", percent: DEFAULT_USAGE_PAUSE_PERCENT };
   }
+  try {
+    if (statSync(path).isDirectory()) {
+      return corrupt(USAGE_PAUSE_FILE_UNREADABLE_NOTE);
+    }
+  } catch (e) {
+    return corrupt(
+      isUnreadableFsError(e) ? USAGE_PAUSE_FILE_UNREADABLE_NOTE : String(
+        e instanceof Error ? e.message : e,
+      ),
+    );
+  }
   let text: string;
   try {
     text = readFileSync(path, "utf8");
   } catch (e) {
-    return corrupt(e instanceof Error ? e.message : "unreadable");
+    return corrupt(
+      isUnreadableFsError(e)
+        ? USAGE_PAUSE_FILE_UNREADABLE_NOTE
+        : e instanceof Error
+          ? e.message
+          : "unreadable",
+    );
   }
   if (!String(text || "").trim()) {
     return corrupt("empty");
@@ -94,11 +129,14 @@ export function loadUsagePause(): UsagePauseLoad {
   return { status: "ok", percent: n };
 }
 
-/** Percent for Settings UI. Corrupt file → default (GET still needs a number). */
+/**
+ * Percent for callers that require a number (missing/valid file only).
+ * Corrupt / unreadable → throw (never invent 40).
+ */
 export function loadUsagePausePercent(): number {
   const loaded = loadUsagePause();
   if (loaded.status === "ok") return loaded.percent;
-  return DEFAULT_USAGE_PAUSE_PERCENT;
+  throw new Error(loaded.reason);
 }
 
 export function saveUsagePausePercent(percent: number): number {

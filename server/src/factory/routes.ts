@@ -28,12 +28,14 @@ import {
   approveDanGate,
   createFactoryFloor,
   hasUsageOverride,
+  isUsageStartGated,
   startFactoryFloor,
   type DanGate,
 } from "./lifecycle";
 import {
   DEFAULT_USAGE_PAUSE_PERCENT,
-  loadUsagePausePercent,
+  USAGE_PAUSE_FILE_UNREADABLE_NOTE,
+  loadUsagePause,
   saveUsagePausePercent,
 } from "./usage_pause";
 import { isDevcon1Instance } from "./instance";
@@ -164,7 +166,7 @@ function floorCodeQuality(floorId: string): { status: "pass" | "needs_you"; reas
   return { status: "needs_you", reasons };
 }
 
-function floorView(floor: Floor) {
+async function floorView(floor: Floor) {
   const progress = getProgress(floor.id);
   const ledgerIntegrity = verifyChain(floor.id);
   const openEscalation = readEntries(floor.id).some((e) => e.kind === "escalation");
@@ -177,6 +179,8 @@ function floorView(floor: Floor) {
     role: b.factoryRole || "",
     hidden: b.hidden === true,
   }));
+  // Same gate as start (UNKNOWN / stale / at-or-over line); no forced refresh on GET.
+  const usageStartGated = await isUsageStartGated({ force: false });
   return {
     floor,
     team,
@@ -185,6 +189,7 @@ function floorView(floor: Floor) {
     codeQuality: floorCodeQuality(floor.id),
     spendCap: floor.spendCap ?? null,
     usageOverride: hasUsageOverride(floor.id),
+    usageStartGated,
     blocked,
     needsYou: attention.needsYou,
     needsYouMessage: attention.needsYouMessage,
@@ -323,8 +328,17 @@ export function registerFactoryRoutes(app: Hono): void {
 
   app.get("/api/factory/usage-pause", async (c) => {
     await humanActor(c);
+    const loaded = loadUsagePause();
+    if (loaded.status === "UNKNOWN") {
+      return c.json({
+        status: "UNKNOWN",
+        note: USAGE_PAUSE_FILE_UNREADABLE_NOTE,
+        default: DEFAULT_USAGE_PAUSE_PERCENT,
+      });
+    }
     return c.json({
-      percent: loadUsagePausePercent(),
+      status: "ok",
+      percent: loaded.percent,
       default: DEFAULT_USAGE_PAUSE_PERCENT,
     });
   });
@@ -333,7 +347,11 @@ export function registerFactoryRoutes(app: Hono): void {
     await mutationActor(c);
     const body = await readBody(c);
     const percent = saveUsagePausePercent(Number(body.percent));
-    return c.json({ percent, default: DEFAULT_USAGE_PAUSE_PERCENT });
+    return c.json({
+      status: "ok",
+      percent,
+      default: DEFAULT_USAGE_PAUSE_PERCENT,
+    });
   });
 
   app.post("/api/factory/floors", async (c) => {
@@ -405,7 +423,7 @@ export function registerFactoryRoutes(app: Hono): void {
 
   app.get("/api/factory/floors/:id", async (c) => {
     await humanActor(c);
-    return c.json(floorView(requireFloor(c.req.param("id"))));
+    return c.json(await floorView(requireFloor(c.req.param("id"))));
   });
 
   app.post("/api/factory/floors/:id/archive", async (c) => {
