@@ -20,6 +20,26 @@ import { LedgerPanel } from './LedgerPanel'
 import { ProgressView } from './ProgressView'
 import { SignoffDialog } from './SignoffDialog'
 
+/** Allow start over usage pause — posts the Dan usage gate, then reloads. */
+export async function clickUsagePauseOverrideApprove(
+  floorId: string,
+  opts: {
+    onReload: () => void
+    setBusy?: (busy: boolean) => void
+    post?: typeof postFactoryDanGate
+  },
+): Promise<void> {
+  opts.setBusy?.(true)
+  try {
+    await (opts.post ?? postFactoryDanGate)(floorId, 'usage')
+    opts.onReload()
+  } catch {
+    /* ignore — button stays available */
+  } finally {
+    opts.setBusy?.(false)
+  }
+}
+
 export function FloorView({
   detail,
   instanceLocked,
@@ -172,11 +192,10 @@ export function FloorView({
               data-testid="floor-usage-override-approve"
               disabled={usageBusy}
               onClick={() => {
-                setUsageBusy(true)
-                void postFactoryDanGate(floor.id, 'usage')
-                  .then(() => onReload())
-                  .catch(() => undefined)
-                  .finally(() => setUsageBusy(false))
+                void clickUsagePauseOverrideApprove(floor.id, {
+                  onReload,
+                  setBusy: setUsageBusy,
+                })
               }}
             >
               Allow start over usage pause

@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { app } from "../../src/app";
 import * as auth from "../../src/auth";
 import { _resetBotsStoreForTests } from "../../src/bots";
@@ -42,13 +42,15 @@ import { addFactoryBot } from "../../src/factory/bots";
 import { createFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _resetLedgerForTests } from "../../src/factory/ledger";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
-import { cursorUsageGet, usageOverviewPort } from "../../src/usage_stats";
-import { _setCursorSpendingCacheForTests } from "../../src/cursor_spending";
+import * as usageStats from "../../src/usage_stats";
+import { cursorUsageGet } from "../../src/usage_stats";
+import * as cursorSpending from "../../src/cursor_spending";
 
 const PASSWORD = "Usage-by-source-ok-1!";
 const actor = { type: "human" as const, id: "dan" };
 const dirs: string[] = [];
-const builtInOverview = usageOverviewPort.current;
+const overviewSpies: Array<ReturnType<typeof spyOn>> = [];
+const peekSpies: Array<ReturnType<typeof spyOn>> = [];
 
 beforeEach(() => {
   if (!auth.passwordIsSet()) auth.bootstrapPassword(PASSWORD);
@@ -57,8 +59,11 @@ beforeEach(() => {
   _resetLedgerForTests();
   _resetBotsStoreForTests();
   _setFactoryInstanceForTests(false);
-  _setCursorSpendingCacheForTests(null);
-  usageOverviewPort.current = builtInOverview;
+  for (const s of overviewSpies.splice(0)) s.mockRestore();
+  for (const s of peekSpies.splice(0)) s.mockRestore();
+  peekSpies.push(
+    spyOn(cursorSpending, "peekCursorSpendingCache").mockReturnValue(null),
+  );
   process.env.CURSOR_API_KEY = "test-key-not-sent";
 });
 
@@ -67,8 +72,8 @@ afterEach(() => {
   _setCursorJobDepsForTests(null);
   _setAgentFactoryForTests(null);
   _setFactoryInstanceForTests(null);
-  _setCursorSpendingCacheForTests(null);
-  usageOverviewPort.current = builtInOverview;
+  for (const s of overviewSpies.splice(0)) s.mockRestore();
+  for (const s of peekSpies.splice(0)) s.mockRestore();
   setSystemTime();
   delete process.env.CURSOR_API_KEY;
   for (const dir of dirs.splice(0)) {
@@ -351,10 +356,15 @@ describe("2. Floor totals by source per job / run / day; parts sum to total", ()
 
 describe("3. Failed/missing usage fetch => UNKNOWN; usage survives restart", () => {
   test("cursorUsageGet failure is UNKNOWN not 0", async () => {
-    usageOverviewPort.current = async () => {
-      throw new Error("upstream down");
-    };
-    _setCursorSpendingCacheForTests(null);
+    overviewSpies.push(
+      spyOn(usageStats, "usageOverview").mockImplementation(async () => {
+        throw new Error("upstream down");
+      }),
+    );
+    for (const s of peekSpies.splice(0)) s.mockRestore();
+    peekSpies.push(
+      spyOn(cursorSpending, "peekCursorSpendingCache").mockReturnValue(null),
+    );
     const got = await cursorUsageGet({ refresh: true });
     expect(got).toEqual({ status: "UNKNOWN", reason: "upstream down" });
     expect(JSON.stringify(got)).not.toMatch(/"percent"\s*:\s*0/);

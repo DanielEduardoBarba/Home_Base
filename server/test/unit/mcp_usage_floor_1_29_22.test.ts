@@ -3,10 +3,10 @@
  * Each case must fail on ea844e1 and pass after the fix.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { app } from "../../src/app";
 import * as auth from "../../src/auth";
 import { ROOT, upsertProjectFromInput } from "../../src/config";
@@ -23,19 +23,14 @@ import {
   startCursorRun,
   _setAgentFactoryForTests,
 } from "../../src/cursor";
-import {
-  emptySpending,
-  mapCursorSpending,
-  _setCursorSpendingCacheForTests,
-} from "../../src/cursor_spending";
+import { emptySpending, mapCursorSpending } from "../../src/cursor_spending";
+import * as cursorSpending from "../../src/cursor_spending";
 import { _resetBotsStoreForTests } from "../../src/bots";
 import {
   approveDanGate,
   createFactoryFloor,
-  DEFAULT_BRANCH,
   hasUsageOverride,
   MCP_ACTOR,
-  USAGE_PAUSE_LINE,
 } from "../../src/factory/lifecycle";
 import { getFloor, listFloors, _resetFloorsForTests } from "../../src/factory/floors";
 import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
@@ -49,8 +44,16 @@ import {
 } from "../../src/homebase_tools";
 import { mcpRequestContext } from "../../src/mcp_context";
 import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
-import { usageOverviewPort } from "../../src/usage_stats";
-import { usagePauseSettingsPath, DEFAULT_USAGE_PAUSE_PERCENT, loadUsagePausePercent, saveUsagePausePercent } from "../../src/factory/usage_pause";
+import * as usageStats from "../../src/usage_stats";
+import type { UsageOverviewFn } from "../../src/usage_stats";
+import {
+  usagePauseSettingsPath,
+  DEFAULT_USAGE_PAUSE_PERCENT,
+  loadUsagePause,
+  loadUsagePausePercent,
+  saveUsagePausePercent,
+} from "../../src/factory/usage_pause";
+import * as consoleLog from "../../src/console_log";
 
 const PASSWORD = "Mcp-usage-floor-1.29.22!";
 const featuresAll = {
@@ -116,10 +119,23 @@ function uiWrite(path: string, token: string, body: unknown) {
   );
 }
 
-const builtInUsageOverview = usageOverviewPort.current;
+const overviewSpies: Array<ReturnType<typeof spyOn>> = [];
+const peekSpies: Array<ReturnType<typeof spyOn>> = [];
+const warnSpies: Array<ReturnType<typeof spyOn>> = [];
 
-function setUsageOverview(fn: typeof usageOverviewPort.current | null): void {
-  usageOverviewPort.current = fn || builtInUsageOverview;
+function setUsageOverview(fn: UsageOverviewFn | null): void {
+  for (const s of overviewSpies.splice(0)) s.mockRestore();
+  if (!fn) return;
+  overviewSpies.push(spyOn(usageStats, "usageOverview").mockImplementation(fn));
+}
+
+function setPeekCache(
+  next: { at: number; data: ReturnType<typeof emptySpending> } | null,
+): void {
+  for (const s of peekSpies.splice(0)) s.mockRestore();
+  peekSpies.push(
+    spyOn(cursorSpending, "peekCursorSpendingCache").mockReturnValue(next),
+  );
 }
 
 function resetUsagePauseFile(): void {
@@ -156,7 +172,7 @@ beforeEach(() => {
   _setCursorJobDepsForTests(null);
   _setAgentFactoryForTests(null);
   _setFactoryInstanceForTests(false);
-  _setCursorSpendingCacheForTests(null);
+  setPeekCache(null);
   setUsageOverview(null);
   resetUsagePauseFile();
   if (!auth.passwordIsSet()) auth.bootstrapPassword(PASSWORD);
@@ -167,8 +183,10 @@ afterEach(() => {
   _setCursorJobDepsForTests(null);
   _setAgentFactoryForTests(null);
   _setFactoryInstanceForTests(null);
-  _setCursorSpendingCacheForTests(null);
-  setUsageOverview(null);
+  for (const s of overviewSpies.splice(0)) s.mockRestore();
+  for (const s of peekSpies.splice(0)) s.mockRestore();
+  for (const s of warnSpies.splice(0)) s.mockRestore();
+  setSystemTime();
   resetUsagePauseFile();
   for (const dir of dirs.splice(0)) {
     try {
@@ -254,7 +272,7 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
     setUsageOverview(async () => {
       throw new Error("upstream failed");
     });
-    _setCursorSpendingCacheForTests(null);
+    setPeekCache(null);
     const failed = JSON.parse(
       String(
         await asAdmin(() =>
@@ -282,9 +300,8 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
         width: 17,
         detail: null,
       };
-      _setCursorSpendingCacheForTests({
+      setPeekCache({
         at: 1_234_567_890,
-        fingerprint: "stub",
         data: staleSpend,
       });
       const stale = JSON.parse(
@@ -309,7 +326,7 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
   test("empty usage overview → UNKNOWN with no numeric percent", async () => {
     const tools = buildMcpTools(featuresAll);
     setUsageOverview(async () => ({}) as never);
-    _setCursorSpendingCacheForTests(null);
+    setPeekCache(null);
     const empty = JSON.parse(
       String(
         await asAdmin(() =>
@@ -335,7 +352,7 @@ describe("QA1 / CQ1 homebase_cursor_usage_get", () => {
             });
       throw err;
     });
-    _setCursorSpendingCacheForTests(null);
+    setPeekCache(null);
     const timed = JSON.parse(
       String(
         await asAdmin(() =>
@@ -443,7 +460,7 @@ describe("QA2 Floor create / start", () => {
       spending: mapCursorSpending({
         period: {
           planUsage: {
-            autoPercentUsed: USAGE_PAUSE_LINE,
+            autoPercentUsed: DEFAULT_USAGE_PAUSE_PERCENT,
             apiPercentUsed: 1,
           },
         },
@@ -467,7 +484,7 @@ describe("QA2 Floor create / start", () => {
     expect(pausedHigh.status).toBe("waiting_on_dan");
     expect(pausedHigh.gate).toBe("usage");
 
-    // Below pause line → job with writes off + feature branch, never DEFAULT_BRANCH
+    // Below pause line → job with writes off + feature branch, never development_grok
     setUsageOverview(async () => ({
       spending: mapCursorSpending({
         period: { planUsage: { autoPercentUsed: 5, apiPercentUsed: 2 } },
@@ -521,11 +538,11 @@ describe("QA2 Floor create / start", () => {
       };
       expect(started.status).toBe("started");
       expect(started.branch.startsWith("feature/")).toBe(true);
-      expect(started.branch).not.toBe(DEFAULT_BRANCH);
+      expect(started.branch).not.toBe("development_grok");
       expect(started.job.allowGitWrites).toBeUndefined();
       const job = getCursorJob(started.job.id);
       expect(job?.branch).toBe(started.branch);
-      expect(job?.branch).not.toBe(DEFAULT_BRANCH);
+      expect(job?.branch).not.toBe("development_grok");
       expect(job?.allowGitWrites).not.toBe(true);
     } finally {
       delete process.env.CURSOR_API_KEY;
@@ -841,7 +858,7 @@ describe("1.29.22 follow-up: usage override + refused start floor unchanged", ()
       spending: mapCursorSpending({
         period: {
           planUsage: {
-            autoPercentUsed: USAGE_PAUSE_LINE,
+            autoPercentUsed: DEFAULT_USAGE_PAUSE_PERCENT,
             apiPercentUsed: 1,
           },
         },
@@ -1178,13 +1195,21 @@ describe("CQ4 no copied logic / no new deps / gitleaks fixtures", () => {
     const pkg = JSON.parse(pkgRaw) as { dependencies?: Record<string, string> };
     expect(pkg.dependencies || {}).not.toHaveProperty("mcp-usage-floor");
 
-    // Production must not export floorStartJob / usageOverviewOverride test hooks.
+    // Production must not export floorStartJob / usageOverviewOverride / usageOverviewPort test hooks.
     expect(lifeSrc).not.toMatch(/\bfloorStartJob\b/);
+    expect(lifeSrc).not.toMatch(/\bDEFAULT_BRANCH\b|\bUSAGE_PAUSE_LINE\b/);
     const usageSrc = readFileSync(
       join(import.meta.dir, "../../src/usage_stats.ts"),
       "utf8",
     );
-    expect(usageSrc).not.toMatch(/usageOverviewOverride|_setUsageOverviewForTests/);
+    expect(usageSrc).not.toMatch(
+      /usageOverviewOverride|_setUsageOverviewForTests|usageOverviewPort/,
+    );
+    const spendSrc = readFileSync(
+      join(import.meta.dir, "../../src/cursor_spending.ts"),
+      "utf8",
+    );
+    expect(spendSrc).not.toMatch(/_setCursorSpendingCacheForTests/);
   });
 });
 
@@ -1265,8 +1290,16 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
 
     const advanceRes = await uiWrite(`/api/factory/floors/${floorId}/advance`, token, {});
     expect(advanceRes.status).toBe(200);
-    const advanced = (await advanceRes.json()) as { status: string; gate?: string };
-    expect(advanced.status === "waiting_on_dan" || advanced.status === "advanced").toBe(true);
+    const advanced = (await advanceRes.json()) as {
+      status: string;
+      gate?: string;
+      stage?: string;
+    };
+    expect(advanced).toMatchObject({
+      status: "waiting_on_dan",
+      gate: "brief",
+      stage: "feasibility",
+    });
   });
 
   test("stale usage cache makes Floor start waiting_on_dan (UNKNOWN)", async () => {
@@ -1278,6 +1311,8 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
       brief: "stale is unknown",
       actor: MCP_ACTOR,
     });
+    const cachedAt = 1_234_567_890;
+    setSystemTime(new Date(cachedAt + 3_600_000));
     setUsageOverview(async () => {
       throw new Error("auth failed");
     });
@@ -1289,12 +1324,22 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
       width: 12,
       detail: null,
     };
-    _setCursorSpendingCacheForTests({
-      at: 9_999,
-      fingerprint: "stub",
+    setPeekCache({
+      at: cachedAt,
       data: staleSpend,
     });
     const tools = buildMcpTools(featuresAll);
+    const viaGet = await usageStats.cursorUsageGet({ refresh: true });
+    expect(viaGet).toMatchObject({
+      status: "stale",
+      stale: true,
+      timestamp: cachedAt,
+    });
+    expect(
+      (viaGet as { spending?: { cursorModels?: { percent?: number } } }).spending
+        ?.cursorModels?.percent,
+    ).toBe(12);
+
     const paused = JSON.parse(
       String(
         await asAdmin(() =>
@@ -1310,7 +1355,6 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
 
   test("usage pause percent is Dan-only UI setting (default 40); MCP cannot set it", async () => {
     expect(loadUsagePausePercent()).toBe(DEFAULT_USAGE_PAUSE_PERCENT);
-    expect(USAGE_PAUSE_LINE).toBe(40);
     const token = await sessionCookie();
     const getRes = await uiWriteMethod("GET", "/api/factory/usage-pause", token);
     expect(getRes.status).toBe(200);
@@ -1324,14 +1368,27 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
     expect(putRes.status).toBe(200);
     expect(loadUsagePausePercent()).toBe(55);
 
+    const { mintMcpToken } = await import("../../src/mcp_server");
+    const mcp = mintMcpToken("usage-pause-mcp-refuse");
+    const beforeMcp = loadUsagePausePercent();
+    const mcpPut = await app.request(
+      new Request("http://127.0.0.1/api/factory/usage-pause", {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${mcp.token}`,
+          "content-type": "application/json",
+          origin: "http://127.0.0.1",
+        },
+        body: JSON.stringify({ percent: 99 }),
+      }),
+    );
+    expect(mcpPut.status).toBe(403);
+    expect(loadUsagePausePercent()).toBe(beforeMcp);
+    expect(loadUsagePausePercent()).not.toBe(99);
+
     const tools = buildMcpTools(featuresAll);
     expect(tools.homebase_factory_usage_pause_set).toBeUndefined();
     expect(tools.homebase_set_usage_pause).toBeUndefined();
-    const toolsSrc = readFileSync(
-      join(import.meta.dir, "../../src/homebase_tools.ts"),
-      "utf8",
-    );
-    expect(toolsSrc).not.toMatch(/usage-pause|usagePausePercent|saveUsagePausePercent/);
 
     // MCP start respects the saved pause line.
     const repo = initRepo();
@@ -1409,4 +1466,72 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
     expect(paused.gate).toBe("usage");
     expect(String(paused.reason || "")).toMatch(/50%|pause line 40%/i);
   });
+});
+
+describe("corrupt usage pause file → UNKNOWN / waiting_on_dan (no silent 40)", () => {
+  const cases: Array<{ name: string; body: string; reason: RegExp }> = [
+    { name: "bad JSON", body: "{not-json\n", reason: /bad JSON/i },
+    { name: "wrong version", body: '{"version":2,"percent":40}\n', reason: /wrong version/i },
+    { name: "string percent", body: '{"version":1,"percent":"40"}\n', reason: /string/i },
+    { name: "out of range", body: '{"version":1,"percent":140}\n', reason: /out of range/i },
+    { name: "empty", body: "\n", reason: /empty/i },
+  ];
+
+  function writePause(body: string) {
+    const path = usagePauseSettingsPath();
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, body, { mode: 0o600 });
+  }
+
+  for (const c of cases) {
+    test(`${c.name}: logged and start → waiting_on_dan`, async () => {
+      const warns: string[] = [];
+      warnSpies.push(
+        spyOn(consoleLog, "logWarn").mockImplementation((msg: string) => {
+          warns.push(String(msg));
+        }),
+      );
+      writePause(c.body);
+      const loaded = loadUsagePause();
+      expect(loaded.status).toBe("UNKNOWN");
+      expect(String((loaded as { reason?: string }).reason || "")).toMatch(c.reason);
+      expect(warns.some((w) => /usage pause file corrupt/i.test(w))).toBe(true);
+      // Must not silently fall back to 40 for the gate path.
+      expect(loaded).not.toEqual({ status: "ok", percent: 40 });
+
+      const repo = initRepo();
+      registerMonofone(repo);
+      const floor = createFactoryFloor({
+        projectId: "monofone",
+        title: `Corrupt ${c.name}`,
+        brief: "pause corrupt",
+        actor: MCP_ACTOR,
+      });
+      setUsageOverview(async () => ({
+        spending: mapCursorSpending({
+          period: { planUsage: { autoPercentUsed: 5, apiPercentUsed: 1 } },
+          plan: { planInfo: { planName: "Ultra" } },
+          summary: { individualUsage: { onDemand: { enabled: false } } },
+          hard: { noUsageBasedAllowed: true },
+        }),
+        homebase: {} as never,
+        cursor: {} as never,
+        ai: {} as never,
+        projects: 1,
+        generatedAt: Date.now(),
+      }));
+      const tools = buildMcpTools(featuresAll);
+      const paused = JSON.parse(
+        String(
+          await asAdmin(() =>
+            tools.homebase_factory_floor_start!.execute({ floorId: floor.id }),
+          ),
+        ),
+      ) as { status: string; gate: string; reason?: string };
+      expect(paused.status).toBe("waiting_on_dan");
+      expect(paused.gate).toBe("usage");
+      expect(String(paused.reason || "")).toMatch(/corrupt|pause/i);
+      expect(getFloor(floor.id)?.stage).toBe("feasibility");
+    });
+  }
 });

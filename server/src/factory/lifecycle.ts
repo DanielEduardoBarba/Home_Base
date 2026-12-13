@@ -18,16 +18,7 @@ import {
 } from "./floors";
 import { appendEntry, readEntries } from "./ledger";
 import { STAGE_ORDER } from "./progress";
-import {
-  DEFAULT_USAGE_PAUSE_PERCENT,
-  loadUsagePausePercent,
-} from "./usage_pause";
-
-/** Preferred non-feature branch name (also in protectedPushBranches). */
-export const DEFAULT_BRANCH = "development_grok";
-
-/** @deprecated Prefer loadUsagePausePercent(); kept as the install default. */
-export const USAGE_PAUSE_LINE = DEFAULT_USAGE_PAUSE_PERCENT;
+import { loadUsagePause } from "./usage_pause";
 
 export type DanGate = "brief" | "spec" | "plan" | "usage";
 
@@ -298,16 +289,22 @@ export async function startFactoryFloor(
   if (!projectId) throw new HttpError(400, "floor has no workspace project");
   requireProject(projectId);
 
-  const pauseLine = loadUsagePausePercent();
-  const usage = await readUsagePausePercent({ force: true });
+  const pause = loadUsagePause();
+  const usage =
+    pause.status === "UNKNOWN"
+      ? pause
+      : await readUsagePausePercent({ force: true });
+  const pauseLine = pause.status === "ok" ? pause.percent : undefined;
   const overPause =
-    usage.status === "UNKNOWN" || usage.percent >= pauseLine;
+    usage.status === "UNKNOWN" ||
+    (pauseLine != null && usage.percent >= pauseLine);
   if (overPause && !hasUsageOverride(floor.id)) {
     const gate = "usage" as const;
     appendMcpRefusalRow(floor, input.actor, "Start refused: waiting on Dan (usage)", {
       action: "start",
       gate,
       usage,
+      ...(pause.status === "UNKNOWN" ? { pause } : {}),
     });
     const current = getFloor(floor.id) || floor;
     return {

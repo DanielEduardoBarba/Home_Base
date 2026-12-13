@@ -1,8 +1,14 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { FloorView } from './FloorView'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  FloorView,
+  clickUsagePauseOverrideApprove,
+} from './FloorView'
 import type { FactoryFloorDetail } from '../../lib/factoryApi'
+import { postFactoryDanGate } from '../../lib/factoryApi'
 
 function detail(over: Partial<FactoryFloorDetail> = {}): FactoryFloorDetail {
   return {
@@ -28,6 +34,12 @@ function detail(over: Partial<FactoryFloorDetail> = {}): FactoryFloorDetail {
     ...over,
   }
 }
+
+const realFetch = globalThis.fetch
+
+afterEach(() => {
+  globalThis.fetch = realFetch
+})
 
 describe('FloorView usage by source', () => {
   test('renders by-source token breakdown from jobUsage', () => {
@@ -94,5 +106,39 @@ describe('FloorView usage pause override', () => {
     expect(html).toContain('Usage pause override on')
     expect(html).toContain('data-testid="floor-usage-override"')
     expect(html).not.toContain('Allow start over usage pause')
+  })
+
+  test('clicking Allow start over usage pause posts dan-gates/usage', async () => {
+    const src = readFileSync(join(import.meta.dir, 'FloorView.tsx'), 'utf8')
+    expect(src).toMatch(
+      /onClick=\{\(\) => \{\s*void clickUsagePauseOverrideApprove\(floor\.id/,
+    )
+
+    const { setSession } = await import('../../lib/auth')
+    setSession({ expiresAt: Date.now() / 1000 + 60, csrfToken: 'csrf-floor-usage' })
+
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return new Response(JSON.stringify({ ok: true, gate: 'usage', floorId: 'fl_test' }), {
+        status: 200,
+      })
+    }) as typeof fetch
+
+    const onReload = mock(() => undefined)
+    const busy: boolean[] = []
+    await clickUsagePauseOverrideApprove('fl_test', {
+      onReload,
+      setBusy: (v) => {
+        busy.push(v)
+      },
+      post: postFactoryDanGate,
+    })
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toBe('/api/factory/floors/fl_test/dan-gates/usage')
+    expect(String(calls[0]!.init?.method || 'GET').toUpperCase()).toBe('POST')
+    expect(onReload).toHaveBeenCalled()
+    expect(busy).toEqual([true, false])
   })
 })

@@ -321,13 +321,6 @@ export function peekCursorSpendingCache(): { at: number; data: CursorSpending } 
   return { at: cache.at, data: cache.data };
 }
 
-/** Test helper: clear or plant the Spending cache. */
-export function _setCursorSpendingCacheForTests(
-  next: { at: number; fingerprint: string; data: CursorSpending } | null,
-): void {
-  cache = next;
-}
-
 /** Live Spending snapshot for the Cursor account signed in on this laptop. */
 export async function fetchCursorSpending(opts?: { force?: boolean }): Promise<CursorSpending> {
   const resolved = accessTokenOrError();

@@ -1211,14 +1211,6 @@ async function builtInUsageOverview(opts?: { force?: boolean }): Promise<{
   };
 }
 
-/**
- * Replaceable port for usageOverview. Tests assign `.current` in setup;
- * production always uses the built-in implementation.
- */
-export const usageOverviewPort: { current: UsageOverviewFn } = {
-  current: builtInUsageOverview,
-};
-
 export async function usageOverview(opts?: { force?: boolean }): Promise<{
   homebase: HomebaseUsage;
   cursor: CursorAccount;
@@ -1227,7 +1219,7 @@ export async function usageOverview(opts?: { force?: boolean }): Promise<{
   projects: number;
   generatedAt: number;
 }> {
-  return usageOverviewPort.current(opts);
+  return builtInUsageOverview(opts);
 }
 
 export type CursorUsageUnknown = {
