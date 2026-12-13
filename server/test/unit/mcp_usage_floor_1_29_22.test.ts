@@ -4,6 +4,7 @@
  */
 import { execFileSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -57,7 +58,6 @@ import {
   usagePauseSettingsPath,
   DEFAULT_USAGE_PAUSE_PERCENT,
   loadUsagePause,
-  loadUsagePausePercent,
   saveUsagePausePercent,
 } from "../../src/factory/usage_pause";
 import * as consoleLog from "../../src/console_log";
@@ -77,6 +77,17 @@ function asAdmin<T>(fn: () => T | Promise<T>): Promise<T> {
     { actorId: "tok_admin", actorLabel: "test-admin" },
     fn,
   ) as Promise<T>;
+}
+
+/** Project dir for pause-file cases: real temp folder, no git init. */
+function tempProjectDir(): string {
+  const parent = ROOT.startsWith("/tmp/") ? "/tmp" : tmpdir();
+  const dir = mkdtempSync(join(parent, "hb-muf-corrupt-"));
+  if (dir === ROOT || dir.startsWith(ROOT + "/")) {
+    throw new Error(`test repo landed inside ROOT: ${dir}`);
+  }
+  dirs.push(dir);
+  return dir;
 }
 
 function initRepo(): string {
@@ -1366,8 +1377,119 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
     expect(getFloor(floor.id)?.stage).toBe("feasibility");
   });
 
+  test("both public start paths refuse at or above the line, on UNKNOWN, and on stale; floor unchanged; no repeat ledger row", async () => {
+    const tools = buildMcpTools(featuresAll);
+    const token = await sessionCookie();
+    let n = 0;
+
+    function makeFloor(title: string) {
+      n += 1;
+      const id = `gate-path-${n}`;
+      const repo = tempProjectDir();
+      upsertProjectFromInput({ path: repo, id, name: id });
+      return createFactoryFloor({
+        projectId: id,
+        title,
+        brief: title,
+        actor: MCP_ACTOR,
+      });
+    }
+
+    async function mcpStart(floorId: string) {
+      return JSON.parse(
+        String(
+          await asAdmin(() =>
+            tools.homebase_factory_floor_start!.execute({ floorId }),
+          ),
+        ),
+      ) as { status: string; gate: string };
+    }
+
+    async function httpStart(floorId: string) {
+      const res = await uiWrite(`/api/factory/floors/${floorId}/start`, token, {});
+      expect(res.status).toBe(200);
+      return (await res.json()) as { status: string; gate: string };
+    }
+
+    async function assertRefused(
+      label: string,
+      start: (floorId: string) => Promise<{ status: string; gate: string }>,
+    ) {
+      const floor = makeFloor(label);
+      const before = getFloor(floor.id)!;
+      const beforeLen = readEntries(floor.id).length;
+      const first = await start(floor.id);
+      expect(first.status).toBe("waiting_on_dan");
+      expect(first.gate).toBe("usage");
+      const after = getFloor(floor.id)!;
+      expect(after.stage).toBe(before.stage);
+      expect(after.status).toBe(before.status);
+      expect(after.name).toBe(before.name);
+      expect(after.idea).toBe(before.idea);
+      expect(after.settings).toEqual(before.settings);
+      expect(readEntries(floor.id).length).toBe(beforeLen + 1);
+      const head = after.ledgerHead;
+      const second = await start(floor.id);
+      expect(second.status).toBe("waiting_on_dan");
+      expect(second.gate).toBe("usage");
+      expect(readEntries(floor.id).length).toBe(beforeLen + 1);
+      expect(getFloor(floor.id)!.ledgerHead).toEqual(head);
+      expect(getFloor(floor.id)!.stage).toBe(before.stage);
+    }
+
+    setPeekCache(null);
+    setUsageOverview(async () => ({
+      spending: mapCursorSpending({
+        period: {
+          planUsage: {
+            autoPercentUsed: DEFAULT_USAGE_PAUSE_PERCENT,
+            apiPercentUsed: 1,
+          },
+        },
+        plan: { planInfo: { planName: "Ultra" } },
+        summary: { individualUsage: { onDemand: { enabled: false } } },
+        hard: { noUsageBasedAllowed: true },
+      }),
+      homebase: {} as never,
+      cursor: {} as never,
+      ai: {} as never,
+      projects: 1,
+      generatedAt: Date.now(),
+    }));
+    await assertRefused("mcp at line", mcpStart);
+    await assertRefused("http at line", httpStart);
+
+    setPeekCache(null);
+    setUsageOverview(async () => {
+      throw new Error("no session");
+    });
+    await assertRefused("mcp unknown", mcpStart);
+    await assertRefused("http unknown", httpStart);
+
+    const cachedAt = 1_234_567_890;
+    setSystemTime(new Date(cachedAt + 3_600_000));
+    setUsageOverview(async () => {
+      throw new Error("auth failed");
+    });
+    const staleSpend = emptySpending(null);
+    staleSpend.ok = true;
+    staleSpend.cursorModels = {
+      label: "Cursor Models",
+      percent: 12,
+      width: 12,
+      detail: null,
+    };
+    setPeekCache({ at: cachedAt, data: staleSpend });
+    await assertRefused("mcp stale", mcpStart);
+    await assertRefused("http stale", httpStart);
+    setSystemTime();
+  });
+
   test("usage pause percent is Dan-only UI setting (default 40); MCP cannot set it", async () => {
-    expect(loadUsagePausePercent()).toBe(DEFAULT_USAGE_PAUSE_PERCENT);
+    expect(loadUsagePause()).toEqual({
+      status: "ok",
+      percent: DEFAULT_USAGE_PAUSE_PERCENT,
+    });
     const token = await sessionCookie();
     const getRes = await uiWriteMethod("GET", "/api/factory/usage-pause", token);
     expect(getRes.status).toBe(200);
@@ -1384,11 +1506,11 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
       percent: 55,
     });
     expect(putRes.status).toBe(200);
-    expect(loadUsagePausePercent()).toBe(55);
+    expect(loadUsagePause()).toEqual({ status: "ok", percent: 55 });
 
     const { mintMcpToken } = await import("../../src/mcp_server");
     const mcp = mintMcpToken("usage-pause-mcp-refuse");
-    const beforeMcp = loadUsagePausePercent();
+    const beforeMcp = loadUsagePause();
     const mcpPut = await app.request(
       new Request("http://127.0.0.1/api/factory/usage-pause", {
         method: "PUT",
@@ -1401,8 +1523,8 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
       }),
     );
     expect(mcpPut.status).toBe(403);
-    expect(loadUsagePausePercent()).toBe(beforeMcp);
-    expect(loadUsagePausePercent()).not.toBe(99);
+    expect(loadUsagePause()).toEqual(beforeMcp);
+    expect(loadUsagePause()).not.toEqual({ status: "ok", percent: 99 });
 
     const tools = buildMcpTools(featuresAll);
     expect(tools.homebase_factory_usage_pause_set).toBeUndefined();
@@ -1544,7 +1666,9 @@ describe("corrupt usage pause file → UNKNOWN / waiting_on_dan (no silent 40)",
       // Must not silently fall back to 40 for the gate path.
       expect(loaded).not.toEqual({ status: "ok", percent: 40 });
 
-      const repo = initRepo();
+      const repo = tempProjectDir();
+      expect(existsSync(join(repo, ".git"))).toBe(false);
+      expect(usagePauseSettingsPath().startsWith(tmpdir())).toBe(true);
       registerMonofone(repo);
       const floor = createFactoryFloor({
         projectId: "monofone",
@@ -1617,7 +1741,9 @@ describe("corrupt usage pause file → UNKNOWN / waiting_on_dan (no silent 40)",
       );
       c.prepare();
       stubLowUsageOverview();
-      const repo = initRepo();
+      const repo = tempProjectDir();
+      expect(existsSync(join(repo, ".git"))).toBe(false);
+      expect(usagePauseSettingsPath().startsWith(tmpdir())).toBe(true);
       registerMonofone(repo);
       const floor = createFactoryFloor({
         projectId: "monofone",

@@ -214,44 +214,43 @@ export function UsageBillingPanel() {
               {pauseNote || 'file unreadable'}
             </p>
           </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="number"
-              min={1}
-              max={100}
-              className="hb-input w-20"
-              value={pausePercent}
-              disabled={pauseBusy}
-              data-testid="usage-pause-percent"
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="number"
+            min={1}
+            max={100}
+            className="hb-input w-20"
+            value={pausePercent}
+            disabled={pauseBusy}
+            data-testid="usage-pause-percent"
               onChange={(e) => setPausePercent(e.target.value)}
-            />
-            <span className="text-sm text-mute">%</span>
-            <button
-              type="button"
-              className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-sm"
-              disabled={pauseBusy}
-              data-testid="usage-pause-save"
-              onClick={() => {
-                setPauseBusy(true)
-                setPauseMsg('')
+          />
+          <span className="text-sm text-mute">%</span>
+          <button
+            type="button"
+            className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-sm"
+            disabled={pauseBusy}
+            data-testid="usage-pause-save"
+            onClick={() => {
+              setPauseBusy(true)
+              setPauseMsg('')
                 void putUsagePause(Number(pausePercent))
-                  .then((res) => {
-                    setPauseUnknown(false)
-                    setPauseNote('')
-                    setPausePercent(String(res.percent))
-                    setPauseMsg(`Saved · pause at ${res.percent}%`)
-                  })
-                  .catch((e: unknown) => {
-                    setPauseMsg(e instanceof Error ? e.message : 'Could not save')
-                  })
-                  .finally(() => setPauseBusy(false))
-              }}
-            >
-              Save
-            </button>
-          </div>
-        )}
+                .then((res) => {
+                  setPauseUnknown(false)
+                  setPauseNote('')
+                  setPausePercent(String(res.percent))
+                  setPauseMsg(`Saved · pause at ${res.percent}%`)
+                })
+                .catch((e: unknown) => {
+                  setPauseMsg(e instanceof Error ? e.message : 'Could not save')
+                })
+                .finally(() => setPauseBusy(false))
+            }}
+          >
+            Save
+          </button>
+        </div>
         {pauseMsg ? <p className="text-xs text-mute">{pauseMsg}</p> : null}
       </section>
 

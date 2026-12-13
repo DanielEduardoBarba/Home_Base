@@ -216,16 +216,6 @@ export type UsageJobRow = {
   day: string;
 };
 
-/** Per-run view derived from {@link UsageJobRow} (same id/total/source/day). */
-export type UsageRunRow = {
-  id: string;
-  totalTokens: number;
-  source: UsageSource;
-  bySource: UsageBySource;
-  model?: string;
-  day: string;
-};
-
 export type UsageDayRow = {
   day: string;
   totalTokens: number;
@@ -240,27 +230,14 @@ export type AggregatedJobUsage = {
   bySource: UsageBySource;
   /** Same counts as bySource; pending producer lanes show "no data source yet" at 0. */
   bySourceDisplay: UsageBySourceDisplay;
-  byRun: UsageRunRow[];
   byDay: UsageDayRow[];
   jobs: UsageJobRow[];
   overCap: Array<{ id: string; totalTokens: number }>;
 };
 
-function runRowFromJob(row: UsageJobRow): UsageRunRow {
-  return {
-    id: row.id,
-    totalTokens: row.totalTokens,
-    source: row.source,
-    bySource: row.bySource,
-    ...(row.model ? { model: row.model } : {}),
-    day: row.day,
-  };
-}
-
 /**
- * Floor / API rollup: totals by source per job (row), per run, and per day.
+ * Floor / API rollup: totals by source per job (row) and per day.
  * Parts in `bySource` always sum to `totalTokens`.
- * `byRun` is derived from `jobs` (one shape).
  */
 export function aggregateJobsUsageBySource(jobs: UsageJobLike[]): AggregatedJobUsage {
   let inputTokens = 0;
@@ -317,7 +294,6 @@ export function aggregateJobsUsageBySource(jobs: UsageJobLike[]): AggregatedJobU
     complete,
     bySource,
     bySourceDisplay: usageBySourceDisplay(bySource),
-    byRun: rows.map(runRowFromJob),
     byDay,
     jobs: rows,
     overCap,

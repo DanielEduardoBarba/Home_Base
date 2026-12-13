@@ -2,14 +2,7 @@
  * Dan-only Factory usage pause line (percent). Default 40.
  * UI Settings only — never exposed as an MCP write.
  */
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { HttpError } from "../auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
@@ -51,51 +44,27 @@ function corrupt(reason: string): UsagePauseLoad {
   return { status: "UNKNOWN", reason: `usage pause file corrupt: ${reason}` };
 }
 
-function isUnreadableFsError(e: unknown): boolean {
-  const err = e as { code?: string; message?: string };
-  const code = String(err?.code || "");
-  const msg = String(err?.message || e || "");
-  return (
-    code === "EACCES" ||
-    code === "EPERM" ||
-    code === "EISDIR" ||
-    /eacces|eperm|eisdir|permission denied|illegal operation|is a directory/i.test(
-      msg,
-    )
-  );
+function readErrorCode(e: unknown): unknown {
+  if (!e || typeof e !== "object" || !("code" in e)) return undefined;
+  return (e as { code?: unknown }).code;
 }
 
 /**
- * Load Dan's usage pause percent. Missing file → default 40.
- * Corrupt / invalid / unreadable file → UNKNOWN (no silent 40 fallback).
+ * Load Dan's usage pause percent.
+ * Missing file is `err.code === "ENOENT"` only → default 40.
+ * Any other read error, including one with no code, logs and returns UNKNOWN
+ * (Floor start then waits on Dan). Corrupt / invalid file → UNKNOWN too.
  */
 export function loadUsagePause(): UsagePauseLoad {
   const path = usagePauseSettingsPath();
-  if (!existsSync(path)) {
-    return { status: "ok", percent: DEFAULT_USAGE_PAUSE_PERCENT };
-  }
-  try {
-    if (statSync(path).isDirectory()) {
-      return corrupt(USAGE_PAUSE_FILE_UNREADABLE_NOTE);
-    }
-  } catch (e) {
-    return corrupt(
-      isUnreadableFsError(e) ? USAGE_PAUSE_FILE_UNREADABLE_NOTE : String(
-        e instanceof Error ? e.message : e,
-      ),
-    );
-  }
   let text: string;
   try {
     text = readFileSync(path, "utf8");
   } catch (e) {
-    return corrupt(
-      isUnreadableFsError(e)
-        ? USAGE_PAUSE_FILE_UNREADABLE_NOTE
-        : e instanceof Error
-          ? e.message
-          : "unreadable",
-    );
+    if (readErrorCode(e) === "ENOENT") {
+      return { status: "ok", percent: DEFAULT_USAGE_PAUSE_PERCENT };
+    }
+    return corrupt(USAGE_PAUSE_FILE_UNREADABLE_NOTE);
   }
   if (!String(text || "").trim()) {
     return corrupt("empty");
@@ -127,16 +96,6 @@ export function loadUsagePause(): UsagePauseLoad {
     return corrupt(`percent out of range ${MIN}..${MAX}`);
   }
   return { status: "ok", percent: n };
-}
-
-/**
- * Percent for callers that require a number (missing/valid file only).
- * Corrupt / unreadable → throw (never invent 40).
- */
-export function loadUsagePausePercent(): number {
-  const loaded = loadUsagePause();
-  if (loaded.status === "ok") return loaded.percent;
-  throw new Error(loaded.reason);
 }
 
 export function saveUsagePausePercent(percent: number): number {

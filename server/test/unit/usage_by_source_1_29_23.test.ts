@@ -212,7 +212,7 @@ describe("1. job records source + model; unknown never dropped or defaulted to c
 });
 
 describe("2. Floor totals by source per job / run / day; parts sum to total", () => {
-  test("aggregateJobsUsageBySource rolls up bySource, byRun, byDay", () => {
+  test("aggregateJobsUsageBySource rolls up bySource, jobs, byDay", () => {
     setSystemTime(new Date("2026-06-01T12:00:00.000Z"));
     const t0 = Date.now();
     setSystemTime(new Date("2026-06-02T12:00:00.000Z"));
@@ -291,12 +291,11 @@ describe("2. Floor totals by source per job / run / day; parts sum to total", ()
       other: 15,
       unknown: 20,
     });
-    expect(agg.byRun).toHaveLength(4);
+    expect(agg).not.toHaveProperty("byRun");
     expect(agg.jobs).toHaveLength(4);
-    expect(agg.byRun.every((r) => bagSum(r.bySource) === r.totalTokens)).toBe(true);
-    // byRun is derived from jobs (same ids / totals / days).
-    expect(agg.byRun.map((r) => r.id)).toEqual(agg.jobs.map((j) => j.id));
-    expect(agg.byRun.map((r) => r.totalTokens)).toEqual(agg.jobs.map((j) => j.totalTokens));
+    expect(agg.jobs.every((r) => bagSum(r.bySource) === r.totalTokens)).toBe(true);
+    expect(agg.jobs.map((r) => r.id)).toEqual(["j1", "j2", "j3", "j4"]);
+    expect(agg.jobs.map((r) => r.totalTokens)).toEqual([40, 25, 15, 20]);
     expect(agg.byDay).toHaveLength(2);
     expect(agg.byDay.every((d) => bagSum(d.bySource) === d.totalTokens)).toBe(true);
     const daySums = agg.byDay.reduce((n, d) => n + d.totalTokens, 0);
@@ -425,7 +424,6 @@ describe("2. Floor totals by source per job / run / day; parts sum to total", ()
         totalTokens: number;
         bySource: Record<string, number>;
         bySourceDisplay: Record<string, number | string>;
-        byRun: unknown[];
         byDay: unknown[];
       };
     };
@@ -444,7 +442,7 @@ describe("2. Floor totals by source per job / run / day; parts sum to total", ()
       other: NO_DATA_SOURCE_YET,
       unknown: 0,
     });
-    expect(body.jobUsage.byRun).toHaveLength(2);
+    expect(body.jobUsage).not.toHaveProperty("byRun");
     expect(body.jobUsage.byDay.length).toBeGreaterThanOrEqual(1);
   });
 });

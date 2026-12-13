@@ -226,6 +226,32 @@ export async function readUsagePausePercent(opts?: {
   return { status: "ok", percent: Math.max(a ?? 0, b ?? 0) };
 }
 
+type UsageStartGate = {
+  gated: boolean;
+  usage:
+    | { status: "ok"; percent: number }
+    | { status: "UNKNOWN"; reason: string };
+  pause: ReturnType<typeof loadUsagePause>;
+  pauseLine: number | undefined;
+};
+
+/**
+ * One usage gate for both start paths (view flag and Floor start).
+ * Gated when usage is UNKNOWN/stale or at/above Dan's pause line.
+ */
+async function usageStartGate(opts?: { force?: boolean }): Promise<UsageStartGate> {
+  const pause = loadUsagePause();
+  const usage =
+    pause.status === "UNKNOWN"
+      ? pause
+      : await readUsagePausePercent({ force: opts?.force === true });
+  const pauseLine = pause.status === "ok" ? pause.percent : undefined;
+  const gated =
+    usage.status === "UNKNOWN" ||
+    (pauseLine != null && usage.percent >= pauseLine);
+  return { gated, usage, pause, pauseLine };
+}
+
 /**
  * True when Floor start would be refused for usage (at/over pause line,
  * UNKNOWN, or stale) — independent of a per-Floor override.
@@ -233,16 +259,8 @@ export async function readUsagePausePercent(opts?: {
 export async function isUsageStartGated(opts?: {
   force?: boolean;
 }): Promise<boolean> {
-  const pause = loadUsagePause();
-  const usage =
-    pause.status === "UNKNOWN"
-      ? pause
-      : await readUsagePausePercent({ force: opts?.force === true });
-  const pauseLine = pause.status === "ok" ? pause.percent : undefined;
-  return (
-    usage.status === "UNKNOWN" ||
-    (pauseLine != null && usage.percent >= pauseLine)
-  );
+  const gate = await usageStartGate(opts);
+  return gate.gated;
 }
 
 /**
@@ -308,16 +326,8 @@ export async function startFactoryFloor(
   if (!projectId) throw new HttpError(400, "floor has no workspace project");
   requireProject(projectId);
 
-  const pause = loadUsagePause();
-  const usage =
-    pause.status === "UNKNOWN"
-      ? pause
-      : await readUsagePausePercent({ force: true });
-  const pauseLine = pause.status === "ok" ? pause.percent : undefined;
-  const overPause =
-    usage.status === "UNKNOWN" ||
-    (pauseLine != null && usage.percent >= pauseLine);
-  if (overPause && !hasUsageOverride(floor.id)) {
+  const { gated, usage, pause, pauseLine } = await usageStartGate({ force: true });
+  if (gated && !hasUsageOverride(floor.id)) {
     const gate = "usage" as const;
     appendMcpRefusalRow(floor, input.actor, "Start refused: waiting on Dan (usage)", {
       action: "start",

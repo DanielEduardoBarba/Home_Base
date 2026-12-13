@@ -100,7 +100,6 @@ export type FactoryFloorDetail = {
       other: number | string
       unknown: number | string
     }
-    byRun?: Array<Record<string, unknown>>
     byDay?: Array<Record<string, unknown>>
     jobs: Array<Record<string, unknown>>
     overCap: Array<{ id: string; totalTokens: number }>
