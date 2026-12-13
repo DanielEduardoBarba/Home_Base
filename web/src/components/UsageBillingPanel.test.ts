@@ -1,13 +1,19 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { UsageBillingPanel } from './UsageBillingPanel'
 
-if (!(globalThis as { happyDomRegistered?: boolean }).happyDomRegistered) {
+beforeAll(() => {
   GlobalRegistrator.register()
-  ;(globalThis as { happyDomRegistered?: boolean }).happyDomRegistered = true
-}
+})
+
+afterAll(async () => {
+  cleanup()
+  // Let React's scheduler drain while happy-dom window still exists.
+  await new Promise((r) => setTimeout(r, 0))
+  GlobalRegistrator.unregister()
+})
 
 const realFetch = globalThis.fetch
 

@@ -50,7 +50,14 @@ import { _resetLedgerForTests } from "../../src/factory/ledger";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import * as usageStats from "../../src/usage_stats";
 import { cursorUsageGet } from "../../src/usage_stats";
+import type { UsageOverviewFn } from "../../src/usage_stats";
 import * as cursorSpending from "../../src/cursor_spending";
+import { mapCursorSpending } from "../../src/cursor_spending";
+import {
+  DEFAULT_USAGE_PAUSE_PERCENT,
+  saveUsagePausePercent,
+  usagePauseSettingsPath,
+} from "../../src/factory/usage_pause";
 
 const PASSWORD = "Usage-by-source-ok-1!";
 const actor = { type: "human" as const, id: "dan" };
@@ -672,5 +679,80 @@ describe("recordCursorJobUsage preserves source on merge", () => {
     });
     expect(merged?.source).toBe("grok");
     expect(merged?.totalTokens).toBe(3);
+  });
+});
+
+describe("GET floor view usageStartGated", () => {
+  function setUsageOverview(fn: UsageOverviewFn | null) {
+    for (const s of overviewSpies.splice(0)) s.mockRestore();
+    if (!fn) return;
+    overviewSpies.push(spyOn(usageStats, "usageOverview").mockImplementation(fn));
+  }
+
+  function stubUsagePercent(autoPercentUsed: number) {
+    setUsageOverview(async () => ({
+      spending: mapCursorSpending({
+        period: { planUsage: { autoPercentUsed, apiPercentUsed: 1 } },
+        plan: { planInfo: { planName: "Ultra" } },
+        summary: { individualUsage: { onDemand: { enabled: false } } },
+        hard: { noUsageBasedAllowed: true },
+      }),
+      homebase: {} as never,
+      cursor: {} as never,
+      ai: {} as never,
+      projects: 1,
+      generatedAt: Date.now(),
+    }));
+  }
+
+  function resetUsagePauseFile() {
+    const path = usagePauseSettingsPath();
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch {
+      /* missing ok */
+    }
+  }
+
+  afterEach(() => {
+    resetUsagePauseFile();
+  });
+
+  test("usageStartGated true when usage at/over pause line", async () => {
+    resetUsagePauseFile();
+    saveUsagePausePercent(DEFAULT_USAGE_PAUSE_PERCENT);
+    stubUsagePercent(DEFAULT_USAGE_PAUSE_PERCENT);
+    const floor = createFloor({
+      name: "Gated",
+      idea: "show override when gated",
+      createdBy: actor,
+    });
+    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+    const res = await app.request(`http://127.0.0.1/api/factory/floors/${floor.id}`, {
+      headers: { authorization: `Bearer ${session.token}` },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { usageStartGated?: boolean; usageOverride?: boolean };
+    expect(body.usageStartGated).toBe(true);
+    expect(body.usageOverride).toBe(false);
+  });
+
+  test("usageStartGated false when usage under pause line", async () => {
+    resetUsagePauseFile();
+    saveUsagePausePercent(DEFAULT_USAGE_PAUSE_PERCENT);
+    stubUsagePercent(5);
+    const floor = createFloor({
+      name: "Open",
+      idea: "hide override when not gated",
+      createdBy: actor,
+    });
+    const session = await auth.issueJwt({ kind: "session", subject: "dan" });
+    const res = await app.request(`http://127.0.0.1/api/factory/floors/${floor.id}`, {
+      headers: { authorization: `Bearer ${session.token}` },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { usageStartGated?: boolean; usageOverride?: boolean };
+    expect(body.usageStartGated).toBe(false);
+    expect(body.usageOverride).toBe(false);
   });
 });

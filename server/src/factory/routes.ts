@@ -28,6 +28,7 @@ import {
   approveDanGate,
   createFactoryFloor,
   hasUsageOverride,
+  isUsageStartGated,
   startFactoryFloor,
   type DanGate,
 } from "./lifecycle";
@@ -165,7 +166,7 @@ function floorCodeQuality(floorId: string): { status: "pass" | "needs_you"; reas
   return { status: "needs_you", reasons };
 }
 
-function floorView(floor: Floor) {
+async function floorView(floor: Floor) {
   const progress = getProgress(floor.id);
   const ledgerIntegrity = verifyChain(floor.id);
   const openEscalation = readEntries(floor.id).some((e) => e.kind === "escalation");
@@ -178,6 +179,8 @@ function floorView(floor: Floor) {
     role: b.factoryRole || "",
     hidden: b.hidden === true,
   }));
+  // Same gate as start (UNKNOWN / stale / at-or-over line); no forced refresh on GET.
+  const usageStartGated = await isUsageStartGated({ force: false });
   return {
     floor,
     team,
@@ -186,6 +189,7 @@ function floorView(floor: Floor) {
     codeQuality: floorCodeQuality(floor.id),
     spendCap: floor.spendCap ?? null,
     usageOverride: hasUsageOverride(floor.id),
+    usageStartGated,
     blocked,
     needsYou: attention.needsYou,
     needsYouMessage: attention.needsYouMessage,
@@ -419,7 +423,7 @@ export function registerFactoryRoutes(app: Hono): void {
 
   app.get("/api/factory/floors/:id", async (c) => {
     await humanActor(c);
-    return c.json(floorView(requireFloor(c.req.param("id"))));
+    return c.json(await floorView(requireFloor(c.req.param("id"))));
   });
 
   app.post("/api/factory/floors/:id/archive", async (c) => {

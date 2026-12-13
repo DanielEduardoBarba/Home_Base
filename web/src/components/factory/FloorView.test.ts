@@ -1,15 +1,10 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { FloorView } from './FloorView'
 import type { FactoryFloorDetail } from '../../lib/factoryApi'
-
-if (!(globalThis as { happyDomRegistered?: boolean }).happyDomRegistered) {
-  GlobalRegistrator.register()
-  ;(globalThis as { happyDomRegistered?: boolean }).happyDomRegistered = true
-}
 
 function detail(over: Partial<FactoryFloorDetail> = {}): FactoryFloorDetail {
   return {
@@ -165,47 +160,61 @@ describe('FloorView usage pause override', () => {
     expect(html).not.toContain('data-testid="floor-usage-override-approve"')
   })
 
-  test('clicking Allow start over usage pause posts dan-gates/usage with source dan', async () => {
-    const { setSession } = await import('../../lib/auth')
-    setSession({ expiresAt: Date.now() / 1000 + 60, csrfToken: 'csrf-floor-usage' })
-
-    const calls: Array<{ url: string; init?: RequestInit }> = []
-    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
-      const href = String(url)
-      calls.push({ url: href, init })
-      if (href.includes('/ledger')) {
-        return new Response(JSON.stringify({ entries: [] }), { status: 200 })
-      }
-      return new Response(JSON.stringify({ ok: true, gate: 'usage', floorId: 'fl_test' }), {
-        status: 200,
-      })
-    }) as typeof fetch
-
-    const onReload = mock(() => undefined)
-    const { getByTestId } = render(
-      createElement(FloorView, {
-        detail: detail({ usageOverride: false, usageStartGated: true }),
-        instanceLocked: false,
-        reloadToken: 0,
-        onBack: () => undefined,
-        onArchive: () => undefined,
-        onRestore: () => undefined,
-        onAdd: async () => undefined,
-        onReload,
-      }),
-    )
-
-    fireEvent.click(getByTestId('floor-usage-override-approve'))
-
-    await waitFor(() => {
-      expect(calls.length).toBeGreaterThanOrEqual(1)
+  describe('DOM click', () => {
+    beforeAll(() => {
+      GlobalRegistrator.register()
     })
 
-    const gateCall = calls.find((c) => c.url.includes('/dan-gates/usage'))
-    expect(gateCall).toBeTruthy()
-    expect(String(gateCall!.init?.method || 'GET').toUpperCase()).toBe('POST')
-    const body = JSON.parse(String(gateCall!.init?.body || '{}')) as { source?: string }
-    expect(body.source).toBe('dan')
-    expect(onReload).toHaveBeenCalled()
+    afterAll(() => {
+      cleanup()
+      GlobalRegistrator.unregister()
+    })
+
+    test('clicking Allow start over usage pause posts dan-gates/usage with source dan', async () => {
+      const { setSession } = await import('../../lib/auth')
+      setSession({ expiresAt: Date.now() / 1000 + 60, csrfToken: 'csrf-floor-usage' })
+
+      const calls: Array<{ url: string; init?: RequestInit }> = []
+      globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+        const href = String(url)
+        calls.push({ url: href, init })
+        if (href.includes('/ledger')) {
+          return new Response(JSON.stringify({ entries: [] }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ ok: true, gate: 'usage', floorId: 'fl_test' }), {
+          status: 200,
+        })
+      }) as typeof fetch
+
+      const onReload = mock(() => undefined)
+      const { getByTestId } = render(
+        createElement(FloorView, {
+          detail: detail({ usageOverride: false, usageStartGated: true }),
+          instanceLocked: false,
+          reloadToken: 0,
+          onBack: () => undefined,
+          onArchive: () => undefined,
+          onRestore: () => undefined,
+          onAdd: async () => undefined,
+          onReload,
+        }),
+      )
+
+      fireEvent.click(getByTestId('floor-usage-override-approve'))
+
+      await waitFor(() => {
+        expect(calls.length).toBeGreaterThanOrEqual(1)
+      })
+
+      const gateCall = calls.find((c) => c.url.includes('/dan-gates/usage'))
+      expect(gateCall).toBeTruthy()
+      expect(String(gateCall!.init?.method || 'GET').toUpperCase()).toBe('POST')
+      const body = JSON.parse(String(gateCall!.init?.body || '{}')) as { source?: string }
+      expect(body.source).toBe('dan')
+      expect(onReload).toHaveBeenCalled()
+      cleanup()
+      // Let React's scheduler drain while happy-dom window still exists.
+      await new Promise((r) => setTimeout(r, 0))
+    })
   })
 })
