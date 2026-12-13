@@ -90,7 +90,9 @@ export function FloorView({
     jobUsage,
     codeQuality,
     usageOverride,
+    usageStartGated,
   } = detail
+  const showUsageOverrideApprove = !usageOverride && usageStartGated !== false
   const percent = formatStoredPercent(progress?.percentVerified ?? 0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [signoffOpen, setSignoffOpen] = useState(false)
@@ -222,7 +224,7 @@ export function FloorView({
             <span className="text-sm text-mute" data-testid="floor-usage-override">
               Usage pause override on
             </span>
-          ) : (
+          ) : showUsageOverrideApprove ? (
             <button
               type="button"
               className="hb-btn"
@@ -237,7 +239,7 @@ export function FloorView({
             >
               Allow start over usage pause
             </button>
-          )}
+          ) : null}
           {floor.status === 'archived' ? (
             <button type="button" className="hb-btn" data-testid="floor-restore" onClick={onRestore}>
               Restore

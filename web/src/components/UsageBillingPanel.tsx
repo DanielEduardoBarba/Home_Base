@@ -75,6 +75,8 @@ export function UsageBillingPanel() {
   const [pausePercent, setPausePercent] = useState('40')
   const [pauseBusy, setPauseBusy] = useState(false)
   const [pauseMsg, setPauseMsg] = useState('')
+  const [pauseUnknown, setPauseUnknown] = useState(false)
+  const [pauseNote, setPauseNote] = useState('')
 
   const load = useCallback(async (refresh = false) => {
     setBusy(true)
@@ -92,7 +94,15 @@ export function UsageBillingPanel() {
       if (!next.spending?.ok && next.spending?.error) setError(next.spending.error)
       try {
         const pause = await fetchUsagePause()
-        setPausePercent(String(pause.percent))
+        if (pause.status === 'UNKNOWN') {
+          setPauseUnknown(true)
+          setPauseNote(pause.note || 'file unreadable')
+          setPausePercent('')
+        } else {
+          setPauseUnknown(false)
+          setPauseNote('')
+          setPausePercent(String(pause.percent))
+        }
       } catch {
         /* Floor setting is optional when Factory is off */
       }
@@ -195,40 +205,53 @@ export function UsageBillingPanel() {
           Floor start waits on Dan when included usage is at or above this percent (default 40).
           Not settable via MCP.
         </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="number"
-            min={1}
-            max={100}
-            className="hb-input w-20"
-            value={pausePercent}
-            disabled={pauseBusy}
-            data-testid="usage-pause-percent"
-            onChange={(e) => setPausePercent(e.target.value)}
-          />
-          <span className="text-sm text-mute">%</span>
-          <button
-            type="button"
-            className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-sm"
-            disabled={pauseBusy}
-            data-testid="usage-pause-save"
-            onClick={() => {
-              setPauseBusy(true)
-              setPauseMsg('')
-              void putUsagePause(Number(pausePercent))
-                .then((res) => {
-                  setPausePercent(String(res.percent))
-                  setPauseMsg(`Saved · pause at ${res.percent}%`)
-                })
-                .catch((e: unknown) => {
-                  setPauseMsg(e instanceof Error ? e.message : 'Could not save')
-                })
-                .finally(() => setPauseBusy(false))
-            }}
-          >
-            Save
-          </button>
-        </div>
+        {pauseUnknown ? (
+          <div className="space-y-1" data-testid="usage-pause-unknown">
+            <p className="text-sm font-medium" data-testid="usage-pause-status">
+              UNKNOWN
+            </p>
+            <p className="text-xs text-mute" data-testid="usage-pause-note">
+              {pauseNote || 'file unreadable'}
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              max={100}
+              className="hb-input w-20"
+              value={pausePercent}
+              disabled={pauseBusy}
+              data-testid="usage-pause-percent"
+              onChange={(e) => setPausePercent(e.target.value)}
+            />
+            <span className="text-sm text-mute">%</span>
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-sm"
+              disabled={pauseBusy}
+              data-testid="usage-pause-save"
+              onClick={() => {
+                setPauseBusy(true)
+                setPauseMsg('')
+                void putUsagePause(Number(pausePercent))
+                  .then((res) => {
+                    setPauseUnknown(false)
+                    setPauseNote('')
+                    setPausePercent(String(res.percent))
+                    setPauseMsg(`Saved · pause at ${res.percent}%`)
+                  })
+                  .catch((e: unknown) => {
+                    setPauseMsg(e instanceof Error ? e.message : 'Could not save')
+                  })
+                  .finally(() => setPauseBusy(false))
+              }}
+            >
+              Save
+            </button>
+          </div>
+        )}
         {pauseMsg ? <p className="text-xs text-mute">{pauseMsg}</p> : null}
       </section>
 

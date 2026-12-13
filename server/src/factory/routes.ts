@@ -33,7 +33,8 @@ import {
 } from "./lifecycle";
 import {
   DEFAULT_USAGE_PAUSE_PERCENT,
-  loadUsagePausePercent,
+  USAGE_PAUSE_FILE_UNREADABLE_NOTE,
+  loadUsagePause,
   saveUsagePausePercent,
 } from "./usage_pause";
 import { isDevcon1Instance } from "./instance";
@@ -323,8 +324,17 @@ export function registerFactoryRoutes(app: Hono): void {
 
   app.get("/api/factory/usage-pause", async (c) => {
     await humanActor(c);
+    const loaded = loadUsagePause();
+    if (loaded.status === "UNKNOWN") {
+      return c.json({
+        status: "UNKNOWN",
+        note: USAGE_PAUSE_FILE_UNREADABLE_NOTE,
+        default: DEFAULT_USAGE_PAUSE_PERCENT,
+      });
+    }
     return c.json({
-      percent: loadUsagePausePercent(),
+      status: "ok",
+      percent: loaded.percent,
       default: DEFAULT_USAGE_PAUSE_PERCENT,
     });
   });
@@ -333,7 +343,11 @@ export function registerFactoryRoutes(app: Hono): void {
     await mutationActor(c);
     const body = await readBody(c);
     const percent = saveUsagePausePercent(Number(body.percent));
-    return c.json({ percent, default: DEFAULT_USAGE_PAUSE_PERCENT });
+    return c.json({
+      status: "ok",
+      percent,
+      default: DEFAULT_USAGE_PAUSE_PERCENT,
+    });
   });
 
   app.post("/api/factory/floors", async (c) => {

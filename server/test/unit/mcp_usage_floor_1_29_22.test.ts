@@ -3,7 +3,14 @@
  * Each case must fail on ea844e1 and pass after the fix.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
@@ -139,8 +146,14 @@ function setPeekCache(
 }
 
 function resetUsagePauseFile(): void {
+  const path = usagePauseSettingsPath();
   try {
-    unlinkSync(usagePauseSettingsPath());
+    rmSync(path, { recursive: true, force: true });
+  } catch {
+    /* missing ok */
+  }
+  try {
+    unlinkSync(path);
   } catch {
     /* missing ok */
   }
@@ -1358,7 +1371,12 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
     const token = await sessionCookie();
     const getRes = await uiWriteMethod("GET", "/api/factory/usage-pause", token);
     expect(getRes.status).toBe(200);
-    const got = (await getRes.json()) as { percent: number; default: number };
+    const got = (await getRes.json()) as {
+      status: string;
+      percent: number;
+      default: number;
+    };
+    expect(got.status).toBe("ok");
     expect(got.percent).toBe(40);
     expect(got.default).toBe(40);
 
@@ -1483,6 +1501,33 @@ describe("corrupt usage pause file → UNKNOWN / waiting_on_dan (no silent 40)",
     writeFileSync(path, body, { mode: 0o600 });
   }
 
+  function stubLowUsageOverview() {
+    setUsageOverview(async () => ({
+      spending: mapCursorSpending({
+        period: { planUsage: { autoPercentUsed: 5, apiPercentUsed: 1 } },
+        plan: { planInfo: { planName: "Ultra" } },
+        summary: { individualUsage: { onDemand: { enabled: false } } },
+        hard: { noUsageBasedAllowed: true },
+      }),
+      homebase: {} as never,
+      cursor: {} as never,
+      ai: {} as never,
+      projects: 1,
+      generatedAt: Date.now(),
+    }));
+  }
+
+  async function startPaused(floorId: string) {
+    const tools = buildMcpTools(featuresAll);
+    return JSON.parse(
+      String(
+        await asAdmin(() =>
+          tools.homebase_factory_floor_start!.execute({ floorId }),
+        ),
+      ),
+    ) as { status: string; gate: string; reason?: string };
+  }
+
   for (const c of cases) {
     test(`${c.name}: logged and start → waiting_on_dan`, async () => {
       const warns: string[] = [];
@@ -1507,31 +1552,99 @@ describe("corrupt usage pause file → UNKNOWN / waiting_on_dan (no silent 40)",
         brief: "pause corrupt",
         actor: MCP_ACTOR,
       });
-      setUsageOverview(async () => ({
-        spending: mapCursorSpending({
-          period: { planUsage: { autoPercentUsed: 5, apiPercentUsed: 1 } },
-          plan: { planInfo: { planName: "Ultra" } },
-          summary: { individualUsage: { onDemand: { enabled: false } } },
-          hard: { noUsageBasedAllowed: true },
-        }),
-        homebase: {} as never,
-        cursor: {} as never,
-        ai: {} as never,
-        projects: 1,
-        generatedAt: Date.now(),
-      }));
-      const tools = buildMcpTools(featuresAll);
-      const paused = JSON.parse(
-        String(
-          await asAdmin(() =>
-            tools.homebase_factory_floor_start!.execute({ floorId: floor.id }),
-          ),
-        ),
-      ) as { status: string; gate: string; reason?: string };
+      stubLowUsageOverview();
+      const paused = await startPaused(floor.id);
       expect(paused.status).toBe("waiting_on_dan");
       expect(paused.gate).toBe("usage");
       expect(String(paused.reason || "")).toMatch(/corrupt|pause/i);
       expect(getFloor(floor.id)?.stage).toBe("feasibility");
     });
   }
+
+  const required: Array<{
+    name: string;
+    prepare: () => void;
+    reason: RegExp;
+  }> = [
+    {
+      name: "non-object JSON array",
+      prepare: () => writePause("[1,2,3]\n"),
+      reason: /not an object/i,
+    },
+    {
+      name: "non-object JSON number",
+      prepare: () => writePause("40\n"),
+      reason: /not an object/i,
+    },
+    {
+      name: "non-integer percent 40.5",
+      prepare: () => writePause('{"version":1,"percent":40.5}\n'),
+      reason: /integer/i,
+    },
+    {
+      name: "missing percent key",
+      prepare: () => writePause('{"version":1}\n'),
+      reason: /percent missing/i,
+    },
+    {
+      name: "unreadable file (directory at path)",
+      prepare: () => {
+        const path = usagePauseSettingsPath();
+        mkdirSync(dirname(path), { recursive: true });
+        try {
+          unlinkSync(path);
+        } catch {
+          /* missing ok */
+        }
+        try {
+          rmSync(path, { recursive: true, force: true });
+        } catch {
+          /* missing ok */
+        }
+        mkdirSync(path, { recursive: true });
+      },
+      reason: /file unreadable/i,
+    },
+  ];
+
+  for (const c of required) {
+    test(`${c.name}: logs once, start → waiting_on_dan, Floor unchanged`, async () => {
+      const warns: string[] = [];
+      warnSpies.push(
+        spyOn(consoleLog, "logWarn").mockImplementation((msg: string) => {
+          warns.push(String(msg));
+        }),
+      );
+      c.prepare();
+      stubLowUsageOverview();
+      const repo = initRepo();
+      registerMonofone(repo);
+      const floor = createFactoryFloor({
+        projectId: "monofone",
+        title: `Required corrupt ${c.name}`,
+        brief: "pause corrupt required",
+        actor: MCP_ACTOR,
+      });
+      const stageBefore = getFloor(floor.id)?.stage;
+      expect(stageBefore).toBe("feasibility");
+
+      const paused = await startPaused(floor.id);
+      const corruptLogs = warns.filter((w) => /usage pause file corrupt/i.test(w));
+      expect(corruptLogs).toHaveLength(1);
+      expect(corruptLogs[0] || "").toMatch(c.reason);
+      expect(paused.status).toBe("waiting_on_dan");
+      expect(paused.gate).toBe("usage");
+      expect(getFloor(floor.id)?.stage).toBe(stageBefore);
+
+      const token = await sessionCookie();
+      const getRes = await uiWriteMethod("GET", "/api/factory/usage-pause", token);
+      expect(getRes.status).toBe(200);
+      const got = (await getRes.json()) as Record<string, unknown>;
+      expect(got.status).toBe("UNKNOWN");
+      expect(got.note).toBe("file unreadable");
+      expect(got).not.toHaveProperty("percent");
+      expect(got.percent).toBeUndefined();
+    });
+  }
+
 });

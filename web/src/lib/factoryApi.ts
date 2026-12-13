@@ -109,6 +109,8 @@ export type FactoryFloorDetail = {
   spendCap: FactorySpendCap
   /** Dan's per-Floor usage pause override (web UI only). */
   usageOverride?: boolean
+  /** When false, start is not usage-gated — hide/disable the override button. */
+  usageStartGated?: boolean
   blocked: boolean
   needsYou?: boolean
   needsYouMessage?: string | null
@@ -220,20 +222,27 @@ export const fetchFactoryLedger = (
 export const postFactorySignoff = (id: string, body: Record<string, unknown>) =>
   call<{ ok: true; entryId: string }>('POST', `/api/factory/floors/${encodeURIComponent(id)}/signoffs`, body)
 
-/** Human-only Dan gate / usage override. MCP has no equivalent. */
+/** Human-only Dan gate / usage override. MCP has no equivalent. UI source is dan. */
 export const postFactoryDanGate = (id: string, gate: 'brief' | 'spec' | 'plan' | 'usage') =>
   call<{ ok: true; gate: string; floorId: string }>(
     'POST',
     `/api/factory/floors/${encodeURIComponent(id)}/dan-gates/${encodeURIComponent(gate)}`,
-    {},
+    { source: 'dan' },
   )
 
 /** Dan-only usage pause line (default 40). Not settable via MCP. */
-export const fetchUsagePause = () =>
-  call<{ percent: number; default: number }>('GET', '/api/factory/usage-pause')
+export type UsagePauseResponse =
+  | { status: 'ok'; percent: number; default: number }
+  | { status: 'UNKNOWN'; note: string; default: number; percent?: never }
+
+export const fetchUsagePause = () => call<UsagePauseResponse>('GET', '/api/factory/usage-pause')
 
 export const putUsagePause = (percent: number) =>
-  call<{ percent: number; default: number }>('PUT', '/api/factory/usage-pause', { percent })
+  call<{ status: 'ok'; percent: number; default: number }>(
+    'PUT',
+    '/api/factory/usage-pause',
+    { percent },
+  )
 
 export const postFactoryFloorStart = (id: string) =>
   call<Record<string, unknown>>('POST', `/api/factory/floors/${encodeURIComponent(id)}/start`, {})
