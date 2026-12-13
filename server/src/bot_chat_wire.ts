@@ -86,6 +86,44 @@ export function isBotHistoryStub(id: string | undefined | null): boolean {
   return s === "hb-wire-trim" || s === "hb-history-trim" || /-r\d+$/.test(s);
 }
 
+/** Roles restored into a fresh bot agent session (not system/tool noise). */
+const FRESH_SESSION_ROLES = new Set(["user", "assistant", "ask", "plan", "debug"]);
+const MAX_FRESH_SESSION_TURNS = 12;
+const MAX_FRESH_SESSION_LINE = 500;
+
+/**
+ * When a bot chat starts a fresh SDK agent (no resume — restart, connector
+ * reset, stuck-agent drop), prior turns live only in Home Base's transcript.
+ * Rebuild a short appendix so follow-ups keep conversational context.
+ * Omits the current user bubble when it matches `currentPrompt`.
+ */
+export function botFreshSessionHistoryAppendix(
+  messages: Array<{ role: string; text?: string }>,
+  currentPrompt?: string,
+): string {
+  let rows = (messages || []).filter(
+    (m) => FRESH_SESSION_ROLES.has(m.role) && String(m.text || "").trim(),
+  );
+  const cur = String(currentPrompt || "").trim();
+  if (cur && rows.length) {
+    const last = rows[rows.length - 1]!;
+    if (last.role === "user" && String(last.text || "").trim() === cur) {
+      rows = rows.slice(0, -1);
+    }
+  }
+  rows = rows.slice(-MAX_FRESH_SESSION_TURNS);
+  if (!rows.length) return "";
+  const lines = rows.map((m) => {
+    const who = m.role === "user" ? "Operator" : "You";
+    return `${who}: ${oneLine(m.text, MAX_FRESH_SESSION_LINE)}`;
+  });
+  return (
+    `[Earlier in this chat — restored because this is a fresh agent session; continue from here]\n` +
+    `${lines.join("\n")}\n` +
+    `[End of earlier chat]\n\n`
+  );
+}
+
 function clipText(value: string | undefined, max: number): string {
   if (!value || value.length <= max) return value || "";
   const keep = Math.max(0, max - TRUNC.length);

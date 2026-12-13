@@ -53,6 +53,7 @@ import {
   loadCursorApiKey,
 } from "./secrets_vault";
 import {
+  botFreshSessionHistoryAppendix,
   historySliceForBots,
   isBotHistoryStub,
   isBotProjectId,
@@ -4385,12 +4386,6 @@ async function startRun(
 
   const project = loadProjects().get(projectId);
   const cwd = tab.cwd || project?.path || process.cwd();
-  const withContext =
-    prompt + buildContextAppendix(projectId, contextPaths) + attachmentPromptAppendix(opts.userMeta?.files);
-  const wrapped = wrapPrompt(withContext, projectId, {
-    chatId: opts.chatId,
-    cwd,
-  });
   /** MCP jobs must observe run failures (empty/done was HB-R3-01). */
   const failJobRun = Boolean(opts.jobId);
   let jobRunFailure: Error | null = null;
@@ -4408,6 +4403,23 @@ async function startRun(
     } catch {
       /* a usage write must not fail the run */
     }
+  };
+
+  /** Build the SDK prompt; fresh bot sessions get prior turns from the transcript. */
+  const buildWrapped = (freshSession: boolean): string => {
+    const hist =
+      freshSession && isBotProjectId(projectId)
+        ? botFreshSessionHistoryAppendix(tab.messages, prompt)
+        : "";
+    const withContext =
+      hist +
+      prompt +
+      buildContextAppendix(projectId, contextPaths) +
+      attachmentPromptAppendix(opts.userMeta?.files);
+    return wrapPrompt(withContext, projectId, {
+      chatId: opts.chatId,
+      cwd,
+    });
   };
 
   try {
@@ -4469,6 +4481,16 @@ async function startRun(
       (agent as { agent_id?: string }).agent_id ||
       storedId ||
       undefined;
+    // Resume keeps SDK context; a new agent id (or no prior id) is a fresh session.
+    const freshSession = !storedId || !agentId || agentId !== storedId;
+    if (freshSession && isBotProjectId(projectId) && storedId) {
+      appendTrace(
+        "info",
+        `bot chat ${key}: resume miss — fresh session with transcript appendix`,
+        "bots",
+      );
+    }
+    let wrapped = buildWrapped(freshSession);
     if (agentId) {
       tab.agentId = agentId;
       ids[key] = agentId;
@@ -4482,7 +4504,7 @@ async function startRun(
     }
 
     // Token-level streaming requires onDelta — run.stream() only emits coarse steps.
-    const sdkMessage =
+    let sdkMessage =
       images.length > 0
         ? { text: wrapped, images: toSdkImages(images) }
         : wrapped;
@@ -4853,6 +4875,12 @@ async function startRun(
             mode: opts.mode,
           });
         }
+        // Fresh agent after a stuck resume — restore earlier turns into the prompt.
+        wrapped = buildWrapped(true);
+        sdkMessage =
+          images.length > 0
+            ? { text: wrapped, images: toSdkImages(images) }
+            : wrapped;
         run = await sendWithWatch(agent);
       }
     }
