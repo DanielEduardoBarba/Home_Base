@@ -14,12 +14,13 @@
 
 export type UsageSource = "cursor" | "grok" | "other" | "unknown";
 
-export const USAGE_SOURCES: readonly UsageSource[] = [
-  "cursor",
-  "grok",
-  "other",
-  "unknown",
-] as const;
+/**
+ * Lanes with no writer yet (only cursor.ts tags "cursor").
+ * API/web show these as "no data source yet" when the count is still 0.
+ */
+export const USAGE_SOURCES_WITHOUT_PRODUCER: readonly UsageSource[] = ["grok", "other"];
+
+export const NO_DATA_SOURCE_YET = "no data source yet" as const;
 
 export type CursorJobUsage = {
   inputTokens: number | null;
@@ -30,6 +31,10 @@ export type CursorJobUsage = {
 };
 
 export type UsageBySource = Record<UsageSource, number>;
+
+export type UsageSourceDisplay = number | typeof NO_DATA_SOURCE_YET;
+
+export type UsageBySourceDisplay = Record<UsageSource, UsageSourceDisplay>;
 
 export const EMPTY_JOB_USAGE: CursorJobUsage = {
   inputTokens: null,
@@ -51,12 +56,36 @@ export function normalizeUsageSource(raw: unknown): UsageSource {
   return "unknown";
 }
 
-export function sumBySource(bag: UsageBySource): number {
-  return bag.cursor + bag.grok + bag.other + bag.unknown;
+/** 0 on a lane with no producer → "no data source yet"; otherwise the count. */
+export function formatUsageSourceTokens(
+  source: UsageSource,
+  tokens: number,
+): UsageSourceDisplay {
+  if (
+    tokens === 0 &&
+    (USAGE_SOURCES_WITHOUT_PRODUCER as readonly string[]).includes(source)
+  ) {
+    return NO_DATA_SOURCE_YET;
+  }
+  return tokens;
 }
 
+export function usageBySourceDisplay(bag: UsageBySource): UsageBySourceDisplay {
+  return {
+    cursor: formatUsageSourceTokens("cursor", bag.cursor),
+    grok: formatUsageSourceTokens("grok", bag.grok),
+    other: formatUsageSourceTokens("other", bag.other),
+    unknown: formatUsageSourceTokens("unknown", bag.unknown),
+  };
+}
+
+/** Calendar day in the server's local time zone (not UTC). */
 export function usageDayKey(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 /** A finite, non-negative count the CLI actually sent. Anything else is null. */
@@ -175,6 +204,19 @@ export type UsageJobLike = {
   overTokenCap?: boolean;
 };
 
+export type UsageJobRow = {
+  id: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens: number;
+  source: UsageSource;
+  bySource: UsageBySource;
+  model?: string;
+  overTokenCap?: boolean;
+  day: string;
+};
+
+/** Per-run view derived from {@link UsageJobRow} (same id/total/source/day). */
 export type UsageRunRow = {
   id: string;
   totalTokens: number;
@@ -196,15 +238,29 @@ export type AggregatedJobUsage = {
   totalTokens: number;
   complete: boolean;
   bySource: UsageBySource;
+  /** Same counts as bySource; pending producer lanes show "no data source yet" at 0. */
+  bySourceDisplay: UsageBySourceDisplay;
   byRun: UsageRunRow[];
   byDay: UsageDayRow[];
-  jobs: Array<Record<string, unknown>>;
+  jobs: UsageJobRow[];
   overCap: Array<{ id: string; totalTokens: number }>;
 };
+
+function runRowFromJob(row: UsageJobRow): UsageRunRow {
+  return {
+    id: row.id,
+    totalTokens: row.totalTokens,
+    source: row.source,
+    bySource: row.bySource,
+    ...(row.model ? { model: row.model } : {}),
+    day: row.day,
+  };
+}
 
 /**
  * Floor / API rollup: totals by source per job (row), per run, and per day.
  * Parts in `bySource` always sum to `totalTokens`.
+ * `byRun` is derived from `jobs` (one shape).
  */
 export function aggregateJobsUsageBySource(jobs: UsageJobLike[]): AggregatedJobUsage {
   let inputTokens = 0;
@@ -213,8 +269,7 @@ export function aggregateJobsUsageBySource(jobs: UsageJobLike[]): AggregatedJobU
   let complete = true;
   const bySource = emptyUsageBySource();
   const byDayMap = new Map<string, UsageDayRow>();
-  const byRun: UsageRunRow[] = [];
-  const rows: Array<Record<string, unknown>> = [];
+  const rows: UsageJobRow[] = [];
   const overCap: Array<{ id: string; totalTokens: number }> = [];
 
   for (const job of jobs) {
@@ -233,14 +288,6 @@ export function aggregateJobsUsageBySource(jobs: UsageJobLike[]): AggregatedJobU
     const day = usageDayKey(job.finishedAt ?? job.startedAt);
     const runBag = emptyUsageBySource();
     runBag[source] = total;
-    byRun.push({
-      id: job.id,
-      totalTokens: total,
-      source,
-      bySource: runBag,
-      ...(job.usage?.model ? { model: job.usage.model } : {}),
-      day,
-    });
     let dayRow = byDayMap.get(day);
     if (!dayRow) {
       dayRow = { day, totalTokens: 0, bySource: emptyUsageBySource() };
@@ -269,7 +316,8 @@ export function aggregateJobsUsageBySource(jobs: UsageJobLike[]): AggregatedJobU
     totalTokens,
     complete,
     bySource,
-    byRun,
+    bySourceDisplay: usageBySourceDisplay(bySource),
+    byRun: rows.map(runRowFromJob),
     byDay,
     jobs: rows,
     overCap,

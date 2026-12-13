@@ -20,6 +20,25 @@ import { LedgerPanel } from './LedgerPanel'
 import { ProgressView } from './ProgressView'
 import { SignoffDialog } from './SignoffDialog'
 
+/** Sources with no producer yet — show label instead of a silent 0. */
+const USAGE_SOURCES_WITHOUT_PRODUCER = ['grok', 'other'] as const
+const NO_DATA_SOURCE_YET = 'no data source yet'
+
+export function formatFloorSourceToken(
+  source: 'cursor' | 'grok' | 'other' | 'unknown',
+  tokens: number | string | undefined,
+): string {
+  if (typeof tokens === 'string') return tokens
+  const n = typeof tokens === 'number' ? tokens : 0
+  if (
+    n === 0 &&
+    (USAGE_SOURCES_WITHOUT_PRODUCER as readonly string[]).includes(source)
+  ) {
+    return NO_DATA_SOURCE_YET
+  }
+  return String(n)
+}
+
 /** Allow start over usage pause — posts the Dan usage gate, then reloads. */
 export async function clickUsagePauseOverrideApprove(
   floorId: string,
@@ -147,11 +166,29 @@ export function FloorView({
               Job tokens {jobUsage.totalTokens}
               {jobUsage.complete ? '' : ' (incomplete)'}
               {jobUsage.overCap.length ? ` · ${jobUsage.overCap.length} over cap` : ''}
-              {jobUsage.bySource ? (
+              {jobUsage.bySourceDisplay || jobUsage.bySource ? (
                 <span data-testid="floor-job-usage-by-source">
                   {' '}
-                  · by source cursor {jobUsage.bySource.cursor} / grok {jobUsage.bySource.grok} /
-                  other {jobUsage.bySource.other} / unknown {jobUsage.bySource.unknown}
+                  · by source cursor{' '}
+                  {formatFloorSourceToken(
+                    'cursor',
+                    jobUsage.bySourceDisplay?.cursor ?? jobUsage.bySource?.cursor,
+                  )}{' '}
+                  / grok{' '}
+                  {formatFloorSourceToken(
+                    'grok',
+                    jobUsage.bySourceDisplay?.grok ?? jobUsage.bySource?.grok,
+                  )}{' '}
+                  / other{' '}
+                  {formatFloorSourceToken(
+                    'other',
+                    jobUsage.bySourceDisplay?.other ?? jobUsage.bySource?.other,
+                  )}{' '}
+                  / unknown{' '}
+                  {formatFloorSourceToken(
+                    'unknown',
+                    jobUsage.bySourceDisplay?.unknown ?? jobUsage.bySource?.unknown,
+                  )}
                 </span>
               ) : null}
             </span>

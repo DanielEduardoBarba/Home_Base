@@ -93,6 +93,13 @@ export type FactoryFloorDetail = {
       other: number
       unknown: number
     }
+    /** Pending producer lanes are "no data source yet" at 0 instead of a silent 0. */
+    bySourceDisplay?: {
+      cursor: number | string
+      grok: number | string
+      other: number | string
+      unknown: number | string
+    }
     byRun?: Array<Record<string, unknown>>
     byDay?: Array<Record<string, unknown>>
     jobs: Array<Record<string, unknown>>

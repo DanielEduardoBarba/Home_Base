@@ -52,6 +52,7 @@ describe('FloorView usage by source', () => {
             totalTokens: 100,
             complete: true,
             bySource: { cursor: 60, grok: 30, other: 5, unknown: 5 },
+            bySourceDisplay: { cursor: 60, grok: 30, other: 5, unknown: 5 },
             jobs: [],
             overCap: [],
           },
@@ -68,6 +69,43 @@ describe('FloorView usage by source', () => {
     expect(html).toContain('data-testid="floor-job-usage-by-source"')
     expect(html).toContain('Job tokens 100')
     expect(html).toContain('by source cursor 60 / grok 30 / other 5 / unknown 5')
+  })
+
+  test('pending producer sources show no data source yet instead of silent 0', () => {
+    const html = renderToStaticMarkup(
+      createElement(FloorView, {
+        detail: detail({
+          jobUsage: {
+            inputTokens: 10,
+            outputTokens: 5,
+            totalTokens: 20,
+            complete: true,
+            bySource: { cursor: 20, grok: 0, other: 0, unknown: 0 },
+            bySourceDisplay: {
+              cursor: 20,
+              grok: 'no data source yet',
+              other: 'no data source yet',
+              unknown: 0,
+            },
+            jobs: [],
+            overCap: [],
+          },
+        }),
+        instanceLocked: false,
+        reloadToken: 0,
+        onBack: () => undefined,
+        onArchive: () => undefined,
+        onRestore: () => undefined,
+        onAdd: async () => undefined,
+        onReload: () => undefined,
+      }),
+    )
+    expect(html).toContain('by source cursor 20')
+    expect(html).toContain('grok no data source yet')
+    expect(html).toContain('other no data source yet')
+    expect(html).toContain('unknown 0')
+    expect(html).not.toContain('grok 0')
+    expect(html).not.toContain('other 0')
   })
 })
 

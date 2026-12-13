@@ -28,16 +28,22 @@ import {
   startCursorJob,
 } from "../../src/cursor_jobs";
 import {
-  USAGE_SOURCES,
   aggregateJobsUsageBySource,
   emptyUsageBySource,
   mapUsageModel,
   normalizeUsageSource,
   parseStoredJobUsage,
-  sumBySource,
+  usageDayKey,
   usageFromCliResult,
   type CursorJobUsage,
+  type UsageBySource,
 } from "../../src/cursor_job_usage";
+
+const NO_DATA_SOURCE_YET = "no data source yet";
+
+function bagSum(bag: UsageBySource): number {
+  return bag.cursor + bag.grok + bag.other + bag.unknown;
+}
 import { addFactoryBot } from "../../src/factory/bots";
 import { createFloor, _resetFloorsForTests } from "../../src/factory/floors";
 import { _resetLedgerForTests } from "../../src/factory/ledger";
@@ -271,14 +277,88 @@ describe("2. Floor totals by source per job / run / day; parts sum to total", ()
     expect(agg.complete).toBe(false);
     expect(agg.totalTokens).toBe(100);
     expect(agg.bySource).toEqual({ cursor: 40, grok: 25, other: 15, unknown: 20 });
-    expect(sumBySource(agg.bySource)).toBe(agg.totalTokens);
+    expect(bagSum(agg.bySource)).toBe(agg.totalTokens);
+    expect(agg.bySourceDisplay).toEqual({
+      cursor: 40,
+      grok: 25,
+      other: 15,
+      unknown: 20,
+    });
     expect(agg.byRun).toHaveLength(4);
-    expect(agg.byRun.every((r) => sumBySource(r.bySource) === r.totalTokens)).toBe(true);
+    expect(agg.jobs).toHaveLength(4);
+    expect(agg.byRun.every((r) => bagSum(r.bySource) === r.totalTokens)).toBe(true);
+    // byRun is derived from jobs (same ids / totals / days).
+    expect(agg.byRun.map((r) => r.id)).toEqual(agg.jobs.map((j) => j.id));
+    expect(agg.byRun.map((r) => r.totalTokens)).toEqual(agg.jobs.map((j) => j.totalTokens));
     expect(agg.byDay).toHaveLength(2);
-    expect(agg.byDay.every((d) => sumBySource(d.bySource) === d.totalTokens)).toBe(true);
+    expect(agg.byDay.every((d) => bagSum(d.bySource) === d.totalTokens)).toBe(true);
     const daySums = agg.byDay.reduce((n, d) => n + d.totalTokens, 0);
     expect(daySums).toBe(100);
     expect(agg.jobs.every((j) => typeof j.source === "string")).toBe(true);
+  });
+
+  test("usageDayKey uses local midnight; 19:30 ET stays on the local day", () => {
+    // bun test defaults to UTC; pin the server's seat TZ for this case.
+    const prevTz = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      // Build wall times before setSystemTime (fake clock zeroes the offset).
+      const lateLocal = new Date(2026, 0, 15, 23, 59, 0, 0).getTime();
+      const earlyLocal = new Date(2026, 0, 16, 0, 1, 0, 0).getTime();
+      // 19:30 ET on 2026-01-15 (EST, UTC-5) == 00:30 UTC on the 16th.
+      const eveningEt = Date.UTC(2026, 0, 16, 0, 30, 0);
+
+      setSystemTime(lateLocal);
+      const late = Date.now();
+      setSystemTime(earlyLocal);
+      const early = Date.now();
+      setSystemTime(eveningEt);
+      const evening = Date.now();
+      setSystemTime();
+
+      expect(late).toBe(lateLocal);
+      expect(early).toBe(earlyLocal);
+      expect(evening).toBe(eveningEt);
+      expect(usageDayKey(late)).toBe("2026-01-15");
+      expect(usageDayKey(early)).toBe("2026-01-16");
+      expect(usageDayKey(late)).not.toBe(usageDayKey(early));
+      // 19:30 ET stays on the 15th; UTC ISO day has already flipped.
+      expect(usageDayKey(evening)).toBe("2026-01-15");
+      expect(new Date(evening).toISOString().slice(0, 10)).toBe("2026-01-16");
+
+      const agg = aggregateJobsUsageBySource([
+        {
+          id: "late",
+          startedAt: late,
+          finishedAt: late,
+          usage: {
+            inputTokens: 1,
+            outputTokens: 0,
+            totalTokens: 1,
+            model: "m",
+            source: "cursor",
+          },
+        },
+        {
+          id: "early",
+          startedAt: early,
+          finishedAt: early,
+          usage: {
+            inputTokens: 1,
+            outputTokens: 0,
+            totalTokens: 1,
+            model: "m",
+            source: "cursor",
+          },
+        },
+      ]);
+      expect(agg.byDay).toHaveLength(2);
+      expect(agg.byDay.map((d) => d.day)).toEqual(["2026-01-15", "2026-01-16"]);
+    } finally {
+      if (prevTz === undefined) delete process.env.TZ;
+      else process.env.TZ = prevTz;
+      setSystemTime();
+    }
   });
 
   test("Floor GET returns bySource that sums to totalTokens", async () => {
@@ -337,6 +417,7 @@ describe("2. Floor totals by source per job / run / day; parts sum to total", ()
       jobUsage: {
         totalTokens: number;
         bySource: Record<string, number>;
+        bySourceDisplay: Record<string, number | string>;
         byRun: unknown[];
         byDay: unknown[];
       };
@@ -348,7 +429,14 @@ describe("2. Floor totals by source per job / run / day; parts sum to total", ()
       other: 0,
       unknown: 0,
     });
-    expect(sumBySource(body.jobUsage.bySource as never)).toBe(14);
+    expect(bagSum(body.jobUsage.bySource as UsageBySource)).toBe(14);
+    // grok has data → number; other still has no producer and 0 → label.
+    expect(body.jobUsage.bySourceDisplay).toEqual({
+      cursor: 10,
+      grok: 4,
+      other: NO_DATA_SOURCE_YET,
+      unknown: 0,
+    });
     expect(body.jobUsage.byRun).toHaveLength(2);
     expect(body.jobUsage.byDay.length).toBeGreaterThanOrEqual(1);
   });
@@ -403,9 +491,36 @@ describe("3. Failed/missing usage fetch => UNKNOWN; usage survives restart", () 
   });
 });
 
-describe("4. empty bySource helper", () => {
-  test("emptyUsageBySource starts at zeros", () => {
+describe("4. empty bySource helper + pending producer display", () => {
+  test("emptyUsageBySource starts at zeros; pending lanes show no data source yet", () => {
     expect(emptyUsageBySource()).toEqual({ cursor: 0, grok: 0, other: 0, unknown: 0 });
+    const emptyAgg = aggregateJobsUsageBySource([]);
+    expect(emptyAgg.bySourceDisplay).toEqual({
+      cursor: 0,
+      grok: NO_DATA_SOURCE_YET,
+      other: NO_DATA_SOURCE_YET,
+      unknown: 0,
+    });
+    const cursorOnly = aggregateJobsUsageBySource([
+      {
+        id: "c",
+        startedAt: 1,
+        finishedAt: 1,
+        usage: {
+          inputTokens: 1,
+          outputTokens: 0,
+          totalTokens: 5,
+          model: "m",
+          source: "cursor",
+        },
+      },
+    ]);
+    expect(cursorOnly.bySourceDisplay).toEqual({
+      cursor: 5,
+      grok: NO_DATA_SOURCE_YET,
+      other: NO_DATA_SOURCE_YET,
+      unknown: 0,
+    });
   });
 
   test("overTokenCap rows and modelId object/string edge paths", () => {
@@ -426,6 +541,8 @@ describe("4. empty bySource helper", () => {
     ]);
     expect(withCap.overCap).toEqual([{ id: "cap", totalTokens: 2 }]);
     expect(withCap.jobs[0]?.overTokenCap).toBe(true);
+    expect(withCap.bySourceDisplay.other).toBe(2);
+    expect(withCap.bySourceDisplay.grok).toBe(NO_DATA_SOURCE_YET);
     expect(usageFromCliResult({ model: "  " }).model).toBeNull();
     expect(usageFromCliResult({ model: { id: "  " } }).model).toBeNull();
     expect(usageFromCliResult({ model: { id: "x" } }, "y").model).toBe("x");
@@ -435,7 +552,6 @@ describe("4. empty bySource helper", () => {
     expect(mapUsageModel("default", "auto")).toBe("auto");
     expect(mapUsageModel("default", "composer-2.5")).toBe("composer-2.5");
     expect(mapUsageModel(null, "")).toBeNull();
-    expect(USAGE_SOURCES).toHaveLength(4);
   });
 });
 
@@ -487,7 +603,11 @@ describe("5. throwaway mock Factory pipeline in a temp dir", () => {
       headers: { authorization: `Bearer ${session.token}` },
     });
     const body = (await res.json()) as {
-      jobUsage: { totalTokens: number; bySource: Record<string, number> };
+      jobUsage: {
+        totalTokens: number;
+        bySource: Record<string, number>;
+        bySourceDisplay: Record<string, number | string>;
+      };
       floor: { idea: string };
     };
     const report = {
@@ -506,6 +626,12 @@ describe("5. throwaway mock Factory pipeline in a temp dir", () => {
       cursor: 20,
       grok: 0,
       other: 0,
+      unknown: 0,
+    });
+    expect(body.jobUsage.bySourceDisplay).toEqual({
+      cursor: 20,
+      grok: NO_DATA_SOURCE_YET,
+      other: NO_DATA_SOURCE_YET,
       unknown: 0,
     });
     expect(report.totalTokens).toBe(20);
