@@ -50,6 +50,20 @@ export function encodeFrame(obj: unknown): Buffer {
   return frame;
 }
 
+export type IpcFrameErrorCode = "ipc_eof" | "ipc_bad_size" | "ipc_bad_json";
+
+/** A frame could not be read. `code` says whether the pipe closed or the bytes were corrupt. */
+export class IpcFrameError extends Error {
+  readonly code: IpcFrameErrorCode;
+  constructor(code: IpcFrameErrorCode, message: string) {
+    super(message);
+    this.name = "IpcFrameError";
+    this.code = code;
+  }
+}
+
+export const IPC_MAX_FRAME_BYTES = 64 * 1024 * 1024;
+
 export async function readExact(
   reader: ByteReader,
   n: number,
@@ -57,7 +71,7 @@ export async function readExact(
 ): Promise<Uint8Array> {
   while (buf.cur.length < n) {
     const { done, value } = await reader.read();
-    if (done || !value) throw new Error("ipc EOF");
+    if (done || !value) throw new IpcFrameError("ipc_eof", "ipc EOF");
     const next = new Uint8Array(buf.cur.length + value.length);
     next.set(buf.cur);
     next.set(value, buf.cur.length);
@@ -77,7 +91,7 @@ export async function readFrame(
     0,
     false,
   );
-  if (n <= 0 || n > 64 * 1024 * 1024) throw new Error(`ipc bad size ${n}`);
+  if (n <= 0 || n > IPC_MAX_FRAME_BYTES) throw new IpcFrameError("ipc_bad_size", `ipc bad size ${n}`);
   const data = await readExact(reader, n, buf);
   const text = Buffer.from(data).toString("utf8");
   try {
@@ -85,36 +99,30 @@ export async function readFrame(
   } catch (e) {
     const tip = text.slice(0, 120).replace(/\s+/g, " ");
     const why = e instanceof Error ? e.message : String(e);
-    throw new Error(`ipc JSON parse failed (${why}) near: ${tip}`);
+    throw new IpcFrameError("ipc_bad_json", `ipc JSON parse failed (${why}) near: ${tip}`);
   }
 }
 
-/** Sink for framed IPC. writeAll only ever passes Buffer chunks (never string). */
+/** Sink for framed IPC. Only ever receives whole Buffer frames (never string). */
 type WritableSink = {
   write: (data: Uint8Array) => number | boolean | Promise<number | void> | void;
 };
 
-async function writeAll(sink: WritableSink, frame: Buffer): Promise<void> {
-  let offset = 0;
-  while (offset < frame.length) {
-    const chunk = frame.subarray(offset);
-    const result = sink.write(chunk);
-    if (typeof result === "number") {
-      // Bun FileSink: bytes written (0 can mean "accept whole chunk").
-      offset += result > 0 ? result : chunk.length;
-      continue;
-    }
-    if (result && typeof (result as Promise<unknown>).then === "function") {
-      const awaited = await (result as Promise<number | void>);
-      if (typeof awaited === "number" && awaited > 0) {
-        offset += awaited;
-      } else {
-        offset += chunk.length;
-      }
-      continue;
-    }
-    // Node-style boolean / void — treat as full accept.
-    offset += chunk.length;
+/**
+ * Hand one whole frame to the sink exactly once.
+ *
+ * Bun's FileSink (subprocess stdin) and BunFile (Bun.stdout) always take
+ * ownership of the entire chunk and buffer what the pipe cannot take yet.
+ * Their return value is a progress count, not "bytes of this chunk accepted":
+ * Bun < 1.4 resolves the Promise for a large pending write with only the bytes
+ * flushed so far, and sync writes may report a cumulative total. Re-writing
+ * the "rest" duplicates bytes and corrupts every later frame, so never retry
+ * a slice — just wait for backpressure.
+ */
+async function writeFrameOnce(sink: WritableSink, frame: Buffer): Promise<void> {
+  const result = sink.write(frame);
+  if (result && typeof (result as Promise<unknown>).then === "function") {
+    await (result as Promise<number | void>);
   }
 }
 
@@ -133,7 +141,7 @@ export class FramedWriter {
   /** Enqueue a frame; returns a promise that settles when that frame is written. */
   send(obj: unknown): Promise<void> {
     const frame = encodeFrame(obj);
-    const done = this.chain.then(() => writeAll(this.sink, frame));
+    const done = this.chain.then(() => writeFrameOnce(this.sink, frame));
     // Keep the chain alive after failures so later messages still flow.
     this.chain = done.catch(() => undefined);
     return done;

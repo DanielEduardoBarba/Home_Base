@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   FramedWriter,
+  IpcFrameError,
   encodeFrame,
   readFrame,
   safeJsonStringify,
@@ -96,29 +97,114 @@ describe("ipc_framing", () => {
     expect(frame.length).toBe(4 + frame.readUInt32BE(0));
   });
 
-  // HB-49641-02: WritableSink is Uint8Array-only; writeAll must retry partials.
-  test("FramedWriter retries partial numeric writes", async () => {
-    const chunks: Uint8Array[] = [];
+  // Bun's FileSink (subprocess stdin) always takes the whole chunk and buffers
+  // what the pipe cannot take yet. On Bun < 1.4 the Promise for a large write
+  // resolves with only the bytes flushed so far (64 KiB pipe). Re-writing the
+  // "rest" duplicated bytes and broke every later frame ("ipc bad size …"),
+  // which is what a phone screenshot in chat triggered.
+  function fileSinkLike(flushReport: (len: number) => number | Promise<number>) {
+    const chunks: Buffer[] = [];
     let calls = 0;
-    const partialSink = {
-      write: (data: Uint8Array) => {
-        calls++;
-        if (data.length > 8) {
-          chunks.push(data.subarray(0, 8));
-          return 8;
-        }
-        chunks.push(data);
-        return data.length;
+    return {
+      chunks,
+      calls: () => calls,
+      sink: {
+        write: (data: Uint8Array) => {
+          calls++;
+          chunks.push(Buffer.from(data));
+          return flushReport(data.length);
+        },
       },
     };
-    const writer = new FramedWriter(partialSink);
-    await writer.send({ type: "partial", n: 42 });
-    expect(calls).toBeGreaterThan(1);
-    const concat = Buffer.concat(chunks.map((c) => Buffer.from(c)));
-    expect(concat.readUInt32BE(0)).toBe(concat.length - 4);
-    expect(JSON.parse(concat.subarray(4).toString("utf8"))).toEqual({
-      type: "partial",
-      n: 42,
-    });
+  }
+
+  async function decodeAll(bytes: Buffer): Promise<Record<string, unknown>[]> {
+    const buf = { cur: new Uint8Array(0) };
+    const reader = bufferReader([bytes]);
+    const out: Record<string, unknown>[] = [];
+    for (;;) {
+      try {
+        out.push(await readFrame(reader, buf));
+      } catch (e) {
+        if (e instanceof IpcFrameError && e.code === "ipc_eof" && buf.cur.length === 0) return out;
+        throw e;
+      }
+    }
+  }
+
+  test("a large frame is written once when the sink reports a partial flush (Promise)", async () => {
+    const pipe = fileSinkLike((len) => Promise.resolve(Math.min(len, 65_536)));
+    const writer = new FramedWriter(pipe.sink);
+    const image = "A".repeat(300_000);
+    await writer.send({ type: "send", message: { text: "Can you see this image", images: [{ data: image }] } });
+    await writer.send({ type: "ping" });
+    expect(pipe.calls()).toBe(2);
+    const frames = await decodeAll(Buffer.concat(pipe.chunks));
+    expect(frames.map((f) => f.type)).toEqual(["send", "ping"]);
+    expect((frames[0]!.message as { images: Array<{ data: string }> }).images[0]!.data.length).toBe(300_000);
   });
+
+  test("a frame is written once when the sink returns a small sync count", async () => {
+    const pipe = fileSinkLike(() => 0);
+    const writer = new FramedWriter(pipe.sink);
+    await writer.send({ type: "delta", update: { text: "x".repeat(10_000) } });
+    await writer.send({ type: "delta", update: { text: "y" } });
+    expect(pipe.calls()).toBe(2);
+    const frames = await decodeAll(Buffer.concat(pipe.chunks));
+    expect(frames).toHaveLength(2);
+  });
+
+  test("readFrame errors say whether the pipe closed or the bytes were corrupt", async () => {
+    const eof = readFrame(bufferReader([]), { cur: new Uint8Array(0) });
+    await expect(eof).rejects.toMatchObject({ code: "ipc_eof", message: "ipc EOF" });
+
+    const garbage = Buffer.from("AAAA{}", "utf8"); // 0x41414141 length prefix
+    await expect(readFrame(bufferReader([garbage]), { cur: new Uint8Array(0) })).rejects.toMatchObject({
+      code: "ipc_bad_size",
+      message: "ipc bad size 1094795585",
+    });
+
+    const body = Buffer.from("{not json", "utf8");
+    const hdr = Buffer.alloc(4);
+    hdr.writeUInt32BE(body.length, 0);
+    await expect(
+      readFrame(bufferReader([Buffer.concat([hdr, body])]), { cur: new Uint8Array(0) }),
+    ).rejects.toMatchObject({ code: "ipc_bad_json" });
+  });
+
+  test("multi-megabyte frames survive a real subprocess pipe in both directions", async () => {
+    const child = `
+      const { FramedWriter, readFrame } = await import(${JSON.stringify(
+        new URL("../../src/ipc_framing.ts", import.meta.url).pathname,
+      )});
+      const out = new FramedWriter(Bun.stdout);
+      const reader = Bun.stdin.stream().getReader();
+      const buf = { cur: new Uint8Array(0) };
+      for (;;) {
+        let msg;
+        try { msg = await readFrame(reader, buf); } catch (e) { console.error(String(e)); process.exit(3); }
+        if (msg.type === "close") break;
+        await out.send({ type: "echo", len: String(msg.data || "").length, data: msg.data });
+      }
+      process.exit(0);
+    `;
+    const proc = Bun.spawn([process.execPath, "-e", child], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const writer = new FramedWriter(proc.stdin as never);
+    const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader() as ByteReader;
+    const buf = { cur: new Uint8Array(0) };
+    const sizes = [100_000, 70_000, 3_000_000, 1];
+    for (const n of sizes) void writer.send({ type: "data", data: "z".repeat(n) });
+    for (const n of sizes) {
+      const echo = await readFrame(reader, buf);
+      expect(echo.len).toBe(n);
+      expect(String(echo.data).length).toBe(n);
+    }
+    await writer.send({ type: "close" });
+    (proc.stdin as { end?: () => void }).end?.();
+    expect(await proc.exited).toBe(0);
+  }, 30_000);
 });
