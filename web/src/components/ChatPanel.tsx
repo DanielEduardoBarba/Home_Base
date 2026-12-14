@@ -30,6 +30,7 @@ import {
   armApprovalNoticeClear,
   isApprovalExpiryNotice,
 } from '../lib/approvalResolved'
+import { chatErrorTitle, queuedPhaseLabel, RECONNECTING_PHASE_LABEL } from '../lib/chatErrors'
 import { api, wsUrl } from '../lib/api'
 import { BrowserDock } from './BrowserDock'
 import { ChatMarkdown, copyText } from './ChatMarkdown'
@@ -1748,7 +1749,7 @@ export function ChatPanel({
           prev === 'live' &&
           streamingRef.current
         ) {
-          setPhase('busy', 'reconnecting — run continues on the server')
+          setPhase('busy', RECONNECTING_PHASE_LABEL)
         }
       },
       onOpen: (ws) => {
@@ -2676,7 +2677,7 @@ export function ChatPanel({
             }
             if (!stuckBusy && notifyRef.current) {
               notifyRef.current.ping({
-                title: 'Cursor error',
+                title: chatErrorTitle(msg),
                 body: tip.slice(0, 160),
                 level: 'error',
                 category: 'cursor',
@@ -2752,8 +2753,12 @@ export function ChatPanel({
           } else if (msg.type === 'queued') {
             if (!forActive) return
             setQueuedCount(Number(msg.position) || 0)
-            pushRunLog(`queued · #${msg.position || '?'} ${String(msg.prompt || '').slice(0, 40)}`)
-            setPhase('busy', `queued (#${msg.position || '?'})`)
+            // Every run ends with `queued` position 0 ("nothing waiting"); that must not
+            // turn a finished or failed run back into "busy · queued (#?)".
+            const queuedLabel = queuedPhaseLabel(msg.position)
+            if (!queuedLabel) return
+            pushRunLog(`queued · #${msg.position} ${String(msg.prompt || '').slice(0, 40)}`)
+            setPhase('busy', queuedLabel)
           } else if (msg.type === 'agent') {
             if (!forActive) return
             if (msg.agentId) setAgentId(String(msg.agentId))
