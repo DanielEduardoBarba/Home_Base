@@ -45,6 +45,7 @@ import {
   classifyAgentError,
   classifyRunResultError,
   formatAgentError,
+  formatLimit,
   newErrorRef,
   shouldRetryChatRun,
   type AgentErrorInfo,
@@ -451,9 +452,8 @@ export function botFirstTokenMs(projectId: string): number {
 }
 
 export function botFirstTokenTimeoutMessage(ms: number): string {
-  const secs = Math.max(1, Math.round(ms / 1000));
   return (
-    `No reply arrived within ${secs}s — the agent stream produced no tokens, ` +
+    `No reply arrived within ${formatLimit(ms)} — the agent stream produced no tokens, ` +
     `so this chat was stopped instead of hanging. Send again to retry.`
   );
 }

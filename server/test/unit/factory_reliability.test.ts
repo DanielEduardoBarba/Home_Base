@@ -225,7 +225,10 @@ describe("factory reliability", () => {
       source: "mcp",
     });
     expect(timed.status).toBe("timeout");
-    expect(timed.error).toBe(botFirstTokenTimeoutMessage(200));
+    expect(timed.error).toStartWith(
+      `Timeout (bot first-token timer, limit 200ms): ${botFirstTokenTimeoutMessage(200)}`,
+    );
+    expect(timed.error).toMatch(/\[ref hb-[0-9a-f]{6}\]$/);
     expect(porcelain()).toBe(before);
     expect(execFileSync("git", ["stash", "list"], { cwd: repo, encoding: "utf8" })).toBe("");
   });
