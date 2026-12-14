@@ -1,6 +1,6 @@
 # Bots assistant parity check (1.29.24)
 
-Live runs against a throwaway Home Base server from this working tree (`Bun.serve` on an ephemeral `127.0.0.1` port — not production `:8080`). Model resolution: **auto**. Suite: `server/test/unit/bots_parity_live.test.ts` (+ `bot_fresh_session_history.test.ts`). Marker from the recorded run: `parity-mxl6iojh`. Test server base: `http://127.0.0.1:42863`.
+Live runs against a throwaway Home Base server from this working tree (`Bun.serve` on an ephemeral `127.0.0.1` port — not production `:8080`). Model resolution: **auto**. Suite: `server/test/unit/bots_parity_local.test.ts` (+ `bot_fresh_session_history.test.ts`). Marker from the recorded run: `parity-mxl6iojh`. Test server base: `http://127.0.0.1:42863`.
 
 | Capability | Code | Test | Result | Evidence |
 | --- | --- | --- | --- | --- |
@@ -19,5 +19,5 @@ Fresh SDK sessions (restart, resume miss, stuck-agent drop) previously kept chat
 ## How to re-run
 
 ```bash
-cd server && bun test test/unit/bots_parity_live.test.ts test/unit/bot_fresh_session_history.test.ts
+cd server && bun test test/unit/bots_parity_local.test.ts test/unit/bot_fresh_session_history.test.ts
 ```

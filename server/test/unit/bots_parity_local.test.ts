@@ -1,5 +1,5 @@
 /**
- * 1.29.24 — Bots assistant-parity live runs against a real HTTP server from
+ * 1.29.24 — Bots assistant-parity local runs against a real HTTP server from
  * this working tree (ephemeral port; not the live homebased). Model = auto.
  * Evidence feeds docs/bots/parity-check.md.
  */
