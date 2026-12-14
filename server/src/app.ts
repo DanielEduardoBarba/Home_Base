@@ -160,6 +160,7 @@ import {
   getBotsLevelMeta,
   getBotsSettings,
   listBotMemory,
+  refuseSecretMemory,
   isFactoryBotTarget,
   isFloorManagerTarget,
   isFloorManagerWorkspacePath,
@@ -3692,10 +3693,12 @@ app.post("/api/bots/:botId/memory", async (c) => {
   await requireAuth(c);
   const body = (await readJson(c)) as Record<string, unknown>;
   const kind = String(body.kind || "fact");
+  const text = String(body.text || "");
+  refuseSecretMemory(text);
   return c.json({
     item: addBotMemory({
       botId: c.req.param("botId"),
-      text: String(body.text || ""),
+      text,
       kind:
         kind === "preference" || kind === "rule" || kind === "fact" || kind === "work_log"
           ? kind

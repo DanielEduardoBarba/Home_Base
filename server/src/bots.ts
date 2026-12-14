@@ -1270,6 +1270,19 @@ export function looksLikeSecret(text: string): boolean {
   );
 }
 
+export const MEMORY_SECRET_REFUSAL =
+  "That looks like a secret. Passwords, keys, and card numbers are never stored in memory.";
+
+/**
+ * Shared secret detector for memory writes. The seatmate tool and the human
+ * route both call this — do not copy {@link looksLikeSecret}.
+ */
+export function refuseSecretMemory(text: string): void {
+  if (looksLikeSecret(String(text || "").trim())) {
+    throw new HttpError(400, MEMORY_SECRET_REFUSAL);
+  }
+}
+
 /**
  * A bot saving to its own memory (or to the shared "about the operator"
  * facts). Seatmates get this instead of the roster-wide memory tools.
@@ -1281,12 +1294,7 @@ export function rememberForBot(input: {
   shared?: boolean;
 }): BotMemoryItem {
   const text = String(input.text || "").trim();
-  if (looksLikeSecret(text)) {
-    throw new HttpError(
-      400,
-      "That looks like a secret. Passwords, keys, and card numbers are never stored in memory.",
-    );
-  }
+  refuseSecretMemory(text);
   const kind: BotMemoryKind = input.kind === "work_log" ? "fact" : input.kind || "fact";
   if (!input.shared) {
     // Same lasting fact twice adds nothing — refresh instead of duplicating.
