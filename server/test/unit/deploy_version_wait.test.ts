@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { BUNDLE_ROOT, readBuildInfo } from "../../src/config";
+import { BUNDLE_ROOT, readBuildInfo, readVersion } from "../../src/config";
 
 const REPO = join(import.meta.dir, "../../..");
 const BUILD = readFileSync(join(REPO, "build.sh"), "utf8");
@@ -387,8 +387,13 @@ describe("failure notice tells the truth", () => {
 });
 
 describe("VERSION", () => {
-  test("is 1.29.22", () => {
-    expect(readFileSync(join(REPO, "VERSION"), "utf8").trim()).toBe("1.29.22");
+  test("is semver and matches the VERSION file or the boot-reported version", () => {
+    const fromFile = readFileSync(join(REPO, "VERSION"), "utf8").trim().split("\n")[0]?.trim() ?? "";
+    const booted = readVersion();
+    const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+    expect(fromFile).toMatch(semver);
+    expect(booted).toMatch(semver);
+    expect(booted).toBe(fromFile);
   });
 });
 
