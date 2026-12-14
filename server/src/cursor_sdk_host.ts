@@ -23,6 +23,7 @@ import { ensureTrustedGit, gitResolutionProblems, withTrustedFirst } from "./tru
 import { appendTrace } from "./trace";
 import {
   FramedWriter,
+  IpcFrameError,
   readFrame,
   type ByteReader,
   type Json,
@@ -32,7 +33,129 @@ export type SdkWorkerReady = {
   uid: number;
   gid: number;
   pid: number;
+  /** Bun version inside the worker (empty for workers older than 1.29.27). */
+  bun?: string;
 };
+
+export type SdkWorkerExit = { exitCode: number | null; signal: string | null };
+export type SdkWorkerFatal = { kind: string; message: string };
+
+/**
+ * The SDK worker process or its pipe failed. Always a Home Base error: the
+ * request never got an answer from Cursor because the local worker died or
+ * its reply stream broke. Retryable with a fresh worker.
+ */
+export class SdkWorkerError extends Error {
+  readonly hbSource = "homebase" as const;
+  readonly hbReason: string;
+  readonly hbTransient: boolean;
+  readonly exit: SdkWorkerExit | null;
+  readonly fatalKind?: string;
+
+  constructor(
+    reason: string,
+    opts: { exit?: SdkWorkerExit | null; fatalKind?: string; transient?: boolean } = {},
+  ) {
+    super(`sdk-worker: ${reason}`);
+    this.name = "SdkWorkerError";
+    this.hbReason = reason;
+    this.hbTransient = opts.transient ?? true;
+    this.exit = opts.exit ?? null;
+    this.fatalKind = opts.fatalKind;
+  }
+}
+
+const SDK_WORKER_EXIT_REASONS: Record<number, string> = {
+  66: "could not read a message from Home Base (corrupt frame)",
+  70: "crashed on an uncaught exception",
+};
+
+function lastUsefulLine(lines: string[] | undefined): string {
+  for (let i = (lines?.length || 0) - 1; i >= 0; i--) {
+    const l = String(lines![i] || "").trim();
+    if (l) return l.length > 200 ? `${l.slice(0, 199)}…` : l;
+  }
+  return "";
+}
+
+/** One sentence saying how the SDK worker failed (exit code, signal, fatal frame, last log line). */
+export function describeSdkWorkerFailure(p: {
+  exit: SdkWorkerExit | null;
+  fatal?: SdkWorkerFatal | null;
+  readError?: string;
+  stderrTail?: string[];
+  /** Phase, e.g. "before it was ready". */
+  when?: string;
+}): string {
+  const who = "the Cursor SDK worker process";
+  const f = p.fatal;
+  let what: string;
+  if (f?.kind === "ipc_read") {
+    what = `${who} could not read a message from Home Base (${f.message}) and exited`;
+  } else if (f?.kind === "uncaught_exception") {
+    what = `${who} crashed on an uncaught exception: ${f.message}`;
+  } else if (f) {
+    what = `${who} crashed: ${f.message}`;
+  } else if (p.exit?.signal) {
+    const oom = p.exit.signal === "SIGKILL" ? " (often the out-of-memory killer)" : "";
+    what = `${who} was killed by ${p.exit.signal}${oom}`;
+  } else if (p.exit && p.exit.exitCode !== null) {
+    const known = SDK_WORKER_EXIT_REASONS[p.exit.exitCode];
+    what =
+      p.exit.exitCode === 0
+        ? `${who} exited unexpectedly (code 0)`
+        : `${who} exited with code ${p.exit.exitCode}${known ? ` — ${known}` : ""}`;
+  } else if (p.readError) {
+    what = `Home Base could not read the reply stream from ${who} (${p.readError})`;
+  } else {
+    what = `${who} closed its reply stream without exiting`;
+  }
+  if (p.when) what = `${what} ${p.when}`;
+  const tail = f ? "" : lastUsefulLine(p.stderrTail);
+  return tail ? `${what}; last worker log: "${tail}"` : what;
+}
+
+/** Marks agent handles that own an SDK worker process (closed after each run). */
+export const SDK_WORKER_HANDLE = Symbol.for("homebase.sdkWorkerHandle");
+
+export function isSdkWorkerHandle(agent: unknown): boolean {
+  return Boolean(
+    agent && typeof agent === "object" && (agent as Record<symbol, unknown>)[SDK_WORKER_HANDLE],
+  );
+}
+
+/** Rebuild an Error from a worker `error` frame, keeping SDK class/status/code. */
+export function errorFromWorkerFrame(msg: Json): Error {
+  const info =
+    msg.errorInfo && typeof msg.errorInfo === "object"
+      ? (msg.errorInfo as Record<string, unknown>)
+      : {};
+  const err = new Error(String(msg.error || info.message || "sdk-worker error")) as Error &
+    Record<string, unknown>;
+  if (typeof info.name === "string" && info.name) err.name = info.name;
+  for (const k of ["code", "status", "isRetryable", "requestId"] as const) {
+    if (info[k] !== undefined) err[k] = info[k];
+  }
+  return err;
+}
+
+function signalName(sig: unknown): string | null {
+  return sig == null || sig === "" ? null : String(sig);
+}
+
+async function within<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<T>((resolve) => {
+        t = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (t) clearTimeout(t);
+  }
+}
 
 type ToolDef = {
   description?: string;
@@ -151,7 +274,13 @@ type WorkerSession = {
   send: (obj: Json) => void;
   next: () => Promise<Json>;
   kill: () => Promise<void>;
+  /** Last stderr lines from the worker (newest last). */
+  stderrTail: () => string[];
+  /** Exit code/signal once the worker has exited, or null if still running after `graceMs`. */
+  exitStatus: (graceMs: number) => Promise<SdkWorkerExit | null>;
 };
+
+const STDERR_TAIL_LINES = 12;
 
 /**
  * 1.26: merge a bot's injected secrets into a worker env without letting
@@ -306,7 +435,8 @@ async function spawnSdkWorkerSession(
   const reader = stdout.getReader() as ByteReader;
   const buf = { cur: new Uint8Array(0) };
 
-  void (async () => {
+  const tail: string[] = [];
+  const stderrDone = (async () => {
     try {
       const err = proc.stderr;
       if (err && typeof err !== "number") {
@@ -315,8 +445,14 @@ async function spawnSdkWorkerSession(
         for (;;) {
           const { done, value } = await r.read();
           if (done) break;
-          const line = dec.decode(value).trim();
-          if (line) appendTrace("info", `sdk-worker: ${line}`, "cursor");
+          const chunk = dec.decode(value).trim();
+          if (!chunk) continue;
+          appendTrace("info", `sdk-worker: ${chunk}`, "cursor");
+          for (const line of chunk.split(/\r?\n/)) {
+            if (!line.trim()) continue;
+            tail.push(line);
+            if (tail.length > STDERR_TAIL_LINES) tail.shift();
+          }
         }
       }
     } catch (e) {
@@ -328,32 +464,66 @@ async function spawnSdkWorkerSession(
     }
   })();
 
+  const exitStatus = async (graceMs: number): Promise<SdkWorkerExit | null> => {
+    const exited = await within(proc.exited.then(() => true), graceMs, false);
+    if (!exited) return null;
+    // Let the last stderr lines land in the tail before describing the exit.
+    await within(stderrDone, 500, undefined);
+    return { exitCode: proc.exitCode ?? null, signal: signalName(proc.signalCode) };
+  };
+
   // Attach a handler before the race so a late readFrame rejection (the loser
   // after the child exits) cannot surface as an unhandledRejection.
   const readyRead = readFrame(reader, buf);
   void readyRead.catch(() => undefined);
-  const readyMsg = await Promise.race([
-    readyRead,
-    proc.exited.then((code) => {
-      const hint =
-        code === 127
-          ? " — often setpriv/runuser or a missing binary (check Logs for sdk-worker stderr)"
-          : "";
-      throw new Error(`sdk-worker exited before ready (${code ?? "?"})${hint}`);
-    }),
-  ]);
+  let readyMsg: Json;
+  try {
+    readyMsg = await Promise.race([
+      readyRead,
+      proc.exited.then(() => {
+        throw new IpcFrameError("ipc_eof", "ipc EOF");
+      }),
+    ]);
+  } catch (e) {
+    const eof = e instanceof IpcFrameError && e.code === "ipc_eof";
+    const exit = await exitStatus(eof ? 2000 : 0);
+    if (!exit) {
+      try {
+        proc.kill();
+      } catch {
+        /* ignore */
+      }
+    }
+    const hint =
+      exit?.exitCode === 127
+        ? " (often setpriv/runuser or a missing binary)"
+        : "";
+    throw new SdkWorkerError(
+      describeSdkWorkerFailure({
+        exit,
+        readError: eof ? undefined : e instanceof Error ? e.message : String(e),
+        stderrTail: tail,
+        when: `before it was ready${hint}`,
+      }),
+      { exit, transient: false },
+    );
+  }
   if (String(readyMsg.type) !== "ready") {
     try {
       proc.kill();
     } catch {
       /* ignore */
     }
-    throw new Error(`sdk-worker expected ready, got ${readyMsg.type}`);
+    throw new SdkWorkerError(
+      `the Cursor SDK worker process sent "${String(readyMsg.type)}" instead of ready`,
+      { transient: false },
+    );
   }
   const ready: SdkWorkerReady = {
     uid: Number(readyMsg.uid),
     gid: Number(readyMsg.gid),
     pid: Number(readyMsg.pid) || (proc.pid ?? -1),
+    ...(typeof readyMsg.bun === "string" ? { bun: readyMsg.bun } : {}),
   };
 
   const stdin = proc.stdin as {
@@ -365,33 +535,38 @@ async function spawnSdkWorkerSession(
     framed.sendFire(obj);
   };
 
+  let killed: Promise<void> | null = null;
   return {
     ready,
     proc,
     send,
     next: () => readFrame(reader, buf),
-    kill: async () => {
-      try {
-        await framed.send({ type: "close" });
-      } catch {
-        /* ignore */
-      }
-      try {
-        stdin.end?.();
-      } catch {
-        /* ignore */
-      }
-      try {
-        proc.kill();
-      } catch {
-        /* ignore */
-      }
-      try {
-        await proc.exited;
-      } catch {
-        /* ignore */
-      }
-    },
+    stderrTail: () => [...tail],
+    exitStatus,
+    // Ask the worker to close its agent and exit; only signal it if it does not.
+    kill: () =>
+      (killed ??= (async () => {
+        if (proc.exitCode !== null || proc.signalCode !== null) return;
+        await within(framed.send({ type: "close" }).catch(() => undefined), 1000, undefined);
+        try {
+          stdin.end?.();
+        } catch {
+          /* ignore */
+        }
+        if (await within(proc.exited.then(() => true), 3000, false)) return;
+        try {
+          proc.kill();
+        } catch {
+          /* ignore */
+        }
+        if (await within(proc.exited.then(() => true), 2000, false)) return;
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          /* ignore */
+        }
+        await within(proc.exited.then(() => undefined), 2000, undefined);
+      })()),
   };
 }
 
@@ -442,7 +617,7 @@ export async function createOwnerSdkAgentHandle(opts: {
 
   appendTrace(
     "info",
-    `sdk-worker started uid=${session.ready.uid} gid=${session.ready.gid} owner=${seat.name} cwd=${opts.cwd}`,
+    `sdk-worker started pid=${session.ready.pid} uid=${session.ready.uid} gid=${session.ready.gid} bun=${session.ready.bun || "?"} owner=${seat.name} cwd=${opts.cwd}`,
     "cursor",
   );
 
@@ -475,6 +650,8 @@ export async function createOwnerSdkAgentHandle(opts: {
   >();
 
   let pumpError: Error | null = null;
+  let fatal: SdkWorkerFatal | null = null;
+  let closing = false;
   const pump = (async () => {
     try {
       for (;;) {
@@ -522,6 +699,30 @@ export async function createOwnerSdkAgentHandle(opts: {
           }
           continue;
         }
+        if (type === "fault") {
+          const e = (msg.error || {}) as { message?: unknown };
+          appendTrace(
+            "warn",
+            `sdk-worker pid=${session.ready.pid} ${String(msg.kind || "fault")} (run continues): ${String(e.message || "?")}`,
+            "cursor",
+          );
+          continue;
+        }
+        if (type === "fatal" || (type === "error" && !msg.reqId)) {
+          const e = (msg.error && typeof msg.error === "object" ? msg.error : {}) as {
+            message?: unknown;
+          };
+          fatal = {
+            kind: String(msg.kind || "crash"),
+            message: String(e.message || (typeof msg.error === "string" ? msg.error : "") || "?"),
+          };
+          appendTrace(
+            "error",
+            `sdk-worker pid=${session.ready.pid} fatal ${fatal.kind}: ${fatal.message}`,
+            "cursor",
+          );
+          continue;
+        }
         if (
           type === "created" ||
           type === "send_started" ||
@@ -535,20 +736,40 @@ export async function createOwnerSdkAgentHandle(opts: {
             const w = waiters.get(reqId)!;
             waiters.delete(reqId);
             if (type === "error") {
-              w.reject(new Error(String(msg.error || "sdk-worker error")));
+              w.reject(errorFromWorkerFrame(msg));
             } else {
               w.resolve(msg);
             }
-          } else if (type === "error" && !reqId) {
-            pumpError = new Error(String(msg.error || "sdk-worker error"));
           }
           if (type === "closed") break;
           continue;
         }
       }
     } catch (e) {
-      pumpError =
-        e instanceof Error ? e : new Error(String(e ?? "sdk-worker pump end"));
+      if (closing) {
+        pumpError = new SdkWorkerError("the Cursor SDK worker process was closed", {
+          transient: false,
+        });
+      } else {
+        const eof = e instanceof IpcFrameError && e.code === "ipc_eof";
+        const readError = e instanceof Error ? e.message : String(e ?? "pump end");
+        // EOF means the worker is exiting: wait briefly for its exit code. A corrupt
+        // frame means the stream is out of sync, so the worker is useless — stop it.
+        const exit = eof ? await session.exitStatus(2000) : null;
+        if (!eof) void session.kill();
+        const reason = describeSdkWorkerFailure({
+          exit,
+          fatal,
+          readError: eof ? undefined : readError,
+          stderrTail: session.stderrTail(),
+        });
+        pumpError = new SdkWorkerError(reason, { exit, fatalKind: fatal?.kind });
+        appendTrace(
+          "error",
+          `sdk-worker pid=${session.ready.pid} bun=${session.ready.bun || "?"} failed: ${reason} (${readError})`,
+          "cursor",
+        );
+      }
       // Mark every waiter handled before reject so a frame error (ipc bad size)
       // cannot become an unhandledRejection when send() has not returned yet.
       failSdkPumpWaiters(pumpError, [waiters.values(), runDone.values()]);
@@ -577,7 +798,14 @@ export async function createOwnerSdkAgentHandle(opts: {
     void promise.catch(() => undefined);
     const t = setTimeout(() => {
       waiters.delete(reqId);
-      rejectW(new Error(`sdk-worker request timeout (${obj.type})`));
+      rejectW(
+        Object.assign(new Error(`sdk-worker request timeout (${obj.type})`), {
+          hbSource: "timeout",
+          hbTimer: "SDK worker request timer",
+          hbLimitMs: timeoutMs,
+          hbReason: `Home Base got no answer from its Cursor SDK worker for the "${String(obj.type)}" request`,
+        }),
+      );
     }, timeoutMs);
     waiters.set(reqId, {
       resolve: (m) => {
@@ -594,12 +822,20 @@ export async function createOwnerSdkAgentHandle(opts: {
     return promise;
   };
 
-  const created = await request(buildWorkerCreateMessage({ ...opts, toolMeta }));
+  let created: Json;
+  try {
+    created = await request(buildWorkerCreateMessage({ ...opts, toolMeta }));
+  } catch (e) {
+    closing = true;
+    await session.kill();
+    throw e;
+  }
 
   const agentId =
     created.agentId != null ? String(created.agentId) : undefined;
 
-  const agent: AgentHandleLike = {
+  const agent: AgentHandleLike & { [SDK_WORKER_HANDLE]: true } = {
+    [SDK_WORKER_HANDLE]: true,
     agentId,
     send: async (message, options) => {
       const runId = `run${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -635,6 +871,7 @@ export async function createOwnerSdkAgentHandle(opts: {
       return run;
     },
     close: async () => {
+      closing = true;
       await session.kill();
       await pump.catch(() => undefined);
     },

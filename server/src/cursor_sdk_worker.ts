@@ -7,6 +7,7 @@
 import { appendFileSync } from "node:fs";
 import {
   FramedWriter,
+  IpcFrameError,
   readFrame,
   type Json,
 } from "./ipc_framing";
@@ -15,6 +16,81 @@ const out = new FramedWriter(Bun.stdout);
 
 function send(obj: Json): void {
   out.sendFire(obj);
+}
+
+/** Worker exit codes the parent turns into a concrete reason. */
+export const SDK_WORKER_EXIT = {
+  /** A frame from the parent could not be read (corrupt length or JSON). */
+  ipcRead: 66,
+  /** Uncaught exception inside the worker. */
+  uncaught: 70,
+} as const;
+
+/** Serializable error fields (class, HTTP status, code) so the parent can attribute a failure. */
+export function sdkErrorInfo(e: unknown): Json {
+  const o = (e && typeof e === "object" ? e : {}) as Record<string, unknown>;
+  const message =
+    e instanceof Error ? e.message : typeof o.message === "string" ? o.message : String(e);
+  const info: Json = { message };
+  if (typeof o.name === "string" && o.name && o.name !== "Error") info.name = o.name;
+  if (typeof o.code === "string" || typeof o.code === "number") info.code = String(o.code);
+  if (typeof o.status === "number") info.status = o.status;
+  if (typeof o.isRetryable === "boolean") info.isRetryable = o.isRetryable;
+  if (typeof o.requestId === "string" && o.requestId) info.requestId = o.requestId;
+  return info;
+}
+
+/**
+ * Stdout carries IPC frames only. Anything else printed there (SDK logger,
+ * bundled libraries) would corrupt the length-prefixed stream, so console
+ * output and process.stdout writes go to stderr, which the parent logs.
+ */
+export function reserveStdoutForFrames(): void {
+  const toStderr = (...args: unknown[]) => console.error(...args);
+  console.log = toStderr;
+  console.info = toStderr;
+  console.debug = toStderr;
+  try {
+    const write = process.stderr.write.bind(process.stderr);
+    Object.defineProperty(process.stdout, "write", {
+      value: write,
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    /* frames use Bun.stdout directly; console is already redirected */
+  }
+}
+
+/**
+ * Bun exits on an unhandled rejection or uncaught exception, which used to
+ * kill the worker mid-run with no explanation. A stray rejection is reported
+ * and the run keeps going; an uncaught exception is reported, then the worker
+ * exits with a known code so the parent can say what happened.
+ */
+export function installWorkerFaultHandlers(): void {
+  let dying = false;
+  process.on("unhandledRejection", (reason) => {
+    const info = sdkErrorInfo(reason);
+    console.error(`sdk worker: unhandled rejection: ${String(info.message)}`);
+    send({ type: "fault", kind: "unhandled_rejection", error: info });
+  });
+  process.on("uncaughtException", (err) => {
+    if (dying) return;
+    dying = true;
+    const info = sdkErrorInfo(err);
+    console.error(
+      `sdk worker: uncaught exception: ${err instanceof Error && err.stack ? err.stack : String(info.message)}`,
+    );
+    const bye = setTimeout(() => process.exit(SDK_WORKER_EXIT.uncaught), 500);
+    void out
+      .send({ type: "fatal", kind: "uncaught_exception", error: info })
+      .catch(() => undefined)
+      .finally(() => {
+        clearTimeout(bye);
+        process.exit(SDK_WORKER_EXIT.uncaught);
+      });
+  });
 }
 
 function currentUid(): number {
@@ -42,12 +118,14 @@ export function sdkRunDoneResult(result: {
   error?: unknown;
   usage?: unknown;
   model?: unknown;
+  requestId?: unknown;
 } | null | undefined): {
   status?: unknown;
   result?: unknown;
   error?: unknown;
   usage?: unknown;
   model?: unknown;
+  requestId?: unknown;
 } {
   const r = result && typeof result === "object" ? result : {};
   const out: {
@@ -56,6 +134,7 @@ export function sdkRunDoneResult(result: {
     error?: unknown;
     usage?: unknown;
     model?: unknown;
+    requestId?: unknown;
   } = {
     status: r.status,
     result: r.result,
@@ -63,10 +142,13 @@ export function sdkRunDoneResult(result: {
   };
   if (r.usage && typeof r.usage === "object") out.usage = r.usage;
   if (r.model != null && r.model !== "") out.model = r.model;
+  if (typeof r.requestId === "string" && r.requestId) out.requestId = r.requestId;
   return out;
 }
 
 export async function runCursorSdkWorker(): Promise<number> {
+  reserveStdoutForFrames();
+  installWorkerFaultHandlers();
   const { makeProcessNonDumpable } = await import("./sdk_dumpable");
   const nonDumpable = makeProcessNonDumpable();
   if (!nonDumpable) {
@@ -83,6 +165,7 @@ export async function runCursorSdkWorker(): Promise<number> {
     uid,
     gid,
     pid: process.pid,
+    bun: Bun.version,
   });
 
   if (
@@ -150,8 +233,15 @@ export async function runCursorSdkWorker(): Promise<number> {
       let msg: Json;
       try {
         msg = await readFrame(stdin, buf);
-      } catch {
-        break;
+      } catch (e) {
+        // EOF: the parent closed our stdin (normal shutdown).
+        if (e instanceof IpcFrameError && e.code === "ipc_eof") break;
+        const info = sdkErrorInfo(e);
+        console.error(`sdk worker: cannot read a frame from Home Base: ${String(info.message)}`);
+        await out
+          .send({ type: "fatal", kind: "ipc_read", error: info })
+          .catch(() => undefined);
+        return SDK_WORKER_EXIT.ipcRead;
       }
       const type = String(msg.type || "");
 
@@ -267,6 +357,7 @@ export async function runCursorSdkWorker(): Promise<number> {
             type: "error",
             reqId,
             error: e instanceof Error ? e.message : String(e),
+            errorInfo: sdkErrorInfo(e),
           });
         }
         continue;
@@ -319,9 +410,8 @@ export async function runCursorSdkWorker(): Promise<number> {
                 runId,
                 result: sdkRunDoneResult({
                   status: "error",
-                  error: {
-                    message: e instanceof Error ? e.message : String(e),
-                  },
+                  // wait() threw (it did not report a run result).
+                  error: { ...sdkErrorInfo(e), thrown: true },
                 }),
               });
             } finally {
@@ -333,6 +423,7 @@ export async function runCursorSdkWorker(): Promise<number> {
             type: "error",
             reqId,
             error: e instanceof Error ? e.message : String(e),
+            errorInfo: sdkErrorInfo(e),
           });
         }
         continue;
@@ -356,7 +447,7 @@ export async function runCursorSdkWorker(): Promise<number> {
         } catch {
           /* ignore */
         }
-        send({ type: "closed" });
+        await out.send({ type: "closed" }).catch(() => undefined);
         break;
       }
 
@@ -378,10 +469,9 @@ export async function runCursorSdkWorker(): Promise<number> {
     } catch {
       /* ignore */
     }
-    send({
-      type: "error",
-      error: e instanceof Error ? e.message : String(e),
-    });
+    await out
+      .send({ type: "fatal", kind: "crash", error: sdkErrorInfo(e) })
+      .catch(() => undefined);
     return 1;
   }
   return 0;
