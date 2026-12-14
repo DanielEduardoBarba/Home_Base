@@ -2106,14 +2106,15 @@ export function buildHomebaseTools(
     };
     tools.homebase_git_push = {
       description:
-        "Push an explicit branch to origin as refs/heads/<branch>:refs/heads/<branch> (never HEAD, never --force). The branch argument is the destination that the protected-branch check sees. MCP write toggle required.",
+        "Push an explicit branch to origin as refs/heads/<branch>:refs/heads/<branch> (never HEAD, never --force). The branch argument is the destination that the protected-branch check sees. Protected names are refused on MCP (bots); humans can confirm a warning in the web GUI. MCP write toggle required.",
       parameters: {
         type: "object",
         properties: {
           projectId: { type: "string" },
           branch: {
             type: "string",
-            description: "Branch to push. Not HEAD. Protected names (main, master, development, development_grok) are refused.",
+            description:
+              "Branch to push. Not HEAD. Protected names (main, master, development, development_grok) are refused on MCP — use the web GUI for a human-confirmed push.",
           },
         },
         required: ["projectId", "branch"],

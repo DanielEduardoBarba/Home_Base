@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   clampTermPaste,
   termClipboardKeyAction,
+  termLongPressStep,
   termPointerClipboardAction,
   TERM_PASTE_MAX_CHARS,
   writeClipboard,
@@ -85,6 +86,56 @@ describe('clampTermPaste', () => {
     const big = 'x'.repeat(TERM_PASTE_MAX_CHARS + 50)
     const out = clampTermPaste(big)
     expect(out.length).toBe(TERM_PASTE_MAX_CHARS)
+  })
+})
+
+describe('termLongPressStep', () => {
+  test('arms a timer on touch down, clears on move past threshold', () => {
+    const down = termLongPressStep(null, {
+      type: 'down',
+      x: 10,
+      y: 20,
+      pointerType: 'touch',
+    })
+    expect(down.startTimer).toBe(true)
+    expect(down.state?.armed).toBe(true)
+
+    const moved = termLongPressStep(down.state, {
+      type: 'move',
+      x: 10 + 20,
+      y: 20,
+      pointerType: 'touch',
+    })
+    expect(moved.clearTimer).toBe(true)
+    expect(moved.state).toBe(null)
+  })
+
+  test('ignores mouse downs (contextmenu owns that path)', () => {
+    const down = termLongPressStep(null, {
+      type: 'down',
+      x: 1,
+      y: 1,
+      pointerType: 'mouse',
+    })
+    expect(down.startTimer).toBe(false)
+    expect(down.state).toBe(null)
+  })
+
+  test('up clears without opening until the timer fires', () => {
+    const down = termLongPressStep(null, {
+      type: 'down',
+      x: 5,
+      y: 5,
+      pointerType: 'touch',
+    })
+    const up = termLongPressStep(down.state, {
+      type: 'up',
+      x: 5,
+      y: 5,
+      pointerType: 'touch',
+    })
+    expect(up.clearTimer).toBe(true)
+    expect(up.menuAt).toBe(null)
   })
 })
 

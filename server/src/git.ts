@@ -526,7 +526,7 @@ export type GitAction =
     }
   | { action: "stage"; paths?: string[] }
   | { action: "commit"; message: string; stageAll?: boolean }
-  | { action: "push"; branch?: string }
+  | { action: "push"; branch?: string; confirmProtected?: boolean }
   | {
       action: "stash";
       mode: "push" | "list" | "pop";
@@ -895,8 +895,36 @@ export function runGitAction(
     }
 
     case "push": {
-      const plan = explicitPushPlan(action.branch || "");
-      if ("error" in plan) return plainError(plan.error);
+      // MCP bots stay hard-blocked on protected names. Web GUI humans get a
+      // warning + confirm gate (confirmProtected) so they can still push.
+      const confirmed =
+        surface === "gui" && action.confirmProtected === true;
+      const plan = explicitPushPlan(action.branch || "", {
+        confirmProtected: confirmed,
+      });
+      if ("error" in plan) {
+        const protectedHit = /^refusing to push protected branch\b/i.test(
+          plan.error,
+        );
+        if (protectedHit && surface === "gui" && !confirmed) {
+          const dest = plan.error.replace(
+            /^refusing to push protected branch\s+/i,
+            "",
+          );
+          return {
+            ok: false,
+            error: plan.error,
+            data: {
+              code: "protected_branch",
+              needsConfirm: true,
+              branch: dest,
+              warning:
+                "MCP bots cannot push this protected branch. You can still push from the web GUI — confirm to continue, or cancel to stop.",
+            },
+          };
+        }
+        return plainError(plan.error);
+      }
       const r = runGitRaw(cwd, plan.args, {
         timeoutMs: 180_000,
       });

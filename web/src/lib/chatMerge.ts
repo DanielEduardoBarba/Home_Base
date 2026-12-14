@@ -11,6 +11,10 @@ function isHistoryStub(id: string): boolean {
   return id === 'hb-wire-trim' || id === 'hb-history-trim' || /-r\d+$/.test(id)
 }
 
+function isPendingId(id: string | undefined): boolean {
+  return String(id || '').startsWith('pending-')
+}
+
 /** Prefer the longer local body when the server wire slim clipped the same bubble. */
 function preferFullerText(server: ChatMsg, local: ChatMsg | undefined): ChatMsg {
   if (!local) return server
@@ -55,9 +59,14 @@ function restoreImageData(server: ChatMsg, local: ChatMsg | undefined): ChatMsg 
 
 /**
  * Merge server tab messages with local optimistic bubbles.
- * - Drops pending-* user msgs once the server acks a new user message (fixes
- *   double bubbles when attaching images).
- * - Restores image bytes the wire slim stripped so thumbs don't break.
+ *
+ * Server snapshots are a *suffix window* (newest part of the chat). Local rows
+ * before that window stay as history; local rows after the last overlapping
+ * server id (streaming ahead of persistence) stay as a suffix. Optimistic
+ * `pending-*` user bubbles append until the server acks them.
+ *
+ * Important: never dump every local-only id into the prefix — that put live
+ * assistant/tool bubbles above older history ("later messages on top").
  */
 export function mergeChatMessages(
   prev: ChatMsg[] | undefined,
@@ -78,7 +87,7 @@ export function mergeChatMessages(
   const pendingByText = new Map<string, ChatMsg>()
   for (const m of realPrev) {
     if (m.role !== 'user') continue
-    if (!String(m.id || '').startsWith('pending-')) continue
+    if (!isPendingId(m.id)) continue
     pendingByText.set(m.text || '', m)
   }
 
@@ -88,7 +97,7 @@ export function mergeChatMessages(
     if (out.role === 'user') {
       const local =
         pendingByText.get(m.text || '') ||
-        (String(m.id || '').startsWith('pending-') ? undefined : byId)
+        (isPendingId(m.id) ? undefined : byId)
       out = restoreImageData(out, local)
     }
     return out
@@ -99,16 +108,85 @@ export function mergeChatMessages(
     enriched.filter((m) => m.role === 'user').map((m) => m.text || ''),
   )
 
-  const older = realPrev.filter((m) => {
-    if (ids.has(m.id)) return false
-    if (m.role === 'user' && String(m.id || '').startsWith('pending-')) {
-      if (dropPendings) return false
-      if (serverUserTexts.has(m.text || '')) return false
-      return true
-    }
+  const keepPending = (m: ChatMsg): boolean => {
+    if (m.role !== 'user' || !isPendingId(m.id)) return false
+    if (dropPendings) return false
+    if (serverUserTexts.has(m.text || '')) return false
     return true
-  })
-  return [...older, ...enriched]
+  }
+
+  const pendings = realPrev.filter(keepPending)
+  const confirmed = realPrev.filter((m) => !isPendingId(m.id))
+
+  let older: ChatMsg[] = []
+  let newer: ChatMsg[] = []
+
+  if (enriched.length) {
+    const first = enriched[0]!
+    const firstIdx = confirmed.findIndex((m) => m.id === first.id)
+    if (firstIdx >= 0) {
+      older = confirmed.slice(0, firstIdx).filter((m) => !ids.has(m.id))
+      let lastIdx = -1
+      for (let i = confirmed.length - 1; i >= 0; i--) {
+        if (ids.has(confirmed[i]!.id)) {
+          lastIdx = i
+          break
+        }
+      }
+      if (lastIdx >= 0 && lastIdx < confirmed.length - 1) {
+        newer = confirmed.slice(lastIdx + 1).filter((m) => !ids.has(m.id))
+      }
+    } else {
+      // No overlapping ids (e.g. tools-only wire window). Split by `at` when
+      // present so local history stays above and in-flight rows stay below.
+      const firstAt = typeof first.at === 'number' ? first.at : 0
+      if (firstAt > 0) {
+        older = confirmed.filter(
+          (m) => !ids.has(m.id) && (m.at || 0) > 0 && (m.at || 0) < firstAt,
+        )
+        newer = confirmed.filter(
+          (m) => !ids.has(m.id) && (m.at || 0) >= firstAt,
+        )
+      } else {
+        // No timestamps and no overlap — keep locals as history prefix (same
+        // as bots when `at` is missing).
+        older = confirmed.filter((m) => !ids.has(m.id))
+      }
+    }
+  } else {
+    older = confirmed.filter((m) => !ids.has(m.id))
+  }
+
+  return chronologicalMessages([...older, ...enriched, ...newer, ...pendings])
+}
+
+/**
+ * Stable chronological order for display. Uses `at` when both sides have it;
+ * otherwise keeps the original index so equal/missing timestamps stay put.
+ * Safety net for any already-scrambled client state after a bad merge.
+ */
+export function chronologicalMessages(messages: ChatMsg[]): ChatMsg[] {
+  if (!messages || messages.length < 2) return messages || []
+  let needsSort = false
+  let lastAt = 0
+  for (const m of messages) {
+    const at = typeof m.at === 'number' && m.at > 0 ? m.at : 0
+    if (at && lastAt && at < lastAt) {
+      needsSort = true
+      break
+    }
+    if (at) lastAt = at
+  }
+  if (!needsSort) return messages
+  return messages
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => {
+      const atA = typeof a.m.at === 'number' && a.m.at > 0 ? a.m.at : 0
+      const atB = typeof b.m.at === 'number' && b.m.at > 0 ? b.m.at : 0
+      if (atA && atB && atA !== atB) return atA - atB
+      return a.i - b.i
+    })
+    .map(({ m }) => m)
 }
 
 /** Images that can actually render (wire may strip base64). */

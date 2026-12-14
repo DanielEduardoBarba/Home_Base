@@ -2042,6 +2042,8 @@ export const api = {
       limit?: number
       staged?: boolean
       path?: string
+      /** GUI human confirmed protected-branch push warning. */
+      confirmProtected?: boolean
     },
   ) =>
     request<Record<string, unknown>>(

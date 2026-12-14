@@ -8,7 +8,9 @@ import {
   clampTermPaste,
   isApplePlatform,
   readClipboard,
+  TERM_LONG_PRESS_MS,
   termClipboardKeyAction,
+  termLongPressStep,
   termPointerClipboardAction,
   writeClipboard,
 } from '../lib/termClipboard'
@@ -293,6 +295,16 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
 
     const host = hostRef.current
     let dragStart: { x: number; y: number } | null = null
+    let lpState: { armed: boolean; startX: number; startY: number } | null = null
+    let lpTimer: ReturnType<typeof setTimeout> | undefined
+    let lpOpened = false
+    const clearLongPress = () => {
+      if (lpTimer) {
+        clearTimeout(lpTimer)
+        lpTimer = undefined
+      }
+      lpState = null
+    }
     const onMouseDown = (ev: MouseEvent) => {
       // Stop middle-click autoscroll so it can paste instead.
       if (ev.button === 1) {
@@ -321,8 +333,59 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
     }
     const onContextMenu = (ev: MouseEvent) => {
       ev.preventDefault()
+      // After a successful long-press menu open, suppress the follow-up browser menu.
+      if (lpOpened) {
+        lpOpened = false
+        return
+      }
       // Word under cursor is selected by rightClickSelectsWord; Copy is explicit.
       if (!disposed) setCtxMenu({ x: ev.clientX, y: ev.clientY })
+    }
+    const onPointerDown = (ev: PointerEvent) => {
+      const step = termLongPressStep(lpState, {
+        type: 'down',
+        x: ev.clientX,
+        y: ev.clientY,
+        pointerType: ev.pointerType,
+      })
+      lpState = step.state
+      if (step.clearTimer) clearLongPress()
+      if (step.startTimer && step.state) {
+        const at = { x: step.state.startX, y: step.state.startY }
+        lpTimer = setTimeout(() => {
+          lpTimer = undefined
+          lpState = null
+          if (disposed) return
+          lpOpened = true
+          setCtxMenu(at)
+          // Haptic hint when available (mobile).
+          try {
+            navigator.vibrate?.(12)
+          } catch {
+            /* ignore */
+          }
+        }, TERM_LONG_PRESS_MS)
+      }
+    }
+    const onPointerMove = (ev: PointerEvent) => {
+      const step = termLongPressStep(lpState, {
+        type: 'move',
+        x: ev.clientX,
+        y: ev.clientY,
+        pointerType: ev.pointerType,
+      })
+      lpState = step.state
+      if (step.clearTimer) clearLongPress()
+    }
+    const onPointerEnd = (ev: PointerEvent) => {
+      const step = termLongPressStep(lpState, {
+        type: ev.type === 'pointercancel' ? 'cancel' : 'up',
+        x: ev.clientX,
+        y: ev.clientY,
+        pointerType: ev.pointerType,
+      })
+      lpState = step.state
+      if (step.clearTimer) clearLongPress()
     }
     const onCopyEvent = (ev: ClipboardEvent) => {
       const text = term.getSelection()
@@ -339,6 +402,10 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
     }
     host.addEventListener('mousedown', onMouseDown)
     host.addEventListener('mouseup', onMouseUp)
+    host.addEventListener('pointerdown', onPointerDown)
+    host.addEventListener('pointermove', onPointerMove)
+    host.addEventListener('pointerup', onPointerEnd)
+    host.addEventListener('pointercancel', onPointerEnd)
     host.addEventListener('contextmenu', onContextMenu)
     host.addEventListener('copy', onCopyEvent)
     host.addEventListener('paste', onPasteEvent)
@@ -363,8 +430,13 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
       disposed = true
       if (roTimer) clearTimeout(roTimer)
       if (clipFlashTimer.current) clearTimeout(clipFlashTimer.current)
+      clearLongPress()
       host.removeEventListener('mousedown', onMouseDown)
       host.removeEventListener('mouseup', onMouseUp)
+      host.removeEventListener('pointerdown', onPointerDown)
+      host.removeEventListener('pointermove', onPointerMove)
+      host.removeEventListener('pointerup', onPointerEnd)
+      host.removeEventListener('pointercancel', onPointerEnd)
       host.removeEventListener('contextmenu', onContextMenu)
       host.removeEventListener('copy', onCopyEvent)
       host.removeEventListener('paste', onPasteEvent)
@@ -702,10 +774,16 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
           }}
         >
           <div
-            className="hb-term-ctx absolute min-w-[8.5rem] py-1 shadow-xl"
+            className="hb-term-ctx absolute min-w-[9.5rem] py-1 shadow-xl"
             style={{
-              left: Math.min(ctxMenu.x, typeof window !== 'undefined' ? window.innerWidth - 150 : ctxMenu.x),
-              top: Math.min(ctxMenu.y, typeof window !== 'undefined' ? window.innerHeight - 100 : ctxMenu.y),
+              left: Math.min(
+                Math.max(8, ctxMenu.x),
+                typeof window !== 'undefined' ? window.innerWidth - 160 : ctxMenu.x,
+              ),
+              top: Math.min(
+                Math.max(8, ctxMenu.y),
+                typeof window !== 'undefined' ? window.innerHeight - 120 : ctxMenu.y,
+              ),
             }}
             role="menu"
             aria-label="Terminal clipboard"
@@ -715,7 +793,7 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
               type="button"
               role="menuitem"
               disabled={!hasSelection}
-              className="hb-term-ctx-item"
+              className="hb-term-ctx-item hb-touch-44"
               onClick={() => void ctxCopy()}
             >
               Copy
@@ -724,7 +802,7 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
               type="button"
               role="menuitem"
               disabled={!live}
-              className="hb-term-ctx-item"
+              className="hb-term-ctx-item hb-touch-44"
               onClick={() => void ctxPaste()}
             >
               Paste

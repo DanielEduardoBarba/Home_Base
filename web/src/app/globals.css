@@ -2675,6 +2675,7 @@ html[data-hb-keyboard] .hb-vv-overlay-panel {
 
 .hb-term-host {
   cursor: text;
+  -webkit-touch-callout: none;
 }
 
 .hb-term-host .xterm,
@@ -5413,6 +5414,7 @@ html.hb-view-max .hb-topbar {
   .hb-term-key,
   .hb-term-actions-btn,
   .hb-term-ctrl-cell,
+  .hb-term-ctx-item,
   .hb-touch-44 {
     min-height: 44px;
     min-width: 44px;

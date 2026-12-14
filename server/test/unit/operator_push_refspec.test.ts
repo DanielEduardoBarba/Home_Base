@@ -122,14 +122,64 @@ test("push ignores branch.feature.merge pointed at main", () => {
   expect(sha(fx.remote, "refs/heads/feature")).toBe(fx.feature);
 });
 
-test("push of an explicit protected branch is refused and the remote ref stays", () => {
+test("MCP push of an explicit protected branch is refused and the remote ref stays", () => {
   const fx = setup();
   git(fx.repo, ["symbolic-ref", "HEAD", "refs/heads/main"]);
-  const result = runGitAction(fx.project, { action: "push", branch: "main" });
+  const result = runGitAction(
+    fx.project,
+    { action: "push", branch: "main" },
+    { surface: "mcp", mcpWriteAllowed: true },
+  );
+  expect(result.ok).toBe(false);
+  expect(result.error || "").toContain("refusing to push protected branch main");
+  expect(result.data?.needsConfirm).toBeUndefined();
+  expect(sha(fx.remote, "refs/heads/main")).toBe(fx.main);
+  expect(sha(fx.remote, "refs/heads/feature")).toBe("");
+});
+
+test("GUI push of a protected branch asks for confirm and does not push yet", () => {
+  const fx = setup();
+  git(fx.repo, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+  const result = runGitAction(
+    fx.project,
+    { action: "push", branch: "main" },
+    { surface: "gui" },
+  );
+  expect(result.ok).toBe(false);
+  expect(result.error || "").toContain("refusing to push protected branch main");
+  expect(result.data?.needsConfirm).toBe(true);
+  expect(result.data?.code).toBe("protected_branch");
+  expect(result.data?.branch).toBe("main");
+  expect(sha(fx.remote, "refs/heads/main")).toBe(fx.main);
+});
+
+test("GUI confirmed protected push runs and updates the remote", () => {
+  const fx = setup();
+  // Make local main ahead of remote so a confirmed push has something to send.
+  git(fx.repo, ["checkout", "main"]);
+  writeFileSync(join(fx.repo, "README"), "main-ahead\n");
+  git(fx.repo, ["add", "README"]);
+  git(fx.repo, ["commit", "-m", "ahead"]);
+  const ahead = sha(fx.repo, "HEAD");
+  const result = runGitAction(
+    fx.project,
+    { action: "push", branch: "main", confirmProtected: true },
+    { surface: "gui" },
+  );
+  expect(result.ok).toBe(true);
+  expect(sha(fx.remote, "refs/heads/main")).toBe(ahead);
+});
+
+test("MCP cannot bypass protected refuse with confirmProtected", () => {
+  const fx = setup();
+  const result = runGitAction(
+    fx.project,
+    { action: "push", branch: "main", confirmProtected: true },
+    { surface: "mcp", mcpWriteAllowed: true },
+  );
   expect(result.ok).toBe(false);
   expect(result.error || "").toContain("refusing to push protected branch main");
   expect(sha(fx.remote, "refs/heads/main")).toBe(fx.main);
-  expect(sha(fx.remote, "refs/heads/feature")).toBe("");
 });
 
 test("push without a branch does not read HEAD", () => {
@@ -138,4 +188,13 @@ test("push without a branch does not read HEAD", () => {
   expect(result.ok).toBe(false);
   expect(result.error || "").toContain("explicit branch");
   expect(sha(fx.remote, "refs/heads/main")).toBe(fx.main);
+});
+
+test("confirmProtected plan allows protected destinations", () => {
+  const ok = explicitPushPlan("main", { confirmProtected: true });
+  expect("error" in ok).toBe(false);
+  if (!("error" in ok)) {
+    expect(ok.dest).toBe("main");
+    expect(ok.refspec).toBe("refs/heads/main:refs/heads/main");
+  }
 });

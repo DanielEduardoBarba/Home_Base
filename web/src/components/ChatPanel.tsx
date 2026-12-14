@@ -46,7 +46,12 @@ import type {
 } from '../lib/chatTypes'
 import { fileToCompressedChatImage, formatMb } from '../lib/chatImageCompress'
 import { chatImageSrc, initialRecursiveOn } from '../lib/chatTypes'
-import { isWireTruncated, mergeChatMessages, renderableImages } from '../lib/chatMerge'
+import {
+  chronologicalMessages,
+  isWireTruncated,
+  mergeChatMessages,
+  renderableImages,
+} from '../lib/chatMerge'
 import {
   defaultParamsForModel,
   isToggleParam,
@@ -4272,7 +4277,7 @@ export function ChatPanel({
       )}
       {active &&
         (() => {
-          const arr = active.messages
+          const arr = chronologicalMessages(active.messages)
           const lastUserIdx = (() => {
             for (let j = arr.length - 1; j >= 0; j--) if (arr[j]!.role === 'user') return j
             return -1

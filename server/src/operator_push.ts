@@ -36,7 +36,12 @@ export function protectedPushBranches(): Set<string> {
 
 export function explicitPushPlan(
   raw: string,
-  opts: { allowProtected?: boolean; remote?: string } = {},
+  opts: {
+    allowProtected?: boolean;
+    /** Web GUI human confirmed the warning — skip the protected-branch refuse. */
+    confirmProtected?: boolean;
+    remote?: string;
+  } = {},
 ): { args: string[]; dest: string; refspec: string } | { error: string } {
   let branch = String(raw || "").trim();
   if (!branch) return { error: "push requires an explicit branch" };
@@ -63,8 +68,9 @@ export function explicitPushPlan(
   if (checked.status !== 0) return { error: "invalid push branch" };
   const dest = branch;
   const destKey = dest.toLowerCase();
-  if (protectedPushBranches().has(destKey)) {
+  if (protectedPushBranches().has(destKey) && !opts.confirmProtected) {
     // main and master stay refused even when the caller passes allowProtected.
+    // confirmProtected is GUI-only (human already saw the warning).
     if (!(opts.allowProtected && FRESH_PUBLISH_BRANCHES.has(destKey))) {
       return { error: `refusing to push protected branch ${dest}` };
     }

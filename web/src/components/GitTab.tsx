@@ -56,6 +56,9 @@ export function GitTab({
   const [createName, setCreateName] = useState('')
   const [createPublic, setCreatePublic] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
+  const [pushWarnOpen, setPushWarnOpen] = useState(false)
+  const [pushWarnBranch, setPushWarnBranch] = useState('')
+  const [pushWarnText, setPushWarnText] = useState('')
   const [ghHint, setGhHint] = useState('')
 
   const load = useCallback(async () => {
@@ -212,8 +215,42 @@ export function GitTab({
             onClick={() =>
               void run('push', async () => {
                 const branch = status?.branch || branches?.current || ''
-                await api.gitAction(project.id, { action: 'push', branch })
-                setMsg('Push complete')
+                try {
+                  await api.gitAction(project.id, { action: 'push', branch })
+                  setMsg('Push complete')
+                } catch (e) {
+                  const err = e as Error & {
+                    status?: number
+                    detail?: unknown
+                  }
+                  const detail =
+                    typeof err.detail === 'object' && err.detail
+                      ? (err.detail as {
+                          code?: string
+                          needsConfirm?: boolean
+                          branch?: string
+                          warning?: string
+                          message?: string
+                        })
+                      : null
+                  if (
+                    err.status === 409 &&
+                    detail?.code === 'protected_branch' &&
+                    detail.needsConfirm
+                  ) {
+                    setPushWarnBranch(String(detail.branch || branch))
+                    setPushWarnText(
+                      String(
+                        detail.warning ||
+                          detail.message ||
+                          'This branch is protected for MCP bots. Confirm to push from the web GUI, or cancel to stop.',
+                      ),
+                    )
+                    setPushWarnOpen(true)
+                    return
+                  }
+                  throw e
+                }
               })
             }
           >
@@ -542,6 +579,51 @@ export function GitTab({
               Create &amp; push
             </button>
           </div>
+        </div>
+      </AccessibleDialog>
+
+      <AccessibleDialog
+        open={pushWarnOpen}
+        onClose={() => setPushWarnOpen(false)}
+        title="Protected branch push"
+        confirm
+      >
+        <p className="text-sm text-text leading-relaxed">
+          {pushWarnText ||
+            'MCP bots cannot push this protected branch. You can still push from the web GUI.'}
+        </p>
+        <p className="text-sm text-mute mt-2 leading-relaxed">
+          Push <strong className="font-semibold text-text">{pushWarnBranch || '—'}</strong>?
+          Cancel to stop.
+        </p>
+        <div className="flex gap-2 justify-end mt-3">
+          <button
+            type="button"
+            className="hb-btn hb-btn-ghost text-xs !min-h-9"
+            data-dialog-cancel
+            onClick={() => setPushWarnOpen(false)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="hb-btn text-xs !min-h-9"
+            data-dialog-confirm
+            onClick={() => {
+              const branch = pushWarnBranch
+              setPushWarnOpen(false)
+              void run('push', async () => {
+                await api.gitAction(project.id, {
+                  action: 'push',
+                  branch,
+                  confirmProtected: true,
+                })
+                setMsg(`Pushed ${branch} (protected — human confirmed)`)
+              })
+            }}
+          >
+            Push anyway
+          </button>
         </div>
       </AccessibleDialog>
 

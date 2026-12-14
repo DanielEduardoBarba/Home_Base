@@ -2014,6 +2014,8 @@ app.post("/api/projects/:projectId/git", async (c) => {
       limit: z.number().optional(),
       staged: z.boolean().optional(),
       path: z.string().optional(),
+      /** GUI-only: human confirmed protected-branch push warning. */
+      confirmProtected: z.boolean().optional(),
     })
     .parse(await readJson(c));
   const { runGitAction } = await import("./git");
@@ -2069,7 +2071,11 @@ app.post("/api/projects/:projectId/git", async (c) => {
       };
       break;
     case "push":
-      action = { action: "push", branch: body.branch };
+      action = {
+        action: "push",
+        branch: body.branch,
+        confirmProtected: body.confirmProtected === true,
+      };
       break;
     case "stash":
       action = {
@@ -2082,7 +2088,18 @@ app.post("/api/projects/:projectId/git", async (c) => {
       throw new HttpError(400, "Unknown git action");
   }
   const result = runGitAction(p, action, { surface: "gui" });
-  if (!result.ok) throw new HttpError(400, result.error || "git action failed");
+  if (!result.ok) {
+    if (result.data?.needsConfirm === true && result.data?.code === "protected_branch") {
+      throw new HttpError(409, {
+        code: "protected_branch",
+        needsConfirm: true,
+        branch: result.data.branch,
+        warning: result.data.warning,
+        message: result.error || "protected branch requires confirmation",
+      });
+    }
+    throw new HttpError(400, result.error || "git action failed");
+  }
   return c.json({
     ok: true,
     ...result.data,
