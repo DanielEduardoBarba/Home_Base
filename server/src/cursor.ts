@@ -35,8 +35,20 @@ import {
 } from "./project_owner";
 import {
   createOwnerSdkAgentHandle,
+  isSdkWorkerHandle,
   shouldRunSdkAsOwner,
 } from "./cursor_sdk_host";
+import {
+  agentErrorEventFields,
+  chatRetryDelayMs,
+  chatRetryMax,
+  classifyAgentError,
+  classifyRunResultError,
+  formatAgentError,
+  newErrorRef,
+  shouldRetryChatRun,
+  type AgentErrorInfo,
+} from "./agent_errors";
 import { recordUsageFromUpdate } from "./usage_stats";
 import {
   allowSudoUse,
@@ -446,13 +458,38 @@ export function botFirstTokenTimeoutMessage(ms: number): string {
   );
 }
 
-/** Framed SDK IPC failures (bad size, EOF, torn JSON). */
-export function isIpcStreamError(raw: unknown): boolean {
-  return /json parse|ipc json|ipc bad size|ipc EOF|ipc error/i.test(String(raw ?? ""));
+function firstTokenTimeoutInfo(ms: number, ref: string): AgentErrorInfo {
+  return classifyAgentError(
+    {
+      hbSource: "timeout",
+      hbTimer: "bot first-token timer",
+      hbLimitMs: ms,
+      hbReason: botFirstTokenTimeoutMessage(ms),
+    },
+    { ref },
+  );
 }
 
-export const IPC_STREAM_ERROR_TEXT =
-  "Agent stream interrupted (connection error). The chat was stopped so it does not hang. Send again.";
+/** Say how many automatic attempts were made before giving up. */
+function withAttemptCount(info: AgentErrorInfo, attempts: number): AgentErrorInfo {
+  if (attempts <= 1) return info;
+  const reason = info.reason.replace(/[.!?…]$/, "");
+  return { ...info, reason: `${reason}; gave up after ${attempts} attempts` };
+}
+
+/** Wait `ms`, returning early when the run is stopped. */
+function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(t);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const t = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
 
 /** Trim agent/CLI error text for job status + webhooks (no secrets). */
 export function trimAgentError(raw: unknown, max = MAX_AGENT_ERROR_CHARS): string {
@@ -4313,6 +4350,13 @@ async function startRun(
   const ac = new AbortController();
   running.set(key, ac);
   clearLastCursorRunError(key);
+  /** Correlation id shown with any error for this turn and written to the logs. */
+  const runRef = newErrorRef();
+  /** Stream updates seen so far (a retry is only safe before the first one). */
+  let deltaCount = 0;
+  let attempts = 1;
+  /** SDK worker processes started for this turn; closed when it settles. */
+  const workerAgents: Array<{ close?: () => unknown }> = [];
   try {
     opts.onStarted?.();
   } catch {
@@ -4442,8 +4486,8 @@ async function startRun(
       }
     }
 
-    const makeAgent = (agentId: string | null) =>
-      createAgentHandle({
+    const makeAgent = async (agentId: string | null) => {
+      const made = await createAgentHandle({
         projectId,
         chatId: opts.chatId,
         cwd,
@@ -4453,6 +4497,9 @@ async function startRun(
         agentId,
         runtimeSandbox: opts.runtimeSandbox,
       });
+      if (isSdkWorkerHandle(made.agent)) workerAgents.push(made.agent as { close?: () => unknown });
+      return made;
+    };
 
     // 1.26: all connectors removed since the last turn → the SDK can't resume
     // with fewer options, so start fresh on purpose and say so in the chat.
@@ -4513,6 +4560,7 @@ async function startRun(
     const sendOpts = {
       mode: opts.mode === "plan" ? "plan" : "agent",
       onDelta: async ({ update }: { update: Record<string, unknown> }) => {
+        deltaCount++;
         runActivityAt.set(key, Date.now());
         noteFirstToken();
         if (ac.signal.aborted) return;
@@ -4831,58 +4879,81 @@ async function startRun(
     };
 
     armFirstTokenTimer();
-    let run: AgentRun;
-    try {
-      run = await sendWithWatch(agent);
-    } catch (sendErr) {
-      if (!isAgentBusyError(sendErr) || !agentId) throw sendErr;
-      appendTrace(
-        "warn",
-        `agent busy on send (${agentId}); clearing stuck run and retrying`,
-        "cursor",
-      );
+    const announceAgentId = (nextId: string | undefined) => {
+      agentId = nextId;
+      if (!nextId) return;
+      tab.agentId = nextId;
+      ids[key] = nextId;
+      saveAgentIds(ids);
       broadcast(projectId, {
-        type: "status-delta",
+        type: "agent",
+        agentId: nextId,
         chatId: opts.chatId,
-        status: "clearing stuck run…",
+        mode: opts.mode,
       });
-      await clearStuckAgentRuns(agentId, cwd);
+    };
+    /** Send once; when the agent is busy, clear the stuck run, then fall back to a fresh agent. */
+    const sendRecoveringBusy = async (): Promise<AgentRun> => {
       try {
-        run = await sendWithWatch(agent);
-      } catch (retryErr) {
-        if (!isAgentBusyError(retryErr)) throw retryErr;
-        // Last resort: drop the stuck agent id and start a fresh conversation thread.
+        return await sendWithWatch(agent);
+      } catch (sendErr) {
+        if (!isAgentBusyError(sendErr) || !agentId) throw sendErr;
         appendTrace(
           "warn",
-          `agent still busy after cancel (${agentId}); creating new agent`,
+          `agent busy on send (${agentId}); clearing stuck run and retrying`,
           "cursor",
         );
-        delete ids[key];
-        tab.agentId = null;
-        saveAgentIds(ids);
-        ;({ agent } = await makeAgent(null));
-        agentId =
-          (agent as { agentId?: string }).agentId ||
-          (agent as { agent_id?: string }).agent_id;
-        if (agentId) {
-          tab.agentId = agentId;
-          ids[key] = agentId;
+        broadcast(projectId, {
+          type: "status-delta",
+          chatId: opts.chatId,
+          status: "clearing stuck run…",
+        });
+        await clearStuckAgentRuns(agentId, cwd);
+        try {
+          return await sendWithWatch(agent);
+        } catch (retryErr) {
+          if (!isAgentBusyError(retryErr)) throw retryErr;
+          // Last resort: drop the stuck agent id and start a fresh conversation thread.
+          appendTrace(
+            "warn",
+            `agent still busy after cancel (${agentId}); creating new agent`,
+            "cursor",
+          );
+          delete ids[key];
+          tab.agentId = null;
           saveAgentIds(ids);
-          broadcast(projectId, {
-            type: "agent",
-            agentId,
-            chatId: opts.chatId,
-            mode: opts.mode,
-          });
+          ;({ agent } = await makeAgent(null));
+          announceAgentId(
+            (agent as { agentId?: string }).agentId ||
+              (agent as { agent_id?: string }).agent_id,
+          );
+          // Fresh agent after a stuck resume — restore earlier turns into the prompt.
+          wrapped = buildWrapped(true);
+          sdkMessage = buildSdkMessage(wrapped);
+          return await sendWithWatch(agent);
         }
-        // Fresh agent after a stuck resume — restore earlier turns into the prompt.
+      }
+    };
+    /** New agent handle after a thrown failure (its SDK worker may be gone); resumes the same thread. */
+    const renewAgent = async () => {
+      const prev = agent as { close?: () => unknown };
+      const owned = workerAgents.indexOf(prev);
+      if (owned >= 0) {
+        workerAgents.splice(owned, 1);
+        void Promise.resolve()
+          .then(() => prev.close?.())
+          .catch(() => undefined);
+      }
+      if (agentId) await raceTimeout(clearStuckAgentRuns(agentId, cwd).catch(() => 0), CANCEL_SDK_MS, 0);
+      ;({ agent } = await makeAgent(agentId || null));
+      const nextId =
+        (agent as { agentId?: string }).agentId || (agent as { agent_id?: string }).agent_id;
+      if (nextId && nextId !== agentId) {
+        announceAgentId(nextId);
         wrapped = buildWrapped(true);
         sdkMessage = buildSdkMessage(wrapped);
-        run = await sendWithWatch(agent);
       }
-    }
-
-    liveRuns.set(key, run);
+    };
 
     // Abort → cancel the run; otherwise wait for completion.
     const abortWait = new Promise<void>((resolve) => {
@@ -4892,26 +4963,74 @@ async function startRun(
       }
       ac.signal.addEventListener("abort", () => resolve(), { once: true });
     });
-    const waitPromise = run.wait().catch((e) => {
-      const msg = e instanceof Error ? e.message : String(e);
-      // Framed SDK IPC used to surface Bun's raw "JSON Parse error: Expected '}'"
-      // when concurrent onDelta writes interleaved. Treat as recoverable run error.
-      if (isIpcStreamError(msg)) {
-        return {
-          status: "error" as const,
-          error: { message: IPC_STREAM_ERROR_TEXT },
-        };
+    const maxRetries = chatRetryMax();
+    let run: AgentRun | null = null;
+    let waitPromise: Promise<AgentRunResult> = Promise.resolve({ status: "cancelled" });
+    let raced: { kind: "done"; r: AgentRunResult } | { kind: "abort" } = { kind: "abort" };
+    for (;;) {
+      const deltasBefore = deltaCount;
+      let threw = false;
+      let thrown: unknown;
+      let failure: AgentErrorInfo | null = null;
+      try {
+        const thisRun = await sendRecoveringBusy();
+        run = thisRun;
+        liveRuns.set(key, thisRun);
+        waitPromise = thisRun.wait();
+        void waitPromise.catch(() => undefined);
+        raced = await Promise.race([
+          waitPromise.then((r) => ({ kind: "done" as const, r })),
+          abortWait.then(() => ({ kind: "abort" as const })),
+        ]);
+        if (raced.kind === "done") {
+          const st = String(raced.r?.status || "").toLowerCase();
+          if (st === "error" || st === "failed") failure = classifyRunResultError(raced.r, runRef);
+        }
+      } catch (e) {
+        threw = true;
+        thrown = e;
+        failure = classifyAgentError(e, { ref: runRef });
       }
-      throw e;
-    });
-    const raced = await Promise.race([
-      waitPromise.then((r) => ({ kind: "done" as const, r })),
-      abortWait.then(() => ({ kind: "abort" as const })),
-    ]);
+      if (!failure) break;
+      const retry = shouldRetryChatRun(failure, {
+        retriesDone: attempts - 1,
+        sawOutput: deltaCount > deltasBefore,
+        aborted: ac.signal.aborted || firstTokenTimedOut || stalled,
+        maxRetries,
+      });
+      if (!retry) {
+        if (threw) throw thrown;
+        break;
+      }
+      const delay = chatRetryDelayMs(attempts, failure);
+      appendTrace(
+        "warn",
+        `cursor run ${key} ref=${runRef} attempt ${attempts} failed (${failure.label}: ${failure.reason}); retrying in ${delay}ms`,
+        "cursor",
+      );
+      const retryNote = `${failure.label} — retrying (attempt ${attempts + 1} of ${maxRetries + 1})…`;
+      broadcast(projectId, {
+        type: "status-delta",
+        chatId: opts.chatId,
+        status: retryNote,
+        text: retryNote,
+      });
+      liveRuns.delete(key);
+      run = null;
+      await sleepUnlessAborted(delay, ac.signal);
+      if (ac.signal.aborted) {
+        raced = { kind: "abort" };
+        waitPromise = Promise.resolve({ status: "cancelled" });
+        break;
+      }
+      attempts++;
+      if (threw) await renewAgent();
+    }
+
     if (raced.kind === "abort") {
       try {
         await raceTimeout(
-          Promise.resolve(run.cancel?.()),
+          Promise.resolve(run?.cancel?.()),
           CANCEL_SDK_MS,
           undefined,
         );
@@ -4949,7 +5068,8 @@ async function startRun(
 
     const runStatus = String(result?.status || "").toLowerCase();
     if (firstTokenTimedOut) {
-      const detail = botFirstTokenTimeoutMessage(firstTokenMs);
+      const info = firstTokenTimeoutInfo(firstTokenMs, runRef);
+      const detail = formatAgentError(info);
       outcome = "error";
       outcomeError = detail;
       setLastCursorRunError(key, detail);
@@ -4960,6 +5080,7 @@ async function startRun(
         chatId: opts.chatId,
         recoverable: true,
         firstToken: true,
+        ...agentErrorEventFields(info),
       });
       if (!opts.quiet) {
         pushNotification("Bot stalled", detail.slice(0, 120), {
@@ -4971,9 +5092,18 @@ async function startRun(
       jobRunFailure = new Error(detail);
     } else if (stalled) {
       const mins = Math.max(1, Math.round(stallMs / 60_000));
-      const detail =
-        `Stopped after ${mins} min with no activity so this chat does not hang. ` +
-        `Send a message to pick it back up.`;
+      const info = classifyAgentError(
+        {
+          hbSource: "timeout",
+          hbTimer: "bot inactivity timer",
+          hbLimitMs: stallMs,
+          hbReason:
+            `Stopped after ${mins} min with no activity so this chat does not hang. ` +
+            `Send a message to pick it back up.`,
+        },
+        { ref: runRef },
+      );
+      const detail = formatAgentError(info);
       outcome = "error";
       outcomeError = detail;
       setLastCursorRunError(key, detail);
@@ -4983,6 +5113,7 @@ async function startRun(
         chatId: opts.chatId,
         recoverable: true,
         stalled: true,
+        ...agentErrorEventFields(info),
       });
       if (!opts.quiet) {
         pushNotification("Bot stalled", detail.slice(0, 120), {
@@ -4993,26 +5124,29 @@ async function startRun(
       }
       jobRunFailure = new Error(detail);
     } else if (runStatus === "error" || runStatus === "failed") {
-      const detail =
-        trimAgentError(result.error?.message) ||
-        `cursor-agent run ended with status ${runStatus}`;
+      const info = withAttemptCount(classifyRunResultError(result, runRef), attempts);
+      const detail = formatAgentError(info);
       outcome = "error";
       outcomeError = detail;
       setLastCursorRunError(key, detail);
-      if (isIpcStreamError(result.error?.message) || detail === IPC_STREAM_ERROR_TEXT) {
-        appendChatErrorNote(projectId, opts.chatId, detail);
-      }
+      appendTrace(
+        "error",
+        `cursor run ${key} ref=${runRef} ${info.source}: ${trimAgentError(result.error?.message) || runStatus}`,
+        "cursor",
+      );
+      if (info.source !== "provider") appendChatErrorNote(projectId, opts.chatId, detail);
       broadcast(projectId, {
         type: "error",
         error: detail,
         chatId: opts.chatId,
         recoverable: true,
+        ...agentErrorEventFields(info),
       });
       if (!opts.quiet) {
-        pushNotification("Cursor error", detail.slice(0, 120), {
+        pushNotification(info.label, detail.slice(0, 160), {
           level: "error",
           category: "cursor",
-          meta: { projectId, chatId: opts.chatId },
+          meta: { projectId, chatId: opts.chatId, ref: runRef, source: info.source },
         });
       }
       jobRunFailure = new Error(detail);
@@ -5042,22 +5176,28 @@ async function startRun(
     await noteCliUsage(null);
     const err = e instanceof Error ? e.message : String(e);
     const busy = isAgentBusyError(e);
-    const publicErr = firstTokenTimedOut
-      ? botFirstTokenTimeoutMessage(firstTokenMs)
+    const info = firstTokenTimedOut
+      ? firstTokenTimeoutInfo(firstTokenMs, runRef)
       : busy
-        ? "Agent had a stuck run — cleared locks; press Stop if it persists, then send again."
-        : isIpcStreamError(err)
-          ? IPC_STREAM_ERROR_TEXT
-          : trimAgentError(err) || err;
+        ? classifyAgentError(
+            {
+              hbSource: "homebase",
+              hbReason:
+                "the local agent session had a stuck run — cleared locks; press Stop if it persists, then send again",
+            },
+            { ref: runRef },
+          )
+        : withAttemptCount(classifyAgentError(e, { ref: runRef }), attempts);
+    const publicErr = formatAgentError(info);
     if (!startNotified) notifyStart({ ok: false, error: publicErr });
-    else if (firstTokenTimedOut || isIpcStreamError(err)) {
+    else if (firstTokenTimedOut || info.source !== "provider") {
       appendChatErrorNote(projectId, opts.chatId, publicErr);
     }
     outcome = "error";
     outcomeError = publicErr;
     setLastCursorRunError(key, publicErr);
     finalizeInterruptedTools(tab, "error");
-    appendTrace("error", `cursor run ${key}: ${publicErr}`, "cursor");
+    appendTrace("error", `cursor run ${key}: ${publicErr} (raw: ${trimAgentError(err)})`, "cursor");
     broadcast(projectId, {
       type: "error",
       error: publicErr,
@@ -5065,6 +5205,7 @@ async function startRun(
       recoverable: true,
       busy,
       ...(firstTokenTimedOut ? { firstToken: true } : {}),
+      ...agentErrorEventFields(info),
     });
     // Auto-clear SDK orphans after locking-protocol / busy failures so the next
     // send does not immediately hit the same lock.
@@ -5086,6 +5227,13 @@ async function startRun(
     await releaseGitrootHooksFor(projectId, opts.chatId);
     runActivityAt.delete(key);
     liveRuns.delete(key);
+    // Each turn spawns its own SDK worker; let it close its agent and exit
+    // in the background (the next turn resumes the same agent id).
+    for (const w of workerAgents.splice(0)) {
+      void Promise.resolve()
+        .then(() => w.close?.())
+        .catch(() => undefined);
+    }
     running.delete(key);
     runRecursivePhase.delete(key);
     tab.running = false;

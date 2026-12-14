@@ -3,12 +3,11 @@
  * when framed IPC fails. Both leave a visible system error and no
  * unhandledRejection.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import {
   _setAgentFactoryForTests,
   botFirstTokenMs,
   getWorkspace,
-  IPC_STREAM_ERROR_TEXT,
   purgeProjectWorkspace,
   startCursorRun,
 } from "../../src/cursor";
@@ -18,6 +17,8 @@ const CHAT = "c-stall";
 const savedKey = process.env.CURSOR_API_KEY;
 const savedFirst = process.env.HOMEBASE_BOT_FIRST_TOKEN_MS;
 const savedStall = process.env.HOMEBASE_BOT_STALL_MS;
+const savedRetryBase = process.env.HOMEBASE_CHAT_RETRY_BASE_MS;
+process.env.HOMEBASE_CHAT_RETRY_BASE_MS = "1";
 
 function restoreEnv(): void {
   if (savedKey === undefined) delete process.env.CURSOR_API_KEY;
@@ -35,6 +36,12 @@ function restoreEnv(): void {
 }
 
 afterEach(restoreEnv);
+afterAll(() => {
+  if (savedRetryBase === undefined) delete process.env.HOMEBASE_CHAT_RETRY_BASE_MS;
+  else process.env.HOMEBASE_CHAT_RETRY_BASE_MS = savedRetryBase;
+});
+
+const ATTRIBUTED_IPC = /^Home Base error: the link between Home Base and its local Cursor SDK worker process broke/;
 
 function hangRun() {
   let release: () => void = () => undefined;
@@ -105,10 +112,12 @@ describe("bot first-token timeout and IPC errors", () => {
     process.env.CURSOR_API_KEY = "test-key-not-sent";
     process.env.HOMEBASE_BOT_FIRST_TOKEN_MS = "60000";
     process.env.HOMEBASE_BOT_STALL_MS = "600000";
+    let sends = 0;
     _setAgentFactoryForTests(async () => ({
       agent: {
         agentId: "agent-ipc",
         send: async () => {
+          sends++;
           throw new Error("ipc bad size 99");
         },
       },
@@ -126,7 +135,12 @@ describe("bot first-token timeout and IPC errors", () => {
     const tab = getWorkspace(PROJECT).tabs.find((t) => t.id === CHAT)!;
     expect(tab.running).toBe(false);
     const note = tab.messages.find((m) => m.role === "system" && m.note === "error");
-    expect(note?.text).toBe(IPC_STREAM_ERROR_TEXT);
+    // Nothing streamed, so the turn was retried on a fresh worker before giving up.
+    expect(sends).toBe(3);
+    expect(note?.text).toMatch(ATTRIBUTED_IPC);
+    expect(note?.text).toContain("ipc bad size 99");
+    expect(note?.text).toContain("gave up after 3 attempts");
+    expect(note?.text).toMatch(/\[ref hb-[0-9a-f]{6}\]$/);
     expect(unhandled).toEqual([]);
   });
 
@@ -163,7 +177,10 @@ describe("bot first-token timeout and IPC errors", () => {
     const tab = getWorkspace(PROJECT).tabs.find((t) => t.id === CHAT)!;
     expect(tab.running).toBe(false);
     const note = tab.messages.find((m) => m.role === "system" && m.note === "error");
-    expect(note?.text).toBe(IPC_STREAM_ERROR_TEXT);
+    // A delta already streamed, so the turn is not retried.
+    expect(note?.text).toMatch(ATTRIBUTED_IPC);
+    expect(note?.text).toContain("ipc bad size 12");
+    expect(note?.text).not.toContain("gave up after");
     expect(unhandled).toEqual([]);
   });
 });
