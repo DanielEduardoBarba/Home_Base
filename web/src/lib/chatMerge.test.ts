@@ -11,6 +11,27 @@ function user(partial: Partial<ChatMsg> & { id: string; text?: string }): ChatMs
 }
 
 describe('mergeChatMessages', () => {
+  test('keeps longer local assistant text when wire arrives with …[truncated]', () => {
+    const full =
+      'A'.repeat(5000) +
+      '\nkeep me'
+    const local: ChatMsg = {
+      id: 'a1',
+      role: 'assistant',
+      text: full,
+      at: 1,
+    }
+    const slim: ChatMsg = {
+      id: 'a1',
+      role: 'assistant',
+      text: full.slice(0, 100) + '\n…[truncated]',
+      at: 1,
+    }
+    const merged = mergeChatMessages([local], [slim])
+    expect(merged[0]!.text).toBe(full)
+    expect(merged[0]!.text?.endsWith('…[truncated]')).toBe(false)
+  })
+
   test('drops pending-* when server acks a new user message (image send)', () => {
     const pending = user({
       id: 'pending-123',

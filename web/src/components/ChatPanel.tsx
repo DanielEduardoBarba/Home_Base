@@ -46,7 +46,7 @@ import type {
 } from '../lib/chatTypes'
 import { fileToCompressedChatImage, formatMb } from '../lib/chatImageCompress'
 import { chatImageSrc, initialRecursiveOn } from '../lib/chatTypes'
-import { mergeChatMessages, renderableImages } from '../lib/chatMerge'
+import { isWireTruncated, mergeChatMessages, renderableImages } from '../lib/chatMerge'
 import {
   defaultParamsForModel,
   isToggleParam,
@@ -364,7 +364,7 @@ function ToolActivityGroup({
 const LONG_PRESS_MS = 480
 
 /** Long-press (or secondary click) a bubble to copy its text. */
-function useLongPressCopy(getText: () => string, onCopied?: () => void) {
+function useLongPressCopy(getText: () => string | Promise<string>, onCopied?: () => void) {
   const timer = useRef<number | null>(null)
   const moved = useRef(false)
   const clear = () => {
@@ -375,10 +375,12 @@ function useLongPressCopy(getText: () => string, onCopied?: () => void) {
   }
   const fire = () => {
     clear()
-    const text = getText().trim()
-    if (!text) return
-    void copyText(text).then((ok) => {
-      if (ok) onCopied?.()
+    void Promise.resolve(getText()).then((raw) => {
+      const text = String(raw || '').trim()
+      if (!text) return
+      void copyText(text).then((ok) => {
+        if (ok) onCopied?.()
+      })
     })
   }
   return {
@@ -480,7 +482,7 @@ function todoStatusIcon(status: string): string {
 function MessageCard({
   m,
   onPresent,
-  onCopy,
+  onResolveCopy,
   onEdit,
   onRegenerate,
   onPlanAction,
@@ -494,7 +496,8 @@ function MessageCard({
   /** Project this chat belongs to (lets a model path in the message open in Forma). */
   projectId?: string
   onPresent?: (req: PresentRequest) => void
-  onCopy?: (text: string) => void
+  /** Resolve clipboard text (fetches past wire …[truncated] when needed). */
+  onResolveCopy?: (msg: ChatMsg, fallback: string) => string | Promise<string>
   onEdit?: (text: string, contextPaths?: string[]) => void
   onRegenerate?: () => void
   onPlanAction?: (messageId: string, action: 'build' | 'cancel') => void
@@ -526,7 +529,21 @@ function MessageCard({
     }
     return m.text || ''
   }, [m, toolDetail, toolLabel])
-  const lp = useLongPressCopy(() => copyBody, flashCopied)
+  const resolveCopyText = useCallback((): Promise<string> => {
+    return Promise.resolve(
+      onResolveCopy ? onResolveCopy(m, copyBody) : copyBody,
+    ).then((t) => String(t || ''))
+  }, [onResolveCopy, m, copyBody])
+  const copyResolved = useCallback(() => {
+    void resolveCopyText().then((text) => {
+      const trimmed = text.trim()
+      if (!trimmed) return
+      void copyText(trimmed).then((ok) => {
+        if (ok) flashCopied()
+      })
+    })
+  }, [resolveCopyText, flashCopied])
+  const lp = useLongPressCopy(() => resolveCopyText(), flashCopied)
 
   if (m.role === 'user') {
     const fromMcp = m.source === 'mcp'
@@ -580,8 +597,8 @@ function MessageCard({
         {!fromMcp ? <MsgMeta at={m.at} align="end" /> : null}
         <MsgActions
           actions={[
-            ...(m.text && onCopy
-              ? [{ label: 'Copy', onClick: () => onCopy(m.text || ''), title: 'Copy message' }]
+            ...(m.text
+              ? [{ label: 'Copy', onClick: copyResolved, title: 'Copy full message' }]
               : []),
             ...(canEdit && onEdit && (m.text || m.contextPaths?.length) && !fromMcp
               ? [
@@ -967,8 +984,8 @@ function MessageCard({
       {!m.streaming && (
         <MsgActions
           actions={[
-            ...(m.text && onCopy
-              ? [{ label: 'Copy', onClick: () => onCopy(m.text || ''), title: 'Copy message' }]
+            ...(m.text
+              ? [{ label: 'Copy', onClick: copyResolved, title: 'Copy full message' }]
               : []),
             ...(canRegenerate && onRegenerate
               ? [{ label: 'Retry', onClick: onRegenerate, title: 'Regenerate response' }]
@@ -3499,8 +3516,20 @@ export function ChatPanel({
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }
 
-  function copyMessage(text: string) {
-    void copyText(text)
+  async function resolveCopyText(msg: ChatMsg, fallback: string): Promise<string> {
+    const clipped = fallback || msg.text || ''
+    if (!isWireTruncated(clipped) && !isWireTruncated(msg.text)) return clipped
+    const projectId = project?.id
+    const chatId = activeIdRef.current
+    if (!projectId || !chatId || !msg.id) return clipped
+    try {
+      const full = await api.cursorMessageFull(projectId, chatId, msg.id)
+      if (full.text && !isWireTruncated(full.text)) return full.text
+      if (full.text && full.text.length > clipped.length) return full.text
+    } catch {
+      /* keep clipped */
+    }
+    return clipped
   }
 
   function submitSudo(e?: FormEvent) {
@@ -4279,7 +4308,7 @@ export function ChatPanel({
                 key={m.id}
                 m={m}
                 onPresent={onPresent ? presentFromChat : undefined}
-                onCopy={copyMessage}
+                onResolveCopy={resolveCopyText}
                 onEdit={(text) => {
                   editLastUser(text)
                 }}

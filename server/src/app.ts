@@ -98,6 +98,7 @@ import {
   createChat,
   cursorConfigured,
   deleteChat,
+  getChatMessageFull,
   handleCursorMessage,
   listChatSummaries,
   listModels,
@@ -2735,6 +2736,19 @@ app.delete("/api/cursor/:projectId/chats/:chatId", async (c) => {
   const result = deleteChat(projectId, c.req.param("chatId"));
   if (!result.ok) throw new HttpError(400, "invalid chat id");
   return c.json(result);
+});
+
+/** Full stored message text for Copy when the wire view was slimmed (…[truncated]). */
+app.get("/api/cursor/:projectId/chats/:chatId/messages/:messageId", async (c) => {
+  const projectId = c.req.param("projectId");
+  await requireAuth(c);
+  const full = getChatMessageFull(
+    projectId,
+    c.req.param("chatId"),
+    c.req.param("messageId"),
+  );
+  if (!full) throw new HttpError(404, "message not found");
+  return c.json(full);
 });
 
 app.get("/api/cursor/:projectId", async (c) => {
