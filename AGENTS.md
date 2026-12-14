@@ -91,6 +91,10 @@ Human Web GUI hazard scene only — **no MCP**, **no `homebase_*` tools**, no AI
 
 Chat tabs/messages persist under `.runtime/chats/<projectId>.json` (survives `--deploy`). Saves run at send, debounced during streaming, on run end, and on SIGTERM/SIGINT. Only user tab-delete clears a chat.
 
+### Chat errors and retries
+
+Every chat/agent error names its source (`server/src/agent_errors.ts`): **Home Base error** (server, SDK worker process, or the pipe between them), **Cursor/model provider error** (only with an upstream HTTP status, provider code, or the run's own error report), **Network error** (with the hop), or **Timeout** (with the timer and its limit), plus a `[ref hb-xxxxxx]` that also appears in the server log. A turn that fails transiently **before streaming anything** is retried on a fresh SDK worker with backoff (`HOMEBASE_CHAT_RETRY_MAX`, default 2; `HOMEBASE_CHAT_RETRY_BASE_MS`, default 1500). Each turn's SDK worker is closed when the turn settles; a dead worker is reported with its exit code/signal and last stderr line.
+
 ## Config model
 
 Each project entry:
