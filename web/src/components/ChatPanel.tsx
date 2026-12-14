@@ -47,6 +47,16 @@ import { fileToCompressedChatImage, formatMb } from '../lib/chatImageCompress'
 import { chatImageSrc, initialRecursiveOn } from '../lib/chatTypes'
 import { mergeChatMessages, renderableImages } from '../lib/chatMerge'
 import {
+  defaultParamsForModel,
+  isToggleParam,
+  paramHint,
+  paramLabel,
+  readStoredModelParams,
+  toggleOffValue,
+  toggleOnValue,
+  writeStoredModelParams,
+} from '../lib/modelParams'
+import {
   groupChatMessages,
   toolGroupLine,
   toolGroupSummary,
@@ -71,13 +81,7 @@ import {
   polishThinking,
   prettyToolName,
 } from '../lib/toolFormat'
-import type {
-  CursorModel,
-  FsEntry,
-  ModelParamValue,
-  ModelParameterDefinition,
-  Project,
-} from '../lib/types'
+import type { CursorModel, FsEntry, ModelParamValue, Project } from '../lib/types'
 import {
   connStateLabel,
   connectWithReconnect,
@@ -95,81 +99,8 @@ import { RecursiveChatRun } from './RecursiveRunView'
 const MAX_DRAFT_CONTEXT = 12
 
 const MODEL_STORAGE_KEY = 'hb-cursor-model'
-/** Per-model SDK params (effort / fast / context) — Cursor-style. */
-const MODEL_PARAMS_STORAGE_KEY = 'hb-cursor-model-params'
 const MODE_STORAGE_KEY = 'hb-cursor-mode'
 const APPROVAL_STORAGE_KEY = 'hb-cursor-approval-policy'
-
-function readStoredModelParams(): Record<string, ModelParamValue[]> {
-  try {
-    const raw = localStorage.getItem(MODEL_PARAMS_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object') return {}
-    const out: Record<string, ModelParamValue[]> = {}
-    for (const [mid, list] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!Array.isArray(list)) continue
-      const params = list
-        .map((p) => {
-          if (!p || typeof p !== 'object') return null
-          const o = p as { id?: unknown; value?: unknown }
-          const id = String(o.id || '').trim()
-          const value = String(o.value ?? '').trim()
-          return id && value ? { id, value } : null
-        })
-        .filter((p): p is ModelParamValue => !!p)
-      if (params.length) out[mid] = params
-    }
-    return out
-  } catch {
-    return {}
-  }
-}
-
-function writeStoredModelParams(map: Record<string, ModelParamValue[]>) {
-  try {
-    localStorage.setItem(MODEL_PARAMS_STORAGE_KEY, JSON.stringify(map))
-  } catch {
-    /* ignore */
-  }
-}
-
-function defaultParamsForModel(m: CursorModel | undefined): ModelParamValue[] {
-  if (!m) return []
-  const def = m.variants?.find((v) => v.isDefault) || m.variants?.[0]
-  if (def?.params?.length) return def.params.map((p) => ({ id: p.id, value: p.value }))
-  return []
-}
-
-function paramLabel(def: ModelParameterDefinition): string {
-  if (def.displayName?.trim()) return def.displayName.trim()
-  const id = def.id.toLowerCase()
-  if (id === 'fast') return 'Fast'
-  if (id === 'effort' || id === 'thinking') return 'Effort'
-  if (id === 'context' || id === 'context_window' || id === 'contextWindow') return 'Context'
-  return def.id
-}
-
-function isToggleParam(def: ModelParameterDefinition): boolean {
-  const vals = def.values.map((v) => v.value.toLowerCase())
-  if (vals.length !== 2) return false
-  const set = new Set(vals)
-  return (
-    (set.has('true') && set.has('false')) ||
-    (set.has('on') && set.has('off')) ||
-    (set.has('1') && set.has('0'))
-  )
-}
-
-function toggleOnValue(def: ModelParameterDefinition): string {
-  const hit = def.values.find((v) => ['true', 'on', '1'].includes(v.value.toLowerCase()))
-  return hit?.value || def.values[0]?.value || 'true'
-}
-
-function toggleOffValue(def: ModelParameterDefinition): string {
-  const hit = def.values.find((v) => ['false', 'off', '0'].includes(v.value.toLowerCase()))
-  return hit?.value || def.values[1]?.value || def.values[0]?.value || 'false'
-}
 /** Review checklist before the recursive worker runs (per prompt; default from Settings > Recursive). */
 const RECURSIVE_REVIEW_KEY = 'hb-recursive-review-first'
 /** Recursive is a toggle on top of Agent/Ask/Plan/Debug — not a replacement mode. */
@@ -4742,6 +4673,84 @@ export function ChatPanel({
                 </button>
               ))}
             </div>
+            <div className="flex items-center gap-2 pt-0.5">
+              <label className="text-[10px] uppercase tracking-wider text-mute font-semibold shrink-0">
+                Model
+              </label>
+              <select
+                value={model || defaultModel}
+                onChange={(e) => chooseModel(e.target.value)}
+                disabled={streaming}
+                className="hb-select py-1.5 text-[11px] min-w-0 flex-1"
+                aria-label="Model"
+              >
+                {modelOptions.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5 pt-0.5" data-testid="model-params">
+              <p className="text-[10px] uppercase tracking-wider text-mute font-semibold px-0.5">
+                Context · Fast · Effort
+              </p>
+              {selectedModelMeta?.parameters?.length ? (
+                selectedModelMeta.parameters.map((def) => {
+                  const cur =
+                    activeModelParams.find((p) => p.id === def.id)?.value ||
+                    def.values[0]?.value ||
+                    ''
+                  const hint = paramHint(def)
+                  if (isToggleParam(def)) {
+                    const on = cur.toLowerCase() === toggleOnValue(def).toLowerCase()
+                    return (
+                      <IosToggle
+                        key={def.id}
+                        checked={on}
+                        disabled={streaming}
+                        label={paramLabel(def)}
+                        hint={hint}
+                        onChange={(next) =>
+                          setModelParam(def.id, next ? toggleOnValue(def) : toggleOffValue(def))
+                        }
+                      />
+                    )
+                  }
+                  return (
+                    <div key={def.id} className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <label className="text-[10px] uppercase tracking-wider text-mute font-semibold shrink-0 w-16">
+                          {paramLabel(def)}
+                        </label>
+                        <select
+                          value={cur}
+                          disabled={streaming}
+                          className="hb-select py-1.5 text-[11px] min-w-0 flex-1"
+                          aria-label={paramLabel(def)}
+                          onChange={(e) => setModelParam(def.id, e.target.value)}
+                        >
+                          {def.values.map((v) => (
+                            <option key={v.value} value={v.value}>
+                              {v.displayName || v.value}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {hint ? <p className="text-[10px] text-mute pl-[4.5rem]">{hint}</p> : null}
+                    </div>
+                  )
+                })
+              ) : (
+                <p className="text-[11px] text-mute px-0.5" data-testid="model-params-empty">
+                  {effectiveModelId.toLowerCase() === 'auto'
+                    ? 'Pick a specific model above to set context size, Fast, and effort.'
+                    : models.length === 0
+                      ? 'Model catalog still loading — open this sheet again in a moment.'
+                      : 'This model has no Context / Fast / Effort options in the catalog.'}
+                </p>
+              )}
+            </div>
             <p className="text-[10px] uppercase tracking-wider text-mute font-semibold px-0.5 pt-0.5">
               Overlay
             </p>
@@ -4779,76 +4788,6 @@ export function ChatPanel({
                 }
               }}
             />
-            <div className="flex items-center gap-2 pt-1">
-              <label className="text-[10px] uppercase tracking-wider text-mute font-semibold shrink-0">
-                Model
-              </label>
-              <select
-                value={model || defaultModel}
-                onChange={(e) => chooseModel(e.target.value)}
-                disabled={streaming}
-                className="hb-select py-1.5 text-[11px] min-w-0 flex-1"
-                aria-label="Model"
-              >
-                {modelOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {!!selectedModelMeta?.parameters?.length && (
-              <div className="space-y-1.5 pt-0.5" data-testid="model-params">
-                <p className="text-[10px] uppercase tracking-wider text-mute font-semibold px-0.5">
-                  Model options
-                </p>
-                {selectedModelMeta.parameters.map((def) => {
-                  const cur =
-                    activeModelParams.find((p) => p.id === def.id)?.value ||
-                    def.values[0]?.value ||
-                    ''
-                  if (isToggleParam(def)) {
-                    const on = cur.toLowerCase() === toggleOnValue(def).toLowerCase()
-                    return (
-                      <IosToggle
-                        key={def.id}
-                        checked={on}
-                        disabled={streaming}
-                        label={paramLabel(def)}
-                        hint={
-                          def.id.toLowerCase() === 'fast'
-                            ? 'Faster responses (higher usage rate)'
-                            : undefined
-                        }
-                        onChange={(next) =>
-                          setModelParam(def.id, next ? toggleOnValue(def) : toggleOffValue(def))
-                        }
-                      />
-                    )
-                  }
-                  return (
-                    <div key={def.id} className="flex items-center gap-2">
-                      <label className="text-[10px] uppercase tracking-wider text-mute font-semibold shrink-0 w-16">
-                        {paramLabel(def)}
-                      </label>
-                      <select
-                        value={cur}
-                        disabled={streaming}
-                        className="hb-select py-1.5 text-[11px] min-w-0 flex-1"
-                        aria-label={paramLabel(def)}
-                        onChange={(e) => setModelParam(def.id, e.target.value)}
-                      >
-                        {def.values.map((v) => (
-                          <option key={v.value} value={v.value}>
-                            {v.displayName || v.value}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
             <button
               type="button"
               title={
