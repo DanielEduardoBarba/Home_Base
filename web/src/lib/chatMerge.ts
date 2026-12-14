@@ -1,7 +1,32 @@
 import type { ChatImage, ChatMsg } from './chatTypes'
 
+/** Matches server WIRE_TRUNC_MARK — wire/storage slim suffix. */
+export const WIRE_TRUNC_MARK = '\n…[truncated]'
+
+export function isWireTruncated(text: string | undefined): boolean {
+  return !!text && text.endsWith(WIRE_TRUNC_MARK)
+}
+
 function isHistoryStub(id: string): boolean {
   return id === 'hb-wire-trim' || id === 'hb-history-trim' || /-r\d+$/.test(id)
+}
+
+/** Prefer the longer local body when the server wire slim clipped the same bubble. */
+function preferFullerText(server: ChatMsg, local: ChatMsg | undefined): ChatMsg {
+  if (!local) return server
+  const sText = server.text || ''
+  const lText = local.text || ''
+  if (!lText) return server
+  if (isWireTruncated(sText) && (!isWireTruncated(lText) || lText.length > sText.length)) {
+    return { ...server, text: lText }
+  }
+  if (!isWireTruncated(lText) && lText.length > sText.length && sText.length > 0) {
+    // Same id, local still has the streamed full body.
+    if (local.id && server.id && local.id === server.id) {
+      return { ...server, text: lText }
+    }
+  }
+  return server
 }
 
 function imageHasData(img: ChatImage | undefined): boolean {
@@ -58,13 +83,15 @@ export function mergeChatMessages(
   }
 
   const enriched = next.map((m) => {
-    if (m.role !== 'user') return m
-    const local =
-      pendingByText.get(m.text || '') ||
-      (String(m.id || '').startsWith('pending-')
-        ? undefined
-        : realPrev.find((p) => p.id === m.id))
-    return restoreImageData(m, local)
+    const byId = realPrev.find((p) => p.id === m.id)
+    let out = preferFullerText(m, byId)
+    if (out.role === 'user') {
+      const local =
+        pendingByText.get(m.text || '') ||
+        (String(m.id || '').startsWith('pending-') ? undefined : byId)
+      out = restoreImageData(out, local)
+    }
+    return out
   })
 
   const ids = new Set(enriched.map((m) => m.id))

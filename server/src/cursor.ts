@@ -1858,13 +1858,18 @@ const promptQueues = new Map<string, QueuedPrompt[]>();
 /** On-disk chats above this are slimmed before they are sent to a phone. */
 const COMPACT_FILE_BYTES = 1_500_000;
 const MAX_STORED_MESSAGES = 200;
-const MAX_STORED_TEXT = 32_000;
+/** Keep long assistant/user paste blocks on disk (wire still slims for phones). */
+const MAX_STORED_TEXT = 200_000;
 const MAX_STORED_TOOL = 12_000;
 const MAX_WIRE_BYTES = 1_200_000;
 const MAX_WIRE_MESSAGES = 80;
 const MAX_WIRE_TEXT = 48_000;
+/** Under hard payload pressure, still keep readable chat text (not a 4k stub). */
+const MAX_WIRE_TEXT_HARD = 24_000;
 const MAX_WIRE_TOOL = 16_000;
-const TRUNC_MARK = "\n…[truncated]";
+/** Suffix appended when text is clipped for wire/storage. Clients detect this for full-text fetch. */
+export const WIRE_TRUNC_MARK = "\n…[truncated]";
+const TRUNC_MARK = WIRE_TRUNC_MARK;
 
 function clipField(value: string | undefined, max: number): { value?: string; changed: boolean } {
   if (!value || value.length <= max) return { value, changed: false };
@@ -2069,22 +2074,26 @@ function shrinkWireMessages(messages: ChatMsg[], hardClipText: boolean): ChatMsg
     if (!dropOldestNoise()) break;
   }
   if (hardClipText || JSON.stringify(msgs).length > MAX_WIRE_BYTES) {
-    msgs = msgs.map((m) => ({
-      ...m,
-      text: clipField(m.text, hardClipText ? 4_000 : MAX_WIRE_TEXT).value || "",
-      images: hardClipText ? undefined : m.images,
-      tool: m.tool
-        ? hardClipText
-          ? { name: m.tool.name, status: m.tool.status, path: m.tool.path }
-          : {
-              ...m.tool,
-              detail: clipField(m.tool.detail, MAX_WIRE_TOOL).value,
-              output: clipField(m.tool.output, MAX_WIRE_TOOL).value,
-              before: clipField(m.tool.before, MAX_WIRE_TOOL).value,
-              after: clipField(m.tool.after, MAX_WIRE_TOOL).value,
-            }
-        : undefined,
-    }));
+    msgs = msgs.map((m) => {
+      const textCap =
+        hardClipText && isWireConvo(m) ? MAX_WIRE_TEXT_HARD : hardClipText ? 4_000 : MAX_WIRE_TEXT;
+      return {
+        ...m,
+        text: clipField(m.text, textCap).value || "",
+        images: hardClipText ? undefined : m.images,
+        tool: m.tool
+          ? hardClipText
+            ? { name: m.tool.name, status: m.tool.status, path: m.tool.path }
+            : {
+                ...m.tool,
+                detail: clipField(m.tool.detail, MAX_WIRE_TOOL).value,
+                output: clipField(m.tool.output, MAX_WIRE_TOOL).value,
+                before: clipField(m.tool.before, MAX_WIRE_TOOL).value,
+                after: clipField(m.tool.after, MAX_WIRE_TOOL).value,
+              }
+          : undefined,
+      };
+    });
   }
   guard = 0;
   while (
@@ -2165,6 +2174,40 @@ export function clientWorkspace(projectId: string): Record<string, unknown> {
   const workspace: Record<string, unknown> = { ...payload };
   delete workspace.type;
   return workspace;
+}
+
+/**
+ * Full stored message fields for Copy (bypasses wire slim / …[truncated]).
+ * Returns null when the chat or message is missing.
+ */
+export function getChatMessageFull(
+  projectId: string,
+  chatId: string,
+  messageId: string,
+): {
+  id: string;
+  role: string;
+  text: string;
+  tool?: ChatMsg["tool"];
+  file?: ChatMsg["file"];
+  todos?: ChatMsg["todos"];
+} | null {
+  const cid = String(chatId || "").trim();
+  const mid = String(messageId || "").trim();
+  if (!cid || !mid) return null;
+  const ws = loadWorkspace(projectId);
+  const tab = ws.tabs.find((t) => t.id === cid);
+  if (!tab) return null;
+  const msg = (tab.messages || []).find((m) => m.id === mid);
+  if (!msg) return null;
+  return {
+    id: msg.id,
+    role: msg.role,
+    text: msg.text || "",
+    ...(msg.tool ? { tool: msg.tool } : {}),
+    ...(msg.file ? { file: msg.file } : {}),
+    ...(msg.todos?.length ? { todos: msg.todos } : {}),
+  };
 }
 
 function workspacePayload(projectId: string, ws: Workspace): Record<string, unknown> {

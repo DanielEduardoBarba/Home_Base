@@ -1960,6 +1960,27 @@ export const api = {
       `/api/cursor/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(chatId)}`,
       { method: 'DELETE' },
     ),
+  /** Full on-disk message (bypasses wire …[truncated] slim) for Copy. */
+  cursorMessageFull: (projectId: string, chatId: string, messageId: string) =>
+    request<{
+      id: string
+      role: string
+      text: string
+      tool?: {
+        name?: string
+        status?: string
+        detail?: string
+        output?: string
+        path?: string
+        command?: string
+        before?: string
+        after?: string
+      }
+      file?: { path?: string; action?: string; before?: string; after?: string }
+      todos?: Array<{ id?: string; content: string; status: string }>
+    }>(
+      `/api/cursor/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`,
+    ),
   fsList: (id: string, path = '', opts: { all?: boolean } = {}) => {
     const q = new URLSearchParams()
     // Allow "" (project-relative) and "/" (Linux root)
