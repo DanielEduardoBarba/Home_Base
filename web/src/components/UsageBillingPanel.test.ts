@@ -5,8 +5,11 @@ import userEvent from '@testing-library/user-event'
 import { createElement } from 'react'
 import { UsageBillingPanel } from './UsageBillingPanel'
 
+let domFetch: typeof fetch
+
 beforeAll(() => {
   GlobalRegistrator.register()
+  domFetch = globalThis.fetch
 })
 
 afterAll(async () => {
@@ -17,6 +20,7 @@ afterAll(async () => {
 })
 
 const realFetch = globalThis.fetch
+const NativeResponse = globalThis.Response
 
 afterEach(() => {
   globalThis.fetch = realFetch
@@ -135,5 +139,110 @@ describe('UsageBillingPanel usage pause', () => {
     await waitFor(() => {
       expect(input.value).toBe('55')
     })
+  })
+
+  function jsonResponse(body: unknown, status = 200) {
+    return new NativeResponse(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+
+  function startPauseServer(putStatus: number) {
+    return Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname === '/api/usage') {
+          return jsonResponse({
+            spending: {
+              ok: true,
+              planName: 'Ultra',
+              price: '$200/mo',
+              cursorModels: { label: 'Cursor Models', percent: 10, width: 10 },
+              otherModels: { label: 'Other', percent: 1, width: 1 },
+            },
+          })
+        }
+        if (url.pathname === '/api/factory/usage-pause' && req.method === 'PUT') {
+          if (putStatus >= 400) {
+            return jsonResponse({ detail: 'pause file could not be saved' }, putStatus)
+          }
+          const parsed = (await req.json()) as { percent?: number }
+          return jsonResponse({ status: 'ok', percent: parsed.percent, default: 40 })
+        }
+        if (url.pathname === '/api/factory/usage-pause') {
+          return jsonResponse({ status: 'UNKNOWN', note: 'file unreadable', default: 40 })
+        }
+        return jsonResponse({ detail: 'not found' }, 404)
+      },
+    })
+  }
+
+  function useServerFetch(origin: string) {
+    const base = origin.endsWith('/') ? origin : `${origin}/`
+    window.location.href = base
+    globalThis.fetch = domFetch
+  }
+
+  async function typePause(input: HTMLInputElement, value: string) {
+    const user = userEvent.setup({ document: input.ownerDocument })
+    await user.type(input, value)
+    await waitFor(() => {
+      expect(input.value).toBe(value)
+    })
+    return user
+  }
+
+  test('Save shows a PUT 500 and keeps the typed percent', async () => {
+    const server = startPauseServer(500)
+    try {
+      useServerFetch(`http://127.0.0.1:${server.port}`)
+      const { findByTestId, getByText, queryByText, getByTestId } = render(
+        createElement(UsageBillingPanel),
+      )
+      const input = (await findByTestId('usage-pause-percent')) as HTMLInputElement
+      await waitFor(() => {
+        expect(document.body.textContent || '').toContain('Ultra')
+        expect(input.value).toBe('')
+      })
+      const user = await typePause(input, '73')
+      await user.click(await findByTestId('usage-pause-save'))
+      await waitFor(() => {
+        expect(getByText('pause file could not be saved')).toBeTruthy()
+      })
+      expect(queryByText(/Saved ·/)).toBeNull()
+      expect((getByTestId('usage-pause-percent') as HTMLInputElement).value).toBe('73')
+      expect((getByTestId('usage-pause-save') as HTMLButtonElement).disabled).toBe(false)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test('Save shows a network reject and keeps the typed percent', async () => {
+    const server = startPauseServer(200)
+    try {
+      useServerFetch(`http://127.0.0.1:${server.port}`)
+      const { findByTestId, getByTestId, queryByText } = render(createElement(UsageBillingPanel))
+      const input = (await findByTestId('usage-pause-percent')) as HTMLInputElement
+      await waitFor(() => {
+        expect(document.body.textContent || '').toContain('Ultra')
+        expect(input.value).toBe('')
+      })
+      const user = await typePause(input, '73')
+      server.stop(true)
+      await user.click(await findByTestId('usage-pause-save'))
+      await waitFor(() => {
+        const shown = document.body.textContent || ''
+        expect(shown).toMatch(/ECONNREFUSED/)
+        expect(shown).not.toMatch(/Saved ·/)
+      })
+      expect(queryByText(/Saved ·/)).toBeNull()
+      expect((getByTestId('usage-pause-percent') as HTMLInputElement).value).toBe('73')
+      expect((getByTestId('usage-pause-save') as HTMLButtonElement).disabled).toBe(false)
+    } finally {
+      server.stop(true)
+    }
   })
 })
