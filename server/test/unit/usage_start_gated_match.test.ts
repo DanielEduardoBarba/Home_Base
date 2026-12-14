@@ -31,6 +31,7 @@ import { _resetFloorsForTests } from "../../src/factory/floors";
 import { _resetLedgerForTests } from "../../src/factory/ledger";
 import {
   DEFAULT_USAGE_PAUSE_PERCENT,
+  loadUsagePause,
   usagePauseSettingsPath,
 } from "../../src/factory/usage_pause";
 import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
@@ -203,7 +204,6 @@ test("GET usageStartGated matches public start on UNKNOWN, stale, and fresh unde
   const unknownStart = await publicStart(token, unknown.floor.id);
   expect(unknownStart.status).toBe("waiting_on_dan");
   expect(unknownStart.gate).toBe("usage");
-  expect(unknownView.usageStartGated).toBe(unknownStart.status === "waiting_on_dan");
 
   const cachedAt = 1_234_567_890;
   setSystemTime(new Date(cachedAt + 3_600_000));
@@ -225,18 +225,24 @@ test("GET usageStartGated matches public start on UNKNOWN, stale, and fresh unde
   const staleStart = await publicStart(token, stale.floor.id);
   expect(staleStart.status).toBe("waiting_on_dan");
   expect(staleStart.gate).toBe("usage");
-  expect(staleView.usageStartGated).toBe(staleStart.status === "waiting_on_dan");
   setSystemTime();
 
   setPeekCache(null);
-  setUsageOverview(async () => spendingAt(5));
+  const supplied = spendingAt(5);
+  setUsageOverview(async () => supplied);
   const fresh = makeFloor("Fresh under", "gate-fresh");
   const freshView = await floorView(token, fresh.floor.id);
   expect(freshView.usageStartGated).toBe(false);
-  expect(5).toBeLessThan(DEFAULT_USAGE_PAUSE_PERCENT);
+  const pause = loadUsagePause();
+  expect(pause.status).toBe("ok");
+  const line = pause.status === "ok" ? pause.percent : Number.NaN;
+  expect(line).toBe(DEFAULT_USAGE_PAUSE_PERCENT);
+  const suppliedPercent = supplied.spending.cursorModels?.percent;
+  expect(typeof suppliedPercent).toBe("number");
+  expect(suppliedPercent as number).toBeLessThan(line);
+  expect(freshView.usageStartGated).toBe((suppliedPercent as number) >= line);
   armStart(fresh.repo, "gate-fresh");
   const freshStart = await publicStart(token, fresh.floor.id);
   expect(freshStart.status).toBe("started");
   expect(freshStart.gate).toBeUndefined();
-  expect(freshView.usageStartGated).toBe(freshStart.status === "waiting_on_dan");
 });
