@@ -171,7 +171,8 @@
 .hb-botchat-empty > .hb-glyph { width: 2rem; height: 2rem; margin-bottom: 0.875rem; color: var(--hb-accent); }
 .hb-botchat-empty h2 { font-size: 1.375rem; }
 .hb-botmsg-bubble { line-height: 1.55; }
-.hb-botmsg--bot:not(.is-teammate) .hb-botmsg-bubble { background: var(--hb-glass); box-shadow: var(--hb-hairline); }
+.hb-botmsg--bot .hb-botmsg-bubble { background: var(--hb-glass); box-shadow: var(--hb-hairline); }
+.hb-botmsg-teammate-card { overflow-wrap: anywhere; }
 .hb-botmsg--human:not(.is-failed) .hb-botmsg-bubble {
   border-color: var(--hb-accent-line);
   background: color-mix(in srgb, var(--hb-accent) 10%, var(--hb-panel));

@@ -843,6 +843,42 @@ export function BotChatPanel({
             )
           }
 
+          // Grok-style: teammate handoffs/replies are compact cards, not chat bubbles
+          // (keeps a single-bot DM looking 1:1 instead of a group thread).
+          if (u.kind === 'teammate') {
+            const who = u.botId ? byId.get(u.botId) : undefined
+            const name = u.botName || who?.name || 'Teammate'
+            const color = u.color || who?.color || '#64748b'
+            const tag = u.reason === 'reply' ? 'replied' : 'handed off'
+            return (
+              <div
+                key={u.id}
+                className="hb-botmsg-teammate-card"
+                role="note"
+                aria-label={`${name} ${tag}`}
+              >
+                <span className="hb-botmsg-teammate-card-dot" style={{ background: color }} aria-hidden />
+                <div className="hb-botmsg-teammate-card-body">
+                  <div className="hb-botmsg-teammate-card-meta">
+                    <strong style={{ color: `color-mix(in srgb, ${color} 28%, var(--hb-text))` }}>{name}</strong>
+                    <span className="hb-botmsg-tag">{tag}</span>
+                    {u.at ? <time>{clock(u.at)}</time> : null}
+                    {who?.id && onOpenBotProfile ? (
+                      <button
+                        type="button"
+                        className="hb-botmsg-teammate-card-open"
+                        onClick={() => onOpenBotProfile(who.id)}
+                      >
+                        Open
+                      </button>
+                    ) : null}
+                  </div>
+                  {u.text.trim() ? <p className="hb-botmsg-teammate-card-text">{u.text}</p> : null}
+                </div>
+              </div>
+            )
+          }
+
           if (u.kind === 'human') {
             const images = renderableImages(u.images)
             return (
@@ -909,15 +945,15 @@ export function BotChatPanel({
           const live = u.status === 'working'
           const name = u.botName || who?.name || title || 'Bot'
           const color = u.color || who?.color
-          const tag = u.kind === 'teammate' ? (u.reason === 'reply' ? 'replied' : 'handed off') : u.reason ? REASON_TAG[u.reason] : ''
+          const tag = u.reason ? REASON_TAG[u.reason] : ''
           const hasShares = !!u.shares?.length
           const hasText = !!u.text.trim() || hasShares
           return (
             <div
               key={u.id}
-              className={`hb-botmsg hb-botmsg--bot${u.kind === 'teammate' ? ' is-teammate' : ''}${
-                live ? ' is-live' : ''
-              }${u.status === 'error' ? ' is-error' : ''}`}
+              className={`hb-botmsg hb-botmsg--bot${live ? ' is-live' : ''}${
+                u.status === 'error' ? ' is-error' : ''
+              }`}
             >
               <button
                 type="button"

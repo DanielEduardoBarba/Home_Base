@@ -8031,10 +8031,75 @@ html.hb-view-max .hb-topbar {
   border-color: color-mix(in srgb, var(--hb-danger) 50%, var(--hb-line));
 }
 
-/* A hand-off from another bot: same side as bots, visibly not the operator. */
-.hb-botmsg--bot.is-teammate .hb-botmsg-bubble {
-  border-style: dashed;
+/* Teammate DM handoff/reply: compact card (Grok-style), not a chat bubble. */
+.hb-botmsg-teammate-card {
+  display: flex;
+  gap: 0.55rem;
+  align-items: flex-start;
+  align-self: stretch;
+  max-width: min(100%, 36rem);
+  margin: 0.15rem auto;
+  padding: 0.45rem 0.7rem;
+  border-radius: 0.65rem;
+  border: 1px dashed color-mix(in srgb, var(--hb-line) 85%, var(--hb-mute));
+  background: color-mix(in srgb, var(--hb-fg) 3.5%, transparent);
+  color: var(--hb-mute);
+}
+
+.hb-botmsg-teammate-card-dot {
+  flex: 0 0 auto;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-top: 0.35rem;
+  border-radius: 999px;
+}
+
+.hb-botmsg-teammate-card-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.hb-botmsg-teammate-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.55rem;
+  font-size: 0.74rem;
+}
+
+.hb-botmsg-teammate-card-meta strong {
+  font-weight: 600;
+}
+
+.hb-botmsg-teammate-card-meta time {
+  color: var(--hb-mute);
+  opacity: 0.85;
+}
+
+.hb-botmsg-teammate-card-open {
+  margin-left: auto;
+  border: 0;
+  padding: 0;
   background: transparent;
+  color: var(--hb-accent);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+}
+
+.hb-botmsg-teammate-card-open:hover {
+  color: var(--hb-text);
+}
+
+.hb-botmsg-teammate-card-text {
+  margin: 0.2rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  color: color-mix(in srgb, var(--hb-text) 78%, var(--hb-mute));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Bot answers are prose: lists and headings need their shape back. */
