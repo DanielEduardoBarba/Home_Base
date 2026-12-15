@@ -24,7 +24,11 @@ import {
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
-import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+import {
+  RUNTIME_DIR,
+  ensureRuntimeDirs,
+  grantSeatBrowserRuntimeAccess,
+} from "./config";
 import { detectSeatUser } from "./shell_env";
 import { appendTrace } from "./trace";
 import { discoverSessionType, discoverWaylandEnv, discoverX11Env } from "./view";
@@ -273,13 +277,15 @@ function clearObserveRefs(): void {
 
 function ensureDirs(): void {
   ensureRuntimeDirs();
-  for (const d of [BROWSER_ROOT, PROFILE_DIR, SHOTS_DIR]) {
+  for (const d of [BROWSER_ROOT, PROFILE_DIR, SHOTS_DIR, PROFILES_ROOT]) {
     try {
       mkdirSync(d, { recursive: true, mode: 0o700 });
     } catch {
       /* ignore */
     }
   }
+  // Seat-user Chrome (setpriv) must traverse RUNTIME_DIR → browser after 0700/ACL mask.
+  grantSeatBrowserRuntimeAccess();
   const seat = detectSeatUser();
   if (process.getuid?.() === 0 && seat.uid > 0) {
     try {

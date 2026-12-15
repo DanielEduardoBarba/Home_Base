@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -98,6 +99,99 @@ export const NOTIFICATIONS_PATH = join(RUNTIME_DIR, "notifications.jsonl");
 export const AUTH_PATH = join(RUNTIME_DIR, "auth.json");
 export const JWT_SECRET_PATH = join(RUNTIME_DIR, "jwt_secret");
 
+/**
+ * Seat login for ACL grants (avoids importing shell_env from config).
+ * Isolated Chrome / setpriv children run as this user and must traverse RUNTIME_DIR.
+ */
+function seatLoginForAcl(): string {
+  const envName = (
+    process.env.SUDO_USER ||
+    process.env.HOMEBASE_SEAT_USER ||
+    ""
+  ).trim();
+  if (envName && envName !== "root") return envName;
+  try {
+    const out = spawnSync("logname", { encoding: "utf8" });
+    const name = String(out.stdout || "").trim();
+    if (name && name !== "root") return name;
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (typeof process.getuid === "function" && process.getuid() > 0) {
+      const out = spawnSync("id", ["-un"], { encoding: "utf8" });
+      const name = String(out.stdout || "").trim();
+      if (name && name !== "root") return name;
+    }
+  } catch {
+    /* ignore */
+  }
+  return "";
+}
+
+/**
+ * Chrome is launched as the seat user via setpriv, but RUNTIME_DIR is 0700 root.
+ * chmod 0700 also clears the POSIX ACL mask (mask::---), so a named-user
+ * entry like u:daniel:r-x becomes ineffective and Chrome dies before DevTools
+ * binds ("Chrome DevTools not ready"). Grant seat traverse on RUNTIME_DIR and
+ * full access on the browser tree; chown browser when running as root.
+ */
+export function grantSeatBrowserRuntimeAccess(): void {
+  const seatName = seatLoginForAcl();
+  if (!seatName || seatName === "root") return;
+  if (!existsSync(RUNTIME_DIR)) return;
+
+  const setfaclBin = Bun.which("setfacl") || "/usr/bin/setfacl";
+  const idBin = Bun.which("id") || "/usr/bin/id";
+  const browserDir = join(RUNTIME_DIR, "browser");
+
+  try {
+    // Traverse-only on the secrets root — do not grant list/read of sibling files.
+    // Open mask first: stuck mask::--- makes u:seat:* appear in getfacl but deny at access.
+    spawnSync(
+      setfaclBin,
+      ["-m", `u:${seatName}:--x`, "-m", "m::x", RUNTIME_DIR],
+      { encoding: "utf8" },
+    );
+  } catch {
+    /* setfacl optional */
+  }
+
+  if (!existsSync(browserDir)) {
+    try {
+      mkdirSync(browserDir, { recursive: true, mode: 0o700 });
+    } catch {
+      /* ignore */
+    }
+  }
+  if (existsSync(browserDir)) {
+    try {
+      spawnSync(
+        setfaclBin,
+        ["-R", "-m", `u:${seatName}:rwx`, "-m", "m::rwx", browserDir],
+        { encoding: "utf8" },
+      );
+    } catch {
+      /* ignore */
+    }
+    if (typeof process.getuid === "function" && process.getuid() === 0) {
+      try {
+        const id = spawnSync(idBin, ["-u", seatName], { encoding: "utf8" });
+        const gid = spawnSync(idBin, ["-g", seatName], { encoding: "utf8" });
+        const uid = String(id.stdout || "").trim();
+        const g = String(gid.stdout || "").trim();
+        if (uid && g) {
+          spawnSync("chown", ["-R", `${uid}:${g}`, browserDir], {
+            encoding: "utf8",
+          });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
 export function ensureRuntimeDirs(): void {
   for (const d of [
     ROOT,
@@ -133,6 +227,8 @@ export function ensureRuntimeDirs(): void {
       /* missing */
     }
   }
+  // 1.29.29: re-apply after every chmod — mask::--- otherwise locks seat out of browser/.
+  grantSeatBrowserRuntimeAccess();
 }
 
 /** Secret files under RUNTIME_DIR kept at 0600. */

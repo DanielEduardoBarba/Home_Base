@@ -5,6 +5,7 @@
  * empty request.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,8 @@ const { app } = await import("../../src/app");
 const { createBot, _resetBotsStoreForTests } = await import("../../src/bots");
 const { createBotConnector, _resetBotConnectorsForTests } = await import("../../src/bot_connectors");
 const { decideOauthConnectorHook, isHomebaseCustomMcp } = await import("../../src/oauth_connector_policy");
-const { ensureRuntimeDirs, RUNTIME_DIR } = await import("../../src/config");
+const { ensureRuntimeDirs, grantSeatBrowserRuntimeAccess, RUNTIME_DIR } =
+  await import("../../src/config");
 const { ensureAdminSecret } = await import("../../src/internal_secrets");
 const { requestApproval, setPolicy } = await import("../../src/approvals");
 const { resolveHookScript } = await import("../../src/bot_hooks");
@@ -62,7 +64,11 @@ describe("runtime folder 0700, secret files 0600", () => {
     chmodSync(RUNTIME_DIR, 0o755);
     chmodSync(secret, 0o644);
     ensureRuntimeDirs();
-    expect(statSync(RUNTIME_DIR).mode & 0o777).toBe(0o700);
+    // With a seat ACL (mask::x for browser traverse), st_mode group bits mirror
+    // the mask → 0710 is normal; other must stay closed.
+    const runtimeMode = statSync(RUNTIME_DIR).mode & 0o777;
+    expect(runtimeMode & 0o700).toBe(0o700);
+    expect(runtimeMode & 0o007).toBe(0);
     expect(statSync(secret).mode & 0o777).toBe(0o600);
   });
 
@@ -71,6 +77,36 @@ describe("runtime folder 0700, secret files 0600", () => {
     ensureGateSecret();
     expect(statSync(join(RUNTIME_DIR, "gate_secret")).mode & 0o777).toBe(0o600);
     expect(statSync(join(RUNTIME_DIR, "hook_secret")).mode & 0o777).toBe(0o600);
+  });
+
+  test("grantSeatBrowserRuntimeAccess clears stuck ACL mask::--- for seat traverse", () => {
+    const setfacl = Bun.which("setfacl");
+    const getfacl = Bun.which("getfacl");
+    if (!setfacl || !getfacl) return;
+    const seat =
+      String(
+        spawnSync("id", ["-un"], { encoding: "utf8" }).stdout || "",
+      ).trim() || "daniel";
+    mkdirSync(join(RUNTIME_DIR, "browser"), { recursive: true });
+    // Field failure: named-user entry present but mask::--- → effective ---.
+    spawnSync(
+      setfacl,
+      ["-m", `u:${seat}:r-x`, "-m", "m::---", RUNTIME_DIR],
+      { encoding: "utf8" },
+    );
+    const before = String(
+      spawnSync(getfacl, ["-p", RUNTIME_DIR], { encoding: "utf8" }).stdout ||
+        "",
+    );
+    expect(before).toMatch(/mask::---/);
+    grantSeatBrowserRuntimeAccess();
+    const after = String(
+      spawnSync(getfacl, ["-p", RUNTIME_DIR], { encoding: "utf8" }).stdout ||
+        "",
+    );
+    expect(after).not.toMatch(/mask::---/);
+    expect(after).toMatch(new RegExp(`user:${seat}:--x`));
+    expect(after).toMatch(/mask::--x/);
   });
 });
 
