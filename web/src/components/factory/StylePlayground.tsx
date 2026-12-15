@@ -13,12 +13,13 @@ export function StylePlayground({
   name: string
 }) {
   return (
-    <iframe
-      title={`Style playground ${name}`}
-      src={playgroundSrc(floorId, optionId)}
-      className="w-full min-w-0 border-0 rounded"
-      style={{ minHeight: '40rem' }}
-      data-testid="style-playground"
-    />
+    <figure className="hb-style-preview">
+      <figcaption className="hb-label">Style playground · {name}</figcaption>
+      <iframe
+        title={`Style playground ${name}`}
+        src={playgroundSrc(floorId, optionId)}
+        data-testid="style-playground"
+      />
+    </figure>
   )
 }

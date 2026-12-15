@@ -12,10 +12,12 @@ import {
   type FactoryFloor,
   type FactoryFloorDetail,
 } from '../../lib/factoryApi'
+import { useSceneRefresh } from '../../lib/sceneRefresh'
+import { ConsoleIcon } from '../ConsoleIcon'
+import { HomeIconButton } from '../HomeGlyph'
 import { FloorCreateDialog } from './FloorCreateDialog'
 import { FloorList } from './FloorList'
 import { FloorView } from './FloorView'
-import { SpecDesignPanel } from './SpecDesignPanel'
 
 export function FactoryScene({
   floorId,
@@ -39,16 +41,13 @@ export function FactoryScene({
   const [listReady, setListReady] = useState(false)
   const [detailReady, setDetailReady] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
+  const reload = () => setReloadToken((n) => n + 1)
+  useSceneRefresh(reload)
 
   const loadList = useCallback(async () => {
     const res = await fetchFloors(showArchived)
     setFloors(res.floors)
   }, [showArchived])
-
-  const loadDetail = useCallback(async (id: string) => {
-    const res = await fetchFactoryFloor(id)
-    setDetail(res)
-  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -68,9 +67,10 @@ export function FactoryScene({
     let cancelled = false
     if (floorId) {
       setDetailReady(false)
-      void loadDetail(floorId)
-        .then(() => {
+      void fetchFactoryFloor(floorId)
+        .then((res) => {
           if (!cancelled) {
+            setDetail(res)
             setError('')
             setDetailReady(true)
           }
@@ -88,9 +88,10 @@ export function FactoryScene({
     }
     setDetail(null)
     setDetailReady(false)
-    void loadList()
-      .then(() => {
+    void fetchFloors(showArchived)
+      .then((res) => {
         if (!cancelled) {
+          setFloors(res.floors)
           setError('')
           setListReady(true)
         }
@@ -104,97 +105,102 @@ export function FactoryScene({
     return () => {
       cancelled = true
     }
-  }, [floorId, loadDetail, loadList, reloadToken])
+  }, [floorId, showArchived, reloadToken])
+
+  const visibleFloors = showArchived ? floors : floors.filter((f) => f.status !== 'archived')
+  const current = floorId && detail?.floor.id === floorId ? detail : null
+
+  async function changeArchive(id: string, restore: boolean) {
+    try {
+      await (restore ? restoreFactoryFloor(id) : archiveFactoryFloor(id))
+      reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update Floor')
+    }
+  }
 
   return (
-    <div className="hb-factory-page">
-      <div className="flex items-center justify-between gap-2">
-        <button type="button" className="text-sm" onClick={onHome}>
-          Home
-        </button>
-        <h1 className="text-base font-semibold">Factory</h1>
-        {!floorId ? (
-          <button type="button" className="hb-btn" data-testid="factory-create" onClick={() => setCreateOpen(true)}>
-            Create
-          </button>
-        ) : (
-          <span />
+    <div className="hb-factory-page" key={floorId}>
+      <div className="hb-console-page hb-enter">
+        {!current && (
+          <header className="hb-area-head">
+            <HomeIconButton onClick={onHome} />
+            <h1>Factory</h1>
+            {floorId ? (
+              <button type="button" className="hb-btn" onClick={onCloseFloor}>
+                <ConsoleIcon name="back" /> Floors
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="hb-btn hb-btn-primary"
+                data-testid="factory-create"
+                onClick={() => setCreateOpen(true)}
+              >
+                <ConsoleIcon name="add" /> New Floor
+              </button>
+            )}
+          </header>
+        )}
+        {error && (
+          <p
+            className="hb-state-error flex flex-wrap gap-2 items-center justify-between"
+            role="alert"
+          >
+            {error}
+            <button type="button" className="hb-btn hb-btn-sm" onClick={reload}>
+              Try again
+            </button>
+          </p>
+        )}
+        {floorId && !current && !detailReady && (
+          <p className="hb-empty" role="status">
+            Opening this Floor…
+          </p>
+        )}
+        {current && (
+          <FloorView
+            detail={current}
+            instanceLocked={instanceLocked}
+            reloadToken={reloadToken}
+            onHome={onHome}
+            onBack={onCloseFloor}
+            onArchive={() => void changeArchive(floorId, false)}
+            onRestore={() => void changeArchive(floorId, true)}
+            onAdd={async (role, name) => {
+              await addFactoryBot(floorId, role, name)
+              reload()
+            }}
+            onReload={reload}
+          />
+        )}
+        {!floorId && (
+          <>
+            <div className="hb-factory-list-head">
+              <h2 className="hb-label">Floors {listReady && `· ${visibleFloors.length}`}</h2>
+              <label className="hb-factory-check">
+                <input
+                  type="checkbox"
+                  checked={showArchived}
+                  onChange={(e) => setShowArchived(e.target.checked)}
+                />
+                Show archived
+              </label>
+            </div>
+            {!listReady ? (
+              <p className="hb-empty" role="status">
+                Loading Floors…
+              </p>
+            ) : error && floors.length === 0 ? null : (
+              <FloorList
+                floors={visibleFloors}
+                onOpen={onOpenFloor}
+                onRestore={(id) => void changeArchive(id, true)}
+              />
+            )}
+          </>
         )}
       </div>
-      {error ? (
-        <p className="text-sm text-danger break-words" role="alert">
-          {error}{' '}
-          <button type="button" className="hb-btn text-sm" onClick={() => setReloadToken((n) => n + 1)}>
-            Try again
-          </button>
-        </p>
-      ) : null}
-      {floorId && !detail && !detailReady ? (
-        <p className="text-sm text-mute" role="status">
-          Opening this Floor…
-        </p>
-      ) : null}
-      {floorId && detail ? (
-        <>
-        <FloorView
-          detail={detail}
-          instanceLocked={instanceLocked}
-          reloadToken={reloadToken}
-          onBack={onCloseFloor}
-          onArchive={() => {
-            void archiveFactoryFloor(floorId).then(() => loadDetail(floorId))
-          }}
-          onRestore={() => {
-            void restoreFactoryFloor(floorId).then(() => loadDetail(floorId))
-          }}
-          onAdd={async (role, name) => {
-            await addFactoryBot(floorId, role, name)
-            await loadDetail(floorId)
-          }}
-          onReload={() => setReloadToken((n) => n + 1)}
-        />
-        <SpecDesignPanel floorId={detail.floor.id} />
-        </>
-      ) : null}
-      {!floorId ? (
-        <>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={showArchived}
-              onChange={(e) => setShowArchived(e.target.checked)}
-            />
-            Show archived
-          </label>
-          {!listReady ? (
-            <p className="text-sm text-mute" role="status">
-              Loading Floors…
-            </p>
-          ) : error && floors.length === 0 ? null : (
-            <FloorList
-              floors={showArchived ? floors : floors.filter((f) => f.status !== 'archived')}
-              onOpen={onOpenFloor}
-            />
-          )}
-          {showArchived
-            ? floors
-                .filter((f) => f.status === 'archived')
-                .map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    className="hb-btn text-sm"
-                    data-testid="floor-restore"
-                    onClick={() => {
-                      void restoreFactoryFloor(f.id).then(() => loadList())
-                    }}
-                  >
-                    Restore {f.name}
-                  </button>
-                ))
-            : null}
-        </>
-      ) : null}
       <FloorCreateDialog
         key={createOpen ? 'open' : 'closed'}
         open={createOpen}

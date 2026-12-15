@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -29,6 +30,7 @@ import { approvalActionsLocked } from '../../lib/approvalResolved'
 import { chatImageSrc, type ChatImage } from '../../lib/chatTypes'
 import { ATTACH_ACCEPT, fileSizeLabel, isAllowedAttachment, planDraftFiles, type DraftFile } from '../../lib/botChatFiles'
 import { ChatMarkdown } from '../ChatMarkdown'
+import { ConsoleIcon } from '../ConsoleIcon'
 import { BotBrowserViewer, browserStateLabel } from './BotBrowserPanel'
 import { BotMcpAuthCard } from './BotMcpAuthCard'
 import { BotDraftCard } from './BotDraftCard'
@@ -468,10 +470,16 @@ export function BotChatPanel({
     return { ...q, options }
   }, [group, participants, draft, caret])
   const mentionOpen = !!mention && mentionDismissed !== `${mention.start}:${mention.query}`
+  const mentionsId = useId()
+  const activeMention = mentionOpen ? `${mentionsId}-${mentionIndex}` : undefined
 
   useEffect(() => {
     setMentionIndex(0)
   }, [mention?.query, mention?.start])
+
+  useLayoutEffect(() => {
+    if (activeMention) document.getElementById(activeMention)?.scrollIntoView({ block: 'nearest' })
+  }, [activeMention])
 
   const pickMention = (insert: string) => {
     if (!mention) return
@@ -698,7 +706,7 @@ export function BotChatPanel({
             title="Back"
             onClick={onBack}
           >
-            ‹
+            <ConsoleIcon name="back" />
           </button>
         ) : null}
         <button
@@ -709,6 +717,8 @@ export function BotChatPanel({
             else onToggleDetails?.()
           }}
           title={group ? 'Room details' : 'Open profile'}
+          aria-haspopup={group ? undefined : 'dialog'}
+          aria-expanded={group ? !!detailsOpen : undefined}
         >
           {blob ? (
             <BotPresenceBlob
@@ -752,9 +762,11 @@ export function BotChatPanel({
               aria-label={`Shared browser: ${browserStateLabel(browser.status)}`}
               onClick={() => openBrowser(Boolean(browser.status.askPending))}
             >
-              <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                ◎
-              </span>
+              <svg className="hb-glyph" viewBox="0 0 24 24" aria-hidden>
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M3 9h18M6.5 6.5h.1m3 0h.1" />
+              </svg>
+              <span className="hb-botchat-action-label">Browser</span>
             </button>
           ) : null}
           {onToggleDetails ? (
@@ -766,9 +778,8 @@ export function BotChatPanel({
               aria-pressed={!!detailsOpen}
               onClick={onToggleDetails}
             >
-              <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                ☰
-              </span>
+              <ConsoleIcon name="list" />
+              <span className="hb-botchat-action-label">Details</span>
             </button>
           ) : null}
           {headActions}
@@ -801,20 +812,19 @@ export function BotChatPanel({
 
         {!utterances.length && workspaceReady ? (
           <div className="hb-botchat-empty">
+            <ConsoleIcon name={group ? 'team' : 'agent'} />
             {group ? (
               <>
+                <h2>Message the team</h2>
                 <p>
-                  <strong>Say what you need.</strong> The lead decides who picks it up, or address a
-                  bot with <kbd>@</kbd>.
+                  Let the lead assign the task, or use <kbd>@</kbd> to address a bot directly.
+                  Each bot replies under its own name.
                 </p>
-                <p>Each bot works in its own space and answers under its own name.</p>
               </>
             ) : (
               <>
-                <p>
-                  <strong>Hand {participants[0]?.name || 'this bot'} something to do.</strong>
-                </p>
-                <p>Ask the way you would ask a colleague. It remembers how you like things done.</p>
+                <h2>Chat with {participants[0]?.name || 'this bot'}</h2>
+                <p>Ask a question or describe a task. Include any files your bot will need.</p>
               </>
             )}
           </div>
@@ -928,7 +938,9 @@ export function BotChatPanel({
               </button>
               <div className="hb-botmsg-main">
                 <div className="hb-botmsg-meta">
-                  <strong style={color ? { color } : undefined}>{name}</strong>
+                  <strong style={color ? { color: `color-mix(in srgb, ${color} 22%, var(--hb-text))` } : undefined}>
+                    {name}
+                  </strong>
                   {tag ? <span className="hb-botmsg-tag">{tag}</span> : null}
                   {u.status === 'interrupted' ? <span className="hb-botmsg-tag">stopped</span> : null}
                   {u.verified && !live ? (
@@ -1167,12 +1179,6 @@ export function BotChatPanel({
         ) : null}
       </div>
 
-      {!atBottom ? (
-        <button type="button" className="hb-botchat-jump" onClick={jumpToLatest}>
-          ↓ Latest
-        </button>
-      ) : null}
-
       {sudoPrompt ? (
         <BotSudoCard
           prompt={sudoPrompt}
@@ -1193,12 +1199,18 @@ export function BotChatPanel({
       ) : null}
 
       <div className="hb-botchat-composer">
+        {!atBottom ? (
+          <button type="button" className="hb-botchat-jump" onClick={jumpToLatest}>
+            <ConsoleIcon name="down" /> Latest
+          </button>
+        ) : null}
         {mentionOpen && mention ? (
-          <ul className="hb-botchat-mentions" role="listbox" aria-label="Mention a bot">
+          <ul id={mentionsId} className="hb-botchat-mentions" role="listbox" aria-label="Mention a bot">
             {mention.options.map((o, i) => (
-              <li key={o.key} role="option" aria-selected={i === mentionIndex}>
+              <li key={o.key} id={`${mentionsId}-${i}`} role="option" aria-selected={i === mentionIndex}>
                 <button
                   type="button"
+                  tabIndex={-1}
                   className={i === mentionIndex ? 'is-active' : undefined}
                   onMouseDown={(e) => {
                     e.preventDefault()
@@ -1285,33 +1297,15 @@ export function BotChatPanel({
               attach(files)
             }}
           />
-          <button
-            type="button"
-            className="hb-botchat-attach-btn"
-            disabled={attachBusy || draftImages.length >= MAX_DRAFT_IMAGES}
-            title={group ? 'Attach image' : 'Attach image or file'}
-            aria-label={group ? 'Attach image' : 'Attach image or file'}
-            onClick={() => fileRef.current?.click()}
-          >
-            +
-          </button>
-          {voice.micSupported ? (
-            <button
-              type="button"
-              className={`hb-botchat-attach-btn hb-botchat-mic${voice.listening ? ' is-listening' : ''}`}
-              aria-pressed={voice.listening}
-              title={voice.listening ? 'Stop dictation' : 'Dictate (speech to text)'}
-              aria-label={voice.listening ? 'Stop dictation' : 'Dictate message'}
-              onClick={voice.toggleMic}
-            >
-              {voice.listening ? '■' : '🎤'}
-            </button>
-          ) : null}
           <textarea
             ref={inputRef}
             className="hb-botchat-input"
             rows={1}
             value={draft}
+            aria-label={group ? 'Message the team' : `Message ${participants[0]?.name || 'bot'}`}
+            aria-autocomplete={group ? 'list' : undefined}
+            aria-controls={mentionOpen ? mentionsId : undefined}
+            aria-activedescendant={activeMention}
             placeholder={
               group
                 ? 'Message the team — @ to address a bot'
@@ -1334,6 +1328,49 @@ export function BotChatPanel({
               }
             }}
           />
+          <button
+            type="button"
+            className="hb-botchat-attach-btn"
+            disabled={attachBusy || draftImages.length >= MAX_DRAFT_IMAGES}
+            title={group ? 'Attach image' : 'Attach image or file'}
+            aria-label={group ? 'Attach image' : 'Attach image or file'}
+            onClick={() => fileRef.current?.click()}
+          >
+            <ConsoleIcon name="add" />
+          </button>
+          {voice.micSupported ? (
+            <button
+              type="button"
+              className={`hb-botchat-attach-btn hb-botchat-mic${voice.listening ? ' is-listening' : ''}`}
+              aria-pressed={voice.listening}
+              title={voice.listening ? 'Stop dictation' : 'Dictate (speech to text)'}
+              aria-label={voice.listening ? 'Stop dictation' : 'Dictate message'}
+              onClick={voice.toggleMic}
+            >
+              <svg className="hb-glyph" viewBox="0 0 24 24" aria-hidden>
+                {voice.listening ? (
+                  <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+                ) : (
+                  <path d="M9 6a3 3 0 1 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3m-3 0h6" />
+                )}
+              </svg>
+            </button>
+          ) : null}
+          {voice.ttsSupported ? (
+            <button
+              type="button"
+              className={`hb-botchat-readaloud${voice.readAloud ? ' is-on' : ''}`}
+              aria-pressed={voice.readAloud}
+              aria-label="Read aloud"
+              title={voice.readAloud ? 'Stop reading replies aloud' : 'Read new replies aloud'}
+              onClick={voice.toggleReadAloud}
+            >
+              <svg className="hb-glyph" viewBox="0 0 24 24" aria-hidden>
+                <path d="M3 9h4l5-5v16l-5-5H3zM16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12" />
+              </svg>
+              <span>{voice.readAloud ? 'Read aloud on' : 'Read aloud'}</span>
+            </button>
+          ) : null}
           {running ? (
             <button
               type="button"
@@ -1354,18 +1391,7 @@ export function BotChatPanel({
             Send
           </button>
         </div>
-        <p className={`hb-botchat-composer-hint${offline ? ' is-offline' : ''}`}>
-          {voice.ttsSupported ? (
-            <button
-              type="button"
-              className={`hb-botchat-readaloud${voice.readAloud ? ' is-on' : ''}`}
-              aria-pressed={voice.readAloud}
-              title={voice.readAloud ? 'Stop reading replies aloud' : 'Read new replies aloud'}
-              onClick={voice.toggleReadAloud}
-            >
-              {voice.readAloud ? '🔊 Read aloud on' : '🔈 Read aloud'}
-            </button>
-          ) : null}
+        <p className={`hb-botchat-composer-hint${offline ? ' is-offline' : ''}`} role="status">
           {voice.listening ? 'Listening… ' : voice.micError ? `${voice.micError} ` : ''}
           {offline
             ? connState === 'auth'

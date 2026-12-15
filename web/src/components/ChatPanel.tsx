@@ -32,8 +32,11 @@ import {
 } from '../lib/approvalResolved'
 import { chatErrorTitle, queuedPhaseLabel, RECONNECTING_PHASE_LABEL } from '../lib/chatErrors'
 import { api, wsUrl } from '../lib/api'
+import { formatFsAccessError } from '../lib/fsAccessError'
+import { AccessibleDialog } from './AccessibleDialog'
 import { BrowserDock } from './BrowserDock'
 import { ChatMarkdown, copyText } from './ChatMarkdown'
+import { ConsoleIcon } from './ConsoleIcon'
 import { clearLocalChats, loadLocalChatsForImport } from '../lib/chatTabs'
 import type {
   ApprovalPolicy,
@@ -1180,9 +1183,10 @@ export function ChatPanel({
   const [defaultModel, setDefaultModel] = useState('auto')
   const [newOpen, setNewOpen] = useState(false)
   const [deleteId, setDeleteId] = useState<string | null>(null)
-  const [pickerDir, setPickerDir] = useState('')
-  const [pickerEntries, setPickerEntries] = useState<FsEntry[]>([])
-  const [pickingFolder, setPickingFolder] = useState(false)
+  const [pickerDir, setPickerDir] = useState<string | null>(null)
+  const [pickerEntries, setPickerEntries] = useState<FsEntry[] | null>(null)
+  const [pickerError, setPickerError] = useState('')
+  const pickingFolder = pickerDir !== null
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [activity, setActivity] = useState('')
   /** Durable agent phase for status chrome (survives brief empty activity). */
@@ -1599,14 +1603,15 @@ export function ChatPanel({
       const t = ev.target
       if (!(t instanceof Node)) return
       if (el?.contains(t)) return
-      if (t instanceof Element && t.closest('.hb-chat-fab')) return
+      // Fullscreen Chrome is part of this dock but portals to document.body.
+      if (t instanceof Element && t.closest('.hb-chat-fab, .hb-browser-fs')) return
       // Ignore while a dock modal is open
-      if (newOpen || deleteId || sudoOpen) return
+      if (newOpen || deleteId || settingsOpen || sudoOpen) return
       setDockOpen(false)
     }
     document.addEventListener('pointerdown', onPointer, true)
     return () => document.removeEventListener('pointerdown', onPointer, true)
-  }, [isDock, dockOpen, dockClosing, newOpen, deleteId, sudoOpen])
+  }, [isDock, dockOpen, dockClosing, newOpen, deleteId, settingsOpen, sudoOpen])
 
   useEffect(() => {
     const pull = () => {
@@ -2993,7 +2998,7 @@ export function ChatPanel({
       setPhase('busy', 'queued — reconnecting…')
     }
     setNewOpen(false)
-    setPickingFolder(false)
+    setPickerDir(null)
   }
 
   function confirmDelete() {
@@ -3005,20 +3010,29 @@ export function ChatPanel({
     setDeleteId(null)
   }
 
-  async function openFolderPicker() {
-    if (!project) return
-    setPickingFolder(true)
+  function openFolderPicker() {
+    setNewOpen(true)
     setPickerDir('')
-    const data = await api.fsList(project.id, '')
-    setPickerEntries(data.entries.filter((e) => e.type === 'dir'))
   }
 
-  async function browsePicker(path: string) {
-    if (!project) return
-    setPickerDir(path)
-    const data = await api.fsList(project.id, path)
-    setPickerEntries(data.entries.filter((e) => e.type === 'dir'))
-  }
+  const pickerProjectId = newOpen ? project?.id : null
+  useEffect(() => {
+    if (!pickerProjectId || pickerDir === null) return
+    let cancelled = false
+    setPickerEntries(null)
+    setPickerError('')
+    void api
+      .fsList(pickerProjectId, pickerDir)
+      .then(({ entries }) => {
+        if (!cancelled) setPickerEntries(entries.filter((entry) => entry.type === 'dir'))
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setPickerError(formatFsAccessError(err, pickerDir))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [pickerDir, pickerProjectId])
 
   async function fileToChatImage(file: File): Promise<ChatImage | null> {
     const mime = (file.type || '').toLowerCase()
@@ -3449,27 +3463,12 @@ export function ChatPanel({
         cancel()
       } else if (editingLast) {
         setEditingLast(false)
-      } else if (settingsOpen) {
-        setSettingsOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streaming, editingLast, settingsOpen, active?.id, atMention, agentPhase, error, active?.running])
-
-  // Outside click / tap dismisses the chat options sheet (gear).
-  useEffect(() => {
-    if (!settingsOpen) return
-    const onPointer = (e: PointerEvent) => {
-      const t = e.target
-      if (!(t instanceof Element)) return
-      if (t.closest('.hb-chat-sheet, .hb-chat-opt-btn')) return
-      setSettingsOpen(false)
-    }
-    document.addEventListener('pointerdown', onPointer, true)
-    return () => document.removeEventListener('pointerdown', onPointer, true)
-  }, [settingsOpen])
+  }, [streaming, editingLast, active?.id, atMention, agentPhase, error, active?.running])
 
   // Settings > Recursive: "review checklist first" default and "Recursive on for new chats".
   useEffect(() => {
@@ -3819,80 +3818,90 @@ export function ChatPanel({
   const modals = (
     <>
       {newOpen && (
-        <div className="fixed inset-0 z-50 hb-overlay backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
-          <div className="w-full max-w-md hb-surface p-4 space-y-3 max-h-[80vh] flex flex-col">
-            {!pickingFolder ? (
-              <>
-                <div className="flex items-center justify-between">
-                  <h2 className="font-semibold text-sm">New chat</h2>
-                  <button type="button" className="text-mute text-sm" onClick={() => setNewOpen(false)}>
-                    Close
-                  </button>
-                </div>
+        <AccessibleDialog
+          open
+          onClose={() => setNewOpen(false)}
+          label={pickingFolder ? 'Choose folder' : 'New chat'}
+          focusKey={pickingFolder ? 'folder' : 'new'}
+          panelClassName="w-full max-w-md hb-surface p-4 space-y-3 flex flex-col"
+        >
+          {!pickingFolder ? (
+            <>
+              <div className="flex items-center justify-between">
+                <h2 className="hb-dialog-title">New chat</h2>
+                <button type="button" className="hb-back-link" onClick={() => setNewOpen(false)}>
+                  Close
+                </button>
+              </div>
+              <button
+                type="button"
+                className="hb-btn hb-btn-primary w-full !min-h-11"
+                onClick={() => createChat()}
+              >
+                {defaultCwd
+                  ? defaultCwdLabel || `Vision workspace (${defaultCwd})`
+                  : `Whole app (${project.name})`}
+              </button>
+              <button
+                type="button"
+                className="hb-btn hb-btn-ghost w-full !min-h-11"
+                onClick={openFolderPicker}
+              >
+                Pick a folder…
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="hb-dialog-title">Choose folder</h2>
+                <button type="button" className="hb-back-link" onClick={() => setPickerDir(null)}>
+                  Back
+                </button>
+              </div>
+              <p className="text-[11px] font-mono text-mute truncate">
+                {pickerDir ? `./${pickerDir}` : './'}
+              </p>
+              <div className="flex gap-2">
                 <button
                   type="button"
-                  className="hb-btn hb-btn-primary w-full !min-h-11"
-                  onClick={() => createChat()}
+                  className="hb-btn hb-btn-ghost text-xs flex-1"
+                  disabled={!pickerDir}
+                  onClick={() => {
+                    const parent = pickerDir.split('/').slice(0, -1).join('/')
+                    setPickerDir(parent)
+                  }}
                 >
-                  {defaultCwd
-                    ? defaultCwdLabel || `Vision workspace (${defaultCwd})`
-                    : `Whole app (${project.name})`}
+                  Up
                 </button>
                 <button
                   type="button"
-                  className="hb-btn hb-btn-ghost w-full !min-h-11"
-                  onClick={() => void openFolderPicker()}
+                  className="hb-btn hb-btn-primary text-xs flex-1"
+                  onClick={() =>
+                    createChat(
+                      pickerDir,
+                      pickerDir ? `./${pickerDir.split('/').pop()}` : 'New chat',
+                    )
+                  }
                 >
-                  Pick a folder…
+                  Start here
                 </button>
-              </>
-            ) : (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="font-semibold text-sm">Choose folder</h2>
-                  <button
-                    type="button"
-                    className="text-mute text-sm"
-                    onClick={() => setPickingFolder(false)}
-                  >
-                    Back
-                  </button>
-                </div>
-                <p className="text-[11px] font-mono text-mute truncate">
-                  {pickerDir ? `./${pickerDir}` : './'}
+              </div>
+              {pickerError ? (
+                <p className="hb-state-error" role="alert">
+                  {pickerError}
                 </p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className="hb-btn hb-btn-ghost text-xs flex-1"
-                    disabled={!pickerDir}
-                    onClick={() => {
-                      const parent = pickerDir.split('/').slice(0, -1).join('/')
-                      void browsePicker(parent)
-                    }}
-                  >
-                    Up
-                  </button>
-                  <button
-                    type="button"
-                    className="hb-btn hb-btn-primary text-xs flex-1"
-                    onClick={() =>
-                      createChat(
-                        pickerDir,
-                        pickerDir ? `./${pickerDir.split('/').pop()}` : 'New chat',
-                      )
-                    }
-                  >
-                    Start here
-                  </button>
-                </div>
+              ) : !pickerEntries ? (
+                <p className="text-sm text-mute" role="status">
+                  Loading folders…
+                </p>
+              ) : (
                 <ul className="flex-1 overflow-y-auto space-y-1">
                   {pickerEntries.map((e) => (
                     <li key={e.path}>
                       <button
                         type="button"
                         className="w-full text-left rounded-lg border border-line px-3 py-2.5 text-sm hover:border-sky/50 hover:bg-sky/10"
-                        onClick={() => void browsePicker(e.path)}
+                        onClick={() => setPickerDir(e.path)}
                       >
                         <span className="text-sky font-mono text-xs mr-2">▸</span>
                         {e.name}
@@ -3903,38 +3912,36 @@ export function ChatPanel({
                     <li className="text-mute text-xs py-4 text-center">No subfolders</li>
                   )}
                 </ul>
-              </>
-            )}
-          </div>
-        </div>
+              )}
+            </>
+          )}
+        </AccessibleDialog>
       )}
 
       {deleteId && pendingDelete && (
-        <div className="fixed inset-0 z-50 hb-overlay backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
-          <div className="w-full max-w-sm hb-surface p-4 space-y-4">
-            <h2 className="font-semibold text-sm">Delete this chat?</h2>
-            <p className="text-sm text-mute leading-relaxed">
-              <span className="text-text font-medium">{pendingDelete.title}</span>
-              {pendingDelete.cwd ? (
-                <span className="font-mono text-sky"> · ./{pendingDelete.cwd}</span>
-              ) : null}
-              <br />
-              This chat will be removed on the server for every browser. This cannot be undone.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="hb-btn hb-btn-ghost flex-1"
-                onClick={() => setDeleteId(null)}
-              >
-                Cancel
-              </button>
-              <button type="button" className="hb-btn hb-btn-danger flex-1" onClick={confirmDelete}>
-                Delete
-              </button>
-            </div>
+        <AccessibleDialog open confirm title="Delete this chat?" onClose={() => setDeleteId(null)}>
+          <p className="text-sm text-mute leading-relaxed">
+            <span className="text-text font-medium">{pendingDelete.title}</span>
+            {pendingDelete.cwd ? (
+              <span className="font-mono text-sky"> · ./{pendingDelete.cwd}</span>
+            ) : null}
+            <br />
+            This chat will be removed on the server for every browser. This cannot be undone.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost flex-1"
+              data-dialog-cancel
+              onClick={() => setDeleteId(null)}
+            >
+              Cancel
+            </button>
+            <button type="button" className="hb-btn hb-btn-danger flex-1" onClick={confirmDelete}>
+              Delete
+            </button>
           </div>
-        </div>
+        </AccessibleDialog>
       )}
     </>
   )
@@ -3970,10 +3977,7 @@ export function ChatPanel({
         }
         title="Alerts"
       >
-        <svg className="hb-status-alerts-icon" viewBox="0 0 24 24" aria-hidden>
-          <path d="M15 17.5H5.5a1.5 1.5 0 0 1-1.3-2.25C5.3 13.4 6 11.8 6 10a6 6 0 1 1 12 0c0 1.8.7 3.4 1.8 5.25A1.5 1.5 0 0 1 18.5 17.5H15z" />
-          <path d="M10 17.5v.75a2 2 0 0 0 4 0v-.75" />
-        </svg>
+        <ConsoleIcon name="bell" />
         {!!notify?.unread && (
           <span className="hb-status-badge">{notify.unread > 9 ? '9+' : notify.unread}</span>
         )}
@@ -4009,7 +4013,7 @@ export function ChatPanel({
           </div>
         )}
 
-        <div className="flex items-center gap-1.5 relative">
+        <div className="flex items-center gap-1.5 relative" role="group" aria-label="Chat tabs">
           <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto pb-0.5">
             {tabs.map((t) => (
               <div
@@ -4027,6 +4031,7 @@ export function ChatPanel({
                     wsRef.current?.send(JSON.stringify({ type: 'select', chatId: t.id }))
                   }}
                   className="hb-chat-tab px-3 text-[11px] font-semibold max-w-[9rem] truncate"
+                  aria-current={t.id === activeId ? 'page' : undefined}
                   title={t.cwd ? `Folder: ${t.cwd}` : `App: ${project.name}`}
                 >
                   {t.title}
@@ -4049,7 +4054,7 @@ export function ChatPanel({
             className="!w-9 !h-9 !min-w-9"
             onClick={() => {
               setNewOpen(true)
-              setPickingFolder(false)
+              setPickerDir(null)
             }}
           />
         </div>
@@ -4080,10 +4085,7 @@ export function ChatPanel({
             <button
               type="button"
               className={`text-accent font-semibold shrink-0 ${embedded ? '' : 'ml-auto'}`}
-              onClick={() => {
-                setNewOpen(true)
-                setPickingFolder(false)
-              }}
+              onClick={openFolderPicker}
             >
               Folder…
             </button>
@@ -4219,7 +4221,7 @@ export function ChatPanel({
   const messages = (
     <div
       ref={listRef}
-      className="relative flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 space-y-3"
+      className="hb-chat-thread relative flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 space-y-3"
       onScroll={(e) => {
         const el = e.currentTarget
         // Wider threshold while streaming/recursive so growth doesn't "run away".
@@ -4252,27 +4254,18 @@ export function ChatPanel({
           <span className="hb-chat-load-label">{chatLoadLabel}</span>
         </div>
       )}
-      {!workspaceReady && !active && (
-        <p className="text-mute text-xs">Loading workspace…</p>
-      )}
-      {workspaceReady && !active && (
-        <div className="mt-2 max-w-md space-y-2">
-          <p className="text-text font-semibold text-sm">No chat yet</p>
-          <p className="text-mute text-xs leading-relaxed">
-            Send a message to open this workspace. The composer works as soon as the server is connected.
+      {!active?.messages.length && (
+        <div className="hb-chat-welcome">
+          <ConsoleIcon name="agent" />
+          <h2>{active ? (isAgent ? 'Agent' : isDock ? 'Work chat' : 'Local Cursor agent') : workspaceReady ? 'No chat yet' : 'Loading workspace…'}</h2>
+          <p>
+            {!active
+              ? 'Send a message to open this workspace once connected.'
+              : isAgent
+                ? 'Type a message or tap the mic for talk mode. Confirm sends your message. Replies are spoken while talk mode is on.'
+                : 'Send a message to steer an active run. Press Esc or Stop to halt it. Chat options control the mode, model and tool approvals.'}
           </p>
-        </div>
-      )}
-      {active && active.messages.length === 0 && (
-        <div className="mt-2 max-w-md space-y-2">
-          <p className="text-text font-semibold text-sm">
-            {isAgent ? 'Agent' : isDock ? 'Work chat' : 'Local Cursor agent'}
-          </p>
-          <p className="text-mute text-xs leading-relaxed">
-            {isAgent
-              ? 'Type a message, or tap the mic for talk mode — green Confirm sends, and replies are spoken while talk mode stays on.'
-              : 'Server-backed chats stream like Cursor IDE. Send while busy to steer (interrupts the current turn), Esc/Stop to halt, Edit/Retry on messages, Copy on bubbles and code blocks. Gear → mode, model, tool approvals.'}
-          </p>
+          <span className="hb-tag">{cwdLabel}</span>
         </div>
       )}
       {active &&
@@ -4668,6 +4661,235 @@ export function ChatPanel({
     </div>
   )
 
+  const options = settingsOpen && (
+    <AccessibleDialog
+      open
+      label="Chat options"
+      onClose={() => setSettingsOpen(false)}
+      panelClassName="hb-surface hb-chat-sheet"
+    >
+      <header className="hb-panel-head">
+        <h2>
+          <ConsoleIcon name="filter" />
+          Chat options
+        </h2>
+        <button
+          type="button"
+          className="hb-btn hb-btn-ghost"
+          aria-label="Close chat options"
+          onClick={() => setSettingsOpen(false)}
+        >
+          Done
+        </button>
+      </header>
+      <div className="hb-seg" role="group" aria-label="Mode">
+        {CHAT_MODES.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            title={m.title}
+            disabled={streaming}
+            onClick={() => chooseMode(m.id)}
+            className="hb-seg-btn"
+            aria-pressed={mode === m.id}
+            data-active={mode === m.id}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
+      <p className="text-xs text-mute">{modeMeta.title}</p>
+      <div className="flex items-center gap-2 pt-0.5">
+        <span className="hb-label shrink-0 w-16">Model</span>
+        <select
+          value={model || defaultModel}
+          onChange={(e) => chooseModel(e.target.value)}
+          disabled={streaming}
+          className="hb-select min-w-0 flex-1"
+          aria-label="Model"
+        >
+          {modelOptions.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.displayName}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="space-y-1.5 pt-0.5" data-testid="model-params">
+        <p className="hb-label">Context · Fast · Effort</p>
+        {selectedModelMeta?.parameters?.length ? (
+          selectedModelMeta.parameters.map((def) => {
+            const cur =
+              activeModelParams.find((p) => p.id === def.id)?.value || def.values[0]?.value || ''
+            const hint = paramHint(def)
+            if (isToggleParam(def)) {
+              const on = cur.toLowerCase() === toggleOnValue(def).toLowerCase()
+              return (
+                <IosToggle
+                  key={def.id}
+                  checked={on}
+                  disabled={streaming}
+                  label={paramLabel(def)}
+                  hint={hint}
+                  onChange={(next) =>
+                    setModelParam(def.id, next ? toggleOnValue(def) : toggleOffValue(def))
+                  }
+                />
+              )
+            }
+            return (
+              <div key={def.id} className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <span className="hb-label shrink-0 w-16">{paramLabel(def)}</span>
+                  <select
+                    value={cur}
+                    disabled={streaming}
+                    className="hb-select min-w-0 flex-1"
+                    aria-label={paramLabel(def)}
+                    onChange={(e) => setModelParam(def.id, e.target.value)}
+                  >
+                    {def.values.map((v) => (
+                      <option key={v.value} value={v.value}>
+                        {v.displayName || v.value}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {hint ? <p className="text-xs text-mute pl-[4.5rem]">{hint}</p> : null}
+              </div>
+            )
+          })
+        ) : (
+          <p className="text-xs text-mute" data-testid="model-params-empty">
+            {effectiveModelId.toLowerCase() === 'auto'
+              ? 'Pick a specific model above to set context size, Fast, and effort.'
+              : models.length === 0
+                ? 'Model catalog still loading — open this sheet again in a moment.'
+                : 'This model has no Context / Fast / Effort options in the catalog.'}
+          </p>
+        )}
+      </div>
+      <p className="hb-label">Checks &amp; approvals</p>
+      <IosToggle
+        checked={recursiveOn}
+        onChange={chooseRecursive}
+        disabled={streaming}
+        testId="recursive-toggle"
+        title="Recursive overlay — checklist + read-only checker on top of Agent/Ask/Plan/Debug"
+        label="Recursive"
+        hint={
+          recursiveActive
+            ? 'On — a recursive run is in progress for this chat'
+            : 'Cross-check the agent with a checklist (works with Agent, Ask, Plan, or Debug)'
+        }
+      />
+      {/* Always mounted so turning Recursive on doesn't shift layout under the finger (ghost off-click). */}
+      <IosToggle
+        checked={reviewFirst}
+        disabled={streaming || !recursiveOn}
+        testId="recursive-review-toggle"
+        title="Show the checklist and wait for your approval before the agent starts"
+        label="Review checklist first"
+        hint={
+          recursiveOn
+            ? 'Pause for your OK before the worker starts (timeout in Settings → Recursive)'
+            : 'Turn Recursive on to use checklist review'
+        }
+        onChange={(next) => {
+          setReviewFirst(next)
+          try {
+            localStorage.setItem(RECURSIVE_REVIEW_KEY, next ? '1' : '0')
+          } catch {
+            /* ignore */
+          }
+        }}
+      />
+      <button
+        type="button"
+        title={
+          approvalPolicy === 'ask'
+            ? 'Tools/shell require Allow before running (safer)'
+            : 'Tools run automatically (like trusted IDE workspace)'
+        }
+        disabled={streaming}
+        onClick={() => chooseApprovalPolicy(approvalPolicy === 'ask' ? 'auto' : 'ask')}
+        className={`w-full px-3 py-2.5 rounded-lg text-sm font-semibold border text-left disabled:opacity-40 ${
+          approvalPolicy === 'ask'
+            ? 'border-amber/40 bg-amber/10 text-amber'
+            : 'border-ok/40 bg-ok/10 text-ok'
+        }`}
+      >
+        <ConsoleIcon name="shield" />{' '}
+        {approvalPolicy === 'ask' ? 'Ask before tools' : 'Auto-run tools'}
+        <span className="block font-normal text-xs text-mute mt-1">
+          {approvalPolicy === 'ask'
+            ? 'Tools wait for Allow. Tap to switch to automatic runs.'
+            : 'Tools run automatically. Tap to require approval.'}
+        </span>
+      </button>
+      {onPresent && (
+        <div className="hb-chat-present-actions" role="group" aria-label="Open in workspace">
+          <button
+            type="button"
+            className="hb-chat-present-btn"
+            onClick={() => {
+              presentFromChat({ scene: 'shell', newShell: true })
+              setSettingsOpen(false)
+            }}
+          >
+            + Shell
+          </button>
+          <button
+            type="button"
+            className="hb-chat-present-btn"
+            onClick={() => {
+              presentFromChat({ scene: 'apps' })
+              setSettingsOpen(false)
+            }}
+          >
+            Apps
+          </button>
+          <button
+            type="button"
+            className="hb-chat-present-btn"
+            onClick={() => {
+              presentFromChat({ scene: 'files' })
+              setSettingsOpen(false)
+            }}
+          >
+            Files
+          </button>
+          <button
+            type="button"
+            className="hb-chat-present-btn"
+            onClick={() => {
+              presentFromChat({ scene: 'shell' })
+              setSettingsOpen(false)
+            }}
+          >
+            Sessions
+          </button>
+        </div>
+      )}
+      {!isDock && (
+        <button
+          type="button"
+          onClick={() => {
+            setSettingsOpen(false)
+            void resetChat()
+          }}
+          disabled={streaming || !active?.messages.length}
+          className="hb-btn hb-btn-ghost text-danger"
+          title="Clear messages and start a fresh agent for this tab"
+        >
+          Clear chat
+        </button>
+      )}
+    </AccessibleDialog>
+  )
+
+  const policyLabel = approvalPolicy === 'ask' ? 'Ask before tools' : 'Auto-run tools'
+  const optionsSummary = `${modeMeta.label} · ${modelLabel} · ${policyLabel}${recursiveOn ? ' · Recursive on' : ''}`
   const composer = (
     <form
       onSubmit={send}
@@ -4676,263 +4898,28 @@ export function ChatPanel({
         isDock ? 'rounded-b-2xl' : ''
       }${sudoOpen ? ' is-sudo' : ''}`}
     >
-      {settingsOpen && (
-        <>
-          <button
-            type="button"
-            className="hb-chat-sheet-scrim"
-            aria-label="Close chat options"
-            onClick={() => setSettingsOpen(false)}
-          />
-          <div
-            className="hb-chat-sheet"
-            role="dialog"
-            aria-label="Chat options"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <div className="hb-chat-sheet-handle" aria-hidden />
-            <p className="text-[10px] uppercase tracking-wider text-mute font-semibold px-0.5">
-              Mode
-            </p>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Mode">
-              {CHAT_MODES.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  title={m.title}
-                  disabled={streaming}
-                  onClick={() => chooseMode(m.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors disabled:opacity-40 ${
-                    mode === m.id
-                      ? 'border-accent/50 bg-accent/15 text-accent'
-                      : 'border-line bg-panel-2 text-mute hover:text-text'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center gap-2 pt-0.5">
-              <label className="text-[10px] uppercase tracking-wider text-mute font-semibold shrink-0">
-                Model
-              </label>
-              <select
-                value={model || defaultModel}
-                onChange={(e) => chooseModel(e.target.value)}
-                disabled={streaming}
-                className="hb-select py-1.5 text-[11px] min-w-0 flex-1"
-                aria-label="Model"
-              >
-                {modelOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1.5 pt-0.5" data-testid="model-params">
-              <p className="text-[10px] uppercase tracking-wider text-mute font-semibold px-0.5">
-                Context · Fast · Effort
-              </p>
-              {selectedModelMeta?.parameters?.length ? (
-                selectedModelMeta.parameters.map((def) => {
-                  const cur =
-                    activeModelParams.find((p) => p.id === def.id)?.value ||
-                    def.values[0]?.value ||
-                    ''
-                  const hint = paramHint(def)
-                  if (isToggleParam(def)) {
-                    const on = cur.toLowerCase() === toggleOnValue(def).toLowerCase()
-                    return (
-                      <IosToggle
-                        key={def.id}
-                        checked={on}
-                        disabled={streaming}
-                        label={paramLabel(def)}
-                        hint={hint}
-                        onChange={(next) =>
-                          setModelParam(def.id, next ? toggleOnValue(def) : toggleOffValue(def))
-                        }
-                      />
-                    )
-                  }
-                  return (
-                    <div key={def.id} className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <label className="text-[10px] uppercase tracking-wider text-mute font-semibold shrink-0 w-16">
-                          {paramLabel(def)}
-                        </label>
-                        <select
-                          value={cur}
-                          disabled={streaming}
-                          className="hb-select py-1.5 text-[11px] min-w-0 flex-1"
-                          aria-label={paramLabel(def)}
-                          onChange={(e) => setModelParam(def.id, e.target.value)}
-                        >
-                          {def.values.map((v) => (
-                            <option key={v.value} value={v.value}>
-                              {v.displayName || v.value}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      {hint ? <p className="text-[10px] text-mute pl-[4.5rem]">{hint}</p> : null}
-                    </div>
-                  )
-                })
-              ) : (
-                <p className="text-[11px] text-mute px-0.5" data-testid="model-params-empty">
-                  {effectiveModelId.toLowerCase() === 'auto'
-                    ? 'Pick a specific model above to set context size, Fast, and effort.'
-                    : models.length === 0
-                      ? 'Model catalog still loading — open this sheet again in a moment.'
-                      : 'This model has no Context / Fast / Effort options in the catalog.'}
-                </p>
-              )}
-            </div>
-            <p className="text-[10px] uppercase tracking-wider text-mute font-semibold px-0.5 pt-0.5">
-              Overlay
-            </p>
-            <IosToggle
-              checked={recursiveOn}
-              onChange={chooseRecursive}
-              disabled={streaming}
-              testId="recursive-toggle"
-              title="Recursive overlay — checklist + read-only checker on top of Agent/Ask/Plan/Debug"
-              label="Recursive"
-              hint={
-                recursiveActive
-                  ? 'On — a recursive run is in progress for this chat'
-                  : 'Cross-check the agent with a checklist (works with Agent, Ask, Plan, or Debug)'
-              }
-            />
-            {/* Always mounted so turning Recursive on doesn't shift layout under the finger (ghost off-click). */}
-            <IosToggle
-              checked={reviewFirst}
-              disabled={streaming || !recursiveOn}
-              testId="recursive-review-toggle"
-              title="Show the checklist and wait for your approval before the agent starts"
-              label="Review checklist first"
-              hint={
-                recursiveOn
-                  ? 'Pause for your OK before the worker starts (timeout in Settings → Recursive)'
-                  : 'Turn Recursive on to use checklist review'
-              }
-              onChange={(next) => {
-                setReviewFirst(next)
-                try {
-                  localStorage.setItem(RECURSIVE_REVIEW_KEY, next ? '1' : '0')
-                } catch {
-                  /* ignore */
-                }
-              }}
-            />
-            <button
-              type="button"
-              title={
-                approvalPolicy === 'ask'
-                  ? 'Tools/shell require Allow before running (safer)'
-                  : 'Tools run automatically (like trusted IDE workspace)'
-              }
-              disabled={streaming}
-              onClick={() => chooseApprovalPolicy(approvalPolicy === 'ask' ? 'auto' : 'ask')}
-              className={`w-full px-3 py-2 rounded-lg text-[11px] font-semibold border text-left disabled:opacity-40 ${
-                approvalPolicy === 'ask'
-                  ? 'border-amber/40 bg-amber/10 text-amber'
-                  : 'border-ok/40 bg-ok/10 text-ok'
-              }`}
-            >
-              {approvalPolicy === 'ask' ? 'Ask before tools' : 'Auto-run tools'}
-            </button>
-            {onPresent && (
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                <button
-                  type="button"
-                  className="hb-chat-present-btn"
-                  onClick={() => {
-                    presentFromChat({ scene: 'shell', newShell: true })
-                    setSettingsOpen(false)
-                  }}
-                >
-                  + Shell
-                </button>
-                <button
-                  type="button"
-                  className="hb-chat-present-btn"
-                  onClick={() => {
-                    presentFromChat({ scene: 'apps' })
-                    setSettingsOpen(false)
-                  }}
-                >
-                  Apps
-                </button>
-                <button
-                  type="button"
-                  className="hb-chat-present-btn"
-                  onClick={() => {
-                    presentFromChat({ scene: 'files' })
-                    setSettingsOpen(false)
-                  }}
-                >
-                  Files
-                </button>
-                <button
-                  type="button"
-                  className="hb-chat-present-btn"
-                  onClick={() => {
-                    presentFromChat({ scene: 'shell' })
-                    setSettingsOpen(false)
-                  }}
-                >
-                  Sessions
-                </button>
-              </div>
-            )}
-            {!isDock && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSettingsOpen(false)
-                  void resetChat()
-                }}
-                disabled={streaming || !active?.messages.length}
-                className="text-[11px] text-mute hover:text-danger px-1 py-1 disabled:opacity-30 text-left"
-                title="Clear messages and start a fresh agent for this tab"
-              >
-                Clear chat
-              </button>
-            )}
-          </div>
-        </>
-      )}
-
       <div className="hb-chat-opt-row">
         <button
           type="button"
-          className={`hb-chat-opt-btn ${settingsOpen ? 'hb-chat-opt-btn-open' : ''}`}
+          className="hb-chat-opt-btn"
           aria-expanded={settingsOpen}
+          aria-haspopup="dialog"
           aria-label="Chat options"
-          title="Mode, model, tools"
+          aria-description={optionsSummary}
+          title={optionsSummary}
           onClick={() => setSettingsOpen((o) => !o)}
         >
-          <svg viewBox="0 0 24 24" className="hb-chat-opt-icon" aria-hidden>
-            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
+          <ConsoleIcon name="filter" />
+          <span className="hb-chat-opt-summary">
+            <span className="truncate"><strong>{modeMeta.label}</strong> · {modelLabel}</span>
+            <span className="hb-chat-policy" data-policy={approvalPolicy}>
+              {policyLabel}
+              {recursiveOn && <span> · Recursive</span>}
+            </span>
+          </span>
+          <ConsoleIcon name="down" />
         </button>
-        {recursiveOn && (
-          <button
-            type="button"
-            className="hb-chat-recursive-chip"
-            title="Recursive is on — tap to open options"
-            aria-label="Recursive on — open options"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <span className="hb-chat-recursive-chip-dot" aria-hidden />
-            Recursive
-          </button>
-        )}
-        <div className="hb-chat-compose-tools" aria-label="Compose tools">
+        <div className="hb-chat-compose-tools" role="group" aria-label="Compose tools">
           <button
             type="button"
             className="hb-at-btn"
@@ -5002,74 +4989,11 @@ export function ChatPanel({
             </button>
           )}
         </div>
-        <div className="hb-chat-opt-chips min-w-0 flex-1" role="group" aria-label="Chat settings summary">
-          <button
-            type="button"
-            className="hb-chat-opt-chip"
-            title={`${modeMeta.title} — tap to change`}
-            onClick={() => setSettingsOpen(true)}
-          >
-            <svg viewBox="0 0 16 16" aria-hidden>
-              <path
-                d="M3 11.5 8 3l5 8.5H3z"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span className="hb-chat-opt-chip-label">{modeMeta.label}</span>
-          </button>
-          <button
-            type="button"
-            className="hb-chat-opt-chip hb-chat-opt-chip--model"
-            title="Model — tap to change"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <svg viewBox="0 0 16 16" aria-hidden>
-              <circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" strokeWidth="1.4" />
-              <circle cx="8" cy="8" r="1.6" fill="currentColor" />
-            </svg>
-            <span className="hb-chat-opt-chip-label truncate">{modelLabel}</span>
-          </button>
-          <button
-            type="button"
-            className={`hb-chat-opt-chip ${
-              approvalPolicy === 'ask' ? 'hb-chat-opt-chip-warn' : 'hb-chat-opt-chip-ok'
-            }`}
-            title={
-              approvalPolicy === 'ask'
-                ? 'Ask before tools — tap to change'
-                : 'Auto-run tools — tap to change'
-            }
-            onClick={() => setSettingsOpen(true)}
-          >
-            <svg viewBox="0 0 16 16" aria-hidden>
-              {approvalPolicy === 'ask' ? (
-                <path
-                  d="M8 2.5a3.5 3.5 0 0 0-3.5 3.5V8H3.5v5.5h9V8H11.5V6A3.5 3.5 0 0 0 8 2.5zm-2 5.5V6a2 2 0 1 1 4 0v2H6z"
-                  fill="currentColor"
-                />
-              ) : (
-                <path
-                  d="M3.5 8.2 6.2 11l6.3-6.5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              )}
-            </svg>
-            <span className="hb-chat-opt-chip-label">
-              {approvalPolicy === 'ask' ? 'Ask' : 'Auto'}
-            </span>
-          </button>
-        </div>
         {isAgent && (
           <button
             type="button"
             className={`hb-agent-talk-btn hb-agent-talk-btn--compact ${voiceMode ? 'hb-agent-talk-btn--on' : ''}`}
+            aria-label={voiceMode ? 'Turn off talk mode' : 'Talk mode'}
             aria-pressed={voiceMode}
             onClick={(e) => {
               e.preventDefault()
@@ -5238,6 +5162,7 @@ export function ChatPanel({
           ) : (
             <textarea
               ref={textareaRef}
+              aria-label="Message"
               value={input}
               onChange={(e) => {
                 const v = e.target.value
@@ -5390,6 +5315,7 @@ export function ChatPanel({
             aria-hidden={!!dockPresent}
           >
             {modals}
+            {options}
             {header}
             {messages}
             {statusBar}
@@ -5447,11 +5373,12 @@ export function ChatPanel({
   // lifts the composer ~one nav height off the iPhone bottom.
   return (
     <div
-      className={`h-full flex flex-col min-h-0${
+      className={`hb-chat-page h-full flex flex-col min-h-0${
         isAgent || embedded ? '' : ' hb-with-nav'
       }`}
     >
       {modals}
+      {options}
       {header}
       {messages}
       {statusBar}

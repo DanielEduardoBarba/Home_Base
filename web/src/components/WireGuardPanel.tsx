@@ -148,21 +148,17 @@ export function WireGuardPanel() {
       {/* ——— Onboarding ——— */}
       {status && onboarding && (
         <div className="space-y-3">
-          <div className="flex gap-1">
+          <div className="hb-seg w-full" role="group" aria-label="WireGuard setup">
             {onboardingSteps.map((s, i) => (
               <button
                 key={s.title}
                 type="button"
-                className={`flex-1 rounded-lg px-1.5 py-1.5 text-[10px] font-semibold border transition-colors ${
-                  step === i
-                    ? 'border-accent bg-accent/15 text-text'
-                    : i < step
-                      ? 'border-ok/40 bg-ok/10 text-ok'
-                      : 'border-line bg-panel-2/40 text-mute'
-                }`}
+                className="hb-seg-btn min-w-0 flex-1"
+                data-active={step === i}
+                aria-current={step === i ? 'step' : undefined}
                 onClick={() => setStep(i)}
               >
-                {i + 1}. {s.title}
+                <span className={i < step ? 'text-ok' : undefined}>{i + 1}.</span> {s.title}
               </button>
             ))}
           </div>

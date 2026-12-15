@@ -3,8 +3,8 @@
   "short_name": "Home Base",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#05070c",
-  "theme_color": "#070a0f",
+  "background_color": "#080f17",
+  "theme_color": "#080f17",
   "description": "Home Base control plane — VPN remote workspace for your laptop",
   "icons": [
     {

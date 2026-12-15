@@ -1,5 +1,6 @@
 /**
  * Factory UI at phone (390×844) and desktop (1280×800).
+ * Run against a throwaway runtime with node scripts/factory-ui-audit.mjs --ux.
  * Needs a local Home Base with HB_BOT_RUNTIME=stub and HB_ALLOW_STUB_RUNTIME=1.
  * Password is created on first run (localhost) and reused after that.
  */
@@ -53,12 +54,12 @@ async function seedNotesProject(page: Page) {
   const token = await csrf(page)
   const folder = `notes-${Date.now().toString().slice(-8)}`
   const res = await page.evaluate(
-    async ({ token, folder }) => {
+    async ({ token, folder, parentPath }) => {
       const response = await fetch('/api/workspaces/create', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-csrf-token': token },
         body: JSON.stringify({
-          parentPath: '/tmp',
+          parentPath,
           folderName: folder,
           displayName: 'Notes',
         }),
@@ -66,7 +67,7 @@ async function seedNotesProject(page: Page) {
       const text = await response.text()
       return { ok: response.ok, status: response.status, text }
     },
-    { token, folder },
+    { token, folder, parentPath: process.env.HB_UX_WORKSPACES || '/tmp' },
   )
   if (!res.ok) throw new Error(`seed Notes ${res.status} ${res.text}`)
 }
@@ -83,6 +84,7 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
   await page.getByTestId('factory-nav').click()
   await expect(page.getByRole('heading', { name: 'Factory' })).toBeVisible()
   const empty = page.getByTestId('factory-empty')
+  await expect(empty.or(page.getByTestId('factory-floor-row').first())).toBeVisible()
   if (await empty.count()) {
     await expect(empty).toContainText('Floor Manager')
   } else {
@@ -121,16 +123,40 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
   await expect(page.getByTestId('floor-header')).toContainText('Spend cap 25')
   await expect(page.getByTestId('floor-header')).toContainText('display only')
   await expect(page.getByText('Scroll sideways for all 11 stages.')).toBeVisible()
-  await page.getByTestId('floor-ledger').scrollIntoViewIfNeeded()
+  const current = page.getByTestId('floor-stage-feasibility')
+  const last = page.getByTestId('floor-stage-diamond2')
+  await current.press('ArrowRight')
+  await expect(page.getByTestId('floor-stage-spec1')).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(last).toBeFocused()
+  await expect(last).toHaveAttribute('aria-pressed', 'true')
+  await expect(last).toBeInViewport({ ratio: 0.95 })
+  await expect(current).toHaveAttribute('aria-current', 'step')
+  await page.keyboard.press('Home')
+  await expect(current).toBeFocused()
+  const jump = page.getByLabel('Jump to', { exact: true })
+  await jump.selectOption('floor-log')
+  await expect(page.getByRole('region', { name: 'Ledger', exact: true })).toBeFocused()
+  await expect(page.getByTestId('floor-ledger')).toBeInViewport()
   await expect(page.getByTestId('floor-ledger')).toBeVisible()
   await expect(page.getByTestId('floor-ledger-row').first()).toBeVisible()
+  const filters = page.getByRole('button', { name: /^Filters/ })
+  await filters.click()
+  await page.getByLabel('Filter by stage').selectOption('build')
+  await expect(filters).toContainText('(1)')
+  await page.getByRole('button', { name: 'Reset filters' }).click()
+  await expect(page.getByLabel('Filter by stage')).toHaveValue('')
+  await filters.click()
 
+  await jump.selectOption('floor-criteria')
   await page.getByRole('textbox', { name: 'Criterion', exact: true }).fill('Login screen')
   await page.getByRole('button', { name: 'Add criterion' }).click()
   await expect(page.getByText('Login screen · Build · open')).toBeVisible()
 
   const phase3 = page.getByTestId('phase3-panel')
-  await phase3.locator('summary').click()
+  await jump.selectOption('floor-design')
+  await expect(phase3.locator('summary')).toBeFocused()
+  await expect(phase3.getByLabel('Go to')).toBeInViewport()
   for (const name of ['Spec stage', 'Design pack', 'Style playground', 'Screenshot judge', 'Vision model judge']) {
     const box = phase3.getByRole('checkbox', { name })
     await box.click()
@@ -138,31 +164,38 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
   }
   await phase3.locator('summary').click()
 
+  const signoff = page.getByRole('dialog', { name: 'QA / Ops sign-off' })
+  const stage = signoff.getByRole('combobox', { name: 'Stage' })
+  const item = signoff.getByRole('combobox', { name: 'Item' })
+  const report = signoff.getByRole('textbox', { name: /QA or Ops report/i })
+  const record = signoff.getByRole('button', { name: 'Record sign-off' })
   await page.getByTestId('floor-signoff-open').click()
-  await expect(page.getByRole('heading', { name: /sign-off/i })).toBeVisible()
-  await expect(page.getByLabel('Stage').locator('option').first()).toHaveText(/Feasibility/)
-  await page.getByLabel('Item').selectOption({ label: 'Login screen · Build · open' })
-  await page.getByLabel(/QA or Ops report/i).fill('reports/qa-ux.txt')
-  await page.getByRole('button', { name: 'Record sign-off' }).click()
+  await expect(signoff.getByRole('heading', { name: /sign-off/i })).toBeVisible()
+  await expect(stage.getByRole('option').first()).toHaveText(/Feasibility/)
+  await item.selectOption({ label: 'Login screen · Build · open' })
+  await expect(stage).toHaveValue('build')
+  await report.fill('reports/qa-ux.txt')
+  await record.click()
   await expect(page.getByText('Login screen · Build · verified')).toBeVisible()
   await expect(page.getByTestId('floor-percent')).not.toHaveText(/^0%/)
 
   await page.getByTestId('floor-signoff-open').click()
-  await page.getByLabel('Verdict').selectOption('fail')
-  await page.getByLabel('Item').selectOption({ label: 'Login screen · Build · verified' })
-  await page.getByLabel('Reason').fill('Layout still overflows')
-  await page.getByLabel(/QA or Ops report/i).fill('reports/qa-ux-fail.txt')
-  await page.getByRole('button', { name: 'Record sign-off' }).click()
-  await expect(page.getByRole('status')).toContainText('Layout still overflows')
+  await signoff.getByLabel('Verdict').selectOption('fail')
+  await item.selectOption({ label: 'Login screen · Build · verified' })
+  await signoff.getByLabel('Reason').fill('Layout still overflows')
+  await report.fill('reports/qa-ux-fail.txt')
+  await record.click()
+  await expect(page.getByTestId('floor-header').getByRole('status')).toContainText('Layout still overflows')
+  await expect(page.getByTestId('floor-ledger')).toContainText('Layout still overflows')
   const ledgerAfterFail = await page.getByTestId('floor-ledger').innerText()
   expect(ledgerAfterFail.split('Layout still overflows').length - 1).toBe(1)
 
   await page.getByTestId('floor-signoff-open').click()
-  await page.getByLabel('Verdict').selectOption('reopen')
-  await page.getByLabel('Item').selectOption({ label: 'Login screen · Build · failed' })
-  await page.getByLabel('Reason').fill('Needs another pass')
-  await page.getByLabel(/QA or Ops report/i).fill('reports/qa-ux-reopen.txt')
-  await page.getByRole('button', { name: 'Record sign-off' }).click()
+  await signoff.getByLabel('Verdict').selectOption('reopen')
+  await item.selectOption({ label: 'Login screen · Build · failed' })
+  await signoff.getByLabel('Reason').fill('Needs another pass')
+  await report.fill('reports/qa-ux-reopen.txt')
+  await record.click()
   await expect(page.getByText('Login screen · Build · open')).toBeVisible()
   await expect(page.getByTestId('floor-ledger')).toContainText('Criterion reopened')
 
@@ -171,6 +204,9 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
     .getByRole('dialog', { name: 'Floor settings' })
     .or(page.getByRole('region', { name: 'Floor settings' }))
   await expect(settings).toBeVisible()
+  await settings.getByLabel('Sections').selectOption({ label: 'Merge and release' })
+  await expect(settings.getByRole('heading', { name: 'Merge and release' })).toBeInViewport()
+  await expect(settings.getByRole('button', { name: 'Close' })).toBeInViewport()
   if (testInfo.project.name === 'desktop') {
     const covered = await page.evaluate(() => {
       const panel = document.querySelector('.hb-factory-settings-pop')
@@ -189,6 +225,8 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
     await page.keyboard.press('Escape')
     await expect(confirmHeading).toHaveCount(0)
     await expect(page.getByRole('dialog', { name: 'Floor settings' })).toBeVisible()
+    await expect(settings.getByTestId('toggle-autoMergeDevelopmentGrok').getByRole('switch')).toBeFocused()
+    // IosToggle intentionally ignores a second tap for 450 ms.
     await page.waitForTimeout(500)
     await settings.getByTestId('toggle-autoMergeDevelopmentGrok').getByRole('switch').click()
     await expect(confirmHeading).toBeVisible()
@@ -220,6 +258,8 @@ test('factory screens: create, cap, progress, ledger, settings, sign-off', async
   await expect(page.getByRole('heading', { name: 'Archive this Floor?' })).toBeVisible()
   await page.getByTestId('floor-archive-confirm').click()
   await expect(page.getByTestId('floor-restore')).toBeVisible()
+  await page.getByTestId('floor-restore').click()
+  await expect(page.getByTestId('floor-archive')).toBeVisible()
 
   const overflowFloor = await pageOverflow(page)
   expect(overflowFloor.scrollWidth).toBeLessThanOrEqual(overflowFloor.clientWidth + 1)

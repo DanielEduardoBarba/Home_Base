@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from 'react'
 import { api, wsUrl } from '../lib/api'
 import { useNotifyOptional } from '../lib/NotifyContext'
+import { ConsoleIcon } from './ConsoleIcon'
 import {
   connStateLabel,
   connectWithReconnect,
@@ -1332,7 +1333,7 @@ export function ViewTab({ embedded = false }: ViewTabProps = {}) {
 
   return (
     <div
-      className={`h-full min-h-0 flex flex-col ${
+      className={`hb-view h-full min-h-0 flex flex-col ${
         maximized ? 'hb-view-root-max' : embedded ? 'hb-view-embedded' : 'hb-with-nav'
       }`}
       style={{ minHeight: '100%' }}
@@ -1353,10 +1354,10 @@ export function ViewTab({ embedded = false }: ViewTabProps = {}) {
               </button>
             ) : (
               <div className="hb-view-toolbar-meta min-w-0">
-                <p className="text-xs font-semibold tracking-tight">
+                <p className="text-sm font-semibold tracking-tight">
                   {embedded ? 'Desktop' : 'View'}
                 </p>
-                <p className="text-[0.65rem] text-mute truncate">
+                <p className="font-mono text-[11px] text-mute truncate">
                   {wanted ? (
                     <>
                       <span className={link}>{connStateLabel(conn)}</span>
@@ -1380,7 +1381,7 @@ export function ViewTab({ embedded = false }: ViewTabProps = {}) {
                   aria-expanded={menuOpen}
                   onClick={() => setMenuOpen((o) => !o)}
                 >
-                  Menu
+                  <ConsoleIcon name="filter" /> Menu
                 </button>
                 {wanted ? (
                   <>
@@ -1399,7 +1400,7 @@ export function ViewTab({ embedded = false }: ViewTabProps = {}) {
                     </button>
                     <button
                       type="button"
-                      className="hb-btn hb-btn-ghost hb-btn-sm"
+                      className="hb-btn hb-btn-ghost hb-btn-sm text-danger"
                       onClick={disconnect}
                     >
                       Stop
@@ -1408,7 +1409,7 @@ export function ViewTab({ embedded = false }: ViewTabProps = {}) {
                 ) : (
                   <button
                     type="button"
-                    className="hb-btn hb-btn-primary hb-btn-sm"
+                    className="hb-btn hb-btn-ghost hb-btn-sm"
                     onClick={() => setWanted(true)}
                   >
                     Start
@@ -1455,21 +1456,27 @@ export function ViewTab({ embedded = false }: ViewTabProps = {}) {
       >
         {!wanted && (
           <div className="hb-view-idle">
-            <p className="text-xs text-mute">Stream this laptop’s screen</p>
-            <p className="text-[0.65rem] text-mute mt-1 max-w-[18rem]">
-              Seat desktop only — Unity Game view / WebGL live preview live on the
-              Apps WebGL port, not here.
+            <ConsoleIcon name="vision" />
+            <h2>Stream this laptop’s screen</h2>
+            <p className="text-sm text-mute mt-1 max-w-[22rem]">
+              View the desktop here. For a Unity Game view or WebGL preview, open the WebGL port in Apps.
             </p>
-            <p className="text-[0.65rem] text-mute mt-1 max-w-[16rem]">
+            <p className="text-xs text-mute mt-1">
               Touch = trackpad · Point = tap to aim · Pinch to zoom
             </p>
             <button
               type="button"
-              className="hb-btn hb-btn-primary hb-btn-sm mt-2"
+              className="hb-btn hb-btn-primary mt-3"
               onClick={() => setWanted(true)}
             >
               Start
             </button>
+          </div>
+        )}
+        {wanted && !live && (
+          <div className="hb-view-wait" role="status">
+            <ConsoleIcon name="vision" />
+            {connStateLabel(conn)}
           </div>
         )}
         <canvas ref={canvasRef} className="hb-view-canvas" />

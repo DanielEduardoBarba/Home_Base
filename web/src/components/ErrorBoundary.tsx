@@ -34,7 +34,7 @@ export class ErrorBoundary extends Component<Props, State> {
     const msg = this.state.error.message || String(this.state.error)
     return (
       <div className="hb-page min-h-[100dvh] flex flex-col items-center justify-center gap-4 text-center px-6">
-        <h1 className="text-xl font-semibold text-ink">Something went wrong</h1>
+        <h1 className="text-xl font-semibold text-text">Something went wrong</h1>
         <p className="text-sm text-mute max-w-md">{msg}</p>
         <div className="flex flex-wrap gap-2 justify-center">
           <button

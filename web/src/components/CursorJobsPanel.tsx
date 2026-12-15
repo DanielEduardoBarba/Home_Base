@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { useSceneRefresh } from '../lib/sceneRefresh'
+import { ConsoleIcon } from './ConsoleIcon'
 import { HoldButton } from './HoldButton'
 import type { CursorJobRow } from '../lib/types'
 import { RecursiveChecklistPanel, RecursiveStatusStrip } from './RecursiveRunView'
@@ -60,32 +61,32 @@ function JobCard({
   onChanged: () => void
 }) {
   return (
-    <li className="border border-line/60 rounded-[var(--radius-control)] p-2.5 space-y-2 min-w-0">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 space-y-1">
+    <li className="hb-work-job" data-status={j.status}>
+      <div className="hb-work-job-head">
+        <div className="min-w-0 space-y-1.5">
           <div className="flex items-center gap-2 text-xs flex-wrap">
             <span className="hb-apps-run-pill" data-running={isActiveJob(j) ? '1' : undefined}>
               {statusLabel(j)}
             </span>
-            {j.recursive && <span className="text-mute">recursive</span>}
-            <span className="font-mono text-mute truncate">{j.id}</span>
+            {j.recursive && <span className="hb-tag">recursive</span>}
+            <span className="font-mono text-mute truncate" title={j.id}>{j.id}</span>
           </div>
-          <p className="text-sm text-fg line-clamp-2 break-words">{j.prompt || '(no prompt)'}</p>
+          <p className="text-sm text-text line-clamp-2 break-words" title={j.prompt}>{j.prompt || '(no prompt)'}</p>
           {j.usage ? (
-            <p className="text-[11px] font-mono text-mute truncate" title={jobUsageText(j.usage)}>
+            <p className="hb-work-telemetry" title={jobUsageText(j.usage)}>
               {jobUsageText(j.usage)}
-              {j.overTokenCap ? ' · over cap' : ''}
+              {j.overTokenCap && <span className="text-warn"> · over cap</span>}
             </p>
           ) : null}
           {j.codeQuality ? (
-            <p className="text-[11px] font-mono text-mute">
+            <p className="hb-work-telemetry">
               Code quality {j.codeQuality.ok ? 'pass' : j.codeQuality.reason}
             </p>
           ) : null}
           {j.status === 'needs_you' && j.codeQuality && j.codeQuality.slop.length > 0 ? (
             <button
               type="button"
-              className="hb-btn hb-btn-ghost !min-h-8 !px-2 text-[11px]"
+              className="hb-btn hb-btn-ghost hb-work-compact"
               disabled={!!busyId}
               onClick={() => {
                 void api
@@ -101,7 +102,7 @@ function JobCard({
             </button>
           ) : null}
           {j.dismissedAt && j.dismissedBy ? (
-            <p className="text-[11px] text-mute">Dismissed by {j.dismissedBy}</p>
+            <p className="text-xs text-mute">Dismissed by {j.dismissedBy}</p>
           ) : null}
         </div>
         {isActiveJob(j) ? (
@@ -111,14 +112,14 @@ function JobCard({
             holdMs={1000}
             tone="danger"
             disabled={!!busyId}
-            className="!min-h-9 !px-3 text-xs shrink-0"
+            className="hb-work-compact"
             onConfirm={() => onCancel(j.id)}
           />
         ) : isDismissedJob(j) ? (
           <button
             type="button"
             disabled={!!busyId}
-            className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs shrink-0"
+            className="hb-btn hb-btn-ghost hb-work-compact"
             onClick={() => onUndismiss(j.id)}
           >
             {busyId === j.id ? '…' : 'Undismiss'}
@@ -127,7 +128,7 @@ function JobCard({
           <button
             type="button"
             disabled={!!busyId}
-            className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs shrink-0"
+            className="hb-btn hb-btn-ghost hb-work-compact"
             onClick={() => onDismiss(j.id)}
           >
             {busyId === j.id ? '…' : 'Dismiss'}
@@ -139,9 +140,7 @@ function JobCard({
           {isActiveJob(j) && (
             <RecursiveStatusStrip projectId={projectId} job={j} onChanged={onChanged} />
           )}
-          <div className="max-h-56 sm:max-h-72 overflow-y-auto overscroll-contain min-w-0">
-            <RecursiveChecklistPanel projectId={projectId} job={j} onChanged={onChanged} />
-          </div>
+          <RecursiveChecklistPanel projectId={projectId} job={j} onChanged={onChanged} />
         </>
       )}
     </li>
@@ -258,20 +257,16 @@ export function CursorJobsPanel({
   }
 
   return (
-    <section className="hb-surface p-3.5 sm:p-4 space-y-3 min-w-0">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="hb-label mb-0">Cursor jobs</h2>
-          <p className="text-[11px] text-mute mt-1 leading-relaxed">
-            MCP / handoff jobs for this project. Cancel kills the agent run and releases the lock.
-            Jobs whose commit already landed on the deployed build are under Past jobs.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+    <section className="hb-surface hb-work-panel hb-work-jobs">
+      <div className="hb-panel-head">
+        <h2><ConsoleIcon name="ledger" />Cursor jobs</h2>
+        <div className="hb-seg hb-work-history" role="group" aria-label="Job history">
           {past.length > 0 && (
             <button
               type="button"
-              className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs"
+              className="hb-seg-btn"
+              aria-expanded={showPast}
+              data-active={showPast}
               onClick={() => setShowPast((v) => !v)}
             >
               {showPast ? 'Hide past jobs' : `Past jobs (${past.length})`}
@@ -280,7 +275,9 @@ export function CursorJobsPanel({
           {dismissed.length > 0 && (
             <button
               type="button"
-              className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs"
+              className="hb-seg-btn"
+              aria-expanded={showDismissed}
+              data-active={showDismissed}
               onClick={() => setShowDismissed((v) => !v)}
             >
               {showDismissed ? 'Hide dismissed' : `Show dismissed (${dismissed.length})`}
@@ -288,9 +285,13 @@ export function CursorJobsPanel({
           )}
         </div>
       </div>
+      <p className="text-xs text-mute leading-relaxed">
+        MCP / handoff jobs for this project. Cancel kills the agent run and releases the lock.
+        Jobs whose commit already landed on the deployed build are under Past jobs.
+      </p>
 
       {!showingList ? (
-        <p className="text-xs text-mute">
+        <p className="hb-work-telemetry">
           {past.length || dismissed.length
             ? `No running jobs.${past.length ? ` ${past.length} past job${past.length === 1 ? '' : 's'} hidden.` : ''}${
                 dismissed.length ? ` ${dismissed.length} dismissed job${dismissed.length === 1 ? '' : 's'} hidden.` : ''
@@ -298,7 +299,7 @@ export function CursorJobsPanel({
             : 'No running jobs.'}
         </p>
       ) : (
-        <ul className="space-y-2 overflow-y-auto overscroll-contain max-h-[min(24rem,45vh)] sm:max-h-[min(32rem,55vh)] pr-0.5 -mr-0.5">
+        <ul className="hb-work-job-list space-y-3">
           {shownCurrent.map((j) => (
             <JobCard key={j.id} j={j} {...cardProps} />
           ))}
@@ -326,7 +327,9 @@ export function CursorJobsPanel({
       )}
 
       {(msg || error) && (
-        <p className={`text-xs ${error ? 'text-danger' : 'text-mute'}`}>{error || msg}</p>
+        <p className={error ? 'hb-state-error' : 'hb-work-feedback'} role={error ? 'alert' : 'status'}>
+          {error || msg}
+        </p>
       )}
     </section>
   )

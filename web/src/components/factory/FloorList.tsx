@@ -1,58 +1,80 @@
 'use client'
 
 import type { FactoryFloor } from '../../lib/factoryApi'
-import { etaLabel, stageLabel } from '../../lib/factoryView'
+import { formatStoredPercent } from '../../lib/factoryProgress'
+import { etaLabel, stageCountLabel, stageTitle } from '../../lib/factoryView'
+import { ConsoleIcon } from '../ConsoleIcon'
+import { WorkspaceDrawing } from '../WorkspaceDrawing'
 
 export function FloorList({
   floors,
   onOpen,
+  onRestore,
 }: {
   floors: FactoryFloor[]
   onOpen: (id: string) => void
+  onRestore: (id: string) => void
 }) {
   if (!floors.length) {
     return (
-      <p className="text-sm text-mute px-1" data-testid="factory-empty">
-        No Floors yet. A Floor is one product: a team, a ledger, and progress. Create one to add a Floor
-        Manager. Those bots stay out of the Bots list.
-      </p>
+      <div className="hb-factory-empty hb-empty hb-surface" data-testid="factory-empty">
+        <WorkspaceDrawing kind="factory" />
+        <h2>Start with one product</h2>
+        <p>
+          Choose <strong>New Floor</strong> and describe your idea. Your Floor Manager and team work
+          here, separate from the Bots list.
+        </p>
+      </div>
     )
   }
   return (
     <div className="hb-factory-list" data-testid="factory-floor-list">
-      <ul className="flex flex-col gap-2">
+      <ul>
         {floors.map((floor) => {
           const percent = floor.progress?.percentVerified ?? 0
           const eta = etaLabel(floor.progress?.eta)
           return (
-            <li key={floor.id}>
+            <li
+              key={floor.id}
+              className="hb-surface hb-floor-row"
+              data-archived={floor.status === 'archived'}
+            >
               <button
                 type="button"
                 data-testid="factory-floor-row"
-                className="w-full text-left hb-surface px-3 py-2 flex flex-col gap-1"
+                className="hb-floor-link"
                 onClick={() => onOpen(floor.id)}
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  {floor.blocked ? (
-                    <span className="hb-status-dot hb-status-dot--err shrink-0" aria-label="Blocked" />
-                  ) : null}
-                  <span className="font-medium truncate">{floor.name}</span>
-                  {floor.isDevcon1 ? (
-                    <span className="text-[10px] uppercase tracking-wide text-mute">DevCon1</span>
-                  ) : null}
-                  {floor.status === 'archived' ? (
-                    <span className="text-[10px] uppercase tracking-wide text-mute">Archived</span>
-                  ) : null}
+                <span className="hb-floor-symbol">
+                  <ConsoleIcon name="factory" />
                 </span>
-                <span className="text-xs text-mute" data-testid={`floor-stage-${floor.stage}`}>
-                  {stageLabel(floor.stage)}
+                <span className="min-w-0">
+                  <span className="hb-floor-name">
+                    <strong>{floor.name}</strong>
+                    {floor.isDevcon1 && <span className="hb-tag">DevCon1</span>}
+                    {floor.status === 'archived' && <span className="hb-tag">Archived</span>}
+                    {floor.blocked && (
+                      <span className="hb-tag hb-tag--danger" aria-label="Blocked">
+                        Blocked
+                      </span>
+                    )}
+                  </span>
+                  <span className="hb-floor-stage-label" data-testid={`floor-stage-${floor.stage}`}>
+                    {stageTitle(floor.stage)} · {stageCountLabel(floor.stage)}
+                  </span>
                 </span>
-                <span className="h-1.5 rounded bg-black/10 overflow-hidden" aria-hidden>
-                  <span className="block h-full bg-amber-700" style={{ width: `${Math.min(100, percent)}%` }} />
+                <span className="hb-floor-progress">
+                  <span className="flex justify-between gap-2 flex-wrap">
+                    <span data-testid="floor-percent">{formatStoredPercent(percent)} verified</span>
+                    <span className="text-mute" data-testid="floor-eta">
+                      ETA {eta}
+                    </span>
+                  </span>
+                  <span className="hb-meter" aria-hidden>
+                    <span style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
+                  </span>
                 </span>
-                <span className="text-xs text-mute flex flex-wrap gap-x-3">
-                  <span data-testid="floor-percent">{percent}%</span>
-                  <span data-testid="floor-eta">{eta}</span>
+                <span className="hb-floor-cost">
                   {floor.spend ? <span>Spend {floor.spend.tokens} tokens</span> : null}
                   {floor.spendCap && floor.spendCap.value != null ? (
                     <span>
@@ -61,7 +83,19 @@ export function FloorList({
                     </span>
                   ) : null}
                 </span>
+                <ConsoleIcon name="next" />
               </button>
+              {floor.status === 'archived' && (
+                <button
+                  type="button"
+                  className="hb-btn hb-btn-sm"
+                  data-testid="floor-restore"
+                  aria-label={`Restore ${floor.name}`}
+                  onClick={() => onRestore(floor.id)}
+                >
+                  Restore
+                </button>
+              )}
             </li>
           )
         })}

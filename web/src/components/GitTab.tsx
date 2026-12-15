@@ -5,6 +5,7 @@ import { api } from '../lib/api'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import type { Project } from '../lib/types'
 import { AccessibleDialog } from './AccessibleDialog'
+import { ConsoleIcon } from './ConsoleIcon'
 
 type GitFile = { path: string; index: string; worktree: string; status: string }
 type GitCommit = {
@@ -118,7 +119,8 @@ export function GitTab({
 
   if (!project) {
     return (
-      <div className="p-4 text-sm text-mute">
+      <div className="hb-empty h-full">
+        <ConsoleIcon name="ledger" />
         Select a project to use Git.
       </div>
     )
@@ -134,42 +136,51 @@ export function GitTab({
   ].filter(Boolean)
 
   return (
-    <div className={`h-full overflow-y-auto ${embedded ? 'p-3' : 'p-4'} space-y-3`}>
+    <div className="hb-console-page hb-work-page hb-work-scroll hb-git-page">
       {!embedded ? (
-        <h1 className="text-sm font-semibold text-text">Git · {project.name}</h1>
+        <h1 className="text-xl font-bold">Git · {project.name}</h1>
       ) : null}
 
-      {error ? (
-        <p className="text-sm text-danger leading-snug" role="alert">
-          {error}
-        </p>
-      ) : null}
-      {msg ? <p className="text-sm text-ok leading-snug">{msg}</p> : null}
+      {error ? <p className="hb-state-error" role="alert">{error}</p> : null}
+      {msg ? <p className="hb-work-feedback" role="status">{msg}</p> : null}
 
-      <section className="hb-surface p-3.5 space-y-2">
-        <div className="flex flex-wrap items-center gap-2 justify-between">
+      <section className="hb-surface hb-work-panel hb-work-summary hb-git-summary">
+        <div className="hb-work-identity">
+          <span className="hb-work-symbol">
+            <svg className="hb-glyph" aria-hidden viewBox="0 0 24 24">
+              <circle cx="7" cy="6" r="2.25" />
+              <circle cx="7" cy="18" r="2.25" />
+              <circle cx="17" cy="8" r="2.25" />
+              <path d="M7 8.25v7.5M17 10.25c0 3.5-4 3.5-8.2 6.4" />
+            </svg>
+          </span>
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-text truncate">
+            <h2 className="hb-git-branch" title={status?.branch}>
               {status?.branch || '—'}
-            </p>
-            <p className="text-xs text-mute">
-              {status
-                ? `${status.ahead} ahead · ${status.behind} behind${
-                    status.dirty ? ' · uncommitted changes' : ' · clean'
-                  }`
-                : 'Loading…'}
+            </h2>
+            <p className="hb-work-telemetry">
+              {status ? (
+                <>
+                  {status.ahead} ahead · {status.behind} behind ·{' '}
+                  <span className={status.dirty ? 'text-amber' : 'text-ok'}>
+                    {status.dirty ? 'uncommitted changes' : 'clean'}
+                  </span>
+                </>
+              ) : 'Loading…'}
             </p>
             {status?.originUrl ? (
-              <p className="text-xs text-mute font-mono truncate mt-0.5" title={status.originUrl}>
+              <p className="hb-work-telemetry truncate" title={status.originUrl}>
                 origin · {status.originUrl}
               </p>
             ) : status ? (
-              <p className="text-xs text-mute mt-0.5">No origin remote connected</p>
+              <p className="hb-work-telemetry">No origin remote connected</p>
             ) : null}
           </div>
+        </div>
+        <div className="hb-git-cluster" role="group" aria-label="Repository status">
           <button
             type="button"
-            className="hb-btn hb-btn-ghost text-xs !min-h-9"
+            className="hb-btn hb-btn-ghost"
             disabled={Boolean(busy)}
             onClick={() =>
               void run('refresh', async () => {
@@ -180,11 +191,9 @@ export function GitTab({
           >
             Refresh status
           </button>
-        </div>
-        <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            className="hb-btn text-xs !min-h-9"
+            className="hb-btn"
             disabled={Boolean(busy)}
             onClick={() =>
               void run('fetch', async () => {
@@ -195,9 +204,11 @@ export function GitTab({
           >
             Fetch
           </button>
+        </div>
+        <div className="hb-git-cluster" role="group" aria-label="Remote changes">
           <button
             type="button"
-            className="hb-btn text-xs !min-h-9"
+            className="hb-btn"
             disabled={Boolean(busy)}
             onClick={() =>
               void run('pull', async () => {
@@ -210,7 +221,7 @@ export function GitTab({
           </button>
           <button
             type="button"
-            className="hb-btn text-xs !min-h-9"
+            className="hb-btn"
             disabled={Boolean(busy)}
             onClick={() =>
               void run('push', async () => {
@@ -256,9 +267,11 @@ export function GitTab({
           >
             Push
           </button>
+        </div>
+        <div className="hb-git-cluster" role="group" aria-label="Stashed changes">
           <button
             type="button"
-            className="hb-btn hb-btn-ghost text-xs !min-h-9"
+            className="hb-btn hb-btn-ghost"
             disabled={Boolean(busy)}
             onClick={() =>
               void run('stash', async () => {
@@ -271,7 +284,7 @@ export function GitTab({
           </button>
           <button
             type="button"
-            className="hb-btn hb-btn-ghost text-xs !min-h-9"
+            className="hb-btn hb-btn-ghost"
             disabled={Boolean(busy)}
             onClick={() =>
               void run('pop', async () => {
@@ -285,8 +298,8 @@ export function GitTab({
         </div>
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2.5">
-        <h2 className="text-sm font-semibold text-text">Connect to GitHub</h2>
+      <section className="hb-surface hb-work-panel hb-git-connect" data-connected={!!status?.originUrl}>
+        <h2>Connect to GitHub</h2>
         {ghHint ? (
           <p className="text-xs text-danger leading-snug">{ghHint}</p>
         ) : null}
@@ -302,24 +315,24 @@ export function GitTab({
               needed), or create a new private repo and push.
             </p>
             <input
-              className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2 text-sm font-mono"
+              className="hb-input w-full"
+              aria-label="GitHub repository"
               placeholder="owner/repo or github.com URL"
               value={connectRepo}
               onChange={(e) => setConnectRepo(e.target.value)}
             />
-            <label className="flex items-center gap-2 text-xs text-mute">
+            <label className="hb-work-check">
               <input
                 type="checkbox"
-                className="accent-[var(--hb-accent)]"
                 checked={setUpstream}
                 onChange={(e) => setSetUpstream(e.target.checked)}
               />
               Set upstream for current branch after fetch
             </label>
-            <div className="flex flex-wrap gap-2">
+            <div className="hb-work-actions">
               <button
                 type="button"
-                className="hb-btn text-xs !min-h-9"
+                className="hb-btn hb-btn-primary"
                 disabled={Boolean(busy) || !connectRepo.trim()}
                 onClick={() =>
                   void run('gh-connect', async () => {
@@ -336,7 +349,7 @@ export function GitTab({
               </button>
               <button
                 type="button"
-                className="hb-btn hb-btn-ghost text-xs !min-h-9"
+                className="hb-btn hb-btn-ghost"
                 disabled={Boolean(busy)}
                 onClick={() => setCreateOpen(true)}
               >
@@ -347,11 +360,12 @@ export function GitTab({
         )}
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2.5">
-        <h2 className="text-sm font-semibold text-text">Switch branch</h2>
-        <div className="flex flex-wrap gap-2">
+      <section className="hb-surface hb-work-panel hb-git-cell hb-git-branches" aria-label="Branches">
+        <h2>Switch branch</h2>
+        <div className="hb-work-field-action">
           <select
-            className="flex-1 min-w-[10rem] rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2 text-sm"
+            className="hb-select"
+            aria-label="Switch branch"
             value={switchTo}
             onChange={(e) => setSwitchTo(e.target.value)}
           >
@@ -363,7 +377,7 @@ export function GitTab({
           </select>
           <button
             type="button"
-            className="hb-btn text-xs !min-h-9"
+            className="hb-btn"
             disabled={Boolean(busy) || !switchTo || switchTo === status?.branch}
             onClick={() =>
               void run('checkout', async () => {
@@ -378,26 +392,26 @@ export function GitTab({
             Switch
           </button>
         </div>
-      </section>
 
-      <section className="hb-surface p-3.5 space-y-2.5">
-        <h2 className="text-sm font-semibold text-text">New branch</h2>
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <h2>New branch</h2>
+        <div className="hb-work-field-action hb-git-new">
           <input
-            className="flex-1 rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2 text-sm"
+            className="hb-input"
+            aria-label="Branch name"
             placeholder="Branch name"
             value={newBranch}
             onChange={(e) => setNewBranch(e.target.value)}
           />
           <input
-            className="flex-1 rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2 text-sm"
+            className="hb-input"
+            aria-label="Base (optional)"
             placeholder="Base (optional)"
             value={newBase}
             onChange={(e) => setNewBase(e.target.value)}
           />
           <button
             type="button"
-            className="hb-btn text-xs !min-h-9 shrink-0"
+            className="hb-btn"
             disabled={Boolean(busy) || !newBranch.trim()}
             onClick={() =>
               void run('create', async () => {
@@ -414,13 +428,12 @@ export function GitTab({
             Create
           </button>
         </div>
-      </section>
 
-      <section className="hb-surface p-3.5 space-y-2.5">
-        <h2 className="text-sm font-semibold text-text">Merge into current</h2>
-        <div className="flex flex-wrap gap-2">
+        <h2>Merge into current</h2>
+        <div className="hb-work-field-action">
           <select
-            className="flex-1 min-w-[10rem] rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2 text-sm"
+            className="hb-select"
+            aria-label="Merge source branch"
             value={mergeFrom}
             onChange={(e) => setMergeFrom(e.target.value)}
           >
@@ -435,7 +448,7 @@ export function GitTab({
           </select>
           <button
             type="button"
-            className="hb-btn text-xs !min-h-9"
+            className="hb-btn"
             disabled={Boolean(busy) || !mergeFrom}
             onClick={() => setMergeOpen(true)}
           >
@@ -444,18 +457,22 @@ export function GitTab({
         </div>
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2.5">
-        <h2 className="text-sm font-semibold text-text">Commit</h2>
+      <section className="hb-surface hb-work-panel hb-git-cell hb-git-commit">
+        <div className="hb-panel-head">
+          <h2><ConsoleIcon name="sign" />Commit</h2>
+          <span className="text-xs text-mute">Commit stages all changes.</span>
+        </div>
         <textarea
-          className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2 text-sm min-h-[4.5rem]"
+          className="hb-input w-full"
+          aria-label="Commit message"
           placeholder="Commit message"
           value={commitMsg}
           onChange={(e) => setCommitMsg(e.target.value)}
         />
-        <div className="flex flex-wrap gap-2">
+        <div className="hb-work-actions justify-end">
           <button
             type="button"
-            className="hb-btn hb-btn-ghost text-xs !min-h-9"
+            className="hb-btn hb-btn-ghost"
             disabled={Boolean(busy)}
             onClick={() =>
               void run('stage', async () => {
@@ -468,7 +485,7 @@ export function GitTab({
           </button>
           <button
             type="button"
-            className="hb-btn text-xs !min-h-9"
+            className="hb-btn hb-btn-primary"
             disabled={Boolean(busy) || !commitMsg.trim()}
             onClick={() =>
               void run('commit', async () => {
@@ -487,36 +504,39 @@ export function GitTab({
         </div>
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2">
-        <h2 className="text-sm font-semibold text-text">Changed files</h2>
+      <section className="hb-surface hb-work-panel hb-git-cell">
+        <div className="hb-panel-head">
+          <h2><ConsoleIcon name="spec" />Changed files</h2>
+          <span className="hb-tag">{status?.files?.length ?? '—'}</span>
+        </div>
         {(status?.files || []).length === 0 ? (
           <p className="text-xs text-mute">No changes.</p>
         ) : (
-          <ul className="space-y-1 max-h-40 overflow-y-auto">
+          <ul className="hb-git-list hb-git-files">
             {status!.files.map((f) => (
-              <li
-                key={f.path}
-                className="text-xs font-mono text-text flex gap-2"
-              >
-                <span className="text-mute w-6 shrink-0">{f.status}</span>
-                <span className="truncate">{f.path}</span>
+              <li key={f.path}>
+                <span className="text-amber whitespace-pre">{f.status}</span>
+                <span>{f.path}</span>
               </li>
             ))}
           </ul>
         )}
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2">
-        <h2 className="text-sm font-semibold text-text">Recent commits</h2>
+      <section className="hb-surface hb-work-panel hb-git-cell">
+        <div className="hb-panel-head">
+          <h2><ConsoleIcon name="ledger" />Recent commits</h2>
+          <span className="hb-tag">{status?.commits?.length ?? '—'}</span>
+        </div>
         {(status?.commits || []).length === 0 ? (
           <p className="text-xs text-mute">No commits.</p>
         ) : (
-          <ul className="space-y-1.5 max-h-48 overflow-y-auto">
+          <ul className="hb-git-list">
             {status!.commits.map((c) => (
-              <li key={c.hash} className="text-xs leading-snug">
-                <span className="font-mono text-mute">{c.short}</span>{' '}
+              <li key={c.hash}>
+                <span className="font-mono text-accent" title={c.hash}>{c.short}</span>{' '}
                 <span className="text-text">{c.subject}</span>
-                <span className="block text-mute">
+                <span className="block text-mute text-xs">
                   {c.author} · {c.date}
                 </span>
               </li>
@@ -537,24 +557,24 @@ export function GitTab({
             the current branch (never force). Private by default.
           </p>
           <input
-            className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2 text-sm font-mono"
+            className="hb-input w-full"
+            aria-label="Repository name"
             placeholder="Repository name"
             value={createName}
             onChange={(e) => setCreateName(e.target.value)}
           />
-          <label className="flex items-center gap-2 text-xs text-mute">
+          <label className="hb-work-check">
             <input
               type="checkbox"
-              className="accent-[var(--hb-accent)]"
               checked={createPublic}
               onChange={(e) => setCreatePublic(e.target.checked)}
             />
             Public repository
           </label>
-          <div className="flex gap-2 justify-end">
+          <div className="hb-work-actions justify-end">
             <button
               type="button"
-              className="hb-btn hb-btn-ghost text-xs !min-h-9"
+              className="hb-btn hb-btn-ghost"
               data-dialog-cancel
               onClick={() => setCreateOpen(false)}
             >
@@ -562,7 +582,7 @@ export function GitTab({
             </button>
             <button
               type="button"
-              className="hb-btn text-xs !min-h-9"
+              className="hb-btn hb-btn-primary"
               data-dialog-confirm
               onClick={() => {
                 setCreateOpen(false)
@@ -596,10 +616,10 @@ export function GitTab({
           Push <strong className="font-semibold text-text">{pushWarnBranch || '—'}</strong>?
           Cancel to stop.
         </p>
-        <div className="flex gap-2 justify-end mt-3">
+        <div className="hb-work-actions justify-end mt-3">
           <button
             type="button"
-            className="hb-btn hb-btn-ghost text-xs !min-h-9"
+            className="hb-btn hb-btn-ghost"
             data-dialog-cancel
             onClick={() => setPushWarnOpen(false)}
           >
@@ -607,7 +627,7 @@ export function GitTab({
           </button>
           <button
             type="button"
-            className="hb-btn text-xs !min-h-9"
+            className="hb-btn hb-btn-warn"
             data-dialog-confirm
             onClick={() => {
               const branch = pushWarnBranch
@@ -638,10 +658,10 @@ export function GitTab({
           <strong className="font-semibold">{status?.branch || 'current'}</strong>?
           Conflicts abort automatically.
         </p>
-        <div className="flex gap-2 justify-end">
+        <div className="hb-work-actions justify-end">
           <button
             type="button"
-            className="hb-btn hb-btn-ghost text-xs !min-h-9"
+            className="hb-btn hb-btn-ghost"
             data-dialog-cancel
             onClick={() => setMergeOpen(false)}
           >
@@ -649,7 +669,7 @@ export function GitTab({
           </button>
           <button
             type="button"
-            className="hb-btn text-xs !min-h-9"
+            className="hb-btn hb-btn-primary"
             data-dialog-confirm
             onClick={() => {
               const source = mergeFrom

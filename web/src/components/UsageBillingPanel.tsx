@@ -5,6 +5,7 @@ import { api } from '../lib/api'
 import { fetchUsagePause, putUsagePause } from '../lib/factoryApi'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import { AccessibleDialog } from './AccessibleDialog'
+import { ConsoleIcon } from './ConsoleIcon'
 
 const PLANS = [
   { tier: 'pro' as const, name: 'Pro', price: '$20/mo', rank: 1 },
@@ -38,24 +39,21 @@ function planTier(name: string | null | undefined): PlanTier | null {
 }
 
 function MeterRow({ meter }: { meter: Meter }) {
-  const shown = meter.percent == null ? '—' : `${meter.percent}% used`
+  const shown = meter.percent == null ? 'Unknown' : `${meter.percent}% used`
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-baseline justify-between gap-3 text-sm">
-        <span className="min-w-0">
-          {meter.label}
-          {meter.label === 'Cursor Models' ? (
-            <span className="text-mute"> · Includes Cursor Grok and Composer</span>
-          ) : null}
-        </span>
-        <span className="tabular-nums shrink-0 text-mute">{shown}</span>
+    <div className="hb-usage-meter" data-full={meter.percent != null && meter.percent >= 100}>
+      <div className="hb-panel-head text-sm">
+        <span>{meter.label}</span>
+        <strong>{shown}</strong>
       </div>
-      <div className="h-1.5 rounded-full bg-line overflow-hidden">
-        <div
-          className="h-full rounded-full bg-accent"
-          style={{ width: `${Math.max(0, Math.min(100, meter.width))}%` }}
-        />
+      <div className="hb-meter" aria-hidden>
+        {meter.percent != null && (
+          <span style={{ width: `${Math.max(0, Math.min(100, meter.width))}%` }} />
+        )}
       </div>
+      {meter.label === 'Cursor Models' && (
+        <p className="text-xs text-mute">Includes Cursor Grok and Composer</p>
+      )}
       {meter.detail ? <p className="text-xs text-mute leading-snug">{meter.detail}</p> : null}
     </div>
   )
@@ -184,148 +182,147 @@ export function UsageBillingPanel() {
         ? "Requests stop at this limit. Overage from requests already running isn't billed unless the limit is raised this billing cycle."
         : 'On-demand spending is currently disabled'
 
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-end">
+  const pauseControl = (
+    <section className="hb-surface hb-usage-card hb-usage-pause" data-testid="usage-pause-setting">
+      <h3>Factory usage pause</h3>
+      <p className="text-sm text-mute leading-relaxed">
+        At or above this share of included usage, starting a Floor needs your approval. The default
+        is 40%. MCP cannot change this setting.
+      </p>
+      {pauseUnknown ? (
+        <div className="space-y-1" data-testid="usage-pause-unknown">
+          <p className="text-sm text-amber font-medium" data-testid="usage-pause-status">
+            UNKNOWN
+          </p>
+          <p className="text-xs text-mute" data-testid="usage-pause-note">
+            {pauseNote || 'file unreadable'}
+          </p>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="number"
+          aria-label="Factory usage pause percent"
+          min={1}
+          max={100}
+          className="hb-input w-20"
+          value={pausePercent}
+          disabled={pauseBusy}
+          data-testid="usage-pause-percent"
+          onChange={(e) => setPausePercent(e.target.value)}
+        />
+        <span className="text-sm text-mute">%</span>
         <button
           type="button"
-          className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs"
-          disabled={busy}
-          onClick={() => void load(true)}
+          className="hb-btn hb-btn-ghost"
+          disabled={pauseBusy}
+          data-testid="usage-pause-save"
+          onClick={() => {
+            setPauseBusy(true)
+            setPauseMsg('')
+            void putUsagePause(Number(pausePercent))
+              .then((res) => {
+                setPauseUnknown(false)
+                setPauseNote('')
+                setPausePercent(String(res.percent))
+                setPauseMsg(`Saved · pause at ${res.percent}%`)
+              })
+              .catch((e: unknown) => {
+                setPauseMsg(e instanceof Error ? e.message : 'Could not save')
+              })
+              .finally(() => setPauseBusy(false))
+          }}
         >
-          {busy ? '…' : 'Refresh'}
+          Save
         </button>
       </div>
-
-      {error ? <p className="text-sm text-danger">{error}</p> : null}
-
-      <section className="hb-surface p-4 space-y-2" data-testid="usage-pause-setting">
-        <p className="text-[11px] uppercase tracking-wide text-mute">Factory usage pause</p>
-        <p className="text-sm text-mute">
-          Floor start waits on Dan when included usage is at or above this percent (default 40).
-          Not settable via MCP.
+      {pauseMsg ? (
+        <p className="text-xs text-mute" role="status">
+          {pauseMsg}
         </p>
-        {pauseUnknown ? (
-          <div className="space-y-1" data-testid="usage-pause-unknown">
-            <p className="text-sm font-medium" data-testid="usage-pause-status">
-              UNKNOWN
-            </p>
-            <p className="text-xs text-mute" data-testid="usage-pause-note">
-              {pauseNote || 'file unreadable'}
-            </p>
-          </div>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="number"
-            min={1}
-            max={100}
-            className="hb-input w-20"
-            value={pausePercent}
-            disabled={pauseBusy}
-            data-testid="usage-pause-percent"
-              onChange={(e) => setPausePercent(e.target.value)}
-          />
-          <span className="text-sm text-mute">%</span>
-          <button
-            type="button"
-            className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-sm"
-            disabled={pauseBusy}
-            data-testid="usage-pause-save"
-            onClick={() => {
-              setPauseBusy(true)
-              setPauseMsg('')
-                void putUsagePause(Number(pausePercent))
-                .then((res) => {
-                  setPauseUnknown(false)
-                  setPauseNote('')
-                  setPausePercent(String(res.percent))
-                  setPauseMsg(`Saved · pause at ${res.percent}%`)
-                })
-                .catch((e: unknown) => {
-                  setPauseMsg(e instanceof Error ? e.message : 'Could not save')
-                })
-                .finally(() => setPauseBusy(false))
-            }}
-          >
-            Save
-          </button>
-        </div>
-        {pauseMsg ? <p className="text-xs text-mute">{pauseMsg}</p> : null}
-      </section>
+      ) : null}
+    </section>
+  )
 
-      <section className="hb-surface p-4 space-y-2">
-        <p className="text-[11px] uppercase tracking-wide text-mute">Current plan</p>
-        <div className="flex items-baseline justify-between gap-3">
-          <h2 className="text-xl font-semibold tracking-tight">
-            {spending?.planName || (busy ? 'Loading…' : 'Spending')}
-          </h2>
-          {spending?.price ? <p className="text-sm text-mute">{spending.price}</p> : null}
-        </div>
-        {planReset ? <p className="text-sm text-mute">{planReset}</p> : null}
-        {spending?.ok ? (
+  return (
+    <div className="hb-usage">
+      {error && !planOpen && (
+        <p className="hb-state-error" role="alert">
+          {error}
+        </p>
+      )}
+      <section className="hb-surface hb-usage-card hb-usage-plan">
+        <div className="hb-panel-head">
+          <p className="hb-label">Current plan</p>
           <button
             type="button"
-            className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-sm"
-            onClick={() => {
-              if (currentTier) setPlanPick(currentTier)
-              setPlanOpen(true)
-            }}
+            className="hb-back-link"
+            disabled={busy}
+            onClick={() => void load(true)}
           >
-            Adjust Plan
+            <ConsoleIcon name="refresh" /> {busy ? 'Refreshing…' : 'Refresh'}
           </button>
-        ) : null}
+        </div>
+        <div className="hb-panel-head">
+          <div className="space-y-1">
+            <h2>
+              {spending?.planName || (busy ? 'Loading…' : 'Plan unavailable')}
+              {spending?.price && <span>{spending.price}</span>}
+            </h2>
+            {planReset && <p className="text-sm text-mute">{planReset}</p>}
+          </div>
+          {spending?.ok && (
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost"
+              onClick={() => {
+                if (currentTier) setPlanPick(currentTier)
+                setPlanOpen(true)
+              }}
+            >
+              Adjust Plan
+            </button>
+          )}
+        </div>
       </section>
 
       {spending?.ok ? (
         <>
-          <section className="space-y-2">
-            <h3 className="text-sm font-semibold px-0.5">
-              Included in {spending.planName || 'plan'}
-            </h3>
-            <div className="hb-surface p-4 space-y-4">
-              <MeterRow meter={spending.cursorModels} />
-              <MeterRow meter={spending.otherModels} />
-            </div>
+          <section className="hb-surface hb-usage-card hb-usage-included">
+            <h3>Included in {spending.planName || 'plan'}</h3>
+            <MeterRow meter={spending.cursorModels} />
+            <MeterRow meter={spending.otherModels} />
           </section>
 
           {grok ? (
-            <section className="space-y-2">
-              <div className="px-0.5">
-                <h3 className="text-sm font-semibold">Grok Bot</h3>
+            <section className="hb-surface hb-usage-card hb-usage-weekly">
+              <div>
+                <h3>Grok Bot</h3>
                 {grok.includedLabel ? (
                   <p className="text-xs text-mute mt-0.5">{grok.includedLabel}</p>
                 ) : null}
               </div>
-              <div className="hb-surface p-4 space-y-1.5">
-                <div className="flex items-baseline justify-between gap-3 text-sm">
-                  <span>Weekly usage</span>
-                  <span className="tabular-nums text-mute">
-                    {grok.percent == null ? '—' : `${grok.percent}% used`}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-line overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-accent"
-                    style={{ width: `${Math.max(0, Math.min(100, grok.width))}%` }}
-                  />
-                </div>
-                {grokReset ? <p className="text-xs text-mute">{grokReset}</p> : null}
-                <p className="text-xs text-mute leading-snug">
-                  Grok Bot pauses at the limit until it resets. Set an on-demand limit to keep going.
-                </p>
-              </div>
+              <MeterRow
+                meter={{
+                  label: 'Weekly usage',
+                  percent: grok.percent,
+                  width: grok.width,
+                  detail: grokReset,
+                }}
+              />
+              <p className="text-sm text-mute leading-relaxed">
+                Grok Bot pauses at the limit until it resets. Set an on-demand limit to keep going.
+              </p>
             </section>
           ) : null}
 
-          <section className="space-y-2">
-            <h3 className="text-sm font-semibold px-0.5">On-Demand Usage</h3>
-            <div className="hb-surface p-4 space-y-3">
+          <section className="hb-surface hb-usage-card">
+            <h3>On-Demand Usage</h3>
+            <div className="space-y-3">
               <div>
-                <p className="text-sm">On-Demand Spending</p>
-                <p className="text-xs text-mute leading-snug mt-0.5">{limitHint}</p>
+                <p className="text-sm text-mute leading-relaxed">{limitHint}</p>
               </div>
-              <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <label className="text-xs text-mute sr-only" htmlFor="hb-ondemand-mode">
                   Monthly limit
                 </label>
@@ -339,7 +336,8 @@ export function UsageBillingPanel() {
                     const next = e.target.value as LimitMode
                     setLimitMode(next)
                     setLimitMsg('')
-                    if (next === 'fixed' && (!limitDollars || limitDollars === '0')) setLimitDollars('50')
+                    if (next === 'fixed' && (!limitDollars || limitDollars === '0'))
+                      setLimitDollars('50')
                   }}
                 >
                   <option value="fixed">Fixed</option>
@@ -352,7 +350,7 @@ export function UsageBillingPanel() {
                     min={1}
                     max={100000}
                     aria-label="Monthly limit amount"
-                    className="w-24 rounded-[var(--radius-control)] border border-line bg-panel-2 px-2 py-2 text-sm tabular-nums"
+                    className="hb-input w-24 tabular-nums"
                     value={limitDollars}
                     disabled={limitBusy}
                     onChange={(e) => {
@@ -363,7 +361,7 @@ export function UsageBillingPanel() {
                 ) : null}
                 <button
                   type="button"
-                  className="hb-btn hb-btn-primary !min-h-9 !px-3 text-sm"
+                  className="hb-btn hb-btn-primary"
                   disabled={limitBusy}
                   onClick={() => void saveLimit()}
                 >
@@ -371,11 +369,16 @@ export function UsageBillingPanel() {
                 </button>
               </div>
               <p className="text-xs text-mute">Set a fixed amount or make it unlimited.</p>
-              {limitMsg ? <p className="text-xs text-sky">{limitMsg}</p> : null}
+              {limitMsg ? (
+                <p className="text-xs text-sky" role="status">
+                  {limitMsg}
+                </p>
+              ) : null}
             </div>
           </section>
         </>
       ) : null}
+      {pauseControl}
 
       <AccessibleDialog
         open={planOpen}
@@ -385,6 +388,11 @@ export function UsageBillingPanel() {
         title="Adjust plan"
         panelClassName="w-full max-w-md hb-surface p-4 space-y-3 shadow-xl"
       >
+        {error && (
+          <p className="hb-state-error" role="alert">
+            {error}
+          </p>
+        )}
         <div className="space-y-2">
           {PLANS.map((plan) => {
             const selected = planPick === plan.tier
@@ -393,6 +401,7 @@ export function UsageBillingPanel() {
               <button
                 key={plan.tier}
                 type="button"
+                aria-pressed={selected}
                 className={`w-full rounded-[var(--radius-control)] border px-3 py-2.5 text-left ${
                   selected ? 'border-accent bg-accent/10' : 'border-line bg-panel-2'
                 }`}

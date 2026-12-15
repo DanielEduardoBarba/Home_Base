@@ -12,6 +12,7 @@ export function StatusChip({
   cursorRunning,
   version,
   backup,
+  showHost = false,
 }: {
   hostLabel: string
   hostLink: HostLink
@@ -21,6 +22,7 @@ export function StatusChip({
   cursorRunning: boolean
   version: string
   backup: boolean
+  showHost?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -47,7 +49,12 @@ export function StatusChip({
   const tone = hostLink === 'live' ? 'ok' : hostLink === 'reconnecting' ? 'warn' : 'err'
 
   return (
-    <div className="hb-status-chip-wrap" ref={rootRef}>
+    <div className="hb-status-chip-wrap" ref={rootRef} data-host={showHost}>
+      {showHost && (
+        <span className="sr-only" role="status" aria-live="polite">
+          {hostLabel} · {linkLabel}{vpnActive !== null && ` · VPN ${vpnActive ? 'up' : 'down'}`}
+        </span>
+      )}
       <button
         type="button"
         className="hb-status-chip"
@@ -57,11 +64,12 @@ export function StatusChip({
         aria-label={`Connection: ${linkLabel}. Tap for details`}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className={`hb-status-dot hb-status-dot--${tone}`} />
+        {showHost && <span className="hb-status-host truncate" title={hostLabel}>{hostLabel}</span>}
+        <span className={`hb-status-dot hb-status-dot--${tone}`} aria-hidden />
         <span className="hb-status-chip-label">{linkLabel}</span>
         {vpnActive !== null && (
           <span className="hb-status-chip-vpn" data-up={vpnActive ? '1' : '0'}>
-            VPN
+            VPN{showHost && (vpnActive ? ' up' : ' down')}
           </span>
         )}
       </button>

@@ -1,5 +1,7 @@
 'use client'
 
+import { useState } from 'react'
+import { ConsoleIcon } from '../ConsoleIcon'
 import { FACTORY_STAGES, stageTitle } from '../../lib/factoryView'
 import {
   LEDGER_FILTER_KINDS,
@@ -23,10 +25,25 @@ export function LedgerPanel({
   actor: string
   onChange: (next: { kind: string; stage: string; actor: string }) => void
 }) {
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const filters = [kind, stage, actor].filter(Boolean).length
   return (
-    <section className="min-w-0 max-w-full" aria-label="Ledger">
-      <h3 className="text-sm font-medium mb-1">Ledger</h3>
-      <div className="flex flex-wrap gap-2 mb-2">
+    <section className="hb-surface hb-floor-panel" aria-label="Ledger" id="floor-log" tabIndex={-1}>
+      <div className="hb-panel-head">
+        <h2>
+          Ledger <span className="hb-tag">{entries.length}</span>
+        </h2>
+        <button
+          type="button"
+          className="hb-btn hb-btn-sm"
+          aria-expanded={filtersOpen}
+          aria-controls="floor-ledger-filters"
+          onClick={() => setFiltersOpen((v) => !v)}
+        >
+          <ConsoleIcon name="filter" /> Filters{filters > 0 && ` (${filters})`}
+        </button>
+      </div>
+      <div className="hb-ledger-filters" id="floor-ledger-filters" hidden={!filtersOpen}>
         <select
           className="hb-input text-sm max-w-full"
           aria-label="Filter by kind"
@@ -64,40 +81,51 @@ export function LedgerPanel({
           <option value="bot">bot</option>
           <option value="system">system</option>
         </select>
+        <button
+          type="button"
+          className="hb-btn"
+          disabled={!filters}
+          onClick={() => onChange({ kind: '', stage: '', actor: '' })}
+        >
+          Reset filters
+        </button>
       </div>
-      <div className="hb-factory-ledger" data-testid="floor-ledger">
+      <div
+        className="hb-factory-ledger"
+        data-testid="floor-ledger"
+        tabIndex={0}
+        role="region"
+        aria-label="Ledger entries"
+      >
         {entries.length ? (
-          <ul className="flex flex-col gap-2">
+          <ul>
             {entries.map((entry, index) => {
               const row = ledgerRowView(entry)
               const showNote = ledgerShowsNote(entries, index)
               return (
-                <li key={entry.id} id={`ledger-${entry.id}`} data-testid="floor-ledger-row" className="text-xs break-words min-w-0">
+                <li key={entry.id} id={`ledger-${entry.id}`} data-testid="floor-ledger-row">
                   <p>
-                    <a className="underline underline-offset-2" href={`#ledger-${entry.id}`}>
-                      {ledgerKindLabel(row.kind)}
-                    </a>
+                    <a href={`#ledger-${entry.id}`}>{ledgerKindLabel(row.kind)}</a>
                     {row.stage ? ` · ${stageTitle(row.stage)}` : ''}
                   </p>
-                  <p className="text-mute">
-                    {row.actor} · <time dateTime={row.time}>{ledgerTimeLabel(entry.ts)}</time>
-                  </p>
-                  {showNote && row.note ? <p className="break-words">{row.note}</p> : null}
-                  {row.evidence.length ? (
-                    <ul>
+                  <span className="text-mute">{row.actor}</span>
+                  <time dateTime={row.time}>{ledgerTimeLabel(entry.ts)}</time>
+                  {showNote && row.note ? <p className="hb-ledger-note">{row.note}</p> : null}
+                  {row.evidence.length > 0 && (
+                    <ul className="hb-ledger-note font-mono text-xs">
                       {row.evidence.map((ref) => (
-                        <li key={ref} className="break-all">
-                          {ref}
-                        </li>
+                        <li key={ref}>{ref}</li>
                       ))}
                     </ul>
-                  ) : null}
+                  )}
                 </li>
               )
             })}
           </ul>
         ) : (
-          <p className="text-sm text-mute">No ledger rows.</p>
+          <p className="text-sm text-mute">
+            {filters ? 'No entries match these filters.' : 'No ledger rows.'}
+          </p>
         )}
       </div>
     </section>

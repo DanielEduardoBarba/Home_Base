@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { api, wsUrl } from '../lib/api'
+import { useAccessibleDialog } from '../lib/useAccessibleDialog'
 import {
   connectWithReconnect,
   type WsReconnectHandle,
@@ -64,6 +65,14 @@ export function BrowserDock() {
   const typeInputRef = useRef<HTMLTextAreaElement | null>(null)
   const frameBlobRef = useRef<string | null>(null)
   const handleRef = useRef<WsReconnectHandle | null>(null)
+  const { ref: fullscreenRef, dialogProps: fullscreenProps } = useAccessibleDialog({
+    open: status.running && viewMode === 'fullscreen',
+    label: 'Isolated Chrome fullscreen',
+    onClose: () => {
+      if (typeOverlay) setTypeOverlay(false)
+      else setViewMode('inline')
+    },
+  })
 
   useEffect(() => {
     let cancelled = false
@@ -159,30 +168,19 @@ export function BrowserDock() {
   }, [])
 
   useEffect(() => {
-    if (viewMode !== 'fullscreen') return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (typeOverlay) {
-          setTypeOverlay(false)
-          return
-        }
-        setViewMode('inline')
-      }
-    }
-    window.addEventListener('keydown', onKey)
+    if (!status.running || viewMode !== 'fullscreen') return
     const prev = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     return () => {
-      window.removeEventListener('keydown', onKey)
       document.body.style.overflow = prev
     }
-  }, [viewMode, typeOverlay])
+  }, [viewMode, status.running])
 
   useEffect(() => {
     if (!typeOverlay) return
     const t = window.setTimeout(() => typeInputRef.current?.focus(), 40)
     return () => window.clearTimeout(t)
-  }, [typeOverlay])
+  }, [typeOverlay, viewMode])
 
   if (!status.running) return null
 
@@ -294,10 +292,10 @@ export function BrowserDock() {
     'focused field'
 
   const actions = (
-    <div className="flex items-center gap-1.5 shrink-0">
+    <div className="hb-browser-actions">
       <button
         type="button"
-        className="hb-btn hb-btn-ghost !min-h-7 !px-2 text-[11px]"
+        className="hb-btn hb-btn-ghost hb-btn-sm"
         onClick={() => setViewMode((m) => (m === 'fullscreen' ? 'inline' : 'fullscreen'))}
         title={viewMode === 'fullscreen' ? 'Exit fullscreen (Esc)' : 'Fullscreen preview'}
       >
@@ -307,7 +305,7 @@ export function BrowserDock() {
         <button
           type="button"
           disabled={busy}
-          className="hb-btn hb-btn-ghost !min-h-7 !px-2 text-[11px] disabled:opacity-40"
+          className={`hb-btn hb-btn-sm ${human ? 'hb-btn-primary' : 'hb-btn-ghost'}`}
           onClick={() => void toggleControl()}
           title="Who drives input — does not change view size"
         >
@@ -318,11 +316,11 @@ export function BrowserDock() {
   )
 
   const meta = (
-    <div className="min-w-0 flex-1">
-      <div className="text-[11px] font-semibold text-text truncate">
-        Isolated Chrome · {controllerLabel(status)}
+    <div className="hb-browser-meta">
+      <div className="text-xs font-semibold text-text">
+        Isolated Chrome · <span className={human ? 'text-amber' : 'text-sky'}>{controllerLabel(status)}</span>
       </div>
-      <div className="text-[10px] text-mute truncate">
+      <div className="text-[11px] font-mono text-mute truncate" title={status.url || 'about:blank'}>
         {status.url || 'about:blank'}
         {displayHint(status) ? ` · ${displayHint(status)}` : ''}
       </div>
@@ -361,6 +359,7 @@ export function BrowserDock() {
           }
         }}
         rows={typeOverlay ? 3 : 1}
+        aria-label={`Type into ${fieldLabel}`}
         placeholder="Text inserts into the Chrome field (Enter = insert)"
         className="w-full rounded-lg bg-panel border border-line px-2 py-1.5 text-[12px] outline-none focus:border-accent resize-y min-h-[2rem]"
         autoComplete="off"
@@ -414,12 +413,7 @@ export function BrowserDock() {
   const fullscreen =
     viewMode === 'fullscreen' && typeof document !== 'undefined'
       ? createPortal(
-          <div
-            className="hb-browser-fs"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Isolated Chrome fullscreen"
-          >
+          <div ref={fullscreenRef} {...fullscreenProps} className="hb-browser-fs">
             <div className="hb-browser-fs-bar">
               {meta}
               {actions}
@@ -455,11 +449,11 @@ export function BrowserDock() {
 
   return (
     <>
-      <div className="hb-browser-inline hb-chat-enter mr-4">
-        <div className="flex items-center gap-2 px-2.5 py-1.5 min-w-0">
+      <div className="hb-browser-inline hb-chat-enter">
+        <div className="hb-browser-bar">
           <button
             type="button"
-            className="text-[10px] uppercase tracking-wide text-mute shrink-0"
+            className="hb-back-link"
             onClick={() => setCollapsed((c) => !c)}
             aria-expanded={!collapsed}
           >
@@ -511,7 +505,7 @@ export function BrowserDock() {
               )}
             </div>
             {feedback}
-            {typeCard}
+            {viewMode === 'inline' && typeCard}
             {!human && (
               <p className="text-[10px] text-mute m-0">
                 Tap preview or Fullscreen to enlarge. Take control → click a field → type card.

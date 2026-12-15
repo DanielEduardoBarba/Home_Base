@@ -11,24 +11,16 @@ import type { ActionDef, Project } from '../lib/types'
 import { useServerIdentity } from '../lib/serverIdentity'
 import { AddProjectWizard, type AddProjectResult } from './AddProjectWizard'
 import { BrandTitle } from './BrandTitle'
+import { ConsoleIcon } from './ConsoleIcon'
 import { HoldButton } from './HoldButton'
 import { useAccessibleDialog } from '../lib/useAccessibleDialog'
 import { IconBtn } from './IconBtn'
 import { ProjectSelect } from './ProjectSelect'
+import { WorkspaceDrawing } from './WorkspaceDrawing'
 import { CursorJobsPanel } from './CursorJobsPanel'
 import { WebhookHealthPanel } from './WebhookHealthPanel'
 import { SelfQaPanel } from './SelfQaPanel'
 import { WebGLPreview } from './WebGLPreview'
-
-function Dot({ up }: { up?: boolean }) {
-  return (
-    <span
-      className={`inline-block w-2 h-2 rounded-full ${
-        up ? 'bg-ok' : 'bg-line border border-mute/35'
-      }`}
-    />
-  )
-}
 
 function portUp(p: { up?: boolean; listening?: boolean }): boolean {
   return Boolean(p.up ?? p.listening)
@@ -298,24 +290,30 @@ export function AppsTab({
     }
   }
 
+  const pageClass = `hb-console-page hb-work-page hb-apps-page${embedded ? '' : ' hb-apps-standalone hb-enter'}`
+  const brand = !embedded && (
+    <header>
+      <div className="hb-brand-rule" />
+      <h1 className="font-display text-2xl md:text-3xl font-extrabold tracking-tight">
+        <BrandTitle name={displayName} />
+      </h1>
+    </header>
+  )
+
   if (!projects.length) {
     return (
-      <div className={`hb-page space-y-4 hb-enter ${embedded ? '!pt-3' : ''}`}>
-        {!embedded && (
-          <header>
-            <div className="hb-brand-rule" />
-            <h1 className="font-display text-2xl md:text-3xl font-extrabold tracking-tight">
-              <BrandTitle name={displayName} />
-            </h1>
-          </header>
-        )}
-        <section className="hb-surface p-4 space-y-3">
-          <p className="text-sm text-mute">No apps yet. Add your first project.</p>
+      <div className={pageClass}>
+        {brand}
+        <section className="hb-surface hb-empty hb-work-empty">
+          <WorkspaceDrawing kind="work" />
+          <h2 className="hb-empty-title">No apps yet.</h2>
+          <p>Add your first project.</p>
           <button
             type="button"
-            className="hb-btn hb-btn-primary w-full !min-h-11"
+            className="hb-btn hb-btn-primary mt-2"
             onClick={() => setAddOpen(true)}
           >
+            <ConsoleIcon name="add" />
             New workspace
           </button>
         </section>
@@ -335,58 +333,37 @@ export function AppsTab({
   const portCount = project.ports.length
 
   return (
-    <div className={`hb-page space-y-4 hb-enter ${embedded ? '!pt-3' : ''}`}>
-      {!embedded && (
-        <header>
-          <div className="hb-brand-rule" />
-          <h1 className="font-display text-2xl md:text-3xl font-extrabold tracking-tight">
-            <BrandTitle name={displayName} />
-          </h1>
-        </header>
-      )}
+    <div className={pageClass}>
+      {brand}
 
-      <section className="hb-surface p-3.5 sm:p-4 space-y-3">
-        {!embedded && (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-2">
+      <section className="hb-surface hb-work-panel hb-work-summary hb-apps-console">
+        <div className="hb-apps-head">
+          {embedded ? (
+            <div className="hb-work-identity">
+              <span className="hb-work-symbol"><ConsoleIcon name="work" /></span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h1 className="hb-apps-head-name truncate" title={project.name}>{project.name}</h1>
+                  <span className="hb-apps-run-pill" data-running={running ? '1' : '0'}>
+                    <span className={`hb-status-dot${running ? ' hb-status-dot--ok' : ''}`} aria-hidden />
+                    {running ? 'Running' : 'Idle'}
+                  </span>
+                </div>
+                <p className="hb-apps-head-path truncate" title={project.path}>{project.path}</p>
+              </div>
+            </div>
+          ) : (
+            <div className="min-w-0 space-y-1">
               <span className="hb-label">App</span>
-              <div className="flex items-center gap-1.5">
-                {project.id !== 'homebase' && (
-                  <HoldButton
-                    label={busy === 'Remove' ? '…' : 'Remove'}
-                    holdLabel="Hold…"
-                    holdMs={1200}
-                    tone="danger"
-                    disabled={!!busy}
-                    className="!min-h-9 !px-3 text-xs shrink-0"
-                    title="Hold to remove app from Home Base (keeps files on disk)"
-                    onConfirm={() => void doRemove()}
-                  />
-                )}
-                <IconBtn label="New workspace" onClick={() => setAddOpen(true)} className="!w-9 !h-9" />
-              </div>
+              <ProjectSelect
+                projects={projects}
+                selectedId={project.id}
+                onSelect={onSelect}
+                className="w-full"
+              />
             </div>
-            <ProjectSelect
-              projects={projects}
-              selectedId={project.id}
-              onSelect={onSelect}
-              className="w-full !min-h-10 !py-2 text-sm"
-            />
-          </div>
-        )}
-        {embedded && (
-          <div className="hb-apps-head">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="hb-apps-head-name truncate">{project.name}</h2>
-                <span className="hb-apps-run-pill" data-running={running ? '1' : '0'}>
-                  {running ? 'Running' : 'Idle'}
-                </span>
-              </div>
-              <p className="hb-apps-head-path truncate" title={project.path}>
-                {project.path}
-              </p>
-            </div>
+          )}
+          <div className="hb-apps-manage">
             {project.id !== 'homebase' && (
               <HoldButton
                 label={busy === 'Remove' ? '…' : 'Remove'}
@@ -394,23 +371,236 @@ export function AppsTab({
                 holdMs={1200}
                 tone="danger"
                 disabled={!!busy}
-                className="!min-h-9 !px-3 text-xs shrink-0"
+                className="hb-work-compact"
                 title="Hold to remove app from Home Base (keeps files on disk)"
                 onConfirm={() => void doRemove()}
               />
             )}
+            {!embedded && <IconBtn label="New workspace" onClick={() => setAddOpen(true)} />}
+          </div>
+          {!!portCount && (
+            <div className="hb-apps-ports" role="group" aria-label="Project ports">
+              {(
+                project.portsStatus ||
+                project.ports.map((p) => ({
+                  id: p.id,
+                  label: p.label,
+                  port: p.port,
+                  up: false,
+                }))
+              ).map((ps) => {
+                // Same host the SPA was loaded from (VPN/LAN), not localhost.
+                // Use a button (not <a target=_blank>): on iPhone/PWA an <a> can
+                // same-tab navigate + pagehide → App PIN lock ("UI crashed").
+                const href = `${location.protocol}//${location.hostname}:${ps.port}/`
+                const match = (project.actions || []).find((a) => a.id === ps.id)
+                const up = portUp(ps)
+                const title = up
+                  ? `Open ${href}`
+                  : match
+                    ? `Start ${match.label || match.id}`
+                    : `${ps.label || ps.id} not listening`
+                return (
+                  <button
+                    key={ps.id}
+                    type="button"
+                    title={title}
+                    disabled={!!busy}
+                    onClick={() => void onPortTile(ps)}
+                    className="hb-port hb-apps-port"
+                    data-up={up ? '1' : '0'}
+                  >
+                    <span className={`hb-status-dot${up ? ' hb-status-dot--ok' : ''}`} aria-hidden />
+                    <span>:{ps.port}</span>
+                    <span className="truncate">{ps.label || ps.id}</span>
+                    {up && ps.id !== 'mcp-bridge' && <ConsoleIcon name="open" />}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {isUnity ? (
+          <div className="hb-apps-unity space-y-2">
+            <span className="hb-label">Unity</span>
+            {unityBuilding ? (
+              <p className="text-xs text-sky" role="status">
+                building
+              </p>
+            ) : null}
+            {unityBuildError ? (
+              <p className="text-xs text-warn" role="status">
+                {unityBuildError.message || 'WebGL build failed'}
+                {unityBuildError.at ? (
+                  <span className="text-mute">
+                    {' '}
+                    · {new Date(unityBuildError.at).toLocaleString()}
+                  </span>
+                ) : null}
+              </p>
+            ) : null}
+            {webglDownReason ? (
+              <p className="text-xs text-mute">{webglDownReason}</p>
+            ) : null}
+            <div className="hb-work-actions">
+              {unityDev ? (
+                <button
+                  type="button"
+                  disabled={!!busy || unityBuilding}
+                  title={unityDev.hint || unityDev.label}
+                  onClick={() => void doRun(unityDev)}
+                  className="hb-btn hb-btn-primary"
+                >
+                  {busy === unityDev.label ? '…' : 'Unity.Dev'}
+                </button>
+              ) : unityEditor ? (
+                <button
+                  type="button"
+                  disabled={!!busy || unityBuilding}
+                  title={unityEditor.hint || unityEditor.label}
+                  onClick={() => void doRun(unityEditor)}
+                  className="hb-btn hb-btn-primary"
+                >
+                  {busy === unityEditor.label ? '…' : 'Editor bridge'}
+                </button>
+              ) : null}
+              {unityBuild ? (
+                <button
+                  type="button"
+                  disabled={!!busy || unityBuilding}
+                  title={unityBuild.hint || unityBuild.label}
+                  onClick={() => void doRun(unityBuild)}
+                  className="hb-btn"
+                >
+                  {unityBuilding || busy === unityBuild.label
+                    ? 'building…'
+                    : 'Build WebGL'}
+                </button>
+              ) : null}
+              {unityPreview ? (
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  title={unityPreview.hint || unityPreview.label}
+                  onClick={() => void doRun(unityPreview)}
+                  className="hb-btn"
+                >
+                  {busy === unityPreview.label ? '…' : 'Live view'}
+                </button>
+              ) : null}
+              {unityStop ? (
+                <HoldButton
+                  label={busy ? '…' : 'Stop bridge'}
+                  holdLabel="Hold…"
+                  holdMs={1200}
+                  tone="danger"
+                  disabled={!!busy}
+                  title="Hold to stop Editor bridge"
+                  onConfirm={() => void doRun(unityStop)}
+                />
+              ) : running ? (
+                <HoldButton
+                  label={busy ? '…' : 'Stop'}
+                  holdLabel="Hold…"
+                  holdMs={1200}
+                  tone="danger"
+                  disabled={!!busy}
+                  title="Hold to stop project"
+                  onConfirm={() => void toggleRun()}
+                />
+              ) : null}
+            </div>
+            <p className="text-xs text-mute">
+              Unity.Dev starts bridge + preview together. Live view stops the
+              bridge for each batchmode rebuild, then restarts it.
+            </p>
+          </div>
+        ) : (
+          runActions.length > 0 && (
+            <div className="hb-apps-command">
+              <div className="hb-panel-head">
+                <span className="hb-label">Run</span>
+                {running && <span className="text-xs text-mute">Hold Stop to confirm</span>}
+              </div>
+              <div className="hb-work-field-action">
+                <select
+                  value={selectedRun?.id || ''}
+                  onChange={(e) => setRunId(e.target.value)}
+                  disabled={!!busy || running}
+                  aria-label="Run action"
+                  className="hb-select"
+                >
+                  {runActions.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label}
+                    </option>
+                  ))}
+                </select>
+                {running ? (
+                  <HoldButton
+                    label={busy ? '…' : 'Stop'}
+                    holdLabel="Hold…"
+                    holdMs={1200}
+                    tone="danger"
+                    disabled={!!busy}
+                    title="Hold to stop project"
+                    onConfirm={() => void toggleRun()}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!!busy || !selectedRun}
+                    onClick={() => void toggleRun()}
+                    className="hb-btn hb-btn-primary"
+                  >
+                    {busy ? '…' : 'Start'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        )}
+
+        {ship.length > 0 && (
+          <div className="hb-apps-command hb-apps-ship">
+            <div className="hb-panel-head">
+              <span className="hb-label">Ship</span>
+              <span className="text-xs text-mute">Hold Ship to confirm</span>
+            </div>
+            <div className="hb-work-field-action">
+              <select
+                value={selectedShip?.id || ''}
+                onChange={(e) => setShipId(e.target.value)}
+                disabled={!!busy}
+                aria-label="Ship action"
+                className="hb-select"
+              >
+                {ship.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.label}
+                  </option>
+                ))}
+              </select>
+              <HoldButton
+                label={busy ? '…' : 'Ship'}
+                holdLabel="Hold…"
+                tone="ship"
+                disabled={!!busy || !selectedShip}
+                title={selectedShip?.hint || selectedShip?.label}
+                onConfirm={async () => {
+                  if (!selectedShip) return
+                  await doRun(selectedShip)
+                }}
+              />
+            </div>
           </div>
         )}
 
         {project.ownership && (
-          <div
-            className={`rounded-md border px-3 py-2 space-y-1.5 ${
-              project.ownership.ok
-                ? 'border-line/50'
-                : 'border-warn/40 bg-warn/5'
-            }`}
-          >
-            <p className="text-xs text-mute">
+          <div className="hb-apps-ownership" data-ok={project.ownership.ok}>
+            <ConsoleIcon name={project.ownership.ok ? 'shield' : 'contingency'} />
+            <p>
               {project.ownership.ok
                 ? `Ownership OK (${project.ownership.owner?.name || 'owner'})`
                 : `Ownership: ${project.ownership.foreignCount} file${
@@ -424,7 +614,7 @@ export function AppsTab({
             <button
               type="button"
               disabled={!!busy}
-              className="hb-btn !min-h-9 !px-3 text-xs"
+              className="hb-btn hb-work-compact"
               title="Chown root-owned files back to the repo owner"
               onClick={() => {
                 void (async () => {
@@ -451,194 +641,7 @@ export function AppsTab({
           </div>
         )}
 
-        {!!portCount && (
-          <div
-            className={`grid gap-1.5 ${
-              portCount === 1 ? 'grid-cols-1 max-w-[9rem]' : portCount === 2 ? 'grid-cols-2' : 'grid-cols-3'
-            }`}
-          >
-            {(
-              project.portsStatus ||
-              project.ports.map((p) => ({
-                id: p.id,
-                label: p.label,
-                port: p.port,
-                up: false,
-              }))
-            ).map((ps) => {
-              // Same host the SPA was loaded from (VPN/LAN), not localhost.
-              // Use a button (not <a target=_blank>): on iPhone/PWA an <a> can
-              // same-tab navigate + pagehide → App PIN lock ("UI crashed").
-              const href = `${location.protocol}//${location.hostname}:${ps.port}/`
-              const match = (project.actions || []).find((a) => a.id === ps.id)
-              const title = portUp(ps)
-                ? `Open ${href}`
-                : match
-                  ? `Start ${match.label || match.id}`
-                  : `${ps.label || ps.id} not listening`
-              return (
-                <button
-                  key={ps.id}
-                  type="button"
-                  title={title}
-                  disabled={!!busy}
-                  onClick={() => void onPortTile(ps)}
-                  className="hb-port !py-1.5 block w-full text-left no-underline"
-                  data-up={portUp(ps) ? '1' : '0'}
-                >
-                  <div className="flex items-center justify-center gap-1">
-                    <Dot up={portUp(ps)} />
-                    <span>:{ps.port}</span>
-                  </div>
-                  <div className="mt-0.5 truncate text-[10px] opacity-90 text-center">
-                    {ps.label || ps.id}
-                  </div>
-                </button>
-              )
-            })}
-          </div>
-        )}
-
-        {isUnity ? (
-          <div className="space-y-1.5 pt-0.5">
-            <span className="hb-label">Unity</span>
-            {unityBuilding ? (
-              <p className="text-[11px] text-sky" role="status">
-                building
-              </p>
-            ) : null}
-            {unityBuildError ? (
-              <p className="text-[11px] text-warn" role="status">
-                {unityBuildError.message || 'WebGL build failed'}
-                {unityBuildError.at ? (
-                  <span className="text-mute">
-                    {' '}
-                    · {new Date(unityBuildError.at).toLocaleString()}
-                  </span>
-                ) : null}
-              </p>
-            ) : null}
-            {webglDownReason ? (
-              <p className="text-[11px] text-mute">{webglDownReason}</p>
-            ) : null}
-            <div className="flex flex-wrap gap-2">
-              {unityDev ? (
-                <button
-                  type="button"
-                  disabled={!!busy || unityBuilding}
-                  title={unityDev.hint || unityDev.label}
-                  onClick={() => void doRun(unityDev)}
-                  className="hb-btn hb-btn-primary !min-h-10 !px-3 text-sm"
-                >
-                  {busy === unityDev.label ? '…' : 'Unity.Dev'}
-                </button>
-              ) : unityEditor ? (
-                <button
-                  type="button"
-                  disabled={!!busy || unityBuilding}
-                  title={unityEditor.hint || unityEditor.label}
-                  onClick={() => void doRun(unityEditor)}
-                  className="hb-btn hb-btn-primary !min-h-10 !px-3 text-sm"
-                >
-                  {busy === unityEditor.label ? '…' : 'Editor bridge'}
-                </button>
-              ) : null}
-              {unityBuild ? (
-                <button
-                  type="button"
-                  disabled={!!busy || unityBuilding}
-                  title={unityBuild.hint || unityBuild.label}
-                  onClick={() => void doRun(unityBuild)}
-                  className="hb-btn !min-h-10 !px-3 text-sm"
-                >
-                  {unityBuilding || busy === unityBuild.label
-                    ? 'building…'
-                    : 'Build WebGL'}
-                </button>
-              ) : null}
-              {unityPreview ? (
-                <button
-                  type="button"
-                  disabled={!!busy}
-                  title={unityPreview.hint || unityPreview.label}
-                  onClick={() => void doRun(unityPreview)}
-                  className="hb-btn !min-h-10 !px-3 text-sm"
-                >
-                  {busy === unityPreview.label ? '…' : 'Live view'}
-                </button>
-              ) : null}
-              {unityStop ? (
-                <HoldButton
-                  label={busy ? '…' : 'Stop bridge'}
-                  holdLabel="Hold…"
-                  holdMs={1200}
-                  tone="danger"
-                  disabled={!!busy}
-                  className="!min-h-10 !px-3 text-sm"
-                  title="Hold to stop Editor bridge"
-                  onConfirm={() => void doRun(unityStop)}
-                />
-              ) : running ? (
-                <HoldButton
-                  label={busy ? '…' : 'Stop'}
-                  holdLabel="Hold…"
-                  holdMs={1200}
-                  tone="danger"
-                  disabled={!!busy}
-                  className="!min-h-10 !px-3 text-sm"
-                  title="Hold to stop project"
-                  onConfirm={() => void toggleRun()}
-                />
-              ) : null}
-            </div>
-            <p className="text-[11px] text-mute">
-              Unity.Dev starts bridge + preview together. Live view stops the
-              bridge for each batchmode rebuild, then restarts it.
-            </p>
-          </div>
-        ) : (
-          runActions.length > 0 && (
-            <div className="space-y-1.5 pt-0.5">
-              <span className="hb-label">Run</span>
-              <div className="flex gap-2">
-                <select
-                  value={selectedRun?.id || ''}
-                  onChange={(e) => setRunId(e.target.value)}
-                  disabled={!!busy || running}
-                  aria-label="Run action"
-                  className="hb-select flex-1 !min-h-10 !py-2 text-sm"
-                >
-                  {runActions.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label}
-                    </option>
-                  ))}
-                </select>
-                {running ? (
-                  <HoldButton
-                    label={busy ? '…' : 'Stop'}
-                    holdLabel="Hold…"
-                    holdMs={1200}
-                    tone="danger"
-                    disabled={!!busy}
-                    className="!min-h-10 !px-4 text-sm shrink-0"
-                    title="Hold to stop project"
-                    onConfirm={() => void toggleRun()}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!!busy || !selectedRun}
-                    onClick={() => void toggleRun()}
-                    className="hb-btn hb-btn-primary !min-h-10 !px-4 text-sm shrink-0"
-                  >
-                    {busy ? '…' : 'Start'}
-                  </button>
-                )}
-              </div>
-            </div>
-          )
-        )}
+        {(busy || msg) && <p className="hb-work-feedback" role="status">{busy ? `Working… ${busy}` : msg}</p>}
 
         <WebGLPreview
           project={project}
@@ -646,87 +649,49 @@ export function AppsTab({
             unityBuild ? () => void doRun(unityBuild) : undefined
           }
         />
-
-        {ship.length > 0 && (
-          <div className="space-y-1.5 pt-1 border-t border-line/60">
-            <span className="hb-label">Ship</span>
-            <div className="flex gap-2">
-              <select
-                value={selectedShip?.id || ''}
-                onChange={(e) => setShipId(e.target.value)}
-                disabled={!!busy}
-                aria-label="Ship action"
-                className="hb-select flex-1 !min-h-10 !py-2 text-sm"
-              >
-                {ship.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
-              <HoldButton
-                label={busy ? '…' : 'Ship'}
-                holdLabel="Hold…"
-                tone="ship"
-                disabled={!!busy || !selectedShip}
-                className="!min-h-10 !px-4 text-sm shrink-0"
-                title={selectedShip?.hint || selectedShip?.label}
-                onConfirm={async () => {
-                  if (!selectedShip) return
-                  await doRun(selectedShip)
-                }}
-              />
-            </div>
-            <p className="text-[11px] text-mute">Hold Ship to confirm</p>
-          </div>
-        )}
       </section>
 
       <CursorJobsPanel projectId={project.id} onRefresh={onRefresh} />
-      <WebhookHealthPanel compact />
-
-      <SelfQaPanel
-        projectId={project.id}
-        onRefresh={onRefresh}
-        onOpenShell={(id) => onOpenShell(id)}
-      />
 
       {hotkeys.length > 0 && (
-        <section className="hb-surface p-3.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="hb-label mb-0">Shortcuts</h2>
-            <button
-              type="button"
-              disabled={!!busy}
-              onClick={() => setHotkeysOpen(true)}
-              className="hb-btn hb-btn-ghost !min-h-9 !px-3 text-xs"
-            >
-              Actions
-            </button>
+        <section className="hb-surface hb-work-panel hb-apps-shortcuts">
+          <div>
+            <h2>Shortcuts</h2>
+            <p className="text-xs text-mute mt-1">
+              Deploy, restart, and other one-tap commands — open Actions to run them.
+            </p>
           </div>
-          <p className="text-[11px] text-mute leading-relaxed">
-            Deploy, restart, and other one-tap commands — open Actions to run them.
-          </p>
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => setHotkeysOpen(true)}
+            className="hb-btn hb-btn-ghost"
+            aria-haspopup="dialog"
+            aria-expanded={hotkeysOpen}
+          >
+            <ConsoleIcon name="list" />
+            Actions
+          </button>
         </section>
       )}
 
       {hotkeysOpen && (
         <div
-          className="fixed inset-0 z-50 hb-overlay backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-50 hb-overlay hb-dialog-overlay backdrop-blur-sm flex items-end sm:items-center justify-center"
           role="presentation"
           onClick={() => setHotkeysOpen(false)}
         >
           <div
             ref={hotkeysRef}
-            className="hb-surface w-full max-w-sm p-4 space-y-3 shadow-xl max-h-[80vh] overflow-y-auto"
+            className="hb-surface hb-dialog-panel w-full max-w-sm p-4 space-y-3"
             {...hotkeysProps}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-semibold text-sm">Shortcuts</h2>
+            <div className="hb-panel-head">
+              <h2>Shortcuts</h2>
               <button
                 type="button"
-                className="text-mute text-sm px-2 py-1"
+                className="hb-btn hb-btn-ghost hb-work-compact"
                 data-dialog-cancel
                 onClick={() => setHotkeysOpen(false)}
               >
@@ -772,16 +737,16 @@ export function AppsTab({
       )}
 
       {[...groupBy(other)].map(([name, actions]) => (
-        <section key={name} className="hb-surface p-3.5 space-y-2">
-          <h2 className="hb-label capitalize">{name}</h2>
-          <div className="grid grid-cols-2 gap-1.5">
+        <section key={name} className="hb-surface hb-work-panel">
+          <h2 className="capitalize">{name}</h2>
+          <div className="hb-apps-extra">
             {actions.map((a) =>
               a.kind === 'ship' ? (
                 <HoldButton
                   key={a.id}
                   label={a.label}
                   disabled={!!busy}
-                  className="hb-btn hb-btn-ship !min-h-10 text-sm"
+                  tone="ship"
                   onConfirm={() => doRun(a)}
                 />
               ) : (
@@ -790,7 +755,7 @@ export function AppsTab({
                   type="button"
                   disabled={!!busy}
                   onClick={() => void doRun(a)}
-                  className="hb-btn hb-btn-ghost !min-h-10 text-sm"
+                  className="hb-btn hb-btn-ghost"
                 >
                   {a.label}
                 </button>
@@ -800,7 +765,14 @@ export function AppsTab({
         </section>
       ))}
 
-      {(busy || msg) && <p className="text-xs text-mute px-1">{busy ? `Working… ${busy}` : msg}</p>}
+      <div className="hb-work-pair hb-apps-tools">
+        <WebhookHealthPanel compact />
+        <SelfQaPanel
+          projectId={project.id}
+          onRefresh={onRefresh}
+          onOpenShell={(id) => onOpenShell(id)}
+        />
+      </div>
 
       <AddProjectWizard
         open={addOpen}

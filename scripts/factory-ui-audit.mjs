@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * Boot Home Base on a throwaway runtime and run the Factory Playwright spec.
+ * Boot Home Base on a throwaway runtime and run the UI checks against web/dist.
  * Uses the stub bot runtime. Does not read a Cursor key.
  *
  *   node scripts/factory-ui-audit.mjs
+ *   node scripts/factory-ui-audit.mjs --ux   # phone + desktop interaction suite
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -12,6 +13,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const root = join(import.meta.dirname, '..')
+const ux = process.argv.includes('--ux')
 const home = join(tmpdir(), `hb-factory-ui-${process.pid}`)
 const port = String(process.env.FACTORY_UI_PORT || '18781')
 const base = `http://127.0.0.1:${port}`
@@ -71,10 +73,12 @@ try {
   await waitForServer()
   const pw = spawn(
     'npx',
-    ['playwright', 'test', '--config', 'playwright.factory.config.ts'],
+    ux
+      ? ['playwright', 'test', 'factory-ux.spec.ts', 'console.spec.ts']
+      : ['playwright', 'test', '--config', 'playwright.factory.config.ts'],
     {
       cwd: join(root, 'web'),
-      env: { ...process.env, FACTORY_UI_BASE: base },
+      env: { ...process.env, FACTORY_UI_BASE: base, HB_URL: base, HB_UX_WORKSPACES: home },
       stdio: 'inherit',
     },
   )

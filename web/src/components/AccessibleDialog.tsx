@@ -1,10 +1,10 @@
 'use client'
 
-import type { CSSProperties, ReactNode } from 'react'
+import { useId, type CSSProperties, type ReactNode } from 'react'
 import { useAccessibleDialog, type UseAccessibleDialogOptions } from '../lib/useAccessibleDialog'
 
 const DEFAULT_OVERLAY =
-  'fixed inset-0 z-40 hb-overlay backdrop-blur-sm flex items-end sm:items-center justify-center p-4'
+  'fixed inset-0 z-50 hb-overlay hb-dialog-overlay backdrop-blur-sm flex items-end sm:items-center justify-center'
 const DEFAULT_PANEL = 'w-full max-w-sm hb-surface p-4 space-y-3 shadow-xl'
 
 type Props = UseAccessibleDialogOptions & {
@@ -31,7 +31,7 @@ export function AccessibleDialog({
   focusKey,
   children,
   title,
-  titleId = 'hb-dialog-title',
+  titleId,
   label,
   labelledBy,
   overlayClassName = DEFAULT_OVERLAY,
@@ -40,7 +40,9 @@ export function AccessibleDialog({
   panelStyle,
   closeOnOverlay = true,
 }: Props) {
-  const resolvedLabelledBy = labelledBy || (title ? titleId : undefined)
+  const id = useId()
+  const headingId = titleId || `hb-dialog-title-${id}`
+  const resolvedLabelledBy = labelledBy || (title ? headingId : undefined)
   const { ref, dialogProps } = useAccessibleDialog<HTMLDivElement>({
     open,
     onClose,
@@ -62,13 +64,13 @@ export function AccessibleDialog({
     >
       <div
         ref={ref}
-        className={panelClassName}
+        className={`hb-dialog-panel ${panelClassName}`}
         style={panelStyle}
         {...dialogProps}
         onClick={(e) => e.stopPropagation()}
       >
         {title ? (
-          <h2 id={titleId} className="font-semibold text-sm">
+          <h2 id={headingId} className="hb-dialog-title">
             {title}
           </h2>
         ) : null}

@@ -123,48 +123,28 @@ export function HomeVisionTab({
 
   return (
     <div className="hb-vision h-full min-h-0 flex flex-col">
-      <header className="hb-vision-bar shrink-0">
+      <header className="hb-vision-bar shrink-0" data-armed={arm.armed}>
         <HomeIconButton onClick={onHome} className="hb-topbar-home shrink-0" />
         <div className="hb-vision-bar-title min-w-0">
           <h1 className="hb-vision-title">Vision</h1>
-          <p className="hb-vision-sub truncate">
+          <p className="hb-vision-sub">
             {!linux ? (
               <span className="text-amber">Desktop control needs Linux X11 / Wayland</span>
             ) : arm.armed ? (
-              <>
-                <span className="text-ok">Armed</span>
-                {arm.remainingSec > 0 ? (
-                  <>
-                    <span className="hb-status-sep">·</span>
-                    {formatRemain(arm.remainingSec)}
-                  </>
-                ) : null}
-                {arm.display ? (
-                  <>
-                    <span className="hb-status-sep">·</span>
-                    {arm.display}
-                  </>
-                ) : null}
-              </>
+              <strong className="text-amber">
+                Armed{arm.remainingSec > 0 ? ` · ${formatRemain(arm.remainingSec)}` : ''}
+              </strong>
             ) : (
-              <>
-                <span className="text-mute">Disarmed</span>
-                <span className="hb-status-sep">·</span>
-                look-only until you Arm
-              </>
+              <strong>Disarmed · look only</strong>
             )}
-            {workspace ? (
-              <>
-                <span className="hb-status-sep">·</span>
-                <span className="font-mono text-[11px]">{wsLabel}</span>
-              </>
-            ) : null}
+            {arm.armed && arm.display && <span>{arm.display}</span>}
+            {workspace && <span className="truncate" title={wsLabel}>{wsLabel}</span>}
           </p>
         </div>
         <div className="hb-vision-bar-actions shrink-0">
           {projects.length > 1 && (
             <select
-              className="hb-select hb-select-sm"
+              className="hb-select"
               aria-label="Project for chat"
               value={project?.id || ''}
               onChange={(e) => onSelect(e.target.value)}
@@ -178,7 +158,9 @@ export function HomeVisionTab({
           )}
           <button
             type="button"
-            className={`hb-btn hb-btn-sm ${arm.armed ? 'hb-btn-danger' : 'hb-btn-primary'}`}
+            className={`hb-btn ${arm.armed ? 'hb-btn-danger' : 'hb-btn-primary'}`}
+            aria-label={arm.armed ? 'Disarm' : 'Arm'}
+            aria-describedby="vision-control-hint"
             disabled={busy || !linux}
             onClick={() => void toggleArm()}
             title={
@@ -189,7 +171,7 @@ export function HomeVisionTab({
                 : 'Vision requires Linux X11 / Wayland'
             }
           >
-            {arm.armed ? 'Disarm' : 'Arm'}
+            {arm.armed ? 'Disarm' : 'Arm · 15 min'}
           </button>
         </div>
       </header>
@@ -216,10 +198,9 @@ export function HomeVisionTab({
           )}
         </div>
 
-        <p className="hb-vision-hint shrink-0">
-          Chat starts in <code>~/.homebase</code>. Prefer GUI apps via{' '}
-          <code>homebase_vision_*</code> while Armed; use Shell/Files/CLI when that is clearly
-          better.
+        <p className="hb-vision-hint shrink-0" id="vision-control-hint">
+          {arm.armed ? 'AI can use the mouse and keyboard. Disarm to stop control.' : 'Arm allows AI mouse and keyboard control for 15 minutes.'}
+          {' '}Chat starts in <code>~/.homebase</code>.
         </p>
 
         {workspace ? (

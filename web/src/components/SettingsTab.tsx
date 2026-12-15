@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../lib/api'
 import { clearSession, getExpiresAt } from '../lib/auth'
 import { useNotify } from '../lib/NotifyContext'
@@ -25,6 +25,7 @@ import {
   writeShowAccess,
 } from '../lib/uiPrefs'
 import { AccessibleDialog } from './AccessibleDialog'
+import { ConsoleIcon, type ConsoleIconName } from './ConsoleIcon'
 import { HomeIconButton } from './HomeGlyph'
 import { HoldButton } from './HoldButton'
 import { SharingTab } from './SharingTab'
@@ -57,20 +58,22 @@ type HubRow = {
   id: SettingsScene
   title: string
   hint: string
-  mobileOnly?: boolean
+  keywords?: string
   localOnly?: boolean
   /** Distinct rose "danger zone" styling (destructive section). */
   clear?: boolean
 }
 
-type HubGroup = { label: string; rows: HubRow[] }
+type HubGroup = { label: string; icon: ConsoleIconName; rows: HubRow[] }
 
 function SettingsRow({
+  id,
   title,
   hint,
   onClick,
   clear,
 }: {
+  id: SettingsScene
   title: string
   hint: string
   onClick: () => void
@@ -79,18 +82,17 @@ function SettingsRow({
   return (
     <button
       type="button"
+      id={`settings-row-${id}`}
       className={`hb-settings-row${clear ? ' hb-settings-row--clear' : ''}`}
       onClick={onClick}
     >
       <span className="min-w-0 flex-1 text-left">
         <span className="block text-sm font-semibold text-text">{title}</span>
         {hint ? (
-          <span className="block text-xs text-mute mt-0.5 leading-snug truncate">{hint}</span>
+          <span className="block text-xs text-mute mt-0.5 leading-snug">{hint}</span>
         ) : null}
       </span>
-      <span className="hb-settings-chevron" aria-hidden>
-        ›
-      </span>
+      <span className="hb-settings-chevron" aria-hidden><ConsoleIcon name="next" /></span>
     </button>
   )
 }
@@ -108,20 +110,13 @@ function SceneShell({
 }) {
   return (
     <div className="h-full overflow-y-auto">
-      <div className="hb-page hb-page--no-nav space-y-4 hb-enter !max-w-lg">
-        <header className="space-y-3">
-          <button
-            type="button"
-            className="hb-btn hb-btn-ghost text-sm !min-h-9 !px-2.5 -ml-1"
-            onClick={onBack}
-          >
-            ← Settings
+      <div className="hb-console-page hb-settings-scene hb-enter">
+        <header className="hb-area-head">
+          <button type="button" className="hb-back-link" onClick={onBack}>
+            <ConsoleIcon name="back" /> Settings
           </button>
           <div>
-            <div className="hb-brand-rule" />
-            <h1 className="font-display text-2xl md:text-3xl font-extrabold tracking-tight">
-              {title}
-            </h1>
+            <h1>{title}</h1>
             {hint ? <p className="text-mute text-sm mt-1.5 leading-relaxed">{hint}</p> : null}
           </div>
         </header>
@@ -144,8 +139,14 @@ export function SettingsTab({
   onPresent?: (req: PresentRequest) => void
 }) {
   const [scene, setScene] = useState<SettingsScene>(() => readSettingsScene())
+  const [query, setQuery] = useState('')
+  const lastScene = useRef(scene)
   useEffect(() => {
     writeSettingsScene(scene)
+    if (scene === 'hub' && lastScene.current !== 'hub') {
+      document.getElementById(`settings-row-${lastScene.current}`)?.focus()
+    }
+    lastScene.current = scene
   }, [scene])
   const [theme, setThemeState] = useState<ThemeMode>(() => getStoredTheme())
   const [safeTop, setSafeTopState] = useState(() => getMobileSafeTop())
@@ -470,22 +471,25 @@ export function SettingsTab({
 
     const groups: HubGroup[] = [
       {
-        label: 'Look',
-        rows: [{ id: 'appearance', title: 'Appearance', hint: appearanceHint }],
-      },
-      {
-        label: '3D viewer',
+        label: 'This server',
+        icon: 'settings',
         rows: [
           {
-            id: 'forma',
-            ...hubRowCopy(forma),
+            id: 'appearance',
+            title: 'Appearance',
+            hint: appearanceHint,
+            keywords: 'theme night day display safe top show home access',
           },
+          { id: 'server', title: 'Server name', hint: identity.displayName },
+          { id: 'setup', title: 'Setup', hint: 'Replay first-run wizard' },
+          { id: 'session', title: 'Session', hint: sessionHint || 'Sign out', keywords: 'sign out' },
+          { id: 'about', title: 'About & legal', hint: 'MIT · Terms · Privacy' },
         ],
       },
       {
-        label: 'This server',
+        label: 'Agents',
+        icon: 'bots',
         rows: [
-          { id: 'server', title: 'Server name', hint: identity.displayName },
           {
             id: 'cloudAgents',
             title: 'Cloud Agents',
@@ -510,6 +514,16 @@ export function SettingsTab({
             title: 'Bots',
             hint: 'Collaboration · reasoning depth · default model',
           },
+          { id: 'usage', title: 'AI usage', hint: 'Cursor Spending · plan and limits' },
+        ],
+      },
+      {
+        label: 'Integrations',
+        icon: 'work',
+        rows: [
+          { id: 'git', title: 'Git & GitHub', hint: 'Login env · gh sign-in · test push' },
+          { id: 'unity', title: 'Unity', hint: 'Hub · Editor · WebGL · license · MCP bridge' },
+          { id: 'forma', ...hubRowCopy(forma) },
           {
             id: 'callbackAuth',
             title: 'Job webhook auth',
@@ -528,26 +542,11 @@ export function SettingsTab({
               ? 'Delivery failures — open health'
               : 'Health · default URL · test ping',
           },
-          {
-            id: 'usage',
-            title: 'AI usage',
-            hint: 'Opens Usage · same view as Cursor Spending',
-          },
-          {
-            id: 'git',
-            title: 'Git & GitHub',
-            hint: 'Login env · gh sign-in · test push',
-          },
-          {
-            id: 'unity',
-            title: 'Unity',
-            hint: 'Hub · Editor · WebGL · license · MCP bridge',
-          },
-          { id: 'setup', title: 'Setup', hint: 'Replay first-run wizard' },
         ],
       },
       {
         label: 'Security',
+        icon: 'shield',
         rows: [
           {
             id: 'pin',
@@ -583,6 +582,7 @@ export function SettingsTab({
       },
       {
         label: 'Remote access',
+        icon: 'cloud',
         rows: [
           { id: 'remote', title: 'Remote Access', hint: 'Tailscale · stable address' },
           { id: 'wireguard', title: 'WireGuard VPN', hint: 'Phone tunnel · peers · QR' },
@@ -590,6 +590,7 @@ export function SettingsTab({
           {
             id: 'mcp',
             title: 'MCP Server',
+            keywords: 'features tokens browser vision tools',
             hint: mcpEnabled
               ? `On · ${mcpTokenCount} token${mcpTokenCount === 1 ? '' : 's'}`
               : 'Off',
@@ -603,6 +604,7 @@ export function SettingsTab({
       },
       {
         label: 'Alerts',
+        icon: 'bell',
         rows: [
           {
             id: 'notifications',
@@ -634,21 +636,18 @@ export function SettingsTab({
       },
       {
         label: 'Data',
+        icon: 'archive',
         rows: [
           {
             id: 'storage',
             title: 'Storage',
             hint: `${cacheCount} cache item${cacheCount === 1 ? '' : 's'} · reset / erase`,
           },
-          {
-            id: 'session',
-            title: 'Session',
-            hint: sessionHint || 'Sign out',
-          },
         ],
       },
       {
         label: 'Danger zone',
+        icon: 'contingency',
         rows: [
           {
             id: 'clearChats',
@@ -663,10 +662,6 @@ export function SettingsTab({
             clear: true,
           },
         ],
-      },
-      {
-        label: 'About',
-        rows: [{ id: 'about', title: 'About & legal', hint: 'MIT · Terms · Privacy' }],
       },
     ]
     return groups
@@ -876,23 +871,20 @@ export function SettingsTab({
         <SceneShell title="Appearance" hint="Theme and phone display." onBack={goHub}>
           <section className="hb-surface p-3.5 space-y-3">
             <h2 className="hb-label">Theme</h2>
-            <div className="hb-seg">
-              <button
-                type="button"
-                className="hb-seg-btn !py-2 text-sm"
-                data-active={theme === 'night'}
-                onClick={() => chooseTheme('night')}
-              >
-                Night
-              </button>
-              <button
-                type="button"
-                className="hb-seg-btn !py-2 text-sm"
-                data-active={theme === 'day'}
-                onClick={() => chooseTheme('day')}
-              >
-                Day
-              </button>
+            <div className="hb-theme-picker" role="group" aria-label="Theme">
+              {(['night', 'day'] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={theme === value}
+                  onClick={() => chooseTheme(value)}
+                >
+                  <span data-theme={value} className="hb-theme-sample" aria-hidden>
+                    <span /><span /><span />
+                  </span>
+                  {value === 'night' ? 'Night' : 'Day'}
+                </button>
+              ))}
             </div>
           </section>
           <section className="hb-surface p-3.5 space-y-2.5 md:hidden">
@@ -954,7 +946,8 @@ export function SettingsTab({
               <BrandTitle name={nameDraft.trim() || identity.suggestedName} />
             </p>
             <input
-              className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2.5 text-sm"
+              className="hb-input w-full"
+              aria-label="Server name"
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value.slice(0, 64))}
               placeholder={identity.suggestedName}
@@ -1694,7 +1687,9 @@ export function SettingsTab({
           hint="HTTPS remote access without opening a home port."
           onBack={goHub}
         >
-          <CloudflarePanel embedded />
+          <section className="hb-surface">
+            <CloudflarePanel embedded />
+          </section>
         </SceneShell>
         {modals}
       </>
@@ -2029,26 +2024,42 @@ export function SettingsTab({
     )
   }
 
+  const terms = query.toLowerCase().trim().split(/\s+/)
+  const visibleGroups = hubGroups.map((group) => ({
+    ...group,
+    rows: group.rows.filter((row) => {
+      if (row.localOnly && !local) return false
+      const text = [group.label, row.title, row.hint, row.keywords].join(' ').toLowerCase()
+      return terms.every((term) => text.includes(term))
+    }),
+  })).filter((group) => group.rows.length)
+
   return (
     <>
       <div className="h-full overflow-y-auto">
-        <div className="hb-page hb-page--no-nav space-y-5 hb-enter !max-w-lg">
-          <header className="space-y-3">
-            {onHome ? (
-              <HomeIconButton onClick={onHome} className="hb-topbar-home shrink-0 -ml-1" />
-            ) : null}
+        <div className="hb-console-page hb-settings-hub hb-enter">
+          <header className="hb-area-head">
+            {onHome && <HomeIconButton onClick={onHome} />}
             <div>
-              <div className="hb-brand-rule" />
-              <h1 className="font-display text-2xl md:text-3xl font-extrabold tracking-tight">
-                Settings
-              </h1>
-              <p className="text-mute text-sm mt-1.5">
+              <h1>Settings</h1>
+              <p className="text-mute text-xs mt-1">
                 <BrandTitle name={identity.displayName} />
                 {version ? ` · v${version}` : ''}
                 {backup ? ' · backup build' : ''}
                 {sessionHint ? ` · ${sessionHint}` : ''}
               </p>
             </div>
+            <label className="hb-settings-search">
+              <ConsoleIcon name="search" />
+              <input
+                className="hb-input"
+                type="search"
+                placeholder="Search settings"
+                aria-label="Search settings"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
           </header>
 
           {backup && (
@@ -2057,16 +2068,20 @@ export function SettingsTab({
             </div>
           )}
 
-          {hubGroups.map((group) => {
-            const rows = group.rows.filter((r) => !r.localOnly || local)
-            if (!rows.length) return null
-            return (
-              <section key={group.label} className="space-y-2">
-                <h2 className="hb-label px-1">{group.label}</h2>
-                <div className="hb-settings-group">
-                  {rows.map((row) => (
+          <p role="status" className={visibleGroups.length ? 'sr-only' : 'hb-surface hb-empty'}>
+            {visibleGroups.length
+              ? `${visibleGroups.reduce((count, group) => count + group.rows.length, 0)} settings`
+              : 'No matching settings. Try another name or clear the search.'}
+          </p>
+          <div className="hb-settings-grid">
+            {visibleGroups.map((group) => (
+              <section key={group.label} className="hb-surface hb-settings-group" data-caution={group.icon === 'contingency'}>
+                <h2 className="hb-label"><ConsoleIcon name={group.icon} />{group.label}</h2>
+                <div className="hb-settings-rows">
+                  {group.rows.map((row) => (
                     <SettingsRow
                       key={row.id}
+                      id={row.id}
                       title={row.title}
                       hint={row.hint}
                       clear={row.clear}
@@ -2081,8 +2096,8 @@ export function SettingsTab({
                   ))}
                 </div>
               </section>
-            )
-          })}
+            ))}
+          </div>
         </div>
       </div>
       {modals}

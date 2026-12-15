@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AddProjectWizard, type AddProjectResult } from './components/AddProjectWizard'
 import { AppsTab } from './components/AppsTab'
+import { ConsoleIcon } from './components/ConsoleIcon'
 import { HomeAccessTab } from './components/HomeAccessTab'
 import { HomeDashboard } from './components/HomeDashboard'
 import { HomeGlyph } from './components/HomeGlyph'
@@ -233,7 +234,7 @@ function NotFoundView({ path, onHome }: { path: string; onHome: () => void }) {
   return (
     <div className="hb-page min-h-[100dvh] flex flex-col items-center justify-center gap-4 text-center px-6">
       <p className="hb-label">404</p>
-      <h1 className="text-xl font-semibold text-ink">This page isn&apos;t in Home Base</h1>
+      <h1 className="text-xl font-semibold text-text">This page isn&apos;t in Home Base</h1>
       <p className="text-sm text-mute max-w-md font-mono break-all">{path}</p>
       <button type="button" className="hb-btn hb-btn-primary" onClick={onHome}>
         Back to Home
@@ -518,7 +519,7 @@ function AuthedApp() {
       ro.disconnect()
       window.removeEventListener('resize', measure)
     }
-  }, [])
+  }, [area, notFoundPath, onboardingReady, showOnboarding])
 
   // Close the More tray on outside tap / Escape
   useEffect(() => {
@@ -805,259 +806,122 @@ function AuthedApp() {
     )
   }
 
-  if (area === 'home') {
-    return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
-        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
+  const goHome = () => void goArea('home')
+  const refreshControl = (
+    <>
+      <PullToRefresh onRefresh={refresh} />
+      {refreshing && (
+        <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
+          <div className="hb-spinner" />
+        </div>
+      )}
+    </>
+  )
+  const statusTools = (
+    <>
+      <StatusChip
+        hostLabel={hostLabel}
+        hostLink={hostLink}
+        vpnActive={vpnActive}
+        vpnHostHint={vpnHostHint}
+        cursorConfigured={cursorConfigured}
+        cursorRunning={cursorRunning}
+        version={version}
+        backup={backup}
+        showHost={area === 'home'}
+      />
+      <button
+        type="button"
+        className="hb-status-alerts hb-topbar-icon shrink-0"
+        onClick={() => {
+          unlockAudio()
+          toggleInbox()
+        }}
+        aria-label={unread > 0 ? `Alerts, ${unread} unread` : 'Alerts'}
+        aria-expanded={inboxOpen}
+        data-active={inboxOpen}
+        title="Alerts"
+      >
+        <ConsoleIcon name="bell" />
+        {unread > 0 && <span className="hb-status-badge">{unread > 9 ? '9+' : unread}</span>}
+      </button>
+    </>
+  )
+
+  // Non-Work areas share the same scroll host, refresh gesture and overlays.
+  if (area !== 'homework') {
+    const projectProps = { selectedId, onSelect: selectProject, onHome: goHome }
+    let scene: ReactNode
+    switch (area) {
+      case 'home':
+        scene = (
           <HomeDashboard
             version={version}
-            hostLabel={hostLabel}
-            hostLink={hostLink}
-            vpnActive={vpnActive}
-            onOpenAgent={() => {
+            statusTools={statusTools}
+            onOpen={(next) => {
               unlockAudio()
-              goArea('agent')
-            }}
-            onOpenBots={() => {
-              unlockAudio()
-              goArea('bots')
-            }}
-            onOpenHomework={() => {
-              unlockAudio()
-              goArea('homework')
-            }}
-            onOpenFactory={() => {
-              unlockAudio()
-              goArea('factory')
-            }}
-            onOpenAccess={() => {
-              unlockAudio()
-              goArea('access')
-            }}
-            onOpenVision={() => {
-              unlockAudio()
-              goArea('vision')
-            }}
-            onOpenUsage={() => {
-              unlockAudio()
-              goArea('usage')
-            }}
-            onOpenContingency={() => {
-              unlockAudio()
-              goArea('contingency')
-            }}
-            onOpenCloudAgents={() => {
-              unlockAudio()
-              goArea('cloud-agents')
-            }}
-            onOpenSettings={() => {
-              unlockAudio()
-              goArea('settings')
+              void goArea(next)
             }}
           />
-        </main>
-        <ToastStack />
-        <NotificationCenter />
-      </div>
-    )
-  }
-
-  if (area === 'usage') {
-    return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
-        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
-          <HomeUsageTab onHome={() => goArea('home')} />
-        </main>
-        <ToastStack />
-        <NotificationCenter />
-      </div>
-    )
-  }
-
-  if (area === 'settings') {
-    return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
-        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
-          <SettingsTab
-            onHome={() => goArea('home')}
-            onOpenUsage={() => goArea('usage')}
-            onPresent={presentInWork}
-            onSignedOut={() => {
-              // Session is already cleared; AuthedApp unmounts to Login.
-              // Do not navigate (that would post /api/activity + heartbeat and 401).
-            }}
-          />
-        </main>
-        <ToastStack />
-        <NotificationCenter />
-      </div>
-    )
-  }
-
-  if (area === 'agent') {
-    return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
-        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
-          <HomeAgentTab
-            projects={workProjects}
-            selectedId={selectedId}
-            onSelect={selectProject}
-            onHome={() => goArea('home')}
-          />
-        </main>
-        <ToastStack />
-        <NotificationCenter />
-      </div>
-    )
-  }
-
-  if (area === 'factory') {
-    return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
-        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
+        )
+        break
+      case 'factory':
+        scene = (
           <FactoryScene
             floorId={floorId}
             projects={projects}
-            onHome={() => void goArea('home')}
-            onOpenFloor={(id) => setFloorId(id)}
+            onHome={goHome}
+            onOpenFloor={setFloorId}
             onCloseFloor={() => setFloorId('')}
           />
-        </main>
-        <ToastStack />
-        <NotificationCenter />
-      </div>
-    )
-  }
-
-  if (area === 'bots') {
-    return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
-        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
+        )
+        break
+      case 'agent':
+        scene = <HomeAgentTab projects={workProjects} {...projectProps} />
+        break
+      case 'bots':
+        scene = (
           <HomeBotsTab
             projects={projects}
             onSelect={selectProject}
-            onHome={() => goArea('home')}
+            onHome={goHome}
             onGoArea={(next) => void goArea(next)}
             onProjectsMaybeChanged={() => void refreshProjects()}
           />
-        </main>
-        <ToastStack />
-        <NotificationCenter />
-      </div>
-    )
-  }
-
-  if (area === 'access') {
-    return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
-        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
-          <HomeAccessTab
-            projects={projects}
-            selectedId={selectedId}
-            onSelect={selectProject}
-            onHome={() => goArea('home')}
+        )
+        break
+      case 'access':
+        scene = <HomeAccessTab projects={projects} {...projectProps} />
+        break
+      case 'vision':
+        scene = <HomeVisionTab projects={projects} {...projectProps} />
+        break
+      case 'usage':
+        scene = <HomeUsageTab onHome={goHome} />
+        break
+      case 'cloud-agents':
+        scene = <CloudAgentsTab onHome={goHome} />
+        break
+      case 'contingency':
+        scene = <ContingencyTab onHome={goHome} />
+        break
+      case 'settings':
+        scene = (
+          <SettingsTab
+            onHome={goHome}
+            onOpenUsage={() => goArea('usage')}
+            onPresent={presentInWork}
+            // The cleared session already unmounts AuthedApp; don't post navigation activity.
+            onSignedOut={() => {}}
           />
-        </main>
-        <ToastStack />
-        <NotificationCenter />
-      </div>
-    )
-  }
-
-  if (area === 'vision') {
+        )
+        break
+    }
     return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
+      <div className="hb-app-shell h-full flex flex-col" data-area={area}>
+        {refreshControl}
         <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
-          <HomeVisionTab
-            projects={projects}
-            selectedId={selectedId}
-            onSelect={selectProject}
-            onHome={() => goArea('home')}
-          />
-        </main>
-        <ToastStack />
-        <NotificationCenter />
-      </div>
-    )
-  }
-
-  if (area === 'cloud-agents') {
-    return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
-        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
-          <CloudAgentsTab onHome={() => goArea('home')} />
-        </main>
-        <ToastStack />
-        <NotificationCenter />
-      </div>
-    )
-  }
-
-  if (area === 'contingency') {
-    return (
-      <div className="hb-app-shell h-full flex flex-col">
-        <PullToRefresh onRefresh={refresh} />
-        {refreshing && (
-          <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-            <div className="hb-spinner" />
-          </div>
-        )}
-        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden">
-          <ContingencyTab onHome={() => goArea('home')} />
+          {scene}
         </main>
         <ToastStack />
         <NotificationCenter />
@@ -1066,13 +930,8 @@ function AuthedApp() {
   }
 
   return (
-    <div className={`hb-app-shell h-full flex flex-col${moreOpen ? ' hb-nav-more-open' : ''}`}>
-      <PullToRefresh onRefresh={refresh} />
-      {refreshing && (
-        <div className="hb-refresh-overlay" role="status" aria-live="polite" aria-label="Refreshing">
-          <div className="hb-spinner" />
-        </div>
-      )}
+    <div className={`hb-app-shell h-full flex flex-col${moreOpen ? ' hb-nav-more-open' : ''}`} data-area={area}>
+      {refreshControl}
       <header className="hb-topbar">
         <button
           type="button"
@@ -1107,36 +966,7 @@ function AuthedApp() {
             </h1>
           )}
         </div>
-        <StatusChip
-          hostLabel={hostLabel}
-          hostLink={hostLink}
-          vpnActive={vpnActive}
-          vpnHostHint={vpnHostHint}
-          cursorConfigured={cursorConfigured}
-          cursorRunning={cursorRunning}
-          version={version}
-          backup={backup}
-        />
-        <button
-          type="button"
-          className="hb-status-alerts hb-topbar-icon shrink-0"
-          onClick={() => {
-            unlockAudio()
-            toggleInbox()
-          }}
-          aria-label={unread > 0 ? `Alerts, ${unread} unread` : 'Alerts'}
-          aria-expanded={inboxOpen}
-          data-active={inboxOpen}
-          title="Alerts"
-        >
-          <svg className="hb-status-alerts-icon" viewBox="0 0 24 24" aria-hidden>
-            <path d="M15 17.5H5.5a1.5 1.5 0 0 1-1.3-2.25C5.3 13.4 6 11.8 6 10a6 6 0 1 1 12 0c0 1.8.7 3.4 1.8 5.25A1.5 1.5 0 0 1 18.5 17.5H15z" />
-            <path d="M10 17.5v.75a2 2 0 0 0 4 0v-.75" />
-          </svg>
-          {unread > 0 && (
-            <span className="hb-status-badge">{unread > 9 ? '9+' : unread}</span>
-          )}
-        </button>
+        {statusTools}
       </header>
       <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-hidden relative">
         {/* Mount View on first visit; keep mounted (hidden) so capture survives tab switches. */}
@@ -1162,7 +992,7 @@ function AuthedApp() {
         data-nav-expanded={navExpanded ? 'true' : 'false'}
       >
         {!navExpanded && moreOpen && (
-          <div className="hb-nav-more-tray" role="group" aria-label="More">
+          <div className="hb-nav-more-tray" id="hb-nav-more-tray" role="group" aria-label="More">
             {NAV_MORE.map((t) => {
               const active = navActive === t.id
               return (
@@ -1210,7 +1040,7 @@ function AuthedApp() {
               data-active={!!moreActive || moreOpen}
               aria-current={moreActive ? 'page' : undefined}
               aria-expanded={moreOpen}
-              aria-haspopup="true"
+              aria-controls={moreOpen ? 'hb-nav-more-tray' : undefined}
             >
               <TabIcon id={moreActive && !moreOpen ? moreActive.id : 'more'} />
               <span className="truncate max-w-full px-0.5">

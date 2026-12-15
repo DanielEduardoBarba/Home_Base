@@ -1,5 +1,5 @@
 import type { AppArea, Tab } from './types'
-import type { WorkItem } from './uiPrefs'
+import { WORK_ITEMS, type WorkItem } from './uiPrefs'
 
 export type AppLocation = {
   area: AppArea
@@ -12,8 +12,6 @@ export type AppLocation = {
 export type ParseResult =
   | { kind: 'ok'; loc: AppLocation }
   | { kind: 'notfound'; path: string }
-
-const WORK_ITEMS: WorkItem[] = ['apps', 'shell', 'files', 'chat']
 
 function normalizePath(pathname: string): string {
   const raw = (pathname.split('?')[0] || '/').replace(/\/+$/, '')

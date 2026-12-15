@@ -1,0 +1,234 @@
+/* One scroll owner. Auto margins center a short card without clipping a tall one. */
+.hb-gate {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 1rem;
+  padding: max(1rem, env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px))
+    max(1rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
+}
+
+/* Keep the locked client fully covered in both themes. */
+.hb-gate:not(.hb-global-sudo-backdrop) {
+  background:
+    var(--hb-grid),
+    radial-gradient(ellipse 44rem 32rem at 50% 32%, var(--hb-glow-teal), transparent 78%),
+    linear-gradient(145deg, var(--hb-bg-0), var(--hb-bg-1) 52%, var(--hb-bg-2));
+}
+
+html[data-hb-keyboard] .hb-gate {
+  top: var(--hb-vv-top, 0px);
+  bottom: auto;
+  height: var(--hb-app-height, 100dvh);
+}
+
+@media (max-width: 767px) {
+  html[data-safe-top='1'] .hb-gate { padding-top: var(--hb-mobile-top); }
+}
+
+.hb-gate-card,
+.hb-gate-stack,
+.hb-gate-intro,
+.hb-gate-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.hb-gate-card {
+  flex: none;
+  width: min(100%, 28rem);
+  margin: auto;
+  padding: clamp(1.125rem, 5.5vw, 1.875rem);
+  gap: 1.25rem;
+  border-radius: 1.25rem;
+  background: radial-gradient(ellipse 25rem 14rem at 0 0, var(--hb-glow-teal), transparent 75%), var(--hb-glass);
+  box-shadow: var(--hb-elevation-high);
+  overflow-wrap: anywhere;
+}
+
+.hb-gate-brand,
+.hb-gate-brand .hb-label {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.hb-gate-brand .hb-label { flex: 1; }
+.hb-gate-brand .hb-label::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--hb-line);
+}
+
+.hb-gate-intro { gap: 0.5rem; }
+.hb-gate-card h1,
+.hb-gate-intro h2 {
+  font: 700 clamp(1.625rem, 6.5vw, 2.125rem)/1.12 var(--font-display);
+  letter-spacing: -0.04em;
+}
+
+.hb-gate-intro h2 { font-size: 1.5rem; }
+.hb-gate-intro p { color: var(--hb-mute); font-size: 0.9rem; line-height: 1.55; text-wrap: pretty; }
+.hb-gate-field { gap: 0.4rem; font-size: 0.8125rem; font-weight: 600; }
+.hb-gate-card .hb-input {
+  width: 100%;
+  min-height: 3rem;
+  font-size: 1rem;
+  font-weight: 400;
+  background: var(--hb-field);
+}
+
+.hb-gate-card .hb-input.font-mono { font-family: var(--font-mono); }
+.hb-gate-check {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 2.75rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.hb-gate-check input { flex: none; width: 1.125rem; height: 1.125rem; }
+.hb-gate-check input:focus-visible { outline: 2px solid var(--hb-accent); outline-offset: 2px; }
+.hb-gate-actions { display: flex; flex-wrap: wrap; gap: 0.625rem; }
+.hb-gate-actions > .hb-btn { flex: 1 1 auto; }
+.hb-gate-actions > .hb-btn:first-child { flex-grow: 2; }
+:is(.hb-gate-card, .hb-gate-stack, .hb-gate-actions) > .hb-btn { min-height: 2.875rem; font-size: 0.9rem; }
+.hb-gate-card .hb-btn:disabled { box-shadow: none; }
+
+.hb-gate-link { color: var(--hb-sky); text-decoration: underline; text-underline-offset: 0.18em; }
+.hb-gate-link:hover, .hb-login-footer > p :is(button, a):hover { color: var(--hb-accent); }
+.hb-gate-stack > .hb-gate-link,
+.hb-legal-links .hb-gate-link {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 0.35rem;
+  min-height: 2.75rem;
+  font-size: 0.8125rem;
+  font-weight: 550;
+}
+
+/* Sign-in and local password setup */
+.hb-login-shell .hb-gate-intro h1 { font-size: clamp(2rem, 9vw, 2.875rem); letter-spacing: -0.05em; }
+.hb-gate .hb-login-form { padding-bottom: 0; }
+.hb-login-entry { position: relative; }
+.hb-login-entry .hb-input { padding-right: 4.25rem; }
+.hb-login-entry button {
+  position: absolute;
+  inset: 0.125rem 0.125rem 0.125rem auto;
+  min-width: 3.75rem;
+  border-radius: 0.5rem;
+  color: var(--hb-accent);
+}
+
+.hb-login-entry button:hover:not(:disabled),
+.hb-gate .hb-pin-password:hover { background: var(--hb-accent-soft); }
+.hb-login-footer { border-top: 1px solid var(--hb-line-soft); padding-top: 0.875rem; }
+.hb-login-footer > p { font-size: 0.75rem; }
+.hb-login-footer > p :is(a, button) { display: inline-block; padding-block: 0.25rem; }
+
+/* First run */
+.hb-setup-card { width: min(100%, 31rem); }
+.hb-setup-progress { display: flex; gap: 0.3rem; width: min(50%, 10.5rem); }
+.hb-setup-progress span { flex: 1; height: 0.25rem; border-radius: 1rem; }
+.hb-setup-card .hb-gate-link { margin-block: -0.5rem; }
+.hb-setup-notice,
+.hb-setup-preview,
+.hb-setup-choice,
+.hb-legal-consent {
+  padding: 0.875rem;
+  background: var(--hb-field);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--radius-control);
+}
+
+.hb-setup-preview {
+  padding-block: 1.375rem;
+  background: var(--hb-grid), var(--hb-field);
+  text-align: center;
+  font: 700 1.375rem/1.25 var(--font-display);
+  letter-spacing: -0.03em;
+}
+
+.hb-setup-notice,
+.hb-setup-choice {
+  display: flex;
+  gap: 0.7rem;
+  text-align: left;
+  color: var(--hb-mute);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+.hb-setup-choice strong { display: block; margin-bottom: 0.2rem; font-size: 0.9375rem; color: var(--hb-text); }
+.hb-setup-choice .hb-glyph:first-child { color: var(--hb-accent); margin-top: 0.15rem; }
+.hb-setup-choice .hb-glyph:last-child { align-self: center; margin-left: auto; }
+.hb-setup-choice:is(:hover, :focus-visible),
+.hb-legal-consent:has(:checked) { border-color: var(--hb-accent-line); background: var(--hb-accent-soft); }
+.hb-setup-card:has(> .hb-setup-network) { width: min(100%, 38rem); }
+.hb-setup-network > .hb-surface { padding: 0; border: 0; background: none; box-shadow: none; }
+.hb-setup-network input:not([type='checkbox']) { font-size: 1rem; min-width: 0; }
+.hb-setup-network .hb-gate-actions { border-top: 1px solid var(--hb-line); padding-top: 1rem; }
+
+/* Agreement and document links */
+.hb-legal-card { width: min(100%, 38rem); gap: 1rem; }
+.hb-legal-summary { border-top: 1px solid var(--hb-line); padding-top: 1rem; }
+.hb-legal-summary h2 { margin-bottom: 0.625rem; font: 700 1.0625rem/1.25 var(--font-display); }
+.hb-legal-summary li::marker { color: var(--hb-accent); }
+.hb-legal-links { display: flex; flex-wrap: wrap; gap: 0 1rem; margin-block: 0.375rem -0.5rem; }
+.hb-legal-consent { align-items: flex-start; }
+.hb-legal-consent input { margin-top: 0.125rem; }
+
+/* PIN pad */
+.hb-gate.hb-pin-overlay { backdrop-filter: none; -webkit-backdrop-filter: none; }
+.hb-gate .hb-pin-card { width: min(100%, 22rem); gap: 1rem; padding: clamp(1rem, 5vw, 1.5rem); }
+.hb-pin-card .hb-mark { margin-inline: auto; }
+.hb-pin-card .hb-gate-intro p { font-size: 0.8125rem; text-wrap: balance; }
+.hb-gate :is(.hb-pin-error, .hb-pin-dots, .hb-pin-password) { margin: 0; }
+.hb-gate .hb-pin-error-status { font: 400 0.75rem/1.45 var(--font-mono); }
+.hb-gate .hb-pin-dot[data-on='0'] { background: var(--hb-field); border-color: var(--hb-mute); }
+.hb-gate .hb-pin-dot[data-on='1'] { box-shadow: 0 0 0 3px var(--hb-accent-soft), var(--hb-glow); }
+.hb-gate .hb-pin-pad button {
+  min-height: clamp(2.875rem, 7.5dvh, 3.5rem);
+  padding: 0;
+  border-radius: 0.75rem;
+  box-shadow: var(--hb-hairline);
+  font: 500 1.375rem/1.2 var(--font-mono);
+}
+
+.hb-gate .hb-pin-pad button:last-child { font-family: var(--hb-font-ui); }
+.hb-gate .hb-pin-pad button:not(:disabled):is(:hover, :active) {
+  color: var(--hb-accent);
+  border-color: var(--hb-accent-line);
+}
+.hb-gate .hb-pin-password { min-height: 2.75rem; font-size: 0.875rem; border-radius: var(--radius-control); }
+
+/* The bot-local prompt also uses hb-global-sudo-*; only style the app-wide gate. */
+.hb-gate.hb-global-sudo-backdrop {
+  background: var(--hb-overlay);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.hb-gate .hb-global-sudo { gap: 0.875rem; }
+.hb-gate .hb-global-sudo-head h2 { display: flex; align-items: center; gap: 0.625rem; }
+.hb-gate .hb-global-sudo-head .hb-glyph { width: 1.4rem; height: 1.4rem; }
+.hb-gate .hb-global-sudo-head .hb-glyph,
+.hb-gate-brand > .hb-glyph,
+.hb-setup-notice .hb-glyph { color: var(--hb-amber); }
+.hb-gate .hb-global-sudo-cmd {
+  max-height: clamp(6rem, 22dvh, 12rem);
+  padding: 0.75rem;
+  background: var(--hb-pre-bg);
+  font: 400 0.8125rem/1.5 var(--font-mono);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-gate .hb-pin-shake { animation: none; }
+}

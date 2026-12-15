@@ -39,7 +39,10 @@ export function FloorCreateDialog({
   const [targetId, setTargetId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [targetLoad, setTargetLoad] = useState<{ ready: boolean; projects: FloorTargetRow[] | null }>({
+  const [targetLoad, setTargetLoad] = useState<{
+    ready: boolean
+    projects: FloorTargetRow[] | null
+  }>({
     ready: false,
     projects: null,
   })
@@ -72,10 +75,10 @@ export function FloorCreateDialog({
       onClose={onClose}
       title="New Floor"
       label="New Floor"
-      panelClassName="w-full max-w-sm hb-surface p-4 space-y-3 shadow-xl max-h-[min(36rem,85vh)] overflow-y-auto"
+      panelClassName="w-full max-w-md hb-surface hb-floor-dialog"
     >
       <form
-        className="space-y-3"
+        className="hb-floor-dialog-form"
         onSubmit={(e) => {
           e.preventDefault()
           const cap = spendCapFromInput(spendCap)
@@ -95,7 +98,9 @@ export function FloorCreateDialog({
             ...(target ? { workspaceProjectId: target.id, workspaceName: target.name } : {}),
           })
             .then(() => onClose())
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not create'))
+            .catch((err: unknown) =>
+              setError(err instanceof Error ? err.message : 'Could not create'),
+            )
             .finally(() => setBusy(false))
         }}
       >
@@ -103,6 +108,7 @@ export function FloorCreateDialog({
           Name
           <input
             className="mt-1 w-full hb-input"
+            placeholder="Product name"
             value={name}
             onChange={(e) => setName(e.target.value)}
             required
@@ -113,13 +119,14 @@ export function FloorCreateDialog({
           Idea
           <textarea
             className="mt-1 w-full hb-input min-h-20"
+            placeholder="What should the team build?"
             value={idea}
             onChange={(e) => setIdea(e.target.value)}
             required
           />
         </label>
-        <div className="text-sm">
-          <label className="flex items-center gap-2">
+        <div className="hb-floor-policy">
+          <label className="hb-factory-check">
             <input
               type="checkbox"
               checked={flagOn}
@@ -174,9 +181,19 @@ export function FloorCreateDialog({
             {error}
           </p>
         ) : null}
-        <button type="submit" className="hb-btn hb-btn-primary" disabled={busy} data-testid="factory-create-submit">
-          {busy ? 'Creating…' : 'Create Floor'}
-        </button>
+        <div className="hb-floor-dialog-actions">
+          <button type="button" className="hb-btn" disabled={busy} onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="hb-btn hb-btn-primary"
+            disabled={busy}
+            data-testid="factory-create-submit"
+          >
+            {busy ? 'Creating…' : 'Create Floor'}
+          </button>
+        </div>
       </form>
     </AccessibleDialog>
   )

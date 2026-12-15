@@ -32,10 +32,10 @@ export function SignoffDialog({
       onClose={onClose}
       title="QA / Ops sign-off"
       label="QA or Ops sign-off"
-      panelClassName="w-full max-w-sm hb-surface p-4 space-y-3 shadow-xl max-h-[min(36rem,85vh)] overflow-y-auto"
+      panelClassName="w-full max-w-md hb-surface hb-floor-dialog"
     >
       <form
-        className="space-y-3"
+        className="hb-floor-dialog-form"
         onSubmit={(e) => {
           e.preventDefault()
           const built = buildSignoffBody({ stage, itemId, role, verdict, reportRef, reason })
@@ -47,17 +47,23 @@ export function SignoffDialog({
           setBusy(true)
           void onSubmit(built.body)
             .then(() => onClose())
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Sign-off refused'))
+            .catch((err: unknown) =>
+              setError(err instanceof Error ? err.message : 'Sign-off refused'),
+            )
             .finally(() => setBusy(false))
         }}
       >
-        <p className="text-sm text-mute break-words">
-          A bot cannot sign. Any authorized human session may record this sign-off until a reviewer login is
-          chosen. A QA or Ops report is required.
+        <p className="hb-floor-policy text-sm">
+          <strong>A bot cannot sign.</strong> Any authorized human session may record this sign-off
+          until a reviewer login is chosen. A QA or Ops report is required.
         </p>
         <label className="block text-sm">
           Stage
-          <select className="mt-1 w-full hb-input" value={stage} onChange={(e) => setStage(e.target.value)}>
+          <select
+            className="mt-1 w-full hb-input"
+            value={stage}
+            onChange={(e) => setStage(e.target.value)}
+          >
             {FACTORY_STAGES.map((s) => (
               <option key={s} value={s}>
                 {stageTitle(s)} · {stageCountLabel(s)}
@@ -85,32 +91,34 @@ export function SignoffDialog({
             ))}
           </select>
         </label>
-        <label className="block text-sm">
-          Role
-          <select
-            className="mt-1 w-full hb-input"
-            value={role}
-            onChange={(e) => setRole(e.target.value === 'ops' ? 'ops' : 'qa')}
-          >
-            <option value="qa">QA</option>
-            <option value="ops">Ops</option>
-          </select>
-        </label>
-        <label className="block text-sm">
-          Verdict
-          <select
-            className="mt-1 w-full hb-input"
-            value={verdict}
-            onChange={(e) => {
-              const next = e.target.value
-              setVerdict(next === 'fail' || next === 'reopen' ? next : 'pass')
-            }}
-          >
-            <option value="pass">Pass</option>
-            <option value="fail">Fail</option>
-            <option value="reopen">Reopen</option>
-          </select>
-        </label>
+        <div className="hb-field-pair">
+          <label className="block text-sm">
+            Role
+            <select
+              className="mt-1 w-full hb-input"
+              value={role}
+              onChange={(e) => setRole(e.target.value === 'ops' ? 'ops' : 'qa')}
+            >
+              <option value="qa">QA</option>
+              <option value="ops">Ops</option>
+            </select>
+          </label>
+          <label className="block text-sm">
+            Verdict
+            <select
+              className="mt-1 w-full hb-input"
+              value={verdict}
+              onChange={(e) => {
+                const next = e.target.value
+                setVerdict(next === 'fail' || next === 'reopen' ? next : 'pass')
+              }}
+            >
+              <option value="pass">Pass</option>
+              <option value="fail">Fail</option>
+              <option value="reopen">Reopen</option>
+            </select>
+          </label>
+        </div>
         <label className="block text-sm">
           QA or Ops report
           <input
@@ -145,9 +153,14 @@ export function SignoffDialog({
             {error}
           </p>
         ) : null}
-        <button type="submit" className="hb-btn hb-btn-primary" disabled={busy}>
-          {busy ? 'Saving…' : 'Record sign-off'}
-        </button>
+        <div className="hb-floor-dialog-actions">
+          <button type="button" className="hb-btn" disabled={busy} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="hb-btn hb-btn-primary" disabled={busy}>
+            {busy ? 'Saving…' : 'Record sign-off'}
+          </button>
+        </div>
       </form>
     </AccessibleDialog>
   )

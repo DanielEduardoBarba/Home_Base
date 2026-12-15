@@ -67,7 +67,7 @@ export function useAccessibleDialog<T extends HTMLElement = HTMLDivElement>(
         entry.close()
         return
       }
-      if (event.key === 'Tab') {
+      if (event.key === 'Tab' && dialogEscapeTarget(openDialogs) === entry) {
         const node = ref.current
         if (!node) return
         trapTabKey(event, node)

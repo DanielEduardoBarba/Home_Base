@@ -31,14 +31,14 @@ export function FactoryPhase5View({
   if (!provingOn && !lanesOn) return null
   const run = latestRun(runs)
   return (
-    <section data-testid="factory-phase5" className="min-w-0 space-y-3">
+    <section data-testid="factory-phase5" className="hb-floor-activity">
       {provingOn ? (
         <div className="space-y-1" data-testid="factory-final-proving">
-          <h3 className="text-sm font-medium">Final proving</h3>
+          <h3 className="hb-label">Final proving</h3>
           {!run ? <p className="text-sm text-mute">No final proving run yet.</p> : null}
           {run ? (
             <>
-              <p className="text-sm" data-testid="factory-proving-status">
+              <p className={run.pass ? 'text-ok' : 'text-warn'} data-testid="factory-proving-status">
                 {run.status === 'needs_you' ? 'Needs you' : run.pass ? 'Passed' : 'Gaps'} · pass bar{' '}
                 {run.passBar ?? 1} · vision judge {run.visionJudge ? 'on' : 'off'}
               </p>
@@ -67,7 +67,7 @@ export function FactoryPhase5View({
       ) : null}
       {lanesOn ? (
         <div className="space-y-1" data-testid="factory-change-lanes">
-          <h3 className="text-sm font-medium">Change lanes</h3>
+          <h3 className="hb-label">Change lanes</h3>
           {specVersion != null ? <p className="text-sm">Spec version {specVersion}</p> : null}
           {lanes.length === 0 ? <p className="text-sm text-mute">No change lanes yet.</p> : null}
           {lanes.map((lane) => (

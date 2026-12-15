@@ -27,7 +27,7 @@ afterEach(() => {
   cleanup()
 })
 
-function mockApis(pause: Record<string, unknown>) {
+function mockApis(pause: Record<string, unknown>, cursorPercent: number | null = 10) {
   globalThis.fetch = (async (url: string | URL) => {
     const u = String(url)
     if (u.includes('/api/factory/usage-pause')) {
@@ -40,7 +40,7 @@ function mockApis(pause: Record<string, unknown>) {
             ok: true,
             planName: 'Ultra',
             price: '$200/mo',
-            cursorModels: { label: 'Cursor Models', percent: 10, width: 10 },
+            cursorModels: { label: 'Cursor Models', percent: cursorPercent, width: cursorPercent ?? 0 },
             otherModels: { label: 'Other', percent: 1, width: 1 },
           },
         }),
@@ -50,6 +50,23 @@ function mockApis(pause: Record<string, unknown>) {
     return new Response(JSON.stringify({}), { status: 200 })
   }) as typeof fetch
 }
+
+describe('UsageBillingPanel spending meters', () => {
+  test('a missing reading is unknown, not an empty allowance', async () => {
+    mockApis({ status: 'ok', percent: 55 }, null)
+    const { findByText, queryByText } = render(createElement(UsageBillingPanel))
+    expect(await findByText('Unknown')).toBeTruthy()
+    expect(queryByText('0% used')).toBeNull()
+    expect(queryByText('1% used')).toBeTruthy()
+  })
+
+  test('an actual zero is still reported', async () => {
+    mockApis({ status: 'ok', percent: 55 }, 0)
+    const { findByText, queryByText } = render(createElement(UsageBillingPanel))
+    expect(await findByText('0% used')).toBeTruthy()
+    expect(queryByText('Unknown')).toBeNull()
+  })
+})
 
 describe('UsageBillingPanel usage pause', () => {
   test('corrupt pause API shows UNKNOWN and file unreadable note, never 40', async () => {

@@ -144,6 +144,25 @@ export function writeLastProjectId(id: string): void {
 }
 
 const SHOW_ACCESS_KEY = 'hb-ui-show-access'
+const HOME_LAYOUT_KEY = 'hb-ui-home-layout'
+
+export type HomeLayout = 'tiles' | 'list'
+
+export function readHomeLayout(): HomeLayout {
+  try {
+    return localStorage.getItem(HOME_LAYOUT_KEY) === 'list' ? 'list' : 'tiles'
+  } catch {
+    return 'tiles'
+  }
+}
+
+export function writeHomeLayout(layout: HomeLayout): void {
+  try {
+    localStorage.setItem(HOME_LAYOUT_KEY, layout)
+  } catch {
+    /* The view switch still works without storage. */
+  }
+}
 
 /** Home Access is an advanced area — off by default until enabled in Settings. */
 export function readShowAccess(): boolean {
@@ -173,7 +192,7 @@ export type WorkPlace = {
   file?: string
 }
 
-const WORK_ITEMS: WorkItem[] = ['apps', 'shell', 'files', 'git', 'chat']
+export const WORK_ITEMS: readonly WorkItem[] = ['apps', 'shell', 'files', 'git', 'chat']
 export const WORK_PLACE_PREFIX = 'hb-work-place:'
 const MAX_PLACE_PATH = 4096
 export const DEFAULT_WORK_PLACE: WorkPlace = { item: 'apps' }

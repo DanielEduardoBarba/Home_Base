@@ -18,6 +18,8 @@ import {
   type Phase3Settings,
   type SpecValidation,
 } from '../../lib/factoryPhase3'
+import { ConsoleIcon } from '../ConsoleIcon'
+import { SectionJump } from '../SectionJump'
 import { StylePlayground } from './StylePlayground'
 
 const EMPTY_SETTINGS: Phase3Settings = {
@@ -91,7 +93,8 @@ export function SpecDesignPanel({ floorId }: { floorId: string }) {
 
   return (
     <details
-      className="hb-surface p-3 min-w-0 max-w-full"
+      className="hb-surface hb-disclosure hb-design-panel"
+      id="floor-design"
       data-testid="phase3-panel"
       onToggle={(event) => {
         const next = (event.currentTarget as HTMLDetailsElement).open
@@ -99,39 +102,57 @@ export function SpecDesignPanel({ floorId }: { floorId: string }) {
         if (next && !ready) void load()
       }}
     >
-      <summary className="cursor-pointer text-sm font-semibold">Spec and design</summary>
+      <summary>
+        <ConsoleIcon name="spec" /> Spec and design <span className="hb-tag">Playground</span>
+      </summary>
       {open ? (
-        <div className="mt-3 flex flex-col gap-4 min-w-0">
+        <div className="hb-design-body">
           {error ? (
-            <p className="text-sm text-danger break-words" role="alert">
+            <p className="hb-state-error" role="alert">
               {error}
             </p>
           ) : null}
-          <section className="flex flex-col gap-2 min-w-0">
-            <h3 className="text-sm font-semibold">Phase 3 settings</h3>
-            <p className="text-xs text-mute">These default off. Caps default to 0. Vision judging stays off until you turn it on.</p>
-            {(
-              [
-                ['specStage', 'Spec stage'],
-                ['designPack', 'Design pack'],
-                ['stylePlayground', 'Style playground'],
-                ['screenshotJudge', 'Screenshot judge'],
-                ['visionModelJudge', 'Vision model judge'],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={settings[key]}
-                  onChange={(event) => setSettings({ ...settings, [key]: event.target.checked })}
-                />
-                {label}
-              </label>
-            ))}
-            <label className="text-sm">
+          <section id="design-settings" tabIndex={-1}>
+            <div className="hb-panel-head">
+              <h3>Phase 3 settings</h3>
+              <SectionJump
+                label="Go to"
+                sections={[
+                  { id: 'design-spec', name: 'Spec part 1' },
+                  { id: 'design-spike', name: 'Feasibility spike' },
+                  { id: 'design-pack', name: 'Design pack & playground' },
+                  { id: 'design-checks', name: 'UI checks' },
+                  { id: 'design-lock', name: 'Diamond 1 & screenshot judge' },
+                ]}
+              />
+            </div>
+            <p className="text-xs text-mute">
+              These default off. Caps default to 0. Vision judging stays off until you turn it on.
+            </p>
+            <div className="hb-design-flags">
+              {(
+                [
+                  ['specStage', 'Spec stage'],
+                  ['designPack', 'Design pack'],
+                  ['stylePlayground', 'Style playground'],
+                  ['screenshotJudge', 'Screenshot judge'],
+                  ['visionModelJudge', 'Vision model judge'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="hb-factory-check">
+                  <input
+                    type="checkbox"
+                    checked={settings[key]}
+                    onChange={(event) => setSettings({ ...settings, [key]: event.target.checked })}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <label className="text-sm flex items-center gap-3">
               Screenshot run cap
               <input
-                className="ml-2 w-20 rounded border px-2 py-1"
+                className="hb-input w-20"
                 inputMode="numeric"
                 value={String(settings.caps.screenshotRuns)}
                 onChange={(event) =>
@@ -144,16 +165,20 @@ export function SpecDesignPanel({ floorId }: { floorId: string }) {
             </label>
             <button
               type="button"
-              className="hb-btn text-sm w-fit"
+              className="hb-btn hb-btn-primary w-fit"
               disabled={busy}
-              onClick={() => void run(() => savePhase3Settings(floorId, settings).then((res) => setSettings(res.settings)))}
+              onClick={() =>
+                void run(() =>
+                  savePhase3Settings(floorId, settings).then((res) => setSettings(res.settings)),
+                )
+              }
             >
               Save phase 3 settings
             </button>
           </section>
 
-          <section className="flex flex-col gap-2 min-w-0">
-            <h3 className="text-sm font-semibold">Spec part 1</h3>
+          <section id="design-spec" tabIndex={-1}>
+            <h3>Spec part 1</h3>
             <Field label="Request items" value={requests} onChange={setRequests} rows={3} />
             <Field label="Feature title" value={featureTitle} onChange={setFeatureTitle} />
             <Field label="Feature summary" value={featureSummary} onChange={setFeatureSummary} />
@@ -161,7 +186,12 @@ export function SpecDesignPanel({ floorId }: { floorId: string }) {
             <Field label="Data" value={dataModel} onChange={setDataModel} />
             <Field label="APIs" value={apis} onChange={setApis} />
             <Field label="Services" value={services} onChange={setServices} />
-            <Field label="Acceptance criteria" value={acceptance} onChange={setAcceptance} rows={3} />
+            <Field
+              label="Acceptance criteria"
+              value={acceptance}
+              onChange={setAcceptance}
+              rows={3}
+            />
             <Field label="Screens" value={screens} onChange={setScreens} rows={3} />
             <button
               type="button"
@@ -208,22 +238,36 @@ export function SpecDesignPanel({ floorId }: { floorId: string }) {
             ) : null}
           </section>
 
-          <section className="flex flex-col gap-2 min-w-0">
-            <h3 className="text-sm font-semibold">Feasibility spike</h3>
-            <Field label="Claims (text :: source ref)" value={claims} onChange={setClaims} rows={3} />
-            <Field label="Questions (text :: yes or no :: answer)" value={questions} onChange={setQuestions} rows={3} />
+          <section id="design-spike" tabIndex={-1}>
+            <h3>Feasibility spike</h3>
+            <Field
+              label="Claims (text :: source ref)"
+              value={claims}
+              onChange={setClaims}
+              rows={3}
+            />
+            <Field
+              label="Questions (text :: yes or no :: answer)"
+              value={questions}
+              onChange={setQuestions}
+              rows={3}
+            />
             <button
               type="button"
               className="hb-btn text-sm w-fit"
               disabled={busy}
-              onClick={() => void run(() => postFeasibility(floorId, spikeFromForm(claims, questions)).then(() => undefined))}
+              onClick={() =>
+                void run(() =>
+                  postFeasibility(floorId, spikeFromForm(claims, questions)).then(() => undefined),
+                )
+              }
             >
               Save spike
             </button>
           </section>
 
-          <section className="flex flex-col gap-2 min-w-0">
-            <h3 className="text-sm font-semibold">Spec part 2</h3>
+          <section id="design-pack" tabIndex={-1}>
+            <h3>Spec part 2 · Design pack</h3>
             <button
               type="button"
               className="hb-btn text-sm w-fit"
@@ -258,18 +302,28 @@ export function SpecDesignPanel({ floorId }: { floorId: string }) {
               <p className="text-xs break-words">
                 {designCheck.ok
                   ? 'Design pack checks passed.'
-                  : [...designCheck.missing, ...designCheck.iconProblems, ...designCheck.contrastProblems, ...designCheck.mockupProblems].join(' ')}
+                  : [
+                      ...designCheck.missing,
+                      ...designCheck.iconProblems,
+                      ...designCheck.contrastProblems,
+                      ...designCheck.mockupProblems,
+                    ].join(' ')}
               </p>
             ) : null}
             {settings.stylePlayground
               ? options.map((option) => (
-                  <StylePlayground key={option.id} floorId={floorId} optionId={option.id} name={option.name} />
+                  <StylePlayground
+                    key={option.id}
+                    floorId={floorId}
+                    optionId={option.id}
+                    name={option.name}
+                  />
                 ))
               : null}
           </section>
 
-          <section className="flex flex-col gap-2 min-w-0">
-            <h3 className="text-sm font-semibold">What Dan checks: UI</h3>
+          <section id="design-checks" tabIndex={-1}>
+            <h3>What Dan checks: UI</h3>
             <Field label="Correction" value={correction} onChange={setCorrection} />
             <button
               type="button"
@@ -293,14 +347,25 @@ export function SpecDesignPanel({ floorId }: { floorId: string }) {
             </ul>
           </section>
 
-          <section className="flex flex-col gap-2 min-w-0">
-            <h3 className="text-sm font-semibold">Diamond 1</h3>
-            <p className="text-xs text-mute">A human approves both spec parts. A bot cannot approve this.</p>
+          <section id="design-lock" tabIndex={-1}>
+            <h3>Diamond 1</h3>
+            <p className="text-xs text-mute">
+              A human approves both spec parts. A bot cannot approve this.
+            </p>
             <label className="text-sm">
               Style option
-              <input className="ml-2 rounded border px-2 py-1" value={optionId} onChange={(event) => setOptionId(event.target.value)} />
+              <input
+                className="hb-input mt-1 w-full"
+                value={optionId}
+                onChange={(event) => setOptionId(event.target.value)}
+              />
             </label>
-            <Field label="Reference shots (JSON)" value={refsText} onChange={setRefsText} rows={4} />
+            <Field
+              label="Reference shots (JSON)"
+              value={refsText}
+              onChange={setRefsText}
+              rows={4}
+            />
             <button
               type="button"
               className="hb-btn text-sm w-fit"
@@ -354,14 +419,23 @@ function Field({
   onChange: (value: string) => void
   rows?: number
 }) {
-  const className = 'w-full min-w-0 rounded border px-2 py-1 text-sm'
+  const className = 'w-full hb-input'
   return (
     <label className="flex flex-col gap-1 text-sm min-w-0">
       {label}
       {rows > 1 ? (
-        <textarea className={className} rows={rows} value={value} onChange={(event) => onChange(event.target.value)} />
+        <textarea
+          className={className}
+          rows={rows}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
       ) : (
-        <input className={className} value={value} onChange={(event) => onChange(event.target.value)} />
+        <input
+          className={className}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
       )}
     </label>
   )

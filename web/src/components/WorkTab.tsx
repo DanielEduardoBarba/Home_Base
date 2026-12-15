@@ -105,7 +105,7 @@ export function WorkTab({
           className="hb-work-main hb-work-scene-enter h-full min-h-0 overflow-hidden"
         >
           {item === 'apps' && (
-            <div className="h-full overflow-y-auto">
+            <div className="hb-work-scroll">
               <AppsTab
                 projects={projects}
                 selectedId={selectedId}

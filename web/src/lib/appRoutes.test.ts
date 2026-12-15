@@ -20,11 +20,13 @@ describe('parseAppPath / serializeAppPath', () => {
     ['/work/apps', { area: 'homework', tab: 'work', workItem: 'apps' }],
     ['/work/shell', { area: 'homework', tab: 'work', workItem: 'shell' }],
     ['/work/files', { area: 'homework', tab: 'work', workItem: 'files' }],
+    ['/work/git', { area: 'homework', tab: 'work', workItem: 'git' }],
     ['/work/chat', { area: 'homework', tab: 'work', workItem: 'chat' }],
     ['/work/cursor', { area: 'homework', tab: 'work', workItem: 'chat' }],
     ['/view', { area: 'homework', tab: 'view', workItem: 'apps' }],
     ['/logs', { area: 'homework', tab: 'logs', workItem: 'apps' }],
     ['/homework/files', { area: 'homework', tab: 'work', workItem: 'files' }],
+    ['/homework/git', { area: 'homework', tab: 'work', workItem: 'git' }],
     ['/homework/view', { area: 'homework', tab: 'view', workItem: 'apps' }],
   ]
 
@@ -47,6 +49,7 @@ describe('parseAppPath / serializeAppPath', () => {
       { area: 'home', tab: 'work', workItem: 'apps' },
       { area: 'access', tab: 'work', workItem: 'apps' },
       { area: 'homework', tab: 'work', workItem: 'files' },
+      { area: 'homework', tab: 'work', workItem: 'git' },
       { area: 'homework', tab: 'work', workItem: 'chat' },
       { area: 'homework', tab: 'view', workItem: 'apps' },
       { area: 'homework', tab: 'logs', workItem: 'shell' },

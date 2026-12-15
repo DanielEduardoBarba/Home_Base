@@ -21,6 +21,15 @@ import { readWorkPlace, writeWorkPlace } from '../lib/uiPrefs'
 import { registerLeaveBlocker } from '../lib/navGuard'
 import { formatFsAccessError } from '../lib/fsAccessError'
 import { AccessibleDialog } from './AccessibleDialog'
+import { ConsoleIcon } from './ConsoleIcon'
+
+function FolderGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" className="hb-glyph" aria-hidden>
+      <path d="M3.5 7.5h5l2 2h10v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 2.5 18V9a1.5 1.5 0 0 1 1-1.5z" />
+    </svg>
+  )
+}
 
 function langExt(language: string) {
   switch (language) {
@@ -518,8 +527,15 @@ export function FilesTab({
 
   const trail = useMemo(() => explorerTrail(dir, filePath), [dir, filePath])
   const folderEntries = useMemo(() => filterEntries(entries, filter), [entries, filter])
-  const editing = !!filePath && !navOpen
+  const showEditActions = !!filePath && userEdited && dirty
   const hereLabel = leafName(dir)
+  const pathNav = useRef<HTMLElement>(null)
+
+  // Keep the current leaf in view without scrolling the editor or stealing focus.
+  useEffect(() => {
+    const path = pathNav.current
+    if (path) path.scrollLeft = path.scrollWidth
+  }, [trail, showEditActions])
 
   const onEditorChange = useCallback(
     (v: string) => {
@@ -558,79 +574,54 @@ export function FilesTab({
   }, [dirty])
 
   if (!project) {
-    return <p className="hb-page text-mute text-sm">Add a workspace to browse files.</p>
+    return <p className="hb-empty h-full">Add a workspace to browse files.</p>
   }
 
   const shortcuts = (
-    <div className="space-y-1.5">
-      <p className="text-[10px] uppercase tracking-[0.18em] text-mute font-semibold">Shortcuts</p>
-      <div className="flex flex-col gap-0.5 max-h-40 overflow-y-auto">
-        <button
-          type="button"
-          onClick={() => goToFolder('/')}
-          className={`w-full text-left rounded-md px-2 py-1.5 text-[12px] font-semibold truncate ${
-            toAbs(dir) === '/' && !filePath
-              ? 'bg-sky/15 text-sky'
-              : 'text-mute hover:text-text hover:bg-panel-2'
-          }`}
-          title="Filesystem root (/)"
+    <div className="hb-files-shortcuts hb-kb-hide">
+      <button
+        type="button"
+        onClick={() => goToFolder('/')}
+        aria-current={toAbs(dir) === '/' && !filePath ? 'location' : undefined}
+        className="hb-back-link"
+        title="Filesystem root (/)"
+      >
+        Filesystem root (/)
+      </button>
+      <label className="hb-section-jump" title={project.path}>
+        Shortcuts
+        <ConsoleIcon name="down" />
+        <select
+          aria-label="Project shortcut"
+          value={project.id}
+          onChange={(e) => {
+            const next = projects.find((p) => p.id === e.target.value)
+            if (next) jumpToProject(next)
+          }}
         >
-          Filesystem root (/)
-        </button>
-        {projects.map((p) => {
-          const active = p.id === project.id
-          return (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => jumpToProject(p)}
-              className={`w-full text-left rounded-md px-2 py-1.5 text-[12px] font-semibold truncate ${
-                active
-                  ? 'bg-accent/15 text-accent'
-                  : 'text-mute hover:text-text hover:bg-panel-2'
-              }`}
-              title={p.path}
-            >
-              {p.name}
-            </button>
-          )
-        })}
-      </div>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id} title={p.path}>{p.name}</option>
+          ))}
+        </select>
+      </label>
     </div>
   )
 
   const explorerBar = (
-    <div className="flex items-stretch gap-2 min-w-0">
-      {editing && (
+    <div className="hb-files-explorer">
+      {(filePath || !navOpen) && (
         <button
           type="button"
-          className="shrink-0 rounded-lg border border-accent/40 bg-accent/10 text-accent px-2.5 text-xs font-semibold md:hidden"
-          onClick={() => setNavOpen(true)}
+          className="hb-btn hb-btn-ghost hb-work-compact hb-files-mode"
+          onClick={() => setNavOpen((v) => !v)}
         >
-          ←
+          {navOpen ? 'Open editor' : '← Files'}
         </button>
       )}
 
-      <nav
-        className="hb-files-path-nav flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto rounded-[var(--radius-control)] border border-line bg-panel-2/90 px-1.5 py-1 font-mono text-[12px]"
-        aria-label="Path"
-      >
-        <span
-          className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-md text-sky"
-          title="Filesystem"
-          aria-hidden
-        >
-          <svg
-            viewBox="0 0 24 24"
-            className="w-4 h-4"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M3.5 7.5h5l2 2h10v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 2.5 18V9a1.5 1.5 0 0 1 1-1.5z" />
-          </svg>
+      <nav ref={pathNav} className="hb-files-path-nav" aria-label="Path">
+        <span className="text-sky shrink-0 px-1" title="Filesystem" aria-hidden>
+          <FolderGlyph />
         </span>
 
         {trail.map((c, i) => {
@@ -638,17 +629,14 @@ export function FilesTab({
           const isFile = c.kind === 'file'
           const isProjectRoot = c.kind === 'dir' && toAbs(c.path) === projectRoot
           return (
-            <span key={`${c.kind}:${c.path}`} className="flex items-center gap-0.5 shrink-0">
-              {i > 0 && (
-                <span className="text-mute/50 px-0.5 select-none" aria-hidden>
-                  /
-                </span>
-              )}
+            <span key={`${c.kind}:${c.path}`} className="hb-files-segment">
+              {i > 0 && <ConsoleIcon name="next" />}
               {isFile ? (
                 <span
                   className={`rounded-md px-2 py-1.5 font-semibold truncate max-w-[10rem] sm:max-w-[16rem] ${
                     dirty ? 'text-amber' : 'text-text'
                   }`}
+                  aria-current="location"
                   title={c.path}
                 >
                   {c.label}
@@ -659,20 +647,15 @@ export function FilesTab({
                   type="button"
                   onClick={() => goToFolder(c.path)}
                   title={c.path}
-                  className={`rounded-md px-2 py-1.5 transition-colors ${
-                    isLast && !filePath
-                      ? 'bg-sky/15 text-sky font-semibold'
-                      : isProjectRoot
-                        ? 'text-accent hover:bg-accent/10'
-                        : 'text-mute hover:text-text hover:bg-ink/50'
-                  }`}
+                  aria-current={isLast && !filePath ? 'location' : undefined}
+                  className={`rounded-md px-2 py-1.5 ${isProjectRoot ? 'text-accent' : 'text-mute'}`}
                 >
                   {c.kind === 'root' ? (
                     <span className="font-semibold text-sky">/</span>
                   ) : isProjectRoot ? (
                     <span title={c.path}>
                       {c.label}
-                      <span className="ml-1 hidden lg:inline text-[10px] opacity-70 font-sans">
+                      <span className="ml-1 hidden lg:inline text-[11px] text-mute">
                         ({project.name})
                       </span>
                     </span>
@@ -686,13 +669,13 @@ export function FilesTab({
         })}
       </nav>
 
-      {filePath && userEdited && dirty && (
-        <div className="flex items-center gap-1.5 shrink-0">
+      {showEditActions && (
+        <div className="hb-files-edit-actions">
           <button
             type="button"
             disabled={busy}
             onClick={() => setConfirm({ type: 'revert' })}
-            className="hb-btn hb-btn-ghost !min-h-9 px-2.5 sm:px-3 text-xs disabled:opacity-35"
+            className="hb-btn hb-btn-ghost hb-work-compact"
             title="Revert unsaved changes"
           >
             Revert
@@ -701,7 +684,7 @@ export function FilesTab({
             type="button"
             disabled={busy}
             onClick={() => setConfirm({ type: 'save' })}
-            className="hb-btn hb-btn-primary !min-h-9 px-2.5 sm:px-3 text-xs disabled:opacity-35"
+            className="hb-btn hb-btn-primary hb-work-compact"
             title="Save file"
           >
             Save
@@ -712,32 +695,24 @@ export function FilesTab({
   )
 
   const folderList = (
-    <ul className="flex-1 overflow-y-auto text-sm min-h-0">
+    <ul className="hb-files-list flex-1 overflow-y-auto min-h-0">
       {folderEntries.length === 0 && (
-        <li className="px-3 py-6 text-mute text-xs text-center">Empty folder</li>
+        <li className="hb-empty">{filter && entries.length ? 'No matching files' : 'Empty folder'}</li>
       )}
       {folderEntries.map((e) => (
         <li key={e.path}>
           <button
             type="button"
-            className={`w-full text-left px-3 py-2.5 md:py-2 border-b border-line/40 flex items-center gap-2 ${
-              filePath === e.path
-                ? 'bg-accent/12 text-accent border-l-2 border-l-accent'
-                : 'hover:bg-panel-2 active:bg-accent/10 border-l-2 border-l-transparent'
-            }`}
+            data-kind={e.type}
+            aria-current={filePath === e.path ? 'true' : undefined}
             onClick={() => (e.type === 'dir' ? goToFolder(e.path) : void openFile(e.path))}
             title={e.path}
           >
-            <span
-              className={`inline-flex w-5 shrink-0 justify-center text-[11px] font-mono ${
-                e.type === 'dir' ? 'text-sky' : 'text-mute'
-              }`}
-            >
-              {e.type === 'dir' ? '▸' : '·'}
-            </span>
+            {e.type === 'dir' ? <FolderGlyph /> : <ConsoleIcon name="spec" />}
             <span className={`truncate font-medium ${e.ignored ? 'text-mute italic' : ''}`}>
               {e.name}
             </span>
+            {e.type === 'dir' && <ConsoleIcon name="next" />}
           </button>
         </li>
       ))}
@@ -861,11 +836,12 @@ export function FilesTab({
         className="flex-1 min-h-0 text-[13px] overflow-hidden [&_.cm-editor]:h-full [&_.cm-scroller]:h-full [&_.cm-scroller]:overscroll-contain"
       />
     ) : (
-      <div className="flex-1 flex items-center justify-center text-mute text-sm p-6 text-center">
+      <div className="flex-1 hb-empty hb-files-empty">
+        {!minimal && <span className="hb-work-symbol"><ConsoleIcon name="spec" /></span>}
         <div>
-          <p className="text-text font-semibold mb-1">Select a file</p>
+          <p className="hb-empty-title mb-1">Select a file</p>
           <p className="text-xs max-w-xs mx-auto leading-relaxed">
-            Left nav lists only this folder. Use the path bar or ← to move around.
+            Choose a file from the current folder, or use the path bar to change folders.
           </p>
         </div>
       </div>
@@ -938,44 +914,34 @@ export function FilesTab({
   }
 
   return (
-    <div className={`h-full flex flex-col min-h-0 ${embedded ? '' : 'hb-with-nav'}`}>
+    <div className={`hb-work-files h-full flex flex-col min-h-0 ${embedded ? '' : 'hb-with-nav'}`}>
       <div className="hb-chrome hb-chrome--kb-keep shrink-0">
-        <div className="px-3 pt-3 pb-2 space-y-2 max-w-6xl mx-auto w-full md:max-w-none md:mx-0">
-          <div className="flex flex-wrap gap-2 items-center md:hidden">
-            {!embedded && (
-              <select
-                value={project.id}
-                onChange={(e) => onSelect(e.target.value)}
-                className="hb-select flex-1 min-w-0 !min-h-10 py-2 text-sm"
-                aria-label="Project shortcut"
-              >
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button
-              type="button"
-              className={`hb-btn hb-btn-ghost !min-h-10 px-3 text-xs ${embedded ? 'ml-auto' : ''}`}
-              onClick={() => setNavOpen((v) => !v)}
+        <div className="hb-files-toolbar">
+          {!embedded && (
+            <select
+              value={project.id}
+              onChange={(e) => onSelect(e.target.value)}
+              className="hb-select hb-files-picker"
+              aria-label="Project shortcut"
             >
-              {navOpen ? (filePath ? 'Open editor' : 'Browse') : '← Files'}
-            </button>
-          </div>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           {explorerBar}
 
           <div className="min-w-0 w-full space-y-1">
-            <p className="hb-kb-hide text-[11px] font-mono text-mute min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
-              <span className="text-sky/90">Home Base files</span>
-              <span className="opacity-50"> · </span>
-              {status || project.name}
-              <span className="opacity-40 hidden md:inline"> — not Cursor’s open editor</span>
+            <p className="hb-kb-hide hb-work-telemetry">
+              <span className="text-sky">Home Base files</span>
+              {' · '}{status || project.name}
+              <span className="hidden md:inline"> — not Cursor’s open editor</span>
             </p>
             {error && (
-              <p className="text-danger text-sm leading-relaxed break-words" role="alert">
+              <p className="hb-state-error" role="alert">
                 {error}
               </p>
             )}
@@ -985,55 +951,41 @@ export function FilesTab({
 
       <div className="flex-1 min-h-0 flex">
         <aside
-          className={`${
+          className={`hb-files-tree ${
             navOpen ? 'flex' : 'hidden'
-          } md:flex w-full md:w-72 lg:w-[19rem] xl:w-80 shrink-0 flex-col border-r border-line bg-panel/35 min-h-0`}
+          } md:flex w-full md:w-72 lg:w-[19rem] xl:w-80 shrink-0 flex-col min-h-0`}
         >
-          <div className="hidden md:block shrink-0 px-3 py-2.5 border-b border-line">
-            {shortcuts}
-          </div>
+          {shortcuts}
 
-          <div className="px-2 py-2 flex gap-2 border-b border-line items-center shrink-0">
+          <div className="hb-files-filter">
             <button
               type="button"
-              className="hb-btn hb-btn-ghost !px-2.5 !py-1.5 shrink-0 disabled:opacity-30"
+              className="hb-icon-btn hb-icon-btn-ghost"
               onClick={() => goToFolder(parentDir(dir))}
               disabled={toAbs(dir) === '/'}
               title="Back one folder"
               aria-label="Back one folder"
             >
-              <svg viewBox="0 0 24 24" className="hb-files-back-icon" aria-hidden>
-                <path
-                  d="M15 6 9 12l6 6"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              <ConsoleIcon name="previous" />
             </button>
-            <div
-              className="min-w-0 flex-1 truncate font-mono text-[11px] text-sky font-semibold px-1"
-              title={dir}
-            >
+            <div className="truncate font-mono text-xs text-sky font-medium" title={dir}>
               {hereLabel}
             </div>
             <input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="Filter…"
-              className="w-[5.5rem] sm:w-24 shrink-0 rounded-lg bg-panel-2 border border-line px-2 py-1.5 text-xs outline-none focus:border-accent"
+              aria-label="Filter files"
+              className="hb-input"
             />
             <label
-              className="shrink-0 flex items-center gap-1 text-[10px] font-mono text-mute cursor-pointer select-none"
+              className="hb-work-check"
               title="Include node_modules, .git, dist, etc."
             >
               <input
                 type="checkbox"
                 checked={showAll}
                 onChange={(e) => setShowAll(e.target.checked)}
-                className="accent-[var(--color-accent)]"
               />
               all
             </label>
@@ -1046,20 +998,22 @@ export function FilesTab({
           className={`${navOpen ? 'hidden' : 'flex'} md:flex flex-1 min-w-0 flex-col min-h-0`}
         >
           {hasDiff && (
-            <div className="shrink-0 px-3 py-1.5 border-b border-line flex items-center gap-2">
-              <div className="hb-seg">
+            <div className="hb-files-diff-tools">
+              <div className="hb-seg" role="group" aria-label="File view">
                 <button
                   type="button"
-                  className="hb-seg-btn !py-1 !px-2.5 text-[11px]"
+                  className="hb-seg-btn"
                   data-active={viewMode === 'diff'}
+                  aria-pressed={viewMode === 'diff'}
                   onClick={() => setViewMode('diff')}
                 >
                   Changes
                 </button>
                 <button
                   type="button"
-                  className="hb-seg-btn !py-1 !px-2.5 text-[11px]"
+                  className="hb-seg-btn"
                   data-active={viewMode === 'file'}
+                  aria-pressed={viewMode === 'file'}
                   onClick={() => setViewMode('file')}
                 >
                   File

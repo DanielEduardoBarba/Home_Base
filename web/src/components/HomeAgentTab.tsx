@@ -20,6 +20,7 @@ import {
   type AgentScenePref,
 } from '../lib/uiPrefs'
 import { HomeIconButton } from './HomeGlyph'
+import { ConsoleIcon } from './ConsoleIcon'
 import { SwipeDeleteRow } from './SwipeDeleteRow'
 
 const ChatPanel = dynamic(() => import('./ChatPanel').then((m) => m.ChatPanel), { ssr: false })
@@ -538,10 +539,7 @@ export function HomeAgentTab({
   return (
     <div className="hb-agent h-full flex flex-col min-h-0 relative">
       {heldChat && (
-        <div
-          className="invisible pointer-events-none absolute inset-0 overflow-hidden"
-          aria-hidden
-        >
+        <div className="invisible pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
           <ChatPanel
             projects={projects}
             selectedId={heldChat.projectId}
@@ -564,7 +562,7 @@ export function HomeAgentTab({
               setScene({ kind: 'setup' })
             }}
           >
-            ← Back
+            <ConsoleIcon name="back" /> Back
           </button>
         )}
         <div className="min-w-0 flex-1">
@@ -572,9 +570,7 @@ export function HomeAgentTab({
           <p className="text-mute text-xs truncate">
             {scene.kind === 'setup' && 'Folder or project'}
             {scene.kind === 'all' && 'All chats'}
-            {scene.kind === 'chats' &&
-              project &&
-              `${cwdLabel(scene.cwd, project.name)} · chats`}
+            {scene.kind === 'chats' && project && `${cwdLabel(scene.cwd, project.name)} · chats`}
           </p>
         </div>
         <AgentAlertsButton
@@ -591,104 +587,115 @@ export function HomeAgentTab({
         {error && <p className="text-sm text-danger mb-3">{error}</p>}
 
         {scene.kind === 'setup' && (
-          <div className="hb-agent-list">
-            <section className="hb-agent-section">
-              <button
-                type="button"
-                className="hb-agent-row hb-agent-row--primary"
-                onClick={() => setScene({ kind: 'all' })}
-              >
-                <span className="hb-agent-row-label">All chats</span>
-                <span className="hb-agent-row-meta">Every project & folder</span>
-              </button>
-            </section>
-
-            {recentAbs.length > 0 && (
+          <div className="hb-agent-list hb-agent-setup hb-enter">
+            <div className="hb-agent-sources">
               <section className="hb-agent-section">
-                <p className="hb-agent-setup-dirs-label">Recent directories</p>
-                {recentAbs.map((r) => (
-                  <button
-                    key={r.path}
-                    type="button"
-                    className="hb-agent-row"
-                    onClick={() => chooseAbsDir(r.path, r.projectId)}
-                  >
-                    <span className="hb-agent-row-label truncate">
-                      {cwdLabel(r.path, r.path)}
-                    </span>
-                    <span className="hb-agent-row-meta font-mono truncate">{r.path}</span>
-                  </button>
-                ))}
-              </section>
-            )}
-
-            <section className="hb-agent-section">
-              <p className="hb-agent-setup-dirs-label">Host directory</p>
-              {!browseOpen ? (
-                <button type="button" className="hb-agent-row hb-agent-row--primary" onClick={openBrowse}>
-                  <span className="hb-agent-row-label">Browse directory…</span>
-                  <span className="hb-agent-row-meta">Bare host paths — no app context</span>
+                <h2 className="hb-agent-setup-dirs-label">History</h2>
+                <button
+                  type="button"
+                  className="hb-agent-row hb-agent-shortcut"
+                  onClick={() => setScene({ kind: 'all' })}
+                >
+                  <ConsoleIcon name="agent" />
+                  <span className="hb-agent-row-label">All chats</span>
+                  <span className="hb-agent-row-meta">Every project & folder</span>
+                  <ConsoleIcon name="next" />
                 </button>
-              ) : (
-                <div className="hb-agent-picker">
-                  <p className="text-[11px] font-mono text-mute truncate mb-2">{browsePath}</p>
-                  <div className="flex gap-2 mb-2">
-                    <button
-                      type="button"
-                      className="hb-btn hb-btn-ghost text-xs flex-1"
-                      disabled={browsePath === '/'}
-                      onClick={() => {
-                        const parent =
-                          browsePath === '/'
-                            ? '/'
-                            : browsePath.replace(/\/+$/, '').split('/').slice(0, -1).join('/') ||
-                              '/'
-                        void loadBrowse(parent)
-                      }}
-                    >
-                      Up
-                    </button>
-                    <button
-                      type="button"
-                      className="hb-btn hb-btn-primary text-xs flex-1"
-                      onClick={() => chooseAbsDir(browsePath)}
-                    >
-                      Use here
-                    </button>
-                    <button
-                      type="button"
-                      className="hb-btn hb-btn-ghost text-xs"
-                      onClick={() => setBrowseOpen(false)}
-                    >
-                      Close
-                    </button>
-                  </div>
-                  <div className="hb-agent-list !gap-1.5">
-                    {browseEntries.map((e) => {
-                      const childPath = e.path.startsWith('/')
-                        ? e.path
-                        : `${browsePath.replace(/\/+$/, '')}/${e.name}`
-                      return (
-                        <button
-                          key={childPath}
-                          type="button"
-                          className="hb-agent-row !py-2"
-                          onClick={() => void loadBrowse(childPath)}
-                        >
-                          <span className="hb-agent-row-label">{e.name}/</span>
-                        </button>
-                      )
-                    })}
-                    {browseEntries.length === 0 && (
-                      <p className="text-mute text-xs px-1">No subfolders</p>
-                    )}
-                  </div>
-                </div>
-              )}
-            </section>
+              </section>
 
-            <section className="hb-agent-section">
-              <p className="hb-agent-setup-dirs-label">Projects</p>
+              {recentAbs.length > 0 && (
+                <section className="hb-agent-section">
+                  <h2 className="hb-agent-setup-dirs-label">Recent directories</h2>
+                  {recentAbs.map((r) => (
+                    <button
+                      key={r.path}
+                      type="button"
+                      className="hb-agent-row"
+                      onClick={() => chooseAbsDir(r.path, r.projectId)}
+                    >
+                      <span className="hb-agent-row-label truncate">
+                        {cwdLabel(r.path, r.path)}
+                      </span>
+                      <span className="hb-agent-row-meta font-mono truncate">{r.path}</span>
+                    </button>
+                  ))}
+                </section>
+              )}
+
+              <section className="hb-agent-section">
+                <h2 className="hb-agent-setup-dirs-label">Host directory</h2>
+                {!browseOpen ? (
+                  <button
+                    type="button"
+                    className="hb-agent-row hb-agent-shortcut"
+                    onClick={openBrowse}
+                  >
+                    <ConsoleIcon name="archive" />
+                    <span className="hb-agent-row-label">Browse directory…</span>
+                    <span className="hb-agent-row-meta">Bare host paths — no app context</span>
+                    <ConsoleIcon name="next" />
+                  </button>
+                ) : (
+                  <div className="hb-agent-picker">
+                    <p className="text-[11px] font-mono text-mute truncate mb-2">{browsePath}</p>
+                    <div className="flex gap-2 mb-2">
+                      <button
+                        type="button"
+                        className="hb-btn hb-btn-ghost text-xs flex-1"
+                        disabled={browsePath === '/'}
+                        onClick={() => {
+                          const parent =
+                            browsePath === '/'
+                              ? '/'
+                              : browsePath.replace(/\/+$/, '').split('/').slice(0, -1).join('/') ||
+                                '/'
+                          void loadBrowse(parent)
+                        }}
+                      >
+                        Up
+                      </button>
+                      <button
+                        type="button"
+                        className="hb-btn hb-btn-primary text-xs flex-1"
+                        onClick={() => chooseAbsDir(browsePath)}
+                      >
+                        Use here
+                      </button>
+                      <button
+                        type="button"
+                        className="hb-btn hb-btn-ghost text-xs"
+                        onClick={() => setBrowseOpen(false)}
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="hb-agent-list !gap-1.5">
+                      {browseEntries.map((e) => {
+                        const childPath = e.path.startsWith('/')
+                          ? e.path
+                          : `${browsePath.replace(/\/+$/, '')}/${e.name}`
+                        return (
+                          <button
+                            key={childPath}
+                            type="button"
+                            className="hb-agent-row !py-2"
+                            onClick={() => void loadBrowse(childPath)}
+                          >
+                            <span className="hb-agent-row-label">{e.name}/</span>
+                          </button>
+                        )
+                      })}
+                      {browseEntries.length === 0 && (
+                        <p className="text-mute text-xs px-1">No subfolders</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
+            </div>
+
+            <section className="hb-agent-section hb-agent-projects">
+              <h2 className="hb-agent-setup-dirs-label">Projects</h2>
               {projects.length === 0 && (
                 <p className="text-mute text-sm">No projects yet — add one from Work.</p>
               )}
@@ -701,25 +708,31 @@ export function HomeAgentTab({
                   >
                     <button
                       type="button"
-                      className="hb-agent-row !border-0 !rounded-none !bg-transparent"
+                      className="hb-agent-row hb-agent-shortcut !border-0 !rounded-none !bg-transparent"
+                      aria-expanded={open}
                       onClick={() => {
                         setFocusProjectId(p.id)
                         onSelect(p.id)
                         setProjectRecents(readAgentRecentDirs(p.id))
                       }}
                     >
-                      <span className="hb-agent-row-label">{p.name}</span>
-                      <span className="hb-agent-row-meta truncate">{p.path}</span>
+                      <ConsoleIcon name="work" />
+                      <span className="hb-agent-row-label truncate">{p.name}</span>
+                      <span className="hb-agent-row-meta font-mono truncate" title={p.path}>
+                        {p.path}
+                      </span>
+                      <ConsoleIcon name={open ? 'down' : 'next'} />
                     </button>
                     {open && (
                       <div className="hb-agent-setup-dirs">
                         <button
                           type="button"
-                          className="hb-agent-row hb-agent-row--primary"
+                          className="hb-agent-row hb-agent-row--primary hb-agent-root"
                           onClick={() => chooseProjectRoot(p.id)}
                         >
                           <span className="hb-agent-row-label">Whole app</span>
-                          <span className="hb-agent-row-meta">{p.name}</span>
+                          <span className="hb-agent-row-meta truncate">{p.name}</span>
+                          <ConsoleIcon name="next" />
                         </button>
                         {projectRecents
                           .filter((c) => c)
@@ -730,9 +743,7 @@ export function HomeAgentTab({
                               className="hb-agent-row"
                               onClick={() => chooseProjectRel(p.id, cwd)}
                             >
-                              <span className="hb-agent-row-label">
-                                ./{cwdLabel(cwd, p.name)}
-                              </span>
+                              <span className="hb-agent-row-label">./{cwdLabel(cwd, p.name)}</span>
                               <span className="hb-agent-row-meta">Recent in app</span>
                             </button>
                           ))}
@@ -754,10 +765,10 @@ export function HomeAgentTab({
                 disabled={busy}
                 onClick={() => void newChat(scene.projectId, scene.cwd)}
               >
-                <span className="hb-agent-row-label">+ New chat</span>
-                <span className="hb-agent-row-meta">
-                  {cwdLabel(scene.cwd, project.name)}
+                <span className="hb-agent-row-label">
+                  <ConsoleIcon name="add" /> New chat
                 </span>
+                <span className="hb-agent-row-meta">{cwdLabel(scene.cwd, project.name)}</span>
               </button>
             )}
             {scene.kind === 'all' && (
@@ -792,7 +803,10 @@ export function HomeAgentTab({
                   >
                     <span className="hb-agent-row-label truncate">{c.title}</span>
                     {showAllContext && (
-                      <span className="hb-agent-row-context truncate" title={c.cwd || c.projectName}>
+                      <span
+                        className="hb-agent-row-context truncate"
+                        title={c.cwd || c.projectName}
+                      >
                         <span className="hb-agent-row-context-proj">{c.projectName}</span>
                         {c.cwd ? (
                           <>
@@ -821,9 +835,7 @@ export function HomeAgentTab({
                         role="status"
                       >
                         <span className="hb-agent-row-live-dot" aria-hidden />
-                        <span className="hb-agent-row-live-text truncate">
-                          {c.activity.line}
-                        </span>
+                        <span className="hb-agent-row-live-text truncate">{c.activity.line}</span>
                       </span>
                     ) : (
                       <span className="hb-agent-row-meta">
@@ -861,10 +873,7 @@ function AgentAlertsButton({
       data-active={inboxOpen}
       title="Alerts"
     >
-      <svg className="hb-status-alerts-icon" viewBox="0 0 24 24" aria-hidden>
-        <path d="M15 17.5H5.5a1.5 1.5 0 0 1-1.3-2.25C5.3 13.4 6 11.8 6 10a6 6 0 1 1 12 0c0 1.8.7 3.4 1.8 5.25A1.5 1.5 0 0 1 18.5 17.5H15z" />
-        <path d="M10 17.5v.75a2 2 0 0 0 4 0v-.75" />
-      </svg>
+      <ConsoleIcon name="bell" />
       {unread > 0 && <span className="hb-status-badge">{unread > 9 ? '9+' : unread}</span>}
     </button>
   )

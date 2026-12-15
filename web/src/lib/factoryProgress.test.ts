@@ -216,16 +216,16 @@ describe('factory progress view helpers', () => {
   })
 
   test('the Floor list is not capped near 380px on phones', () => {
-    const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8')
+    const css = readFileSync(new URL('../app/factory.css', import.meta.url), 'utf8')
     expect(css).toMatch(/\.hb-factory-list\s*\{[^}]*max-height:\s*none/)
     expect(css).not.toMatch(/\.hb-factory-list\s*\{[^}]*min\(24rem,\s*45vh\)/)
   })
 
   test('layout CSS scrolls the ledger and does not overflow the page', () => {
-    const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8')
-    expect(css).toMatch(/\.hb-factory-page[\s\S]*overflow-x:\s*hidden/)
-    expect(css).toMatch(/\.hb-factory-ledger[\s\S]*overflow-y:\s*auto/)
-    expect(css).toMatch(/\.hb-factory-ledger[\s\S]*max-height:\s*min\(24rem,\s*45vh\)/)
-    expect(css).toMatch(/@media \(min-width: 1280px\)[\s\S]*\.hb-factory-floor-grid/)
+    const css = readFileSync(new URL('../app/factory.css', import.meta.url), 'utf8')
+    expect(css).toMatch(/\.hb-factory-page\s*\{[^}]*overflow-x:\s*hidden/)
+    expect(css).toMatch(/\.hb-factory-ledger\s*\{[^}]*overflow-y:\s*auto/)
+    expect(css).toMatch(/\.hb-factory-ledger\s*\{[^}]*max-height:\s*min\(24rem,\s*45vh\)/)
+    expect(css).toMatch(/@media \(min-width: 940px\)\s*\{\s*\.hb-factory-floor-grid\s*\{[^}]*grid-template-columns:\s*minmax\([^)]+\)\s+minmax\(/)
   })
 })

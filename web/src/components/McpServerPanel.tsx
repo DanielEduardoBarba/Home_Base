@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import { HoldButton } from './HoldButton'
+import { SectionJump } from './SectionJump'
 
 type McpStatus = Awaited<ReturnType<typeof api.mcpServerStatus>>
 type FeatureId = keyof McpStatus['features']
@@ -102,10 +103,21 @@ export function McpServerPanel() {
 
   return (
     <div className="space-y-3">
+      <SectionJump
+        label="MCP sections"
+        sections={[
+          { id: 'mcp-server', name: 'Server & endpoint' },
+          { id: 'mcp-permissions', name: 'Workspace & Git permissions' },
+          { id: 'mcp-features', name: 'MCP features' },
+          { id: 'mcp-tokens', name: 'Access tokens' },
+          { id: 'mcp-clients', name: 'Grok & client config' },
+          { id: 'mcp-catalog', name: 'Tool catalog' },
+        ]}
+      />
       {!status && !error ? (
         <p className="text-xs text-mute px-0.5">Loading MCP server…</p>
       ) : null}
-      <section className="hb-surface p-3.5 space-y-2.5">
+      <section id="mcp-server" tabIndex={-1} className="hb-surface p-3.5 space-y-2.5">
         <FeatureSwitch
           label="MCP Server"
           hint="Master switch. AI clients on VPN/LAN can call /mcp. VPN, auth, vaults, and restarts stay in Settings."
@@ -150,7 +162,8 @@ export function McpServerPanel() {
         </p>
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2.5">
+      <section id="mcp-permissions" tabIndex={-1} className="hb-surface p-3.5 space-y-2.5">
+        <h2>Workspace &amp; Git permissions</h2>
         <FeatureSwitch
           label="Allow MCP workspace creation"
           hint="Bots may call homebase_create_mcp_workspace (folders only under ~/MCP_WORKSPACES). Off by default."
@@ -201,7 +214,7 @@ export function McpServerPanel() {
         />
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2.5">
+      <section id="mcp-features" tabIndex={-1} className="hb-surface p-3.5 space-y-2.5">
         <h2 className="text-sm font-semibold text-text">MCP features</h2>
         <p className="text-xs text-mute leading-relaxed">
           Fine-tune what tools bots can call. Vision and Isolated Chrome default Off. Changes apply
@@ -228,7 +241,7 @@ export function McpServerPanel() {
         })}
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2.5">
+      <section id="mcp-tokens" tabIndex={-1} className="hb-surface p-3.5 space-y-2.5">
         <h2 className="text-sm font-semibold text-text">Access tokens</h2>
         <p className="text-xs text-mute leading-relaxed">
           Mint a named connector. You get a short-lived access token (use as Bearer on{' '}
@@ -238,7 +251,8 @@ export function McpServerPanel() {
         </p>
         <div className="flex gap-2">
           <input
-            className="flex-1 rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-2.5 text-sm"
+            className="hb-input flex-1"
+            aria-label="Connector label"
             placeholder="Label (e.g. grok-team)"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
@@ -396,9 +410,10 @@ export function McpServerPanel() {
         ) : null}
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2.5">
+      <section id="mcp-clients" tabIndex={-1} className="hb-surface p-3.5 space-y-2.5">
         <button
           type="button"
+          aria-expanded={showGrok}
           className="w-full flex items-center justify-between text-left"
           onClick={() => setShowGrok((v) => !v)}
         >
@@ -457,9 +472,10 @@ export function McpServerPanel() {
         </pre>
       </section>
 
-      <section className="hb-surface p-3.5 space-y-2">
+      <section id="mcp-catalog" tabIndex={-1} className="hb-surface p-3.5 space-y-2">
         <button
           type="button"
+          aria-expanded={showHuman}
           className="w-full flex items-center justify-between text-left"
           onClick={() => setShowHuman((v) => !v)}
         >
@@ -478,6 +494,7 @@ export function McpServerPanel() {
       <section className="hb-surface p-3.5 space-y-2">
         <button
           type="button"
+          aria-expanded={showTools}
           className="w-full flex items-center justify-between text-left"
           onClick={() => setShowTools((v) => !v)}
         >

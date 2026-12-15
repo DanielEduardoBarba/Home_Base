@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { SharedBrowser } from '../../hooks/useSharedBrowser'
 import { api } from '../../lib/api'
 import type { BotGroup, BotProfile, BotsActivity, BotsSettings } from '../../lib/types'
+import { ConsoleIcon } from '../ConsoleIcon'
 import { BotBrowserTile } from './BotBrowserPanel'
 import { BotPresenceBlob } from './BotPresenceBlob'
 
@@ -105,7 +106,7 @@ export function BotDetailsPanel({
   return (
     <aside className="hb-bots-details" aria-label="Details">
       <div className="hb-bots-details-head">
-        <strong>{group ? 'Room' : 'Bot'}</strong>
+        <h2>{group ? 'Room details' : 'Bot details'}</h2>
         <button
           type="button"
           className="hb-bots-icon-btn hb-bots-icon-btn--sm"
@@ -113,9 +114,7 @@ export function BotDetailsPanel({
           title="Close"
           onClick={onClose}
         >
-          <span className="hb-bots-icon-btn-glyph" aria-hidden>
-            ×
-          </span>
+          <ConsoleIcon name="close" />
         </button>
       </div>
 
@@ -142,18 +141,18 @@ export function BotDetailsPanel({
                 {bot.id === primaryBotId ? ' · primary bot' : ''}
               </span>
             </div>
-            <div className="hb-bots-details-links">
+            <div className="hb-bots-details-links" role="group" aria-label="Open a profile section">
               <button type="button" onClick={() => onOpenProfile(bot.id, 'overview')}>
-                Profile
+                <ConsoleIcon name="bots" /> Profile
               </button>
               <button type="button" onClick={() => onOpenProfile(bot.id, 'memory')}>
-                Memory
+                <ConsoleIcon name="ledger" /> Memory
               </button>
               <button type="button" onClick={() => onOpenProfile(bot.id, 'routines')}>
-                Routines
+                <ConsoleIcon name="progress" /> Routines
               </button>
               <button type="button" onClick={() => onOpenProfile(bot.id, 'workspace')}>
-                Files
+                <ConsoleIcon name="spec" /> Files
               </button>
             </div>
           </section>
@@ -190,7 +189,8 @@ export function BotDetailsPanel({
                   setRenaming(true)
                 }}
               >
-                {group.name}
+                <span>{group.name}</span>
+                <ConsoleIcon name="sign" />
               </button>
             )}
             <ul className="hb-bots-details-members">
@@ -226,6 +226,7 @@ export function BotDetailsPanel({
                         type="button"
                         className="hb-bots-details-lead"
                         onClick={() => onSetLead(m.id)}
+                        aria-label={`Make ${m.name} the room lead`}
                         title={`Make ${m.name} the lead of this room`}
                       >
                         Make lead
@@ -245,7 +246,7 @@ export function BotDetailsPanel({
         <BotBrowserTile browser={browser} onWatch={onWatchBrowser} />
 
         <section className="hb-bots-details-card">
-          <div className="hb-bots-details-subhead">Follow-ups</div>
+          <h3 className="hb-label hb-bots-details-subhead">Follow-ups</h3>
           {followUps.length ? (
             <ul className="hb-bots-details-followups">
               {followUps.map((f) => (
@@ -268,7 +269,7 @@ export function BotDetailsPanel({
                         .catch(() => undefined)
                     }}
                   >
-                    ×
+                    <ConsoleIcon name="close" />
                   </button>
                 </li>
               ))}
@@ -282,7 +283,7 @@ export function BotDetailsPanel({
 
         {collab && depth ? (
           <section className="hb-bots-details-card">
-            <div className="hb-bots-details-subhead">How the bots work</div>
+            <h3 className="hb-label hb-bots-details-subhead">How the bots work</h3>
             <dl className="hb-bots-details-levels">
               <div>
                 <dt>Collaboration</dt>

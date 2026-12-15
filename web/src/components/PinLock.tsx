@@ -15,6 +15,7 @@ import {
   readPinIdleMs,
   writePinIdleMs,
 } from '../lib/uiPrefs'
+import { ConsoleMark } from './ConsoleIcon'
 
 const PIN_ENABLED_CACHE = 'hb-pin-server-enabled'
 const PIN_LOCKED_CACHE = 'hb-pin-server-locked'
@@ -364,14 +365,15 @@ export function PinLock({ children }: { children: ReactNode }) {
       <div className="hb-pin-frozen h-full min-h-0" aria-hidden inert>
         {children}
       </div>
-      <div className="hb-pin-overlay" role="dialog" aria-modal="true" aria-label="Enter PIN">
-        <div className={`hb-pin-card${shake ? ' hb-pin-shake' : ''}`}>
-          <h2 className="text-center font-semibold text-base">Enter PIN</h2>
-          <p className="text-center text-xs text-mute mt-1.5 leading-snug">
-            Server keeps running — unlock to use this client
-          </p>
+      <div className="hb-pin-overlay hb-gate" role="dialog" aria-modal="true" aria-label="Enter PIN">
+        <div className={`hb-pin-card hb-surface hb-gate-card${shake ? ' hb-pin-shake' : ''}`}>
+          <header className="hb-gate-intro text-center">
+            <ConsoleMark />
+            <h2>Enter PIN</h2>
+            <p>Server keeps running — unlock to use this client</p>
+          </header>
           {(errorHeadline || retryAfter > 0) && (
-            <div className="hb-pin-error" role="alert">
+            <div className="hb-pin-error hb-state-error" role="alert">
               <p>{errorHeadline || (retryAfter > 0 ? `Too many attempts. Try again in ${formatWait(retryAfter)}, or sign in with your password.` : '')}</p>
               {errorStatus ? <span className="hb-pin-error-status">{errorStatus}</span> : null}
               {retryAfter > 0 ? (

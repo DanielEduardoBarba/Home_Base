@@ -63,29 +63,30 @@ export function BotWorkersPanel({
   return (
     <div className="hb-bots-connectors hb-bots-workers">
       <p className="hb-bots-empty-hint">
-        Background workers are long tasks a bot hands off to its own run in its workspace. When one
-        finishes, its report goes back to the bot&apos;s chat.
-        {caps ? ` Limits right now: ${caps.perBot} per bot, ${caps.total} in total (set by the Settings dials).` : ''}
+        Workers run tasks in a bot&apos;s workspace and send reports back to its chat.
+        {caps ? ` Limits: ${caps.perBot} per bot, ${caps.total} total (set in Settings).` : ''}
       </p>
-      <div className="hb-bots-workers-scope" role="tablist" aria-label="Which workers">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={scope === 'bot'}
-          className={`hb-btn hb-btn-sm ${scope === 'bot' ? '' : 'hb-btn-ghost'}`}
-          onClick={() => setScope('bot')}
-        >
-          This bot
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={scope === 'all'}
-          className={`hb-btn hb-btn-sm ${scope === 'all' ? '' : 'hb-btn-ghost'}`}
-          onClick={() => setScope('all')}
-        >
-          All bots
-        </button>
+      <div className="hb-bots-workers-scope">
+        <div className="hb-seg" role="group" aria-label="Which workers">
+          <button
+            type="button"
+            className="hb-btn hb-btn-sm hb-seg-btn"
+            aria-pressed={scope === 'bot'}
+            data-active={scope === 'bot'}
+            onClick={() => setScope('bot')}
+          >
+            This bot
+          </button>
+          <button
+            type="button"
+            className="hb-btn hb-btn-sm hb-seg-btn"
+            aria-pressed={scope === 'all'}
+            data-active={scope === 'all'}
+            onClick={() => setScope('all')}
+          >
+            All bots
+          </button>
+        </div>
         <button type="button" className="hb-btn hb-btn-ghost hb-btn-sm" onClick={() => void load()}>
           Refresh
         </button>

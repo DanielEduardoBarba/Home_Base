@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api } from '../lib/api'
 import { useVisibleInterval } from '../lib/visibility'
+import { ConsoleIcon } from './ConsoleIcon'
 
 /**
  * App-wide sudo card: shows whenever askpass is waiting, on any scene
@@ -111,26 +112,28 @@ export function GlobalSudoGate() {
 
   if (!open) return null
 
+  const emphasizeSaved = hasVault && !password.trim()
+
   return (
-    <div className="hb-global-sudo-backdrop" role="presentation">
+    <div className="hb-global-sudo-backdrop hb-gate" role="presentation">
       <form
-        className="hb-global-sudo"
+        className="hb-global-sudo hb-surface hb-gate-card"
         role="dialog"
         aria-modal="true"
         aria-label="Sudo password required"
         onSubmit={(e) => void onSubmit(e)}
       >
-        <div className="hb-global-sudo-head">
-          <strong>Sudo needed</strong>
-          <span>Encrypted vault · never used without your OK</span>
-        </div>
+        <header className="hb-global-sudo-head hb-gate-intro">
+          <h2><ConsoleIcon name="contingency" /> Sudo needed</h2>
+          <p>Encrypted vault · never used without your OK</p>
+        </header>
         {(command || prompt) && (
           <pre className="hb-global-sudo-cmd">{command || prompt}</pre>
         )}
         {hasVault ? (
           <button
             type="button"
-            className="hb-btn hb-btn-primary"
+            className={emphasizeSaved ? 'hb-btn hb-btn-primary' : 'hb-btn hb-btn-ghost'}
             disabled={busy}
             onClick={() => void onAllow()}
           >
@@ -139,14 +142,14 @@ export function GlobalSudoGate() {
         ) : null}
         <input
           type="password"
-          className="hb-global-sudo-input"
+          className="hb-global-sudo-input hb-input"
           value={password}
           autoComplete="current-password"
           placeholder={hasVault ? 'Or enter a different password' : 'Laptop sudo password'}
           onChange={(e) => setPassword(e.target.value)}
           autoFocus={!hasVault}
         />
-        <label className="hb-bots-check">
+        <label className="hb-gate-check">
           <input
             type="checkbox"
             checked={remember}
@@ -155,14 +158,14 @@ export function GlobalSudoGate() {
           Save encrypted (still requires Allow each time)
         </label>
         {error ? (
-          <p className="hb-global-sudo-error" role="alert">
+          <p className="hb-global-sudo-error hb-state-error" role="alert">
             {error}
           </p>
         ) : null}
-        <div className="hb-global-sudo-actions">
+        <div className="hb-global-sudo-actions hb-gate-actions">
           <button
             type="submit"
-            className="hb-btn hb-btn-primary"
+            className={emphasizeSaved ? 'hb-btn hb-btn-ghost' : 'hb-btn hb-btn-primary'}
             disabled={busy || !password.trim()}
           >
             {busy ? 'Sending…' : remember ? 'Save & use' : 'Use once'}

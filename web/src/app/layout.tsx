@@ -1,23 +1,14 @@
 import type { Metadata, Viewport } from 'next'
-import { IBM_Plex_Mono, Syne } from 'next/font/google'
+// Ship both OFL families with the static export. No network font fetch during builds.
+import '@fontsource-variable/syne'
+import '@fontsource/ibm-plex-mono/400.css'
+import '@fontsource/ibm-plex-mono/500.css'
 import './globals.css'
-
-/** Self-hosted at build time — no runtime Google Fonts fetch on VPN. */
-const syne = Syne({
-  subsets: ['latin'],
-  weight: ['500', '600', '700', '800'],
-  variable: '--font-syne',
-  display: 'swap',
-  preload: true,
-})
-
-const plexMono = IBM_Plex_Mono({
-  subsets: ['latin'],
-  weight: ['400', '500'],
-  variable: '--font-plex',
-  display: 'swap',
-  preload: true,
-})
+import './gates.css'
+import './factory.css'
+import './work.css'
+import './bots.css'
+import './operations.css'
 
 export const metadata: Metadata = {
   title: 'Home Base',
@@ -39,7 +30,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   viewportFit: 'cover',
-  themeColor: '#070a0f',
+  themeColor: '#080f17',
   interactiveWidget: 'resizes-content',
 }
 
@@ -57,11 +48,7 @@ try {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html
-      lang="en"
-      className={`${syne.variable} ${plexMono.variable}`}
-      suppressHydrationWarning
-    >
+    <html lang="en" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
       </head>

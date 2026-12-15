@@ -1,0 +1,533 @@
+/* Work owns one scroll surface per pane. The embedded panes already clear the dock. */
+.hb-work-scroll {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden auto;
+  scroll-padding-block: 1rem;
+}
+
+.hb-work-page {
+  --hb-work-gap: clamp(0.75rem, 1.6vw, 1.125rem);
+  --hb-work-pad: clamp(0.875rem, 2vw, 1.25rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--hb-work-gap);
+  padding-block: clamp(0.875rem, 2.5vh, 1.75rem);
+}
+.hb-work-page.hb-work-scroll {
+  width: 100%;
+  padding-inline: max(var(--hb-gutter), calc((100% - var(--hb-console-width)) / 2 + var(--hb-gutter)));
+}
+.hb-apps-standalone { padding-bottom: calc(var(--hb-nav-clearance) + var(--hb-work-gap)); }
+.hb-work-pair {
+  display: grid;
+  gap: var(--hb-work-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+}
+.hb-work-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  min-width: 0;
+  padding: var(--hb-work-pad);
+}
+.hb-work-summary {
+  background: radial-gradient(ellipse 65% 100% at 0 0, var(--hb-glow-sky), transparent), var(--hb-glass);
+}
+.hb-work-identity, .hb-work-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.hb-work-identity { gap: 0.875rem; }
+.hb-work-actions { flex-wrap: wrap; }
+.hb-work-field-action { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; min-width: 0; }
+.hb-work-field-action > .hb-btn { min-width: 5.25rem; }
+.hb-work-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  cursor: pointer;
+  color: var(--hb-mute);
+  min-height: 2rem;
+  font-size: 0.8125rem;
+}
+.hb-work-check input { flex: none; width: 1rem; height: 1rem; }
+.hb-work-symbol {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.875rem;
+  height: 2.875rem;
+  border-radius: 0.75rem;
+  color: var(--hb-sky);
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  box-shadow: var(--hb-hairline);
+}
+.hb-work-symbol .hb-glyph { width: 1.5rem; height: 1.5rem; }
+.hb-work-panel > h2, .hb-apps-shortcuts h2, .hb-apps-tools h2.hb-label {
+  color: var(--hb-text);
+  font: 700 1.0625rem/1.3 var(--font-display);
+  letter-spacing: -0.02em;
+  text-transform: none;
+}
+.hb-work-page .hb-panel-head h2 .hb-glyph { color: var(--hb-sky); }
+.hb-work-compact.hb-btn { min-height: 2.25rem; padding: 0.375rem 0.75rem; font-size: 0.75rem; }
+.hb-work-telemetry, .hb-work-feedback {
+  font: 400 0.75rem/1.5 var(--font-mono);
+  color: var(--hb-mute);
+  overflow-wrap: anywhere;
+}
+.hb-work-feedback {
+  padding: 0.625rem 0.875rem;
+  border-radius: var(--radius-control);
+  background: var(--hb-accent-soft);
+  color: var(--hb-accent);
+}
+.hb-work-empty {
+  --hb-card-tone: var(--hb-sky);
+  min-height: min(24rem, 48dvh);
+  background: radial-gradient(ellipse 60% 80% at 50% 30%, var(--hb-glow-sky), transparent), var(--hb-glass);
+}
+.hb-work-empty .hb-drawing { width: min(100%, 13rem); }
+.hb-work-empty .hb-empty-title { font-size: 1.375rem; }
+.hb-work-empty p { max-width: 27rem; line-height: 1.6; }
+:is(.hb-files-toolbar, .hb-shell-toolbar, .hb-logs-toolbar) .hb-state-error {
+  overflow-wrap: anywhere;
+  max-height: min(7rem, 20dvh);
+  overflow-y: auto;
+}
+
+/* Apps: keep the launch and ship controls in separate, aligned lanes. */
+.hb-apps-console {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hb-work-gap);
+}
+.hb-apps-console > * { min-width: 0; }
+.hb-apps-console .hb-apps-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.875rem;
+}
+.hb-apps-console .hb-apps-head-name {
+  font-size: clamp(1.25rem, 2.5vw, 1.625rem);
+  line-height: 1.25;
+  letter-spacing: -0.035em;
+}
+.hb-apps-console .hb-apps-head-path { font-size: 0.75rem; }
+.hb-apps-page .hb-apps-run-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  padding: 0.18rem 0.5rem;
+  font: 500 0.6875rem/1.3 var(--font-mono);
+}
+.hb-apps-manage, .hb-apps-ports, .hb-apps-port, .hb-apps-ownership {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.hb-apps-manage { grid-column: -2; }
+.hb-apps-ports { grid-column: 1 / -1; flex-wrap: wrap; }
+.hb-apps-manage:empty, .hb-apps-ports:empty, .hb-work-history:empty { display: none; }
+.hb-apps-port {
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  min-width: 0;
+  border-radius: var(--radius-control);
+  background: var(--hb-field);
+  color: var(--hb-text);
+}
+.hb-apps-port .truncate {
+  max-width: 10rem;
+  font: 500 0.8125rem/1.3 var(--hb-font-ui);
+  color: var(--hb-mute);
+}
+.hb-apps-port[data-up='1'] { border-color: color-mix(in srgb, var(--hb-ok) 38%, var(--hb-line)); }
+.hb-apps-port .hb-glyph { height: 0.875rem; width: 0.875rem; color: var(--hb-ok); }
+.hb-apps-port:hover:enabled { background: var(--hb-accent-soft); border-color: var(--hb-accent-line); }
+.hb-apps-command { display: grid; gap: 0.375rem; min-width: 0; }
+.hb-apps-command .hb-label, .hb-apps-unity .hb-label { color: var(--hb-accent); }
+.hb-apps-ship .hb-label, .hb-apps-ship .hb-btn { color: var(--hb-amber); }
+.hb-apps-command .hb-panel-head { min-height: 1.25rem; gap: 0.25rem; }
+.hb-apps-ownership {
+  border-top: 1px solid var(--hb-line-soft);
+  padding-top: 0.75rem;
+  color: var(--hb-mute);
+  font-size: 0.8125rem;
+}
+.hb-apps-ownership p { flex: 1; }
+.hb-apps-ownership[data-ok='true'] .hb-glyph { color: var(--hb-ok); }
+.hb-apps-ownership[data-ok='false'] { color: var(--hb-amber); }
+.hb-apps-shortcuts { flex-direction: row; align-items: center; justify-content: space-between; }
+.hb-apps-shortcuts .hb-btn { flex: none; }
+.hb-apps-extra {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.5rem;
+}
+.hb-apps-tools { align-items: start; }
+.hb-apps-tools > section { min-width: 0; padding: var(--hb-work-pad); }
+.hb-apps-tools > section > ul { max-height: min(24rem, 45dvh); overflow-y: auto; }
+.hb-apps-tools > section > :first-child p { font-size: 0.75rem; }
+.hb-apps-tools :is(input:not([type='checkbox']), select, textarea) {
+  min-width: 0;
+  background: var(--hb-field);
+}
+
+/* The active checklist stays in the job list's scroll track, including during approval. */
+.hb-work-history { max-width: 100%; flex-wrap: wrap; }
+.hb-work-history .hb-seg-btn { flex: 1 0 auto; max-width: 100%; font-size: 0.75rem; padding: 0.375rem 0.625rem; }
+.hb-work-job-list {
+  max-height: min(36rem, 58dvh);
+  overflow-y: auto;
+  padding-right: 0.25rem;
+  scroll-padding-block: 0.75rem 4.5rem;
+}
+.hb-work-job {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.875rem;
+  background: var(--hb-field);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--radius-control);
+}
+.hb-work-job[data-status='running'] { border-color: var(--hb-accent-line); }
+.hb-work-job[data-status='needs_you'] .hb-apps-run-pill {
+  color: var(--hb-amber);
+  border-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+.hb-work-job-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.5rem; }
+
+@media (min-width: 760px) {
+  .hb-apps-console { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hb-apps-console > * { grid-column: 1 / -1; }
+  .hb-apps-console:has(.hb-apps-command + .hb-apps-command) > .hb-apps-command { grid-column: auto; }
+  .hb-apps-console .hb-apps-head { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .hb-apps-ports { grid-column: 2; grid-row: 1; max-width: min(32rem, 38vw); justify-content: end; }
+}
+
+/* Git commands stay one press away. Group related operations without turning
+   a branch selection or a keyboard arrow into a write. */
+.hb-git-summary {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 0.75rem;
+}
+.hb-git-branch { font: 700 1.25rem/1.35 var(--font-display); margin-bottom: 0.25rem; }
+.hb-git-cluster {
+  display: flex;
+  border-radius: var(--radius-control);
+  background: var(--hb-field);
+  border: 1px solid var(--hb-line);
+  box-shadow: var(--hb-hairline);
+}
+.hb-git-cluster .hb-btn {
+  flex: 1 0 auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  padding-inline: 0.8125rem;
+}
+.hb-git-cluster .hb-btn:first-child { border-radius: var(--radius-control) 0 0 var(--radius-control); }
+.hb-git-cluster .hb-btn:last-child { border-radius: 0 var(--radius-control) var(--radius-control) 0; border-left: 1px solid var(--hb-line); }
+.hb-git-cluster .hb-btn:is(:hover, :focus-visible):enabled { color: var(--hb-accent); background: var(--hb-accent-soft); }
+.hb-git-connect { gap: 0.625rem; }
+.hb-git-connect[data-connected='true'] {
+  flex-flow: row wrap;
+  align-items: baseline;
+  padding-block: 0.875rem;
+  background: var(--hb-field);
+  box-shadow: none;
+}
+.hb-git-connect[data-connected='true'] > h2 { font-size: 0.9375rem; }
+.hb-git-branches { gap: 0.5rem; }
+.hb-git-branches h2 + div:not(:last-child) { margin-bottom: 0.4rem; }
+.hb-git-page :is(input.hb-input, .hb-select) { font-family: var(--font-mono); font-size: 0.8125rem; }
+.hb-git-new { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+.hb-git-new .hb-input { padding-inline: 0.5rem; }
+.hb-git-commit textarea { flex: 1 0 auto; }
+.hb-git-list { font-size: 0.8125rem; max-height: min(16rem, 40dvh); overflow-y: auto; }
+.hb-git-list li { padding: 0.5rem 0.25rem; border-top: 1px solid var(--hb-line-soft); }
+.hb-git-files { font: 400 0.75rem/1.5 var(--font-mono); }
+.hb-git-files li { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); gap: 0.25rem; }
+
+@media (min-width: 920px) {
+  .hb-git-page { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hb-git-page > :not(.hb-git-cell) { grid-column: 1 / -1; }
+}
+@media (max-width: 919px) {
+  .hb-git-summary { grid-template-columns: auto auto auto; justify-content: start; }
+  .hb-git-summary .hb-work-identity { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
+  .hb-git-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+  .hb-git-summary .hb-work-identity { margin-bottom: 0.5rem; }
+  .hb-git-summary .hb-work-identity + .hb-git-cluster { grid-column: 1 / -1; }
+  .hb-git-cluster .hb-btn { flex: 1; padding-inline: 0.25rem; }
+  .hb-git-new { grid-template-columns: minmax(0, 1fr) auto; }
+  .hb-git-new input:first-child { grid-column: 1 / -1; }
+}
+
+/* Files: only the path scrolls sideways. Keep save / revert and the folder
+   filter in view even when a deep path is open. */
+.hb-files-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.375rem;
+  padding: 0.625rem 0.875rem;
+  overflow-wrap: anywhere;
+}
+.hb-files-toolbar .hb-work-telemetry { max-height: 3.5rem; overflow-y: auto; }
+.hb-files-explorer, .hb-files-edit-actions, .hb-files-path-nav, .hb-files-segment,
+.hb-files-shortcuts, .hb-files-diff-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.hb-files-path-nav {
+  flex: 1;
+  gap: 0.125rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 0.5rem;
+  border: 1px solid var(--hb-line);
+  border-radius: var(--radius-control);
+  background: var(--hb-field);
+  padding: 0.25rem;
+  font: 400 0.8125rem/1.4 var(--font-mono);
+}
+.hb-files-segment { flex: none; min-width: max-content; gap: 0.125rem; white-space: nowrap; }
+.hb-files-segment .hb-glyph { width: 0.875rem; height: 0.875rem; color: var(--hb-mute); }
+.hb-files-segment button { justify-content: center; }
+.hb-files-segment button:is([aria-current], :hover, :focus-visible) {
+  background: var(--hb-accent-soft);
+  color: var(--hb-accent);
+}
+.hb-files-edit-actions { margin-left: auto; flex: none; }
+.hb-files-tree { background: var(--hb-glass); border-right: 1px solid var(--hb-line); }
+.hb-files-shortcuts, .hb-files-filter, .hb-files-diff-tools {
+  flex: none;
+  justify-content: space-between;
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid var(--hb-line);
+}
+.hb-files-shortcuts .hb-back-link[aria-current] { color: var(--hb-sky); }
+.hb-files-filter {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 36% auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+.hb-files-filter .hb-input { padding-inline: 0.5rem; }
+.hb-files-filter .hb-work-check { gap: 0.375rem; }
+.hb-files-list button {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  min-height: 2.375rem;
+  padding: 0.5rem 0.875rem;
+  text-align: left;
+  font-size: 0.875rem;
+  border-left: 2px solid transparent;
+  border-bottom: 1px solid var(--hb-line-soft);
+  outline-offset: -2px;
+}
+.hb-files-list .hb-glyph { color: var(--hb-mute); }
+.hb-files-list [data-kind='dir'] .hb-glyph:first-child { color: var(--hb-sky); fill: var(--hb-glow-sky); }
+.hb-files-list .hb-glyph:last-child { margin-left: auto; width: 0.875rem; }
+.hb-files-list button:hover { background: var(--hb-panel-2); }
+.hb-files-list button[aria-current] {
+  background: var(--hb-accent-soft);
+  border-left-color: var(--hb-accent);
+  color: var(--hb-accent);
+}
+.hb-files-list [aria-current] .hb-glyph { color: inherit; }
+.hb-files-diff-tools { flex-wrap: wrap; padding-block: 0.375rem; background: var(--hb-glass); }
+.hb-files-diff-tools .hb-seg-btn { padding: 0.35rem 0.625rem; font-size: 0.75rem; }
+.hb-work-files .hb-files-empty { min-height: 0; overflow: auto; }
+.hb-work-files .hb-dialog-panel { overflow-wrap: anywhere; }
+@media (min-width: 768px) {
+  .hb-files-mode, .hb-files-picker { display: none; }
+}
+@media (max-width: 767px) {
+  .hb-files-toolbar { padding: 0.5rem 0.625rem; }
+  .hb-files-shortcuts { display: none; }
+  .hb-files-tree { border-right: 0; }
+  .hb-files-path-nav { padding-block: 0; }
+  .hb-files-explorer .hb-btn { flex: none; padding-inline: 0.5rem; }
+  .hb-files-explorer, .hb-files-edit-actions { gap: 0.375rem; }
+  .hb-files-toolbar .hb-work-telemetry { font-size: 0.6875rem; }
+}
+
+/* Shell: the session controls share a single desktop bar. The terminal and
+   its key row keep their own sizing and keyboard behavior. */
+.hb-shell-toolbar, .hb-logs-toolbar {
+  max-width: var(--hb-console-width);
+  padding-inline: var(--hb-gutter);
+}
+.hb-work-shell[data-terminal='true'] .hb-shell-toolbar { max-width: none; padding: 0.5rem 0.75rem; }
+.hb-shell-controls, .hb-shell-heading, .hb-shell-stops, .hb-shell-controls .hb-shell-sudo-btn,
+.hb-logs-heading, .hb-logs-controls, .hb-logs-note {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+.hb-shell-controls { flex-wrap: wrap; }
+.hb-shell-picker { flex: 1 1 10rem; max-width: 18rem; }
+.hb-shell-heading, .hb-logs-heading h2 { font: 700 1.2rem/1.25 var(--font-display); }
+.hb-shell-heading .hb-glyph { color: var(--hb-sky); width: 1.375rem; height: 1.375rem; }
+.hb-shell-controls .hb-shell-ports { flex: 1 1 8rem; padding: 0.25rem; }
+.hb-shell-controls .hb-port-inline { min-height: 2rem; padding-inline: 0.625rem; gap: 0.5rem; }
+.hb-shell-controls .hb-port-inline .truncate { max-width: 12rem; }
+.hb-shell-controls .hb-shell-back, .hb-shell-controls .hb-shell-sudo-btn { min-height: 2.5rem; }
+.hb-shell-controls .hb-shell-sudo-btn {
+  margin-left: auto;
+  border-color: var(--hb-line);
+  background: var(--hb-field);
+  color: var(--hb-mute);
+  gap: 0.375rem;
+  font-size: 0.8125rem;
+}
+.hb-shell-controls .hb-shell-sudo-btn[data-cached='1'] { color: var(--hb-ok); }
+.hb-shell-controls .hb-shell-sudo-btn[data-waiting='true'] {
+  color: var(--hb-amber);
+  background: color-mix(in srgb, currentColor 10%, var(--hb-field));
+  border-color: color-mix(in srgb, currentColor 40%, var(--hb-line));
+}
+.hb-shell-controls .hb-shell-sudo-btn:hover { border-color: var(--hb-accent-line); }
+.hb-shell-controls .hb-shell-pane-bar {
+  flex: 1 1 16rem;
+  min-width: 0;
+  padding: 0 0 0 0.75rem;
+  border: 0;
+  border-left: 1px solid var(--hb-line);
+  background: transparent;
+}
+.hb-shell-stops { gap: 0.5rem; flex: none; }
+.hb-shell-stops .hb-btn { min-width: 3.125rem; }
+.hb-work-shell .hb-shell-tabs { background: var(--hb-field); flex: none; }
+.hb-work-shell .hb-shell-tab { outline-offset: -2px; }
+.hb-work-shell .hb-shell-tab[data-active='true'] { border-color: var(--hb-accent-line); background: var(--hb-accent-soft); }
+.hb-shell-sessions:empty { display: none; }
+.hb-shell-sessions li, .hb-shell-session {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  padding-inline: var(--hb-work-pad);
+}
+.hb-shell-sessions li { padding-left: 0; }
+.hb-shell-sessions li + li { border-top: 1px solid var(--hb-line); }
+.hb-shell-session {
+  flex: 1;
+  min-width: 0;
+  padding-block: 0.875rem;
+  border-radius: var(--radius-control);
+  outline-offset: -2px;
+  text-align: left;
+}
+.hb-shell-session .hb-glyph { margin-left: auto; color: var(--hb-mute); }
+.hb-shell-session:disabled { opacity: 0.8; cursor: default; }
+.hb-shell-session:enabled:is(:hover, :focus-visible) { color: var(--hb-accent); background: var(--hb-accent-soft); }
+.hb-shell-vault, .hb-shell-toolbar { overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .hb-shell-controls { gap: 0.5rem; }
+  .hb-shell-controls .hb-shell-ports { flex-basis: 100%; order: 1; }
+  .hb-shell-picker { flex-basis: 100%; max-width: none; }
+  .hb-shell-heading { font-size: 1.0625rem; gap: 0.4rem; }
+  .hb-shell-heading .hb-glyph { display: none; }
+  .hb-shell-stops, .hb-shell-sessions li, .hb-shell-session { gap: 0.375rem; }
+  .hb-shell-session { padding-inline: 0.625rem 0.25rem; }
+  .hb-shell-stops .hb-btn, .hb-shell-controls .hb-shell-new { padding-inline: 0.625rem; }
+  .hb-shell-session .hb-glyph { display: none; }
+}
+@media (max-width: 520px) {
+  .hb-shell-controls .hb-shell-pane-bar { flex-basis: 100%; padding-left: 0; border-left: 0; }
+}
+@media (max-width: 380px) {
+  .hb-shell-new span { display: none; }
+  .hb-shell-controls .hb-shell-new { width: 2.75rem; }
+}
+
+/* Logs: keep long messages readable independently of metadata width. */
+.hb-logs-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.625rem; }
+.hb-logs-controls { gap: 0.5rem; flex-wrap: wrap; }
+.hb-logs-controls .hb-select { min-height: 2.5rem; width: 10rem; }
+.hb-logs-heading { margin-right: auto; }
+.hb-logs-heading h2 { margin-right: 0.375rem; }
+.hb-logs-note { justify-content: space-between; color: var(--hb-mute); font-size: 0.75rem; flex-wrap: wrap; gap: 0.25rem; }
+.hb-logs-note span { font-family: var(--font-mono); }
+.hb-logs-feed {
+  width: calc(min(100%, var(--hb-console-width)) - 2 * var(--hb-gutter));
+  margin: 1rem auto;
+  background: var(--hb-field);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--radius-surface);
+  box-shadow: var(--hb-elevation);
+  overflow: hidden;
+}
+.hb-logs-feed li + li { border-top: 1px solid var(--hb-line-soft); }
+.hb-logs-feed .hb-log-copy-line {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: 6.5rem 6.5rem 4.5rem minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  width: 100%;
+  padding: 0.5rem 0.875rem;
+  border-left: 2px solid transparent;
+  font: 400 0.75rem/1.55 var(--font-mono);
+  text-align: left;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+.hb-logs-feed .hb-log-copy-line[data-level='error'] { border-left-color: var(--hb-danger); }
+.hb-logs-feed .hb-log-copy-line:is([data-level='warn'], [data-level='warning']) { border-left-color: var(--hb-amber); }
+.hb-logs-feed .hb-log-copy-line:is(:hover, :focus-visible) { background: var(--hb-accent-soft); }
+.hb-log-message { white-space: pre-wrap; }
+@media (max-width: 680px) {
+  .hb-logs-heading { flex-basis: 100%; }
+  .hb-logs-controls .hb-select { width: auto; flex: 1; }
+  .hb-logs-feed { margin-block: 0.75rem; }
+  .hb-logs-feed .hb-log-copy-line {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: 0.75rem;
+    font-size: 0.6875rem;
+  }
+  .hb-log-message { grid-column: 1 / -1; font-size: 0.75rem; }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  :is(.hb-work-panel, .hb-git-page, .hb-shell-toolbar, .hb-shell-vault, .hb-shell-sessions,
+      .hb-files-toolbar, .hb-files-filter, .hb-files-diff-tools, .hb-logs-controls)
+    :is(.hb-btn, .hb-icon-btn, .hb-select, input.hb-input, .hb-seg-btn, .hb-diff-nav-btn),
+  .hb-files-list button, .hb-work-check, .hb-apps-port,
+  .hb-shell-controls :is(.hb-shell-back, .hb-shell-sudo-btn), .hb-work-shell .hb-shell-tab {
+    min-height: 2.75rem;
+  }
+  .hb-files-diff-tools .hb-diff-nav-btn, .hb-files-filter .hb-icon-btn { min-width: 2.75rem; }
+  .hb-git-page :is(input.hb-input, textarea, .hb-select), .hb-work-panel .hb-select,
+  .hb-apps-tools :is(input, select, textarea), .hb-work-job textarea, .hb-files-filter .hb-input,
+  .hb-files-toolbar .hb-select, .hb-logs-controls .hb-select, .hb-shell-vault .hb-input {
+    font-size: 1rem;
+  }
+}
+@media (max-width: 600px) {
+  .hb-work-page, .hb-work-logs, .hb-work-shell { --hb-gutter: 0.75rem; }
+  .hb-apps-console .hb-work-symbol { display: none; }
+  .hb-apps-console .hb-apps-head { gap: 0.625rem; }
+  .hb-apps-tools > section > :first-child { flex-wrap: wrap; }
+  .hb-apps-tools > section > :first-child > div { flex: 1 1 12rem; }
+  .hb-work-job { padding: 0.625rem; }
+  .hb-work-job-head { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+}

@@ -2,6 +2,7 @@
 
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { focusableElements, trapTabKey } from '../lib/accessibleDialog'
 import { api } from '../lib/api'
 import {
   BOT_CHAT_MODES,
@@ -31,6 +32,7 @@ import type {
   BotsSettings,
   Project,
 } from '../lib/types'
+import { ConsoleIcon } from './ConsoleIcon'
 import { HomeIconButton } from './HomeGlyph'
 import { BotConnectorsPanel } from './bots/BotConnectorsPanel'
 import { BotTriggersPanel } from './bots/BotTriggersPanel'
@@ -200,6 +202,30 @@ const PROFILE_SECTIONS: { id: ProfileSection; label: string }[] = [
   { id: 'control', label: 'Computer use' },
 ]
 
+function RosterDrawing() {
+  return (
+    <svg className="hb-drawing hb-bots-drawing" viewBox="0 0 252 132" fill="none" stroke="currentColor" strokeLinejoin="round" aria-hidden>
+      <g opacity=".36">
+        <path d="M32 36h188M32 100h188M90 8v116m72-116v116" strokeDasharray="3 4" />
+        <path d="M123 67H67L49 49H22m107 18h56l18 18h27M60 88h16m-8-8v16m108-50h16m-8-8v16" />
+        <circle cx="126" cy="67" r="57" />
+      </g>
+      <path d="M84 55h-6v24h6m84-24h6v24h-6M126 36V22" strokeWidth="2" />
+      <circle cx="126" cy="20" r="4" fill="currentColor" />
+      <rect x="84" y="36" width="84" height="64" rx="16" fill="var(--hb-panel)" strokeWidth="1.5" />
+      <rect x="84" y="36" width="84" height="64" rx="16" fill="var(--hb-accent-soft)" />
+      <rect x="94" y="48" width="64" height="36" rx="11" fill="var(--hb-field)" strokeOpacity=".55" />
+      <path d="M114 62v8m24-8v8" strokeWidth="5" strokeLinecap="round" />
+      <path d="M119 92h14" strokeWidth="2" strokeLinecap="round" />
+      <g fill="var(--hb-field)">
+        <circle cx="22" cy="49" r="4" /><circle cx="230" cy="85" r="4" />
+        <path d="M20 81h28v18h-9l-7 6v-6H20zM204 33h28v18h-7v6l-7-6h-14z" />
+      </g>
+      <path d="M28 90h.1m6 0h.1m6 0h.1M212 42h.1m6 0h.1m6 0h.1" strokeWidth="2.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 /**
  * Home Base Bots — roster sidebar (sections + seatmates + groups) and
  * dedicated Cursor chat per bot/group. Unique HB product surface.
@@ -255,6 +281,7 @@ export function HomeBotsTab({
   /** Phone/tablet: list scene vs pushed chat scene (desktop ignores). */
   const [mobileScene, setMobileScene] = useState<'roster' | 'chat'>('roster')
   const [createMenuOpen, setCreateMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const resizingRef = useRef(false)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -339,6 +366,9 @@ export function HomeBotsTab({
 
   useEffect(() => {
     if (!createMenuOpen && !rowMenu) return
+    const opener = document.activeElement
+    const menu = menuRef.current
+    if (menu) focusableElements(menu)[0]?.focus({ preventScroll: true })
     const onDoc = (e: MouseEvent) => {
       const t = e.target as Element | null
       if (t?.closest?.('.hb-bots-menu') || t?.closest?.('.hb-bots-row-menu')) return
@@ -349,6 +379,17 @@ export function HomeBotsTab({
       if (e.key === 'Escape') {
         setCreateMenuOpen(false)
         setRowMenu(null)
+        if (opener instanceof HTMLElement) opener.focus()
+      } else if (menu?.contains(document.activeElement) && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        const items = focusableElements(menu)
+        const at = items.findIndex((item) => item === document.activeElement)
+        if (at < 0) return
+        if (e.key === 'ArrowDown') items[(at + 1) % items.length]?.focus()
+        else if (e.key === 'ArrowUp') items[(at + items.length - 1) % items.length]?.focus()
+        else if (e.key === 'Home') items[0]?.focus()
+        else if (e.key === 'End') items[items.length - 1]?.focus()
+        else return
+        e.preventDefault()
       }
     }
     document.addEventListener('mousedown', onDoc)
@@ -446,7 +487,7 @@ export function HomeBotsTab({
   useEffect(() => {
     if (!(narrow && mobileScene === 'chat')) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.defaultPrevented || browserOpen) return
       if (drawer !== 'none' || createMenuOpen || rowMenu) return
       e.preventDefault()
       backToRoster()
@@ -456,6 +497,7 @@ export function HomeBotsTab({
   }, [
     narrow,
     mobileScene,
+    browserOpen,
     drawer,
     createMenuOpen,
     rowMenu,
@@ -905,6 +947,7 @@ export function HomeBotsTab({
           type="button"
           className="hb-bots-row-main"
           title={compact ? `${bot.name}${bot.label ? ` · ${bot.label}` : ''}` : undefined}
+          aria-label={compact && !narrow ? `${bot.name}${unread ? ', new messages' : ''}` : undefined}
           aria-current={active ? 'true' : undefined}
           onClick={() => {
             unlockAudio()
@@ -942,6 +985,7 @@ export function HomeBotsTab({
           className="hb-bots-row-more"
           aria-label={`More for ${bot.name}`}
           aria-haspopup="menu"
+          aria-expanded={rowMenu?.kind === 'bot' && rowMenu.id === bot.id}
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect()
             openRowMenu('bot', bot.id, { clientX: r.left, clientY: r.bottom + 4 })
@@ -985,6 +1029,7 @@ export function HomeBotsTab({
           type="button"
           className="hb-bots-row-main"
           title={compact ? g.name : undefined}
+          aria-label={compact && !narrow ? `${g.name}, room${unread ? ', new messages' : ''}` : undefined}
           aria-current={active ? 'true' : undefined}
           onClick={() => {
             unlockAudio()
@@ -1009,6 +1054,7 @@ export function HomeBotsTab({
           <span className="hb-bots-row-text">
             <span className="hb-bots-row-name">
               <span>{g.name}</span>
+              <ConsoleIcon name="team" />
             </span>
             <span className="hb-bots-row-label">{sub}</span>
           </span>
@@ -1019,6 +1065,7 @@ export function HomeBotsTab({
           className="hb-bots-row-more"
           aria-label={`More for ${g.name}`}
           aria-haspopup="menu"
+          aria-expanded={rowMenu?.kind === 'group' && rowMenu.id === g.id}
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect()
             openRowMenu('group', g.id, { clientX: r.left, clientY: r.bottom + 4 })
@@ -1044,7 +1091,7 @@ export function HomeBotsTab({
       if (sectionId === null || query) return null
       return (
         <div key={sectionId} className="hb-bots-section">
-          <div className="hb-bots-section-title">{title}</div>
+          <h2 className="hb-label hb-bots-section-title">{title}</h2>
           <p className="hb-bots-empty-hint">Empty section</p>
         </div>
       )
@@ -1054,7 +1101,7 @@ export function HomeBotsTab({
     const groupMap = new Map(sectionGroups.map((g) => [g.id, g]))
     return (
       <div key={sectionId || 'none'} className="hb-bots-section">
-        <div className="hb-bots-section-title">{title}</div>
+        <h2 className="hb-label hb-bots-section-title">{title}</h2>
         {ordered.map((row) => {
           if (row.kind === 'group') {
             const g = groupMap.get(row.id)
@@ -1251,30 +1298,34 @@ export function HomeBotsTab({
 
   return (
     <div className={rootClass}>
-      <header className="hb-bots-topbar">
+      <header className="hb-topbar hb-bots-topbar">
         <HomeIconButton onClick={onHome} />
         <div className="hb-bots-topbar-title">
           <h1>Bots</h1>
+          {bots.length || groups.length ? (
+            <span>
+              {bots.length} {bots.length === 1 ? 'bot' : 'bots'} · {groups.length} {groups.length === 1 ? 'room' : 'rooms'}
+            </span>
+          ) : null}
         </div>
         <div className="hb-bots-topbar-actions">
           <div className={`hb-bots-menu${createMenuOpen ? ' is-open' : ''}`}>
             <button
               type="button"
-              className="hb-bots-icon-btn hb-bots-icon-btn--primary"
+              className="hb-btn"
               title="Add"
               aria-label="Add"
               aria-expanded={createMenuOpen}
               aria-haspopup="menu"
               onClick={() => {
+                setRowMenu(null)
                 setCreateMenuOpen((o) => !o)
               }}
             >
-              <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                +
-              </span>
+              <ConsoleIcon name="add" /> Add <ConsoleIcon name="down" />
             </button>
             {createMenuOpen ? (
-              <div className="hb-bots-menu-panel" role="menu">
+              <div ref={menuRef} className="hb-bots-menu-panel" role="menu" aria-label="Add">
                 <button
                   type="button"
                   role="menuitem"
@@ -1283,7 +1334,7 @@ export function HomeBotsTab({
                     openCreateBot()
                   }}
                 >
-                  New bot
+                  <ConsoleIcon name="bots" /> New bot
                 </button>
                 <button
                   type="button"
@@ -1296,7 +1347,7 @@ export function HomeBotsTab({
                     setDrawer('group')
                   }}
                 >
-                  New group
+                  <ConsoleIcon name="team" /> New group
                 </button>
                 <button
                   type="button"
@@ -1307,7 +1358,7 @@ export function HomeBotsTab({
                     setDrawer('section')
                   }}
                 >
-                  New section
+                  <ConsoleIcon name="list" /> New section
                 </button>
               </div>
             ) : null}
@@ -1337,34 +1388,38 @@ export function HomeBotsTab({
         <aside
           className={`hb-bots-sidebar${compact && !narrow ? ' is-compact' : ''}`}
           style={{ width: compact && !narrow ? SIDEBAR_COMPACT : sidebarWidth }}
+          aria-label="Bots and rooms"
         >
           <div className="hb-bots-sidebar-top">
-            <input
-              ref={searchRef}
-              type="search"
-              className="hb-bots-search"
-              value={search}
-              placeholder="Search bots"
-              aria-label="Search bots and rooms"
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setSearch('')
-                  e.currentTarget.blur()
-                }
-              }}
-            />
+            <div className="hb-bots-search-box">
+              <ConsoleIcon name="search" />
+              <input
+                ref={searchRef}
+                type="search"
+                className="hb-input hb-bots-search"
+                value={search}
+                placeholder="Search bots"
+                aria-label="Search bots and rooms"
+                aria-keyshortcuts="Control+k Meta+k"
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setSearch('')
+                    e.currentTarget.blur()
+                  }
+                }}
+              />
+            </div>
             <button
               type="button"
               className="hb-bots-icon-btn hb-bots-icon-btn--sm hb-bots-collapse"
               title={compact ? 'Expand the roster' : 'Collapse the roster to icons'}
               aria-label={compact ? 'Expand the roster' : 'Collapse the roster'}
               aria-pressed={compact}
+              aria-keyshortcuts="Control+b Meta+b"
               onClick={toggleCompact}
             >
-              <span className="hb-bots-icon-btn-glyph" aria-hidden>
-                {compact ? '›' : '‹'}
-              </span>
+              <ConsoleIcon name={compact ? 'next' : 'previous'} />
             </button>
           </div>
           <div className="hb-bots-sidebar-scroll">
@@ -1372,24 +1427,21 @@ export function HomeBotsTab({
             {renderSectionBlock(null, sections.length ? 'Everyone else' : 'Your bots')}
             {!bots.length && !groups.length ? (
               <div className="hb-bots-empty">
-                <p>No bots yet</p>
+                {narrow && <RosterDrawing />}
+                <h2>No bots yet</h2>
                 <p className="hb-bots-empty-hint">
-                  Give each bot one clear job. It gets its own folder under{' '}
-                  {root || '~/BOT_WORKSPACES'} and remembers how you like that job done.
+                  Each bot has its own memory and a workspace under <code>{root || '~/BOT_WORKSPACES'}</code>.
                 </p>
-                <button
-                  type="button"
-                  className="hb-bots-empty-cta"
-                  onClick={openCreateBot}
-                  title="New bot"
-                >
-                  <span aria-hidden>+</span> New bot
-                </button>
+                {narrow && (
+                  <button type="button" className="hb-btn hb-btn-primary" onClick={openCreateBot} title="New bot">
+                    <ConsoleIcon name="add" /> New bot
+                  </button>
+                )}
               </div>
             ) : query &&
               !bots.some((b) => matchesSearch(`${b.name} ${b.label || ''}`)) &&
               !groups.some((g) => matchesSearch(g.name)) ? (
-              <p className="hb-bots-empty-hint">No bot or room matches “{search.trim()}”.</p>
+              <p className="hb-bots-empty-hint" role="status">No bot or room matches “{search.trim()}”.</p>
             ) : null}
           </div>
           {hiddenCount > 0 || showHidden ? (
@@ -1414,7 +1466,7 @@ export function HomeBotsTab({
           aria-valuemin={SIDEBAR_MIN}
           aria-valuemax={SIDEBAR_MAX}
           aria-valuenow={sidebarWidth}
-          tabIndex={0}
+          tabIndex={compact ? -1 : 0}
           onPointerDown={onResizePointerDown}
           onKeyDown={(e) => {
             if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
@@ -1493,24 +1545,25 @@ export function HomeBotsTab({
                 }
               />
             </div>
-          ) : (
+          ) : !narrow ? (
             <div className="hb-bots-placeholder">
-              <h2>{bots.length ? 'Pick a bot or a room' : 'Meet your first bot'}</h2>
+              <RosterDrawing />
+              <h2>{bots.length || groups.length ? 'Pick a bot or a room' : 'Meet your first bot'}</h2>
               <p>
-                {bots.length
-                  ? 'Hand a bot something to do, or put a few in a room and let them work it out together.'
-                  : 'A bot is a teammate with one clear job, its own workspace, and a memory of how you like that job done.'}
+                {bots.length || groups.length
+                  ? 'Choose a conversation from the roster. Use Alt + ↑ or ↓ to switch chats.'
+                  : 'Give your bot a job and standing instructions. It remembers them between chats.'}
               </p>
               <button
                 type="button"
-                className="hb-bots-empty-cta"
+                className="hb-btn hb-btn-primary"
                 onClick={openCreateBot}
                 title="New bot"
               >
-                <span aria-hidden>+</span> New bot
+                <ConsoleIcon name="add" /> New bot
               </button>
             </div>
-          )}
+          ) : null}
         </main>
 
         {detailsOpen && (selectedBot || selectedGroup) ? (
@@ -1534,9 +1587,14 @@ export function HomeBotsTab({
 
       {rowMenu && (menuBot || menuGroup) ? (
         <div
+          ref={menuRef}
           className="hb-bots-menu-panel hb-bots-row-menu"
           role="menu"
-          style={{ left: rowMenu.x, top: rowMenu.y }}
+          aria-label={`More for ${menuBot?.name || menuGroup?.name}`}
+          style={{
+            left: rowMenu.x,
+            top: `clamp(.5rem, ${rowMenu.y}px, var(--hb-app-height, 100dvh) - ${menuBot ? '34rem' : '10rem'})`,
+          }}
         >
           {menuBot ? (
             <>
@@ -1733,74 +1791,91 @@ export function HomeBotsTab({
             aria-modal="true"
             aria-label={drawerTitle}
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              // Let the embedded file editor handle its own Tab and Escape shortcuts.
+              if (e.defaultPrevented || (e.target as HTMLElement).closest('.hb-bots-profile-workspace')) return
+              if (e.key === 'Tab') trapTabKey(e.nativeEvent, e.currentTarget)
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setDrawer('none')
+              }
+            }}
           >
             <div className="hb-bots-modal-head">
-              <strong>{drawerTitle}</strong>
+              {drawer === 'profile' && selectedBot ? (
+                <div className="hb-bots-profile-hero">
+                  <BotPresenceBlob
+                    id={selectedBot.id}
+                    color={selectedBot.color}
+                    form={selectedBot.form}
+                    size={48}
+                  />
+                  <div className="hb-bots-profile-hero-text">
+                    <h2>{selectedBot.name}</h2>
+                    {selectedBot.label ? <p className="hb-bots-row-label">{selectedBot.label}</p> : null}
+                    <p className="hb-bots-profile-meta">
+                      {resolveClientBotModel(selectedBot, botsDefaultModel)} ·{' '}
+                      {normalizeBotChatMode(selectedBot.chatMode)}
+                      {routines.length ? ` · ${routines.length} routines` : ''}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <h2>{drawerTitle}</h2>
+              )}
               <button
                 type="button"
                 className="hb-btn hb-btn-ghost hb-btn-sm"
                 onClick={() => setDrawer('none')}
               >
-                Close
+                <ConsoleIcon name="close" /> Close
               </button>
             </div>
             <div className="hb-bots-modal-body">
               {drawer === 'profile' && selectedBot ? (
                 <div className="hb-bots-profile-shell">
-                  <div className="hb-bots-profile-hero">
-                    <BotPresenceBlob
-                      id={selectedBot.id}
-                      color={selectedBot.color}
-                      form={selectedBot.form}
-                      size={80}
-                    />
-                    <div className="hb-bots-profile-hero-text">
-                      <strong>{selectedBot.name}</strong>
-                      {selectedBot.label ? (
-                        <p className="hb-bots-row-label">{selectedBot.label}</p>
-                      ) : null}
-                      <p className="hb-bots-profile-meta">
-                        {resolveClientBotModel(selectedBot, botsDefaultModel)} ·{' '}
-                        {normalizeBotChatMode(selectedBot.chatMode)}
-                        {routines.length ? ` · ${routines.length} routines` : ''}
-                      </p>
-                    </div>
+                  <div className="hb-bots-profile-nav">
+                    <label>
+                      <span className="hb-label">Section</span>
+                      <select
+                        className="hb-select"
+                        value={profileSection}
+                        onChange={(e) => selectProfileSection(e.target.value as ProfileSection)}
+                        aria-label="Profile section"
+                        autoFocus
+                      >
+                        {PROFILE_SECTIONS.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                     <button
                       type="button"
-                      className="hb-btn hb-btn-primary hb-btn-sm hb-bots-profile-chat-btn"
+                      className="hb-btn hb-btn-sm hb-bots-profile-chat-btn"
                       onClick={() => {
                         setDrawer('none')
                         applySelection({ kind: 'bot', botId: selectedBot.id })
                       }}
                     >
-                      Chat
+                      <ConsoleIcon name="agent" /> Chat
                     </button>
                   </div>
 
-                  <label className="hb-bots-field hb-bots-profile-nav">
-                    Section
-                    <select
-                      value={profileSection}
-                      onChange={(e) => selectProfileSection(e.target.value as ProfileSection)}
-                      aria-label="Profile section"
-                    >
-                      {PROFILE_SECTIONS.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <div className="hb-bots-profile-pane" data-section={profileSection}>
+                  <div
+                    key={profileSection}
+                    className="hb-bots-profile-pane"
+                    data-section={profileSection}
+                    role="region"
+                    aria-label={PROFILE_SECTIONS.find((s) => s.id === profileSection)?.label}
+                    tabIndex={0}
+                  >
                     {profileSection === 'overview' ? (
                       <>
+                        <h3 className="hb-label">Standing instructions</h3>
                         <p className="hb-bots-profile-bio">
-                          {selectedBot.instructions.trim() || 'No standing instructions yet.'}
-                        </p>
-                        <p className="hb-bots-empty-hint">
-                          Use the section menu for Customize, Routines, Memory, Workspace files, or
-                          Computer use (shared browser / Vision).
+                          {selectedBot.instructions.trim() || 'No standing instructions yet. Choose Customize to add them.'}
                         </p>
                       </>
                     ) : null}
@@ -1831,7 +1906,7 @@ export function HomeBotsTab({
                             maxLength={4}
                           />
                         </label>
-                        <label className="hb-bots-field">
+                        <label className="hb-bots-field hb-bots-field-wide">
                           Section
                           <select
                             value={editSectionId}
@@ -1845,7 +1920,7 @@ export function HomeBotsTab({
                             ))}
                           </select>
                         </label>
-                        <label className="hb-bots-field">
+                        <label className="hb-bots-field hb-bots-field-wide">
                           Standing instructions
                           <textarea
                             value={editInstructions}
@@ -2419,7 +2494,7 @@ export function HomeBotsTab({
                 <>
                   <label className="hb-bots-field">
                     Group name
-                    <input value={groupName} onChange={(e) => setGroupName(e.target.value)} />
+                    <input value={groupName} onChange={(e) => setGroupName(e.target.value)} autoFocus />
                   </label>
                   <fieldset className="hb-bots-field">
                     <legend>Bots in this room (2–6)</legend>
@@ -2436,6 +2511,7 @@ export function HomeBotsTab({
                             )
                           }}
                         />
+                        <BotPresenceBlob id={b.id} color={b.color} form={b.form} size={28} />
                         {b.name}
                       </label>
                     ))}

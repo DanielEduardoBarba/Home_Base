@@ -1,4 +1,5 @@
 import HomePage from '../HomePage'
+import { WORK_ITEMS } from '../../lib/uiPrefs'
 
 const KNOWN_SLUGS: string[][] = [
   [],
@@ -15,16 +16,10 @@ const KNOWN_SLUGS: string[][] = [
   ['view'],
   ['logs'],
   ['work'],
-  ['work', 'apps'],
-  ['work', 'shell'],
-  ['work', 'files'],
-  ['work', 'chat'],
+  ...WORK_ITEMS.map((item) => ['work', item]),
   ['work', 'cursor'],
   ['homework'],
-  ['homework', 'apps'],
-  ['homework', 'shell'],
-  ['homework', 'files'],
-  ['homework', 'chat'],
+  ...WORK_ITEMS.map((item) => ['homework', item]),
   ['homework', 'view'],
   ['homework', 'logs'],
 ]

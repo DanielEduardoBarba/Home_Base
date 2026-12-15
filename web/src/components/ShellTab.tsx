@@ -8,10 +8,13 @@ import {
   writeShellAttach,
 } from '../lib/shellAttach'
 import type { Project, Session } from '../lib/types'
+import { useAccessibleDialog } from '../lib/useAccessibleDialog'
 import { useVisibleInterval } from '../lib/visibility'
+import { ConsoleIcon } from './ConsoleIcon'
 import { HoldButton } from './HoldButton'
 import { IconBtn } from './IconBtn'
 import { ProjectSelect } from './ProjectSelect'
+import { WorkspaceDrawing } from './WorkspaceDrawing'
 
 /** xterm’s UMD build reads `self` at import time; keep it out of static export. */
 const TerminalView = dynamic(() => import('./Terminal').then((m) => m.TerminalView), {
@@ -69,6 +72,12 @@ export function ShellTab({
   const [sudoId, setSudoId] = useState('')
   const [sudoMsg, setSudoMsg] = useState('')
   const lastStartKey = useRef(startShellKey)
+  const { ref: vaultRef, dialogProps: vaultProps } = useAccessibleDialog<HTMLFormElement>({
+    open: sudoOpen,
+    onClose: () => setSudoOpen(false),
+    initialFocus: 'cancel',
+    label: 'Sudo vault',
+  })
 
   const refreshSudo = useCallback(async () => {
     try {
@@ -241,7 +250,7 @@ export function ShellTab({
   }
 
   if (!projects.length) {
-    return <p className="hb-page text-mute text-sm">Add a workspace to open a shell.</p>
+    return <p className="hb-empty h-full">Add a workspace to open a shell.</p>
   }
   if (!project) return null
 
@@ -262,14 +271,14 @@ export function ShellTab({
   function renderExitKill(sessionId: string, opts?: { killAll?: boolean }) {
     if (!sessionId && !opts?.killAll) return null
     return (
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="hb-shell-stops">
         {opts?.killAll && attach.length > 1 && (
           <HoldButton
             label="Kill all"
             holdLabel="…"
             holdMs={2000}
             tone="danger"
-            className="text-[11px] !min-h-8 !px-2.5"
+            className="hb-work-compact"
             onConfirm={() => void killAttached()}
           />
         )}
@@ -280,7 +289,7 @@ export function ShellTab({
             holdMs={1000}
             tone="warn"
             title="Hold 1s — interrupt, then stop if still running"
-            className="text-[11px] !min-h-8 !px-2.5"
+            className="hb-work-compact"
             onConfirm={() => void exitSession(sessionId)}
           />
         )}
@@ -291,7 +300,7 @@ export function ShellTab({
             holdMs={2000}
             tone="danger"
             title="Hold 2s — kill process"
-            className="text-[11px] !min-h-8 !px-2.5"
+            className="hb-work-compact"
             onConfirm={() => void killSession(sessionId)}
           />
         )}
@@ -366,10 +375,13 @@ export function ShellTab({
   }
 
   return (
-    <div className={`h-full flex flex-col min-h-0 ${embedded ? '' : 'hb-with-nav'}`}>
+    <div
+      className={`hb-work-shell h-full flex flex-col min-h-0 ${embedded ? '' : 'hb-with-nav'}`}
+      data-terminal={inTerminal}
+    >
       <div className="hb-chrome shrink-0">
-        <div className="hb-chrome-inner space-y-2">
-          <div className="flex gap-2 items-center min-w-0">
+        <div className="hb-chrome-inner hb-shell-toolbar">
+          <div className="hb-shell-controls">
             {!embedded && (
               <ProjectSelect
                 projects={projects}
@@ -381,24 +393,45 @@ export function ShellTab({
                   setInteractiveId('')
                   onClearAttach?.()
                 }}
-                className="min-w-0 flex-1"
+                className="hb-shell-picker"
               />
+            )}
+            {inTerminal ? (
+              <button
+                type="button"
+                onClick={leaveTerminal}
+                className="hb-shell-back"
+                aria-label="Back to sessions"
+              >
+                <ConsoleIcon name="previous" />
+                <span>Sessions</span>
+              </button>
+            ) : (
+              <h1 className="hb-shell-heading">
+                <ConsoleIcon name="work" />
+                Sessions
+                <span className="hb-tag" aria-hidden>{sessions.length}</span>
+              </h1>
             )}
             {!inTerminal && !!ports.length && (
               <div className="hb-shell-ports">
                 {ports.map((ps) => (
                   <div key={ps.id} className="hb-port hb-port-inline" data-up={ps.up}>
-                    <span className={ps.up ? 'text-ok' : 'text-mute'}>{ps.up ? '●' : '○'}</span>
+                    <span className={`hb-status-dot${ps.up ? ' hb-status-dot--ok' : ''}`} aria-hidden />
+                    <span className="sr-only">{ps.up ? 'Listening' : 'Not listening'}</span>
                     <span className="truncate">{ps.label || ps.id}</span>
-                    <span className="opacity-80">:{ps.port}</span>
+                    <span>:{ps.port}</span>
                   </div>
                 ))}
               </div>
             )}
             <button
               type="button"
-              className="hb-shell-sudo-btn shrink-0"
+              className="hb-shell-sudo-btn"
               data-cached={sudoCached ? '1' : '0'}
+              data-waiting={sudoWaiting}
+              aria-haspopup="dialog"
+              aria-expanded={sudoOpen}
               title={
                 sudoWaiting
                   ? 'Sudo waiting for permission'
@@ -412,12 +445,15 @@ export function ShellTab({
                 void refreshSudo()
               }}
             >
+              <ConsoleIcon name="shield" />
               {sudoWaiting ? 'Sudo!' : sudoCached ? 'Sudo ✓' : 'Sudo'}
             </button>
             {!inTerminal ? (
-              <IconBtn
-                label="New shell"
-                className="shrink-0 ml-auto"
+              <button
+                type="button"
+                title="New shell"
+                aria-label="New shell"
+                className="hb-btn hb-btn-primary hb-shell-new"
                 onClick={() => {
                   setAttach([])
                   onClearAttach?.()
@@ -425,42 +461,26 @@ export function ShellTab({
                   setInteractiveId('')
                   setNonce((n) => n + 1)
                 }}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={leaveTerminal}
-                className="hb-shell-back shrink-0 ml-auto"
-                aria-label="Back to sessions"
               >
-                <svg viewBox="0 0 24 24" className="hb-shell-back-icon" aria-hidden>
-                  <path
-                    d="M15 6 9 12l6 6"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-                <span>Sessions</span>
+                <ConsoleIcon name="add" />
+                <span>New shell</span>
               </button>
-            )}
+            ) : exitTargetId ? (
+              <div className="hb-shell-pane-bar">
+                <span className="hb-work-telemetry truncate">
+                  {interactive ? 'shell' : paneLabel(exitTargetId)}
+                  {interactive || attach.length === 1 ? ` · ${exitTargetId.slice(0, 8)}` : ''}
+                </span>
+                {renderExitKill(exitTargetId, { killAll: !interactive })}
+              </div>
+            ) : null}
           </div>
-          {error && <p className="text-danger text-xs">{error}</p>}
+          {error && <p className="hb-state-error mt-2" role="alert">{error}</p>}
         </div>
       </div>
 
       {interactive ? (
         <div className="flex-1 min-h-0 flex flex-col">
-          {interactiveId && (
-            <div className="hb-shell-pane-bar">
-              <span className="truncate font-mono text-[11px] text-mute">
-                shell · {interactiveId.slice(0, 8)}
-              </span>
-              {renderExitKill(interactiveId)}
-            </div>
-          )}
           <TerminalView
             key={`${project.id}-${nonce}`}
             path={`/ws/pty?project=${project.id}&cols=100&rows=36`}
@@ -491,13 +511,6 @@ export function ShellTab({
               ))}
             </div>
           )}
-          <div className="hb-shell-pane-bar">
-            <span className="truncate font-mono text-[11px] text-mute">
-              {paneLabel(activeId)}
-              {attach.length === 1 ? ` · ${activeId.slice(0, 8)}` : ''}
-            </span>
-            {renderExitKill(exitTargetId, { killAll: true })}
-          </div>
           <TerminalView
             key={activeId}
             sessionId={activeId}
@@ -507,20 +520,38 @@ export function ShellTab({
           />
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-5 space-y-3 max-w-[56rem] mx-auto w-full">
-          <h2 className="hb-label">Sessions</h2>
+        <div className="hb-console-page hb-work-page hb-work-scroll flex-1">
           {sessions.length === 0 && (
-            <p className="text-mute text-sm leading-relaxed">
-              No PTY sessions. Start a stack from Apps, or tap + for an interactive shell.
-              Tap a session to open it. Interactive shells close on exit; dead run/Expo sessions get an X to dismiss.
-            </p>
+            <section className="hb-surface hb-empty hb-work-empty">
+              <WorkspaceDrawing kind="work" />
+              <h2 className="hb-empty-title">No PTY sessions.</h2>
+              <p>Start a stack from Apps, or tap + for an interactive shell.</p>
+              <p className="text-xs">
+                Tap a session to open it. Interactive shells close on exit; dead run/Expo sessions get an X to dismiss.
+              </p>
+            </section>
           )}
-          <ul className="space-y-2.5">
+          {sessions.filter((s) => s.alive && (s.kind === 'run' || s.kind === 'expo')).length >=
+            2 && (
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost justify-self-start"
+              onClick={() => {
+                const pair = sessions
+                  .filter((s) => s.alive && (s.kind === 'run' || s.kind === 'expo'))
+                  .slice(0, 2)
+                  .map((s) => s.id)
+                setActiveTab(0)
+                setAttach(pair)
+              }}
+            >
+              <ConsoleIcon name="tiles" />
+              Open Run + Expo
+            </button>
+          )}
+          <ul className="hb-surface hb-shell-sessions">
             {sessions.map((s) => (
-              <li
-                key={s.id}
-                className="hb-surface p-3.5 flex flex-wrap sm:flex-nowrap items-center gap-2.5"
-              >
+              <li key={s.id}>
                 <button
                   type="button"
                   disabled={!s.alive}
@@ -533,83 +564,43 @@ export function ShellTab({
                     setAttach([s.id])
                     if (project.id) writeShellAttach(project.id, [s.id])
                   }}
-                  className="flex-1 min-w-0 text-left rounded-md -m-1 p-1 disabled:opacity-70 disabled:cursor-default enabled:active:bg-black/5 dark:enabled:active:bg-white/5"
+                  className="hb-shell-session"
                   title={s.alive ? 'Open session' : 'Session exited'}
                 >
-                  <div className="text-sm font-medium truncate">{s.label}</div>
-                  <div className="text-[11px] font-mono text-mute mt-0.5">
-                    {s.kind} · pid {s.pid ?? '—'} ·{' '}
-                    <span className={s.alive ? 'text-ok' : 'text-danger'}>
-                      {s.alive ? 'alive' : 'dead'}
+                  <span className={`hb-status-dot ${s.alive ? 'hb-status-dot--ok' : 'hb-status-dot--err'}`} aria-hidden />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold truncate">{s.label}</span>
+                    <span className="hb-work-telemetry">
+                      {s.kind} · pid {s.pid ?? '—'} ·{' '}
+                      <span className={s.alive ? 'text-ok' : 'text-danger'}>
+                        {s.alive ? 'alive' : 'dead'}
+                      </span>
                     </span>
-                  </div>
+                  </span>
+                  {s.alive && <ConsoleIcon name="next" />}
                 </button>
-                {s.alive ? (
-                  <>
-                    <HoldButton
-                      label="Exit"
-                      holdLabel="…"
-                      holdMs={1000}
-                      tone="warn"
-                      title="Hold 1s — interrupt, then stop if still running"
-                      className="text-xs !min-h-9 px-3"
-                      onConfirm={() => void exitSession(s.id)}
-                    />
-                    <HoldButton
-                      label="Kill"
-                      holdLabel="…"
-                      holdMs={2000}
-                      tone="danger"
-                      title="Hold 2s — kill process"
-                      className="text-xs !min-h-9 px-3"
-                      onConfirm={() => void killSession(s.id)}
-                    />
-                  </>
-                ) : (
+                {s.alive ? renderExitKill(s.id) : (
                   <IconBtn
                     label="Remove"
                     variant="ghost"
                     className="shrink-0"
                     onClick={() => void killSession(s.id)}
                   >
-                    <svg viewBox="0 0 24 24" className="hb-icon-btn-glyph" aria-hidden>
-                      <path
-                        d="M6 6l12 12M18 6 6 18"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                      />
-                    </svg>
+                    <ConsoleIcon name="close" />
                   </IconBtn>
                 )}
               </li>
             ))}
           </ul>
-          {sessions.filter((s) => s.alive && (s.kind === 'run' || s.kind === 'expo')).length >=
-            2 && (
-            <button
-              type="button"
-              className="hb-btn hb-btn-primary text-sm"
-              onClick={() => {
-                const pair = sessions
-                  .filter((s) => s.alive && (s.kind === 'run' || s.kind === 'expo'))
-                  .slice(0, 2)
-                  .map((s) => s.id)
-                setActiveTab(0)
-                setAttach(pair)
-              }}
-            >
-              Open Run + Expo
-            </button>
-          )}
         </div>
       )}
 
       {sudoOpen && (
-        <div className="fixed inset-0 z-40 hb-overlay backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 hb-overlay hb-dialog-overlay backdrop-blur-sm flex items-end sm:items-center justify-center">
           <form
-            className="w-full max-w-sm hb-surface p-4 space-y-3"
+            ref={vaultRef}
+            {...vaultProps}
+            className="w-full max-w-sm hb-surface hb-dialog-panel hb-shell-vault p-4 space-y-3"
             onSubmit={(e: FormEvent) => {
               e.preventDefault()
               if (!sudoPassword) return
@@ -635,14 +626,15 @@ export function ShellTab({
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h2 className="font-semibold text-sm">Sudo vault</h2>
-                <p className="text-[11px] text-mute mt-0.5">
+                <h2 className="hb-dialog-title">Sudo vault</h2>
+                <p className="text-xs text-mute mt-1">
                   AES-encrypted at rest · never auto-used without Allow
                 </p>
               </div>
               <button
                 type="button"
-                className="text-mute text-sm px-2 py-1"
+                className="hb-btn hb-btn-ghost hb-work-compact"
+                data-dialog-cancel
                 onClick={() => setSudoOpen(false)}
               >
                 Close
@@ -658,7 +650,7 @@ export function ShellTab({
                   <button
                     type="button"
                     disabled={sudoBusy || !sudoCached}
-                    className="hb-btn hb-btn-primary flex-1 text-xs !min-h-9 disabled:opacity-40"
+                    className="hb-btn hb-btn-primary flex-1"
                     onClick={() => {
                       setSudoBusy(true)
                       void api
@@ -678,7 +670,7 @@ export function ShellTab({
                   </button>
                   <button
                     type="button"
-                    className="hb-btn hb-btn-ghost text-xs !min-h-9 text-danger"
+                    className="hb-btn hb-btn-ghost text-danger"
                     onClick={() => {
                       void api.denySudo(sudoId || undefined).then(() => {
                         setSudoWaiting(false)
@@ -698,9 +690,10 @@ export function ShellTab({
               onChange={(e) => setSudoPassword(e.target.value)}
               autoComplete="current-password"
               placeholder="sudo password"
-              className="w-full rounded-lg bg-panel-2 border border-line px-3 py-2 text-sm outline-none focus:border-accent"
+              aria-label="sudo password"
+              className="hb-input w-full"
             />
-            <label className="flex items-center gap-2 text-[11px] text-mute cursor-pointer select-none">
+            <label className="hb-work-check select-none">
               <input
                 type="checkbox"
                 checked={sudoRemember}
@@ -712,14 +705,14 @@ export function ShellTab({
               <button
                 type="submit"
                 disabled={sudoBusy || !sudoPassword}
-                className="hb-btn hb-btn-primary flex-1 text-sm !min-h-10 disabled:opacity-40"
+                className="hb-btn hb-btn-primary flex-1"
               >
                 {sudoBusy ? 'Saving…' : sudoRemember ? 'Save & ready' : 'Use this session'}
               </button>
               {sudoCached && (
                 <button
                   type="button"
-                  className="hb-btn hb-btn-ghost text-sm !min-h-10"
+                  className="hb-btn hb-btn-ghost"
                   onClick={() => {
                     void Promise.all([api.clearSudo(), api.clearPersistentSudo()]).then(() => {
                       setSudoCached(false)
@@ -732,7 +725,7 @@ export function ShellTab({
                 </button>
               )}
             </div>
-            {sudoMsg && <p className="text-xs text-sky">{sudoMsg}</p>}
+            {sudoMsg && <p className="hb-work-feedback" role="status">{sudoMsg}</p>}
           </form>
         </div>
       )}

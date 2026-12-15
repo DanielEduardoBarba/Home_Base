@@ -4,6 +4,7 @@ import { setSession, takeAuthLostReason } from '../lib/auth'
 import { LEGAL_DOC_VERSION } from '../lib/legalDocs'
 import { isLocalHostPage } from '../lib/types'
 import { BrandTitle } from './BrandTitle'
+import { ConsoleIcon, ConsoleMark } from './ConsoleIcon'
 import { LegalAbout } from './LegalAbout'
 import { LegalConnectionError, LegalGate } from './LegalGate'
 import { useServerIdentity } from '../lib/serverIdentity'
@@ -221,7 +222,7 @@ export function Login({ onAuthed }: { onAuthed: () => void }) {
   }
 
   if (legalOk === null) {
-    return <div className="min-h-dvh bg-panel" aria-busy="true" />
+    return <div className="hb-login-shell grid place-items-center" aria-busy="true"><ConsoleMark /></div>
   }
 
   if (!legalOk) {
@@ -229,67 +230,68 @@ export function Login({ onAuthed }: { onAuthed: () => void }) {
   }
 
   return (
-    <div className="hb-login-shell flex flex-col justify-end sm:justify-center px-5 pb-14 pt-16 sm:px-8">
-      <div className="w-full max-w-md mx-auto hb-enter">
-        <div className="hb-brand-rule" />
-        <h1 className="font-display text-[clamp(2.2rem,9vw,3.75rem)] font-extrabold leading-[0.95] tracking-tight">
-          <BrandTitle name={displayName} />
-        </h1>
-        <p className="mt-3 text-mute text-sm leading-relaxed max-w-sm">
-          {setupMode
-            ? 'Create a strong password for this machine. This can only be done once from localhost.'
-            : 'Control plane for your workspaces.'}
-        </p>
+    <div className="hb-login-shell hb-gate">
+      <div className="hb-surface hb-gate-card hb-enter">
+        <div className="hb-gate-brand">
+          <ConsoleMark />
+          <span className="hb-label">{setupMode ? 'Password setup' : 'Sign in'}</span>
+        </div>
+        <header className="hb-gate-intro">
+          <h1><BrandTitle name={displayName} /></h1>
+          <p>
+            {setupMode
+              ? 'Create a strong password for this machine. This can only be done once from localhost.'
+              : 'Control plane for your workspaces.'}
+          </p>
+        </header>
 
         {autoStatus && (
-          <p className="mt-5 text-sm font-mono text-sky animate-pulse">{autoStatus}</p>
+          <p className="text-sm font-mono text-sky" role="status">{autoStatus}</p>
         )}
         {banner && !autoStatus && (
-          <p className="mt-5 text-sm font-mono text-warn" role="status">
-            {banner}
-          </p>
+          <p className="text-sm text-warn" role="status">{banner}</p>
         )}
 
-        <form onSubmit={submit} className="mt-8 hb-login-form hb-surface p-5 sm:p-6 space-y-4">
-          <label className="block space-y-1.5">
-            <span className="hb-label">{setupMode ? 'New password' : 'Password'}</span>
-            <div className="relative">
+        <form onSubmit={submit} className="hb-login-form hb-gate-stack">
+          <div className="hb-gate-field">
+            <label htmlFor="hb-login-password">{setupMode ? 'New password' : 'Password'}</label>
+            <div className="hb-login-entry">
               <input
+                id="hb-login-password"
                 type={show ? 'text' : 'password'}
                 autoComplete={setupMode ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={setupMode ? 'Upper, lower, digit, special…' : 'Password'}
                 disabled={(retryAfter > 0 && !localRecovery) || !!autoStatus}
-                className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line pl-4 pr-16 py-3.5 text-text disabled:opacity-50"
+                className="hb-input disabled:opacity-50"
               />
               <button
                 type="button"
                 onClick={() => setShow((v) => !v)}
                 disabled={retryAfter > 0 && !localRecovery}
                 aria-label={show ? 'Hide password' : 'Show password'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-mute hover:text-text disabled:opacity-40"
               >
                 {show ? 'Hide' : 'Show'}
               </button>
             </div>
-          </label>
+          </div>
 
           {setupMode && (
             <>
-              <label className="block space-y-1.5">
-                <span className="hb-label">Confirm</span>
+              <label className="hb-gate-field">
+                <span>Confirm</span>
                 <input
                   type={show ? 'text' : 'password'}
                   autoComplete="new-password"
                   value={confirm}
                   onChange={(e) => setConfirm(e.target.value)}
                   placeholder="Repeat password"
-                  className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-4 py-3.5 text-text"
+                  className="hb-input"
                 />
               </label>
               {password.length > 0 && (
-                <ul className="text-xs font-mono space-y-0.5 pt-0.5">
+                <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono">
                   {['10+ characters', 'lowercase', 'uppercase', 'digit', 'special character'].map(
                     (label) => {
                       const key =
@@ -311,7 +313,7 @@ export function Login({ onAuthed }: { onAuthed: () => void }) {
             </>
           )}
 
-          {error && <p className="text-danger text-sm">{error}</p>}
+          {error && <p className="hb-state-error" role="alert">{error}</p>}
           {retryAfter > 0 && (
             <p className="text-warn text-sm font-mono">
               Locked — try again in {formatWait(retryAfter)}
@@ -331,12 +333,13 @@ export function Login({ onAuthed }: { onAuthed: () => void }) {
           <button
             type="submit"
             disabled={(retryAfter > 0 && !localRecovery) || !!autoStatus || canBootstrap === null}
-            className="hb-btn hb-btn-primary w-full py-3.5 disabled:shadow-none"
+            className="hb-btn hb-btn-primary"
           >
             {setupMode ? 'Create password' : 'Enter'}
+            <ConsoleIcon name="next" />
           </button>
         </form>
-        <div className="mt-8">
+        <div className="hb-login-footer">
           <LegalAbout compact />
         </div>
       </div>
