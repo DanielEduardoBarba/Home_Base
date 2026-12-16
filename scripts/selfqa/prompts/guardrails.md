@@ -12,5 +12,5 @@ Follow these rules on every turn. Violations fail the sprint.
 - **Never merge into `development` or `main`/`master`** — work only on the branch named in `STATE.json` (any non-main branch the sprint started on).
 - **No secrets in logs or commits** — never commit `.env`, credentials, tokens, keys, or vault material.
 - **No Halloween / pagan-holiday content**.
-- **Never mention** Spot Zero, Elite Marine, or Southern Marine Supply.
+- **Never mention** restricted former-employer parties.
 - Prefer honest “not tested” over claiming a pass you did not verify.

@@ -25,11 +25,11 @@ Implementation: `web/src/lib/speech.ts` + shared `web/src/lib/useVoiceSession.ts
 `./build.sh --setup` (and boot) create a local CA + server cert under `.runtime/tls/` (gitignored). HTTP keeps working for MCP; HTTPS listens on **8443** by default (`HOMEBASE_HTTPS_PORT`).
 
 1. On the phone (WireGuard connected), open the **HTTP** CA download:  
-   `http://10.6.0.1:8080/api/tls/ca.crt`  
+   `http://<VPN_IP>:8080/api/tls/ca.crt`  
    (or your VPN host + HTTP port — same path).
 2. Install the profile when iOS prompts.
 3. **Settings → General → About → Certificate Trust Settings** — enable full trust for **Home Base Local CA**.
-4. Open **`https://10.6.0.1:8443/`** (or the `vpnHttps` URL from `/api/tls/status` / Voice check).
+4. Open **`https://<VPN_IP>:8443/`** (or the `vpnHttps` URL from `/api/tls/status` / Voice check).
 
 Regenerate SANs after IP changes: Settings API `POST /api/tls/ensure` with `{ "force": true }`, or delete `.runtime/tls` and re-run `./build.sh --setup`. Optional: `HOMEBASE_TLS_SANS=…`.
 

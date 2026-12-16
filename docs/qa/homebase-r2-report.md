@@ -17,7 +17,7 @@ Stable and consistent, with no dead buttons and no crashes. The only runtime err
 | Every control on Dashboard, Apps, Logs, Access, Agent | Pass | Each safe control was clicked in a sweep (destructive, Start and expected-fail controls skipped). None had no visible effect |
 | Notifications | Pass | Clear empty state ("Inbox empty — New alerts toast here…"); History lists the 2 read security alerts |
 | Settings rows, one by one | Pass | Opened Appearance, Server name, AI usage, Setup, App PIN, Activity history, Share & password, MCP Server, Services, Notifications, Storage, Session and About & legal (view only; Reset, Erase and Restart not touched) |
-| Data accuracy | Pass | All match the box: version v1.17.5 = `/api/health`; server name; session "~23h left" = 86400 s token; LAN `172.30.0.2` and VPN `10.6.0.5` = `ip a`; QR host `grok-bot-vm-405592944.local` = hostname. There are no disk or uptime widgets |
+| Data accuracy | Pass | All match the box: version v1.17.5 = `/api/health`; server name; session "~23h left" = 86400 s token; LAN `172.30.0.2` and VPN `<VPN_IP>` = `ip a`; QR host `grok-bot-vm-405592944.local` = hostname. There are no disk or uptime widgets |
 | Apps seeded project (read-only) | Info | No detail tabs, logs or config view exist. Only Run/Ship pickers and a link to `http://127.0.0.1:8080/`, which opens a dead page when the dev server isn't running. Start not clicked |
 | Shell | Pass | Two sessions at once, with Exit/Kill each. Paste with Ctrl+Shift+V and Ctrl+V works. There is no rename. Phone keys: HB-R2-03 |
 | Files | Partial | Nested folders, breadcrumbs (44 px on phone), and a large folder (`/usr/lib`, about 2.5 s) all fine. Unreadable folder: HB-R2-01 and HB-R2-02 |

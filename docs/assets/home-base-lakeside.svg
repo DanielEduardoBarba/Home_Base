@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 240" width="1200" height="240" role="img" aria-labelledby="title desc">
+  <title id="title">Home Base</title>
+  <desc id="desc">A signal rises from a warmly lit cabin among the pines, across a moonlit mountain lake.</desc>
+  <defs>
+    <clipPath id="frame"><rect width="1200" height="240" rx="18"/></clipPath>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#0b193b"/>
+      <stop offset=".46" stop-color="#18507b"/>
+      <stop offset=".81" stop-color="#43a7b5"/>
+      <stop offset="1" stop-color="#9ce4ce"/>
+    </linearGradient>
+    <radialGradient id="dusk">
+      <stop stop-color="#ffdc9c"/>
+      <stop offset=".42" stop-color="#ffbba0" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#ffafa2" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#fffacb" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#ffdfa0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#60b9bd"/>
+      <stop offset=".42" stop-color="#26759a"/>
+      <stop offset="1" stop-color="#102c50"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="0" y2="1">
+      <stop stop-color="#fff4b5"/>
+      <stop offset="1" stop-color="#ff9957"/>
+    </linearGradient>
+    <path id="pine" d="M0 0-8 25-4 23-14 43-8 41-20 64-12 61-26 86-3 82-3 100H3V82L26 86 12 61 20 64 8 41 14 43 4 23 8 25Z"/>
+    <g id="grove">
+      <use xlink:href="#pine" transform="translate(0 40) scale(.6)"/>
+      <use xlink:href="#pine" transform="translate(22 6) scale(.94)"/>
+      <use xlink:href="#pine" transform="translate(44 30) scale(.7)"/>
+      <use xlink:href="#pine" transform="translate(61 48) scale(.52)"/>
+      <use xlink:href="#pine" transform="translate(81 16) scale(.84)"/>
+    </g>
+    <path id="spark" d="M0-5 1-1 5 0 1 1 0 5-1 1-5 0-1-1Z"/>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M0 0H1200V168H0Z"/>
+    <ellipse fill="url(#dusk)" cx="327" cy="145" rx="370" ry="117"/>
+    <g fill="#d6ffff">
+      <use xlink:href="#spark" x="168" y="41"/>
+      <use xlink:href="#spark" x="574" y="30"/>
+      <use xlink:href="#spark" x="735" y="77"/>
+      <use xlink:href="#spark" x="1010" y="36"/>
+      <path stroke="#d6ffff" stroke-linecap="round" stroke-width="2.5" opacity=".8" d="M46 29h0m64 23h0m101-31h0m34 39h0m52-33h0m65 10h0m67-15h0m53 34h0m36-42h0m22 31h0m78 10h0m61-34h0m17 43h0m77-33h0m23 26h0m115-30h0m27 39h0m63-12h0m68-37h0m43 29h0"/>
+    </g>
+    <circle fill="url(#glow)" cx="327" cy="87" r="84"/>
+    <circle fill="#fff4cd" cx="327" cy="87" r="25"/>
+    <path fill="#ffe2bf" opacity=".53" d="M108 97 227 92 286 97ZM355 84l93-4 42 4ZM258 116l98-4 88 4Z"/>
+
+    <!-- Ridges recede into the light over the far shore. -->
+    <path fill="#547e99" d="M0 124 122 83 186 119 226 109 302 145 369 123 389 127 475 92 536 117 671 76 775 116 945 73 1022 103 1150 63 1200 95V170H0Z"/>
+    <path fill="#326486" d="M0 126 100 68 141 102 164 95 196 119 220 122 328 164 416 135 466 110 481 113 560 57 615 100 635 94 721 143 824 110 928 125 1064 59 1200 122V170H0Z"/>
+    <path fill="#21496e" d="m560 57 55 43 20-6 86 49-89-28-11 4-40-19 8 23-44-17ZM100 68l41 34 23-7 32 24 24 3 44 21-99-26-26 3ZM1064 59l136 63-110-21-27 8Z"/>
+    <path fill="#b3dadc" d="m560 57 34 27-23-10 4 12-16-12-23 20 6-13-35 13ZM100 68l24 20-23-10-6 8-6-3-22 4ZM1064 59l37 17-34-7-16 12 4-10-36 10Z"/>
+    <path fill="#174665" d="M0 92 89 119 175 126 247 153 293 158 316 167 428 158 513 139 566 134 618 139 695 110 756 130 881 149 1020 132 1200 85V170H0Z"/>
+    <path fill="#113653" d="M0 123 204 155 335 167 487 163 608 148 668 146 740 137 829 151 1200 109V173H0Z"/>
+
+    <!-- The lake and broken reflections. -->
+    <path fill="url(#water)" d="M0 168H1200V240H0Z"/>
+    <ellipse fill="url(#glow)" cx="327" cy="171" rx="137" ry="48"/>
+    <g fill="none" stroke-linecap="round">
+      <path stroke="#98dfdb" opacity=".72" d="M130 170h179m60 0h217m-141 4h204m-411 5h64m77 1h94m37 5h103m-443 4h106m195 2h56m-107 8h58m74 11h109m-353 5h42m158 9h83"/>
+      <path stroke="#ffe5aa" stroke-width="2.5" d="M301 170h54m-69 4h41m10 0h29m-57 4h39m-56 5h44m-15 5h31m-52 6h22m5 0h14m-16 7h36m-63 6h34m-15 10h25"/>
+      <path stroke="#133b60" stroke-width="3" opacity=".6" d="M522 180h142m-88 6h168m-122 9h115m-48 7h265m-380 2h63m19 12h121m-299-8h48m-284 19h64m84 4h90"/>
+    </g>
+
+    <!-- Pines and the point below the cabin. -->
+    <g fill="#0c3048">
+      <use xlink:href="#grove" transform="translate(654 143) scale(.33)"/>
+      <use xlink:href="#grove" transform="translate(683 121) scale(.58)"/>
+      <use xlink:href="#grove" transform="translate(731 83) scale(.93)"/>
+      <use xlink:href="#grove" transform="translate(947 66) scale(1.08)"/>
+      <use xlink:href="#grove" transform="translate(1042 41) scale(1.32)"/>
+      <use xlink:href="#grove" transform="translate(6 61) scale(1.16)"/>
+      <use xlink:href="#grove" transform="translate(109 106) scale(.74)"/>
+      <use xlink:href="#grove" transform="translate(170 134) scale(.46)"/>
+    </g>
+    <path fill="#091e36" d="M587 180 646 174 694 169 752 162 821 158 911 158 1200 139V216L967 204 888 193 769 188 721 181Z"/>
+    <path fill="#102c46" d="M723 184 785 178 923 183 977 204 863 196Z"/>
+    <path stroke="#ffbb78" stroke-width="3" stroke-linecap="round" opacity=".8" d="M811 196h62m19 3h33m-92 3h51m-74 5h46m15 4h37m-68 4h34m-56 8h31"/>
+
+    <!-- A single lit gable and a wireless signal. -->
+    <path fill="#10233b" d="M794 135 847 87 902 135V166H794Z"/>
+    <path fill="#1b344c" d="M902 135H969V166H902Z"/>
+    <path fill="#0a1930" d="M847 85H922L984 139H908Z"/>
+    <path fill="none" stroke="#72c5c5" stroke-width="4" stroke-linejoin="round" d="M781 140 847 84H923L985 139"/>
+    <path fill="none" stroke="#ffca81" stroke-width="3" d="m790 140 57-48 57 48"/>
+    <circle fill="url(#glow)" cx="847" cy="143" r="56" opacity=".55"/>
+    <path fill="url(#glass)" d="M816 161V135L847 109 878 135V161ZM916 145H935V160H916ZM942 145H958V160H942Z"/>
+    <path fill="none" stroke="#352c37" stroke-width="4" d="M847 106v57m-17-43v43m34-43v43m-49-27h65"/>
+    <path stroke="#0a1b31" stroke-width="6" d="M782 165H978"/>
+    <g fill="none" stroke="#86f7d9" stroke-width="5" stroke-linecap="round">
+      <path d="M813 43Q847 13 881 43M824 54Q847 34 870 54M835 65Q847 55 859 65"/>
+    </g>
+    <circle fill="#acffe1" cx="847" cy="73" r="3.5"/>
+
+    <g fill="#071929">
+      <use xlink:href="#grove" transform="translate(6 31) scale(1.64)"/>
+      <use xlink:href="#grove" transform="translate(111 121) scale(.74)"/>
+      <use xlink:href="#pine" transform="translate(736 107) scale(.69)"/>
+      <use xlink:href="#pine" transform="translate(773 68) scale(1.1)"/>
+      <use xlink:href="#grove" transform="translate(977 83) scale(1.14)"/>
+      <use xlink:href="#grove" transform="translate(1068 14) scale(1.95)"/>
+      <path d="M0 155 71 160 123 170 157 173 196 184 240 187 262 194 172 197 131 207 71 211 0 231ZM911 190 951 180 1007 173 1106 161 1200 154V240H997L1040 222 1011 211 1048 204Z"/>
+    </g>
+  </g>
+</svg>

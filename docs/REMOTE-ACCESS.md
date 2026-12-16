@@ -59,11 +59,11 @@ Tailscale is the VPN from outside the house when UDP 51820 is not reachable from
 
 ## Coexistence
 
-`wg0` is `10.6.0.0/24`. `tailscale0` is `100.64.0.0/10`. Those prefixes do not overlap.
+`wg0` is `<VPN_IP>/24`. `tailscale0` is `100.64.0.0/10`. Those prefixes do not overlap.
 
 `tailscale up` always passes `--accept-dns=false`, `--accept-routes=false`, `--advertise-exit-node=false`, `--exit-node=`, and `--netfilter-mode=off`. MagicDNS stays available to tailnet clients and is not written into the laptop resolver. A WireGuard client `DNS` line is the tunnel address only when a DNS service listens there, and `1.1.1.1, 8.8.8.8` otherwise. The server interface has no `DNS=` line.
 
-Advertising the laptop's own LAN does not advertise `10.6.0.0/24` or the Tailscale range, and it does not make this node an exit node. Turning one tool on or off does not start or stop the others. Cloudflare is a hostname for HTTP only; it does not carry WireGuard UDP and it does not change tailnet DNS.
+Advertising the laptop's own LAN does not advertise `<VPN_IP>/24` or the Tailscale range, and it does not make this node an exit node. Turning one tool on or off does not start or stop the others. Cloudflare is a hostname for HTTP only; it does not carry WireGuard UDP and it does not change tailnet DNS.
 
 The daemon self-test checks these flags, the WireGuard client DNS, and the live IPv4 route table.
 

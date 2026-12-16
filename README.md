@@ -1,27 +1,30 @@
-# Home Base
+<p align="center">
+  <img src="docs/assets/home-base-lakeside.svg" width="100%" alt="A signal rises from a lakeside cabin under the stars.">
+</p>
 
-Home Base is a self-hosted control plane for your laptop. From a phone or another machine on your network, we (DevCon1) help you run project apps, a terminal, files, git, and Cursor agent chats — plus optional remote AI clients over MCP.
+<h1 align="center">Home Base</h1>
 
-**License:** MIT · [DevCon1 Solutions](https://devcon1solutions.com)
-**Use at your own risk.** Home Base can control shell, files, and screen. Provided AS IS with no liability.
+<p align="center">
+  <img src="https://img.shields.io/badge/API-Bun-176b70?labelColor=172e49" alt="API: Bun">
+  <img src="https://img.shields.io/badge/UI-Next.js-245a89?labelColor=172e49" alt="UI: Next.js">
+  <img src="https://img.shields.io/badge/MCP-Streamable_HTTP-485587?labelColor=172e49" alt="MCP: Streamable HTTP">
+  <img src="https://img.shields.io/badge/License-MIT-95512c?labelColor=172e49" alt="License: MIT">
+</p>
+
+<p align="center">
+  <strong>Home Base is a self-hosted control plane for your laptop.</strong><br>
+  From a phone or another machine on your network, we (DevCon1) help you run project apps, a terminal, files, git, and Cursor agent chats — plus optional remote AI clients over MCP.
+</p>
+
+<div align="center">
+
+**License:** MIT · [DevCon1 Solutions](https://devcon1solutions.com)<br>
 **Legal:** [Terms of Use](docs/TERMS.md) · [Privacy Policy](docs/PRIVACY.md) — the app blocks use until you accept.
 
----
+</div>
 
-## Features
-
-- **Projects / workspaces** — register repos (this checkout seeds as `homebase`); run configured actions and ports
-- **Shell, Files, Git** — PTY terminal, file browser/editor, git status and ops in the Work dock
-- **Agent chats & Cursor jobs** — talk to local Cursor agents; hand off longer jobs via Chat, MCP, or Self-QA
-- **MCP server** — Streamable HTTP at `/mcp` for remote AI clients (Bearer tokens; not session JWTs)
-- **Bots** — persistent seatmate agents with their own workspaces under `~/BOT_WORKSPACES`
-- **Factory** — multi-agent floor runs with claims and proving (UI: `/factory`)
-- **View / Vision** — Linux desktop capture and optional armed control (X11 / XWayland)
-- **Remote access** — Tailscale (preferred), WireGuard, or Cloudflare Tunnel — do not expose plain HTTP publicly
-- **Home Access** — optional house widgets (off by default)
-- **Logs & Settings** — session logs, PIN, Cursor key vault, Git/GitHub, MCP, security audit
-
----
+> [!WARNING]
+> **Use at your own risk.** Home Base can control shell, files, and screen. Provided AS IS with no liability.
 
 ## Quick start
 
@@ -40,7 +43,8 @@ Home Base is a self-hosted control plane for your laptop. From a phone or anothe
 2. Open **Work → Chat** — the **Home Base** project is already registered.
 3. Add more apps with **New workspace**, MCP (`homebase_project_upsert`), or `./build.sh --add-project`.
 
-Safe to re-run `--onboarding` / `--setup`; they do not wipe other projects.
+> [!TIP]
+> Safe to re-run `--onboarding` / `--setup`; they do not wipe other projects.
 
 ### Phone / remote access (in the app)
 
@@ -52,31 +56,29 @@ Prefer **Settings → Remote Access** (Tailscale MagicDNS). Alternatives:
 | **WireGuard** | UDP **51820**; set a public endpoint in settings before client QR/config |
 | **Cloudflare Tunnel** | Paste a tunnel token; put Access in front of any public HTTPS name |
 
-Do **not** port-forward Home Base’s HTTP port to the open internet.
+> [!WARNING]
+> Do **not** port-forward Home Base’s HTTP port to the open internet.
 
----
+## Features
 
-## Configuration
+### Workspaces
 
-`--setup` / `--onboarding` create `.env` when missing (no Cursor key — set that in the app). On Linux they also set View display vars.
+- **Projects / workspaces** — register repos (this checkout seeds as `homebase`); run configured actions and ports
+- **Shell, Files, Git** — PTY terminal, file browser/editor, git status and ops in the Work dock
+- **View / Vision** — Linux desktop capture and optional armed control (X11 / XWayland)
 
-| Variable | Role |
-|----------|------|
-| `HOMEBASE_PORT` | Listen port (default `8080` in production; `--run` forces API `8081`) |
-| `HOMEBASE_HOST` | Bind address (default `0.0.0.0`) |
-| `HOMEBASE_HOME` | State root (checkout in dev; `/var/lib/homebased` in production) |
-| `HOMEBASE_RUNTIME` | Runtime dir (default `$HOMEBASE_HOME/.runtime`) |
-| `HOMEBASE_PROJECTS` | Projects registry path (default `config/projects.json`) |
-| `HOMEBASE_JWT_SECRET` | Optional JWT HMAC override (else `.runtime/jwt_secret`) |
-| `HOMEBASE_TRUSTED_PROXIES` | Comma/space IPs or CIDRs allowed to set `X-Forwarded-For` |
-| `HOMEBASE_CALLBACK_AUTH` | **Deprecated for delivery.** One-time import into Settings → Job webhook auth if the vault is empty; remove from `.env` afterward |
-| `CURSOR_MODEL` | Default model (`auto` in generated `.env`; code fallback `composer-2.5` if unset) |
-| `CURSOR_API_KEY` | Optional override — prefer the in-app encrypted vault |
-| `HOMEBASE_DISPLAY` / `HOMEBASE_XAUTHORITY` | Linux View (X11) only |
-| `HOMEBASE_HTTPS_PORT` | Local TLS listen port (default `8443`; `0`/`off` disables) |
-| `HB_WG_DIR` | Test-only override of `/etc/wireguard` |
+### Agents & automation
 
----
+- **Agent chats & Cursor jobs** — talk to local Cursor agents; hand off longer jobs via Chat, MCP, or Self-QA
+- **MCP server** — Streamable HTTP at `/mcp` for remote AI clients (Bearer tokens; not session JWTs)
+- **Bots** — persistent seatmate agents with their own workspaces under `~/BOT_WORKSPACES`
+- **Factory** — multi-agent floor runs with claims and proving (UI: `/factory`)
+
+### Access & settings
+
+- **Remote access** — Tailscale (preferred), WireGuard, or Cloudflare Tunnel — do not expose plain HTTP publicly
+- **Home Access** — optional house widgets (off by default)
+- **Logs & Settings** — session logs, PIN, Cursor key vault, Git/GitHub, MCP, security audit
 
 ## Usage
 
@@ -132,7 +134,25 @@ Tailscale is the path that works without router changes. WireGuard and Cloudflar
 - Share QR: one-time redeem (**20s**) → JWT (never embeds the password)
 - Same-origin API only (`/api`, `/ws`)
 
----
+## Configuration
+
+`--setup` / `--onboarding` create `.env` when missing (no Cursor key — set that in the app). On Linux they also set View display vars.
+
+| Variable | Role |
+|----------|------|
+| `HOMEBASE_PORT` | Listen port (default `8080` in production; `--run` forces API `8081`) |
+| `HOMEBASE_HOST` | Bind address (default `0.0.0.0`) |
+| `HOMEBASE_HOME` | State root (checkout in dev; `/var/lib/homebased` in production) |
+| `HOMEBASE_RUNTIME` | Runtime dir (default `$HOMEBASE_HOME/.runtime`) |
+| `HOMEBASE_PROJECTS` | Projects registry path (default `config/projects.json`) |
+| `HOMEBASE_JWT_SECRET` | Optional JWT HMAC override (else `.runtime/jwt_secret`) |
+| `HOMEBASE_TRUSTED_PROXIES` | Comma/space IPs or CIDRs allowed to set `X-Forwarded-For` |
+| `HOMEBASE_CALLBACK_AUTH` | **Deprecated for delivery.** One-time import into Settings → Job webhook auth if the vault is empty; remove from `.env` afterward |
+| `CURSOR_MODEL` | Default model (`auto` in generated `.env`; code fallback `composer-2.5` if unset) |
+| `CURSOR_API_KEY` | Optional override — prefer the in-app encrypted vault |
+| `HOMEBASE_DISPLAY` / `HOMEBASE_XAUTHORITY` | Linux View (X11) only |
+| `HOMEBASE_HTTPS_PORT` | Local TLS listen port (default `8443`; `0`/`off` disables) |
+| `HB_WG_DIR` | Test-only override of `/etc/wireguard` |
 
 ## Deploy
 
@@ -145,7 +165,8 @@ Linux production only:
 ./build.sh --service             # install homebased.service only
 ```
 
-If `--deploy` runs inside the live `homebased` process (e.g. Chat Shell), it schedules a **detached** systemd oneshot and returns so restart cannot kill the deploy.
+> [!NOTE]
+> If `--deploy` runs inside the live `homebased` process (e.g. Chat Shell), it schedules a **detached** systemd oneshot and returns so restart cannot kill the deploy.
 
 | Path | Role |
 |------|------|
@@ -172,8 +193,6 @@ sudo systemctl restart homebased
 ./build.sh -h|--help
 ```
 
----
-
 ## Troubleshooting
 
 | Symptom | Try |
@@ -192,8 +211,6 @@ HOMEBASE_SELF_TEST=1 bun run server/src/entry.ts
 cd web && npm run typecheck && npm run build
 ```
 
----
-
 ## Project layout
 
 | Path | Role |
@@ -209,8 +226,6 @@ cd web && npm run typecheck && npm run build
 | `VERSION` | Release version string |
 
 Agent-oriented notes: [AGENTS.md](AGENTS.md).
-
----
 
 ## License
 

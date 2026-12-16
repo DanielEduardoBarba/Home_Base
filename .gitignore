@@ -47,3 +47,6 @@ dist.oldroot/
 
 # Self-QA run logs (keep SUMMARY / cycle reports)
 docs/selfqa/*/logs/
+
+# Local Home Base reports
+.hb-reports/

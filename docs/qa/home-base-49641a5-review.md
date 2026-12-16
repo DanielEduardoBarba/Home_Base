@@ -8,7 +8,7 @@
 ## Live read-only checks (no sessions, writes, deploys, or restarts)
 
 - Box **:8090** (pid **1198759**, still `box`, lstart Mon Nov 16 10:00:02 PM EST): `GET /api/version` and `/api/health` report **1.24.37**; page 200. `/api/speech/status` returned `Not found`. Live `web/dist/index.html` mtime stayed **2026-11-11 2:08:16 AM EST**. The process predates `5780803` (Nov 16 11:16:41 PM) and `d6fce9e` (Nov 17 6:46:37 PM); the VERSION file was pulled later, so the **running box code may be older than 49641a5**. Left untouched.
-- **https://10.6.0.1:8443/**: `GET /api/version` **1.24.37**, health `ok` + `cursorConfigured: true`, page 200. `/api/speech/status` requires auth (`missing_token`). `http://10.6.0.1:8090/` did not connect. No login, usage fetch, or session was started on this host.
+- **https://<VPN_IP>:8443/**: `GET /api/version` **1.24.37**, health `ok` + `cursorConfigured: true`, page 200. `/api/speech/status` requires auth (`missing_token`). `http://<VPN_IP>:8090/` did not connect. No login, usage fetch, or session was started on this host.
 
 ## Verdict
 
@@ -41,7 +41,7 @@ Isolated UI “New shell” against the example **My App** project (`/absolute/p
 |---|---|---|---|
 | 1 | Chrome session start/stop/list | **Pass** (module) | `HB_BROWSER_LIVE=1` `browser_session.test.ts`: 7/7. Opens on **Xvfb** (`mode=xvfb display=:90`), screenshot under `.runtime/browser/shots`, take-control → agent clicks rejected, human click allowed, release, `browserClose` → `running: false`. Isolated profile path `.runtime/browser/profile`. Idle `/api/browser/status` on isolated :8544: `ok`, `running: false`, isolated profile. **BrowserDock live screencast** on the isolated server was not exercised (dock renders only while Chrome is running; there is no HTTP open — MCP `homebase_browser_open` was not invoked). |
 | 2 | Inline chat flow | **Pass** | Agent chat shows `← Chats`, composer, Talk (`Talk — dictate + speak replies` / `Turn off talk mode`), Confirm. Typed “plain typed message with voice off.” Email Approve/Deny and ask-secret cards were code-reviewed (`compose_gate` tests passed); no live Gmail send was attempted. |
-| 3 | Usage & billing panel | **Pass** | Isolated panel (no Cursor token on this box): “Sign in to Cursor on this laptop.” + Current plan **Spending**, no secret-like strings. `/api/usage` 200 JSON, keys `homebase,cursor,ai,spending,projects,generatedAt`; no access token / `sk-` leak (`len=3234`). Fixture render: **Pro**, Included **12% used**, Other Models **0%**, Grok Bot **3%**. Did not call Cursor Spending on live `10.6.0.1` or hit checkout/on-demand. |
+| 3 | Usage & billing panel | **Pass** | Isolated panel (no Cursor token on this box): “Sign in to Cursor on this laptop.” + Current plan **Spending**, no secret-like strings. `/api/usage` 200 JSON, keys `homebase,cursor,ai,spending,projects,generatedAt`; no access token / `sk-` leak (`len=3234`). Fixture render: **Pro**, Included **12% used**, Other Models **0%**, Grok Bot **3%**. Did not call Cursor Spending on live `<VPN_IP>` or hit checkout/on-demand. |
 | 4 | Deploy-overwrite fix | **Pass** (code + isolated) | `build.sh merge_projects_json` no longer blindly `cp`s over prod: repo wins on shared ids, prod-only MCP apps are kept. Isolated Python merge: `homebase`+`shared` from repo, `mcp-app` preserved. `workspace.test.ts` in a fresh bun process: **12/12**, including already-registered folder, orphan re-register after projects.json wipe, `reconcileMcpWorkspaces` restores orphans and skips tombstones. **`./build.sh --deploy` was not run.** |
 | 5 | Security updates (`d6fce9e`) | **Pass** (diff review) | Adds observe / fill / wait; keeps Isolated Chrome under `.runtime/browser/profile`; MCP **browser** still default Off; `ask_secret` / propose-email guidance still says never put secrets in chat. No new auth-bypass or key-logging found. Residual: Gmail compose still uses `innerHTML` (existing pattern). Docs (`AGENTS.md`, MCP guides) updated. |
 | 6 | 1.24.7 voice regression | **Pass** (Chat; Doodle typing) | Isolated HTTPS :8544, dummy key, stub transcribe, iPhone UA. Chat: second control (“Turn off talk mode”) → **exactly one** `/api/speech/transcribe`, stub text in composer. Cancel via `← Chats` → `← Back` → Home: **0** posts. Doodle: kids hint present, typed “hello buddy from typing,” no Halloween/pagan copy (`web/src` tight grep clean). Doodle STT commit was not fully e2e’d (tablet-remember dialog + buddy vs Talk controls); same `useVoiceSession` / `createServerSttSession` already covered by Chat e2e and web unit tests (**80 pass / 0 fail**, including HB-1246-01 cases). Speech status after login: `{configured:true,provider:"openai",model:"gpt-4o-mini-transcribe"}`. HTTP `POST /mcp` on :8190 returned **401** `mcp_token_invalid` (listener up). CA download `/api/tls/ca.crt` 200. |
@@ -52,7 +52,7 @@ Isolated UI “New shell” against the example **My App** project (`/absolute/p
 
 - **Real iPhone / Safari mic, CA trust on a device, silent-switch hardware, real `audio/mp4`, real cloud transcription** — WebKit still cannot launch here (missing host libs; apt proxy 500 earlier). Dummy key / stubbed routes only.
 - **BrowserDock live screencast / MCP `homebase_browser_open` on the isolated server, live `propose_email` / `ask_secret`, a real Cursor Agent job, `./build.sh --deploy` or `--setup` on the live checkout** — would start extra Chrome on the box, touch Gmail, or mutate prod.
-- **Live Cursor Spending / plan checkout** — no token on this box; live `10.6.0.1` was not queried.
+- **Live Cursor Spending / plan checkout** — no token on this box; live `<VPN_IP>` was not queried.
 - **Isolated UI PTY start/stop against a real cwd** — example My App path is not a directory; spawn failed (see observation). Exit-list contract was proven in unit tests.
 - **Live box :8090 as 49641a5** — VERSION matches, running process and `web/dist` likely do not. Left running.
 
@@ -70,4 +70,4 @@ Under `docs/qa/screens/`:
 
 ## Cleanup
 
-Isolated :8190/:8191/:8543/:8544 and `/tmp/qa-hb-49641a5` will be stopped/removed after this commit. Live :8090 (pid 1198759) and `https://10.6.0.1:8443` were not modified. `core.hooksPath` on the Home Base checkout is unset. `presence-app/` remains untracked and was not added.
+Isolated :8190/:8191/:8543/:8544 and `/tmp/qa-hb-49641a5` will be stopped/removed after this commit. Live :8090 (pid 1198759) and `https://<VPN_IP>:8443` were not modified. `core.hooksPath` on the Home Base checkout is unset. `presence-app/` remains untracked and was not added.

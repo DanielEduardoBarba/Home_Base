@@ -379,13 +379,13 @@ See **[mcp-tools.md](./mcp-tools.md)** for `homebase_unity_*` (status, bridge, f
 | Scene | Rotating cube + TextMesh “Hello from DevCon1” (no holiday theme) |
 | Build | `scripts/unity/build-webgl.sh` → `Builds/WebGL` |
 | Serve | Leave `serve-webgl.sh` / live on port **8410** (or assigned project port) |
-| URL | **`http://10.6.0.1:8410/`** — curl OK: `index.html` 200 `text/html`; `WebGL.wasm.gz` 200 `application/wasm` + `Content-Encoding: gzip`; `WebGL.data.gz` 200 + gzip; left serving via `serve-webgl.sh` |
+| URL | **`http://<VPN_IP>:8410/`** — curl OK: `index.html` 200 `text/html`; `WebGL.wasm.gz` 200 `application/wasm` + `Content-Encoding: gzip`; `WebGL.data.gz` 200 + gzip; left serving via `serve-webgl.sh` |
 
 ### QA steps (after Dan `./build.sh --deploy`)
 
 1. Settings → Unity: Editor check **OK** (no longer “Hub yes / Editor no” under the service).
 2. Register / open `unity-sample` (unity preset); Start **WebGL live view**.
-3. Phone on VPN: open `http://10.6.0.1:<webgl-port>/` and confirm cube + text; iframe on Apps card at ~390×844.
+3. Phone on VPN: open `http://<VPN_IP>:<webgl-port>/` and confirm cube + text; iframe on Apps card at ~390×844.
 4. Touch an Asset under `Assets/` → wait debounce → page auto-reloads.
 5. View tab: idle text says laptop screen ≠ Unity; Max works while connecting.
 6. Do **not** run bridge + WebGL live on the same project at once (live stops bridge for builds).

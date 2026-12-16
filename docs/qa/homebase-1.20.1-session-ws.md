@@ -17,7 +17,7 @@ MCP connectors, `/mcp`, `/mcp/token`, and the presence app Bearer path are uncha
 
 ## Deploy notes (HTTP vs HTTPS)
 
-Dan typically reaches Home Base over **plain HTTP** on localhost or a WireGuard IP (for example `http://10.6.0.1:8080`). In that mode the session cookie **cannot** be marked `Secure`; browsers will not store a Secure cookie on an `http://` page. That is expected and documented. Only use HTTP on a trusted network (this machine, LAN, or the VPN).
+Dan typically reaches Home Base over **plain HTTP** on localhost or a WireGuard IP (for example `http://<VPN_IP>:8080`). In that mode the session cookie **cannot** be marked `Secure`; browsers will not store a Secure cookie on an `http://` page. That is expected and documented. Only use HTTP on a trusted network (this machine, LAN, or the VPN).
 
 If Home Base is later served over **HTTPS** (Cloudflare Tunnel, Caddy, or similar):
 

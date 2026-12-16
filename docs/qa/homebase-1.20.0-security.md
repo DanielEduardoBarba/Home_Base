@@ -8,7 +8,7 @@ At **01:38 AM ET** (06:38 UTC) the human lockout file was filled by **18 `invali
 
 - 06:38:12Z, 06:38:21Z, 06:38:51Z — bursts of "Auth lockout / invalid_mcp_token from **unknown**"
 - 06:38:28Z and 06:38:58Z — security monitor "Repeated login failures … lockout active (~86392s)"
-- A valid connector **Grok Bot Access** from **10.6.0.5** connected at 06:33:20Z, **06:38:35Z** (between bursts), and 06:43:47Z
+- A valid connector **Grok Bot Access** from **<VPN_IP>** connected at 06:33:20Z, **06:38:35Z** (between bursts), and 06:43:47Z
 
 **Evidence and verdict for the 1:38 AM source:**
 
@@ -18,9 +18,9 @@ At **01:38 AM ET** (06:38 UTC) the human lockout file was filled by **18 `invali
 | IP | Logged as **`unknown`** — `verifyMcpBearerToken` received no socket address. This is a capture gap (fixed in 1.20.0). We cannot prove the peer IP from the log. |
 | User agent | **Not recorded** on 1.19.x failure events (fixed in 1.20.0). |
 | Token id / label | **Not recorded** (and the secret must never be). Failures were `invalid_mcp_token`, so the presented secret did not match any hashed connector. |
-| Nearby valid client | Named connector **Grok Bot Access**, WireGuard-side **10.6.0.5** (DevCon1 Developer box), successful MCP presence in the same minute. |
+| Nearby valid client | Named connector **Grok Bot Access**, WireGuard-side **<VPN_IP>** (DevCon1 Developer box), successful MCP presence in the same minute. |
 
-**Verdict:** this was an **MCP bot client with a bad or stale token**, not a human typo on the PIN pad. We **cannot honestly name a specific connector or swear the IP was 10.6.0.5**, because the IP and user agent were not stored. Circumstantial timing sits next to the DevCon1 Grok Bot on 10.6.0.5, but the failed attempts must be classified as **unknown / unattributed** until 1.20.0 attribution is live. Box `hb.sh` is a single-call client (it did not loop); 18 failures imply several calls or another client retrying.
+**Verdict:** this was an **MCP bot client with a bad or stale token**, not a human typo on the PIN pad. We **cannot honestly name a specific connector or swear the IP was <VPN_IP>**, because the IP and user agent were not stored. Circumstantial timing sits next to the DevCon1 Grok Bot on <VPN_IP>, but the failed attempts must be classified as **unknown / unattributed** until 1.20.0 attribution is live. Box `hb.sh` is a single-call client (it did not loop); 18 failures imply several calls or another client retrying.
 
 ## Unlocking live 1.19.x right now (do not skip the timer in software from here)
 

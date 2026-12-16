@@ -223,7 +223,7 @@ Placeholders:
 
 | Placeholder | How to fill |
 |---|---|
-| `__HOMEBASE_MCP_URL__` | e.g. `http://10.8.0.1:8080/mcp` (ok in cleartext) |
+| `__HOMEBASE_MCP_URL__` | e.g. `http://<VPN_IP>:8080/mcp` (ok in cleartext) |
 | `__JOB_DONE_WEBHOOK__` | Developer webhook-trigger HTTPS URL (test once from laptop) |
 | MCP token | **Masked secret card only** — never written into this doc paste as cleartext if avoidable |
 

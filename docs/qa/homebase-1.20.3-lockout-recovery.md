@@ -12,7 +12,7 @@ A human using a browser on the same machine as the service can sign in with the 
 
 - Any forwarding header is present: `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`
 - `HOMEBASE_TRUSTED_PROXIES` is set (a local reverse proxy or tunnel would make outside traffic look like `127.0.0.1`)
-- The peer is VPN/LAN (for example `10.6.0.5` or `192.168.x`), including IPv4-mapped `::ffff:10.6.0.5`
+- The peer is VPN/LAN (for example `<VPN_IP>` or `192.168.x`), including IPv4-mapped `::ffff:<VPN_IP>`
 - The request carries an MCP, connector, or Bearer token
 - The attempt is PIN-only (PIN still hits the human lockout)
 
@@ -60,10 +60,10 @@ All of the following live in `server/test/unit/lockout_recovery.test.ts` and mus
 6. Refuses bypass when `CF-Connecting-IP` is present, even on loopback
 7. Refuses bypass when `True-Client-IP` is present, even on loopback
 8. Refuses bypass when `HOMEBASE_TRUSTED_PROXIES` is set, even on loopback with no forwarding headers
-9. Refuses VPN peer `10.6.0.5`
-10. Refuses LAN peer `192.168.1.50`
+9. Refuses VPN peer `<VPN_IP>`
+10. Refuses LAN peer `<LAN_IP>`
 11. Allows IPv4-mapped loopback `::ffff:127.0.0.1`
-12. Refuses IPv4-mapped VPN `::ffff:10.6.0.5`
+12. Refuses IPv4-mapped VPN `::ffff:<VPN_IP>`
 13. Allows `::1`
 14. Refuses a Bearer token even on loopback
 15. Refuses an MCP connector Bearer token even on loopback
@@ -77,7 +77,7 @@ All of the following live in `server/test/unit/lockout_recovery.test.ts` and mus
 20. Correct password from `::ffff:127.0.0.1` clears the human lockout
 21. Each forwarding header blocks a correct local password from clearing the lockout
 22. `HOMEBASE_TRUSTED_PROXIES` blocks a correct local password from clearing the lockout
-23. VPN and LAN peers with the correct password stay locked (`10.6.0.5`, `192.168.1.50`, `::ffff:10.6.0.5`)
+23. VPN and LAN peers with the correct password stay locked (`<VPN_IP>`, `<LAN_IP>`, `::ffff:<VPN_IP>`)
 24. Bearer / MCP / connector tokens cannot use the local bypass
 25. PIN-only attempt cannot bypass an active human lockout
 26. Wrong password from loopback counts toward local backoff and never clears the lockout
