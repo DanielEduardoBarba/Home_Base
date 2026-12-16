@@ -11,6 +11,16 @@
   <img src="https://img.shields.io/badge/License-MIT-95512c?labelColor=172e49" alt="License: MIT">
 </p>
 
+## Key features
+
+1. **Harness engineering** — Factory floors for multi-agent runs with claims and proving (UI: `/factory`; some late proving steps are settings-gated).
+2. **Home Base Bots** — Self-hosted teammate AI bots with their own workspaces, group rooms, and scheduled routines.
+3. **Work** — Project control plane in the Work dock: apps, shell, files, git, and agent chat.
+4. **Agent chats & Cursor jobs** — Talk to local Cursor agents; hand off longer jobs from Chat, MCP, or Self-QA.
+5. **MCP server** — Streamable HTTP at `/mcp` for remote AI clients (Bearer tokens; mint in Settings).
+6. **View / Vision** — Linux desktop capture and optional armed control (X11 / XWayland).
+7. **Remote access** — Tailscale (preferred), WireGuard, or Cloudflare Tunnel from Settings — do not expose plain HTTP publicly.
+
 <p align="center">
   <strong>Home Base is a self-hosted control plane for your laptop.</strong><br>
   From a phone or another machine on your network, we (DevCon1) help you run project apps, a terminal, files, git, and Cursor agent chats — plus optional remote AI clients over MCP.
