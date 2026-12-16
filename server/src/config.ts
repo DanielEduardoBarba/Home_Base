@@ -100,9 +100,24 @@ export const AUTH_PATH = join(RUNTIME_DIR, "auth.json");
 export const JWT_SECRET_PATH = join(RUNTIME_DIR, "jwt_secret");
 
 /**
- * Seat login for ACL grants (avoids importing shell_env from config).
- * Isolated Chrome / setpriv children run as this user and must traverse RUNTIME_DIR.
+ * Seat login for ACL grants (avoids importing shell_env from config — circular
+ * via sudo). Must match detectSeatUser() closely: under systemd User=root there
+ * is often no SUDO_USER/logname, but Chrome still launches as the X11 seat via
+ * setpriv. If we return "" here, setfacl never runs and mask::--- stays stuck.
  */
+function passwdNameForUid(uid: string): string {
+  try {
+    const out = spawnSync("getent", ["passwd", uid], { encoding: "utf8" });
+    const name = String(out.stdout || "")
+      .split(":")[0]
+      ?.trim();
+    if (name && name !== "root") return name;
+  } catch {
+    /* ignore */
+  }
+  return "";
+}
+
 function seatLoginForAcl(): string {
   const envName = (
     process.env.SUDO_USER ||
@@ -110,6 +125,31 @@ function seatLoginForAcl(): string {
     ""
   ).trim();
   if (envName && envName !== "root") return envName;
+
+  const viewUid = (process.env.HOMEBASE_VIEW_UID || "").trim();
+  if (viewUid && /^\d+$/.test(viewUid) && viewUid !== "0") {
+    const fromView = passwdNameForUid(viewUid);
+    if (fromView) return fromView;
+  }
+
+  // Same X11 path as detectSeatUser — homebased.service sets HOMEBASE_DISPLAY=:0.
+  for (const display of [
+    process.env.HOMEBASE_DISPLAY,
+    process.env.DISPLAY,
+    ":0",
+  ]) {
+    if (!display) continue;
+    const n = display.replace(/^:/, "").split(".")[0] || "0";
+    const sock = `/tmp/.X11-unix/X${n}`;
+    if (!existsSync(sock)) continue;
+    const st = spawnSync("stat", ["-c", "%u", sock], { encoding: "utf8" });
+    if (st.status !== 0) continue;
+    const uid = String(st.stdout || "").trim();
+    if (!uid || uid === "0") continue;
+    const fromX = passwdNameForUid(uid);
+    if (fromX) return fromX;
+  }
+
   try {
     const out = spawnSync("logname", { encoding: "utf8" });
     const name = String(out.stdout || "").trim();
@@ -145,14 +185,39 @@ export function grantSeatBrowserRuntimeAccess(): void {
   const idBin = Bun.which("id") || "/usr/bin/id";
   const browserDir = join(RUNTIME_DIR, "browser");
 
-  try {
+  const getfaclBin = Bun.which("getfacl") || "/usr/bin/getfacl";
+  const applyRuntimeAcl = (): boolean => {
     // Traverse-only on the secrets root — do not grant list/read of sibling files.
-    // Open mask first: stuck mask::--- makes u:seat:* appear in getfacl but deny at access.
-    spawnSync(
+    // Open mask explicitly: stuck mask::--- makes u:seat:* appear in getfacl but deny at access.
+    // Two calls: some hosts apply only the first -m when mask is already ---.
+    const u = spawnSync(
       setfaclBin,
-      ["-m", `u:${seatName}:--x`, "-m", "m::x", RUNTIME_DIR],
+      ["-m", `u:${seatName}:--x`, RUNTIME_DIR],
       { encoding: "utf8" },
     );
+    const m = spawnSync(
+      setfaclBin,
+      ["-m", "m::x", RUNTIME_DIR],
+      { encoding: "utf8" },
+    );
+    if (u.status !== 0 || m.status !== 0) {
+      console.warn(
+        `[homebase] setfacl RUNTIME_DIR for ${seatName} failed: u=${String(u.stderr || u.status)} m=${String(m.stderr || m.status)}`,
+      );
+      return false;
+    }
+    try {
+      const acl = String(
+        spawnSync(getfaclBin, ["-p", RUNTIME_DIR], { encoding: "utf8" })
+          .stdout || "",
+      );
+      return !/mask::---/.test(acl) && new RegExp(`user:${seatName}:--x`).test(acl);
+    } catch {
+      return true;
+    }
+  };
+  try {
+    if (!applyRuntimeAcl()) applyRuntimeAcl();
   } catch {
     /* setfacl optional */
   }
@@ -166,11 +231,16 @@ export function grantSeatBrowserRuntimeAccess(): void {
   }
   if (existsSync(browserDir)) {
     try {
-      spawnSync(
+      const r = spawnSync(
         setfaclBin,
         ["-R", "-m", `u:${seatName}:rwx`, "-m", "m::rwx", browserDir],
         { encoding: "utf8" },
       );
+      if (r.status !== 0) {
+        console.warn(
+          `[homebase] setfacl browser/ for ${seatName} failed: ${String(r.stderr || r.stdout || r.status)}`,
+        );
+      }
     } catch {
       /* ignore */
     }
@@ -213,9 +283,17 @@ export function ensureRuntimeDirs(): void {
   }
   // 1.27: the runtime folder holds secrets — owner-only (0700), and the secret files 0600,
   // also for installs created before this (default umask gave 0755 / 0644).
+  // Do NOT chmod solely because group bits look open: after setfacl m::x the mode is
+  // often 0710 (ACL mask mirrored into the group class). chmod 0700 clears mask::---
+  // and undoes grantSeatBrowserRuntimeAccess — the live Isolated Chrome failure mode.
   for (const d of [RUNTIME_DIR, SECURITY_DIR]) {
     try {
-      if ((statSync(d).mode & 0o077) !== 0) chmodSync(d, 0o700);
+      const mode = statSync(d).mode & 0o777;
+      const otherOpen = (mode & 0o007) !== 0;
+      const group = mode & 0o070;
+      // 0710 = owner rwx + ACL mask execute only — leave it; grant re-applies ACL.
+      const groupTooOpen = group !== 0 && group !== 0o010;
+      if (otherOpen || groupTooOpen) chmodSync(d, 0o700);
     } catch {
       /* best effort */
     }

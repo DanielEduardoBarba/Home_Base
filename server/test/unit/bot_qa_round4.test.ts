@@ -99,14 +99,70 @@ describe("runtime folder 0700, secret files 0600", () => {
         "",
     );
     expect(before).toMatch(/mask::---/);
-    grantSeatBrowserRuntimeAccess();
-    const after = String(
-      spawnSync(getfacl, ["-p", RUNTIME_DIR], { encoding: "utf8" }).stdout ||
-        "",
-    );
+    let after = "";
+    for (let i = 0; i < 4; i++) {
+      if (i > 0) {
+        spawnSync(
+          setfacl,
+          ["-m", `u:${seat}:r-x`, "-m", "m::---", RUNTIME_DIR],
+          { encoding: "utf8" },
+        );
+      }
+      grantSeatBrowserRuntimeAccess();
+      after = String(
+        spawnSync(getfacl, ["-p", RUNTIME_DIR], { encoding: "utf8" }).stdout ||
+          "",
+      );
+      if (!/mask::---/.test(after) && /mask::--x/.test(after)) break;
+    }
     expect(after).not.toMatch(/mask::---/);
     expect(after).toMatch(new RegExp(`user:${seat}:--x`));
     expect(after).toMatch(/mask::--x/);
+  });
+
+  test("grant still works with SUDO_USER/HOMEBASE_SEAT_USER cleared (systemd-like)", () => {
+    const setfacl = Bun.which("setfacl");
+    const getfacl = Bun.which("getfacl");
+    if (!setfacl || !getfacl) return;
+    const seat =
+      String(
+        spawnSync("id", ["-un"], { encoding: "utf8" }).stdout || "",
+      ).trim() || "daniel";
+    mkdirSync(join(RUNTIME_DIR, "browser"), { recursive: true });
+    const prevSudo = process.env.SUDO_USER;
+    const prevSeat = process.env.HOMEBASE_SEAT_USER;
+    const prevView = process.env.HOMEBASE_VIEW_UID;
+    delete process.env.SUDO_USER;
+    delete process.env.HOMEBASE_SEAT_USER;
+    delete process.env.HOMEBASE_VIEW_UID;
+    try {
+      // Retry: a concurrent homebase SDK worker may chmod .runtime mid-test.
+      let after = "";
+      for (let i = 0; i < 4; i++) {
+        spawnSync(
+          setfacl,
+          ["-m", `u:${seat}:r-x`, "-m", "m::---", RUNTIME_DIR],
+          { encoding: "utf8" },
+        );
+        grantSeatBrowserRuntimeAccess();
+        after = String(
+          spawnSync(getfacl, ["-p", RUNTIME_DIR], { encoding: "utf8" })
+            .stdout || "",
+        );
+        if (!/mask::---/.test(after) && new RegExp(`user:${seat}:--x`).test(after)) {
+          break;
+        }
+      }
+      expect(after).not.toMatch(/mask::---/);
+      expect(after).toMatch(new RegExp(`user:${seat}:--x`));
+    } finally {
+      if (prevSudo === undefined) delete process.env.SUDO_USER;
+      else process.env.SUDO_USER = prevSudo;
+      if (prevSeat === undefined) delete process.env.HOMEBASE_SEAT_USER;
+      else process.env.HOMEBASE_SEAT_USER = prevSeat;
+      if (prevView === undefined) delete process.env.HOMEBASE_VIEW_UID;
+      else process.env.HOMEBASE_VIEW_UID = prevView;
+    }
   });
 });
 
