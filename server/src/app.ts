@@ -1014,6 +1014,70 @@ app.get("/api/fs/host-stat", async (c) => {
   return c.json(statHostPath(path));
 });
 
+/** Browse child dirs under folder-link allow roots (dirs only; denied hidden). */
+app.get("/api/fs/folder-browse", async (c) => {
+  await requireAuth(c);
+  const { browseFolders, FolderLinkError } = await import("./folder_link");
+  try {
+    return c.json(browseFolders(String(c.req.query("path") || "")));
+  } catch (e) {
+    if (e instanceof FolderLinkError) {
+      throw new HttpError(e.status, e.message);
+    }
+    throw new HttpError(400, e instanceof Error ? e.message : String(e));
+  }
+});
+
+/** Search directory names under folder-link allow roots (bounded depth/count/time). */
+app.get("/api/fs/folder-search", async (c) => {
+  await requireAuth(c);
+  const { searchFolders, FolderLinkError } = await import("./folder_link");
+  try {
+    const q = String(c.req.query("q") || c.req.query("query") || "");
+    const maxDepth = c.req.query("maxDepth")
+      ? Number(c.req.query("maxDepth"))
+      : undefined;
+    const limit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;
+    return c.json(searchFolders(q, { maxDepth, limit }));
+  } catch (e) {
+    if (e instanceof FolderLinkError) {
+      throw new HttpError(e.status, e.message);
+    }
+    throw new HttpError(400, e instanceof Error ? e.message : String(e));
+  }
+});
+
+/**
+ * Link an existing host folder into Work in place (no copy/move/chown).
+ * Unlink via DELETE /api/projects/:projectId (registration only; files untouched).
+ */
+app.post("/api/projects/link", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      path: z.string().min(1),
+      name: z.string().optional(),
+      id: z.string().optional(),
+      preset: z.string().optional(),
+    })
+    .parse(await readJson(c));
+  const { linkFolderInPlace, FolderLinkError } = await import("./folder_link");
+  try {
+    const project = linkFolderInPlace(body);
+    return c.json({ ok: true, project: await projectPublic(project) });
+  } catch (e) {
+    if (e instanceof FolderLinkError) {
+      throw new HttpError(
+        e.status,
+        e.existingProjectId
+          ? { error: e.message, existingProjectId: e.existingProjectId }
+          : e.message,
+      );
+    }
+    throw new HttpError(400, e instanceof Error ? e.message : String(e));
+  }
+});
+
 app.post("/api/projects", async (c) => {
   await requireAuth(c);
   const body = z

@@ -278,6 +278,7 @@ export async function projectPublic(
     logs: tailLogs(project, 40),
     cursor: { configured: Boolean(process.env.CURSOR_API_KEY) },
     ownership,
+    ...(project.linked ? { linked: true } : {}),
     ...(unityBuild ? { unityBuild } : {}),
   };
 }

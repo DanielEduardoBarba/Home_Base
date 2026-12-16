@@ -265,6 +265,8 @@ export type Project = {
   ports: PortDef[];
   actions: ActionDef[];
   stateDir: string;
+  /** True when registered via link-in-place (folder stays where it is). */
+  linked?: boolean;
 };
 
 function actionFromRaw(raw: Record<string, unknown>): ActionDef {
@@ -651,6 +653,8 @@ export function upsertProjectFromInput(input: {
   name?: string;
   ports?: unknown[];
   actions?: unknown[];
+  /** Mark as link-in-place (no copy/move); persisted on the project record. */
+  linked?: boolean;
 }): Project {
   const abs = resolve(String(input.path || "").trim());
   if (!abs) throw new Error("path required");
@@ -671,6 +675,7 @@ export function upsertProjectFromInput(input: {
   raw.path = abs;
   raw.id = String(input.id || raw.id || slugId(basename(abs)));
   raw.name = String(input.name || raw.name || basename(abs));
+  if (input.linked === true) raw.linked = true;
   if (input.ports) {
     raw.ports = input.ports;
   } else if (String(input.preset || "") === "unity") {
@@ -781,6 +786,7 @@ export function upsertProject(raw: Record<string, unknown>): Project {
     ports,
     actions: ((raw.actions as Record<string, unknown>[]) || []).map(actionFromRaw),
     stateDir: String(raw.stateDir || raw.state_dir || ""),
+    ...(raw.linked === true ? { linked: true } : {}),
   };
 }
 
@@ -807,6 +813,7 @@ export function loadProjects(): Map<string, Project> {
           actionFromRaw,
         ),
         stateDir: String(raw.stateDir || raw.state_dir || ""),
+        ...(raw.linked === true ? { linked: true } : {}),
       };
       map.set(proj.id, proj);
     }

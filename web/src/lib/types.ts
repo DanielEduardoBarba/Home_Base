@@ -279,6 +279,8 @@ export interface Project {
   portsStatus?: PortStatus[]
   sessions?: Session[]
   exists: boolean
+  /** Linked in place — folder was not copied into a Home Base workspace. */
+  linked?: boolean
   stateDir?: string
   cursor?: {
     projectId: string

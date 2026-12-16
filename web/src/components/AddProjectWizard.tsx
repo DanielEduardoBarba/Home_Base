@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
+import { folderLinkBreadcrumbs } from '../lib/folderLinkBreadcrumb'
 import { setPendingCompose } from '../lib/uiPrefs'
 import { useAccessibleDialog } from '../lib/useAccessibleDialog'
 
@@ -66,6 +67,12 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
   const [ghSearch, setGhSearch] = useState('')
   const [ghRepo, setGhRepo] = useState('')
   const [ghBranch, setGhBranch] = useState('')
+  const [browseRoots, setBrowseRoots] = useState<string[]>([])
+  const [browsePath, setBrowsePath] = useState<string | null>(null)
+  const [browseChildren, setBrowseChildren] = useState<{ name: string; path: string }[]>([])
+  const [folderQuery, setFolderQuery] = useState('')
+  const [searchHits, setSearchHits] = useState<{ name: string; path: string }[]>([])
+  const [browseBusy, setBrowseBusy] = useState(false)
   const pathRef = useRef<HTMLInputElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const { ref: panelRef, dialogProps } = useAccessibleDialog<HTMLDivElement>({
@@ -98,11 +105,41 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
     setGhSearch('')
     setGhRepo('')
     setGhBranch('')
+    setBrowseRoots([])
+    setBrowsePath(null)
+    setBrowseChildren([])
+    setFolderQuery('')
+    setSearchHits([])
+    setBrowseBusy(false)
     void api
       .presets()
       .then((r) => setPresets(r.presets))
       .catch(() => setPresets([]))
   }, [open])
+
+  useEffect(() => {
+    if (!open || folderMode !== 'existing') return
+    let cancelled = false
+    void (async () => {
+      setBrowseBusy(true)
+      try {
+        const r = await api.folderBrowse()
+        if (cancelled) return
+        setBrowseRoots(r.roots || [])
+        setBrowsePath(r.path)
+        setBrowseChildren(r.children || [])
+      } catch (e) {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : String(e))
+        }
+      } finally {
+        if (!cancelled) setBrowseBusy(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [open, folderMode])
 
   useEffect(() => {
     if (!open || folderMode !== 'github') return
@@ -156,6 +193,11 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
     return () => document.removeEventListener('focusin', onFocusIn)
   }, [open])
 
+  const crumbs = useMemo(
+    () => folderLinkBreadcrumbs(browsePath, browseRoots),
+    [browsePath, browseRoots],
+  )
+
   if (!open) return null
 
   const pathOk = path.trim().startsWith('/')
@@ -181,13 +223,24 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
         setStep(1)
         return
       }
+      if (folderMode === 'existing') {
+        // Server link validation runs on submit; still require a real directory.
+        const stat = await api.hostStat(path.trim())
+        if (!stat.exists || !stat.isDirectory) {
+          setError(stat.error || 'Folder not found — pick an existing directory.')
+          return
+        }
+        setPath(stat.path || path.trim())
+        setStep(1)
+        return
+      }
       const stat = await api.hostStat(path.trim())
       if (!stat.exists || !stat.isDirectory) {
         setError(stat.error || 'Parent folder not found — use an existing directory.')
         return
       }
       setPath(stat.path || path.trim())
-      if (folderMode === 'create' && !nameTouched) {
+      if (!nameTouched) {
         setName(folderName.trim())
       }
       setStep(1)
@@ -206,6 +259,41 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
     if (!nameTouched) {
       const base = basenamePath(next.trim())
       setName(base)
+    }
+  }
+
+  async function openBrowsePath(next: string | undefined) {
+    setBrowseBusy(true)
+    setError('')
+    setSearchHits([])
+    try {
+      const r = await api.folderBrowse(next)
+      setBrowseRoots(r.roots || [])
+      setBrowsePath(r.path)
+      setBrowseChildren(r.children || [])
+      if (r.path) onPathChange(r.path)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBrowseBusy(false)
+    }
+  }
+
+  async function runFolderSearch() {
+    const q = folderQuery.trim()
+    if (!q) {
+      setSearchHits([])
+      return
+    }
+    setBrowseBusy(true)
+    setError('')
+    try {
+      const r = await api.folderSearch(q, { limit: 40 })
+      setSearchHits(r.results || [])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBrowseBusy(false)
     }
   }
 
@@ -248,7 +336,7 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
               folderName: folderName.trim(),
               displayName: label,
             })
-          : await api.upsertProject({
+          : await api.linkProjectFolder({
               path: path.trim(),
               name: label,
               preset: preset || undefined,
@@ -256,7 +344,7 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
       const abs =
         folderMode === 'create'
           ? r.project.path
-          : path.trim()
+          : String(r.project.path || path.trim())
       const wantAi = askAi && !preset
       if (wantAi) {
         setPendingCompose({
@@ -329,7 +417,7 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
                 }`}
                 onClick={() => setFolderMode('existing')}
               >
-                Existing
+                Link folder
               </button>
               <button
                 type="button"
@@ -467,27 +555,118 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
                   />
                 </div>
               </div>
-            ) : (
-              <>
+            ) : folderMode === 'existing' ? (
+              <div className="space-y-3">
+                <p className="text-sm text-mute">
+                  Find a folder on this computer and attach it to Work in place — nothing is
+                  copied or moved.
+                </p>
+                <div className="space-y-1.5">
+                  <label htmlFor="hb-folder-search" className="hb-label">
+                    Search folders
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="hb-folder-search"
+                      className="flex-1 rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-3 text-sm"
+                      placeholder="Name contains…"
+                      value={folderQuery}
+                      onChange={(e) => setFolderQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          void runFolderSearch()
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="hb-btn hb-btn-ghost !min-h-11 px-3"
+                      disabled={browseBusy || !folderQuery.trim()}
+                      onClick={() => void runFolderSearch()}
+                    >
+                      Search
+                    </button>
+                  </div>
+                </div>
+                {searchHits.length > 0 ? (
+                  <div className="max-h-36 overflow-y-auto rounded-[var(--radius-control)] border border-line divide-y divide-line">
+                    {searchHits.map((hit) => (
+                      <button
+                        key={hit.path}
+                        type="button"
+                        className="w-full text-left px-3 py-2 text-sm bg-panel-2 hover:bg-accent/10"
+                        onClick={() => {
+                          onPathChange(hit.path)
+                          void openBrowsePath(hit.path)
+                        }}
+                      >
+                        <span className="font-medium">{hit.name}</span>
+                        <span className="block text-xs text-mute font-mono break-all">
+                          {hit.path}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="space-y-1.5">
+                  <p className="hb-label mb-0">Browse</p>
+                  <div className="flex flex-wrap gap-1 text-xs">
+                    <button
+                      type="button"
+                      className="rounded-md px-2 py-1 border border-line text-mute"
+                      disabled={browseBusy}
+                      onClick={() => void openBrowsePath(undefined)}
+                    >
+                      Roots
+                    </button>
+                    {crumbs.map((c) => (
+                      <button
+                        key={c.path}
+                        type="button"
+                        className="rounded-md px-2 py-1 border border-line text-text"
+                        disabled={browseBusy}
+                        onClick={() => void openBrowsePath(c.path)}
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="max-h-40 overflow-y-auto rounded-[var(--radius-control)] border border-line divide-y divide-line">
+                    {browseChildren.map((ch) => (
+                      <button
+                        key={ch.path}
+                        type="button"
+                        className={`w-full text-left px-3 py-2 text-sm ${
+                          path === ch.path ? 'bg-accent/10' : 'bg-panel-2'
+                        }`}
+                        onClick={() => {
+                          onPathChange(ch.path)
+                          void openBrowsePath(ch.path)
+                        }}
+                      >
+                        {ch.name}
+                      </button>
+                    ))}
+                    {!browseBusy && browseChildren.length === 0 ? (
+                      <p className="px-3 py-2 text-xs text-mute">
+                        {browseRoots.length === 0
+                          ? 'No allowed roots (check HOMEBASE_FOLDER_LINK_ROOTS).'
+                          : 'No subfolders here.'}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
                 <div className="space-y-1.5">
                   <label htmlFor="hb-add-path" className="hb-label">
-                    {folderMode === 'create' ? 'Parent folder' : 'Project folder'}
+                    Project folder
                   </label>
-                  <p className="text-sm text-mute">
-                    {folderMode === 'create'
-                      ? 'Absolute path where the new workspace folder will be created.'
-                      : 'Absolute path on this computer — your own repo, not a copy.'}
-                  </p>
                   <input
                     id="hb-add-path"
                     ref={pathRef}
                     data-dialog-initial
                     className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-3 text-sm font-mono"
-                    placeholder={
-                      folderMode === 'create'
-                        ? '/home/you/APP_PROJECTS/GENERAL'
-                        : '/home/you/projects/my-app'
-                    }
+                    placeholder="/home/you/projects/my-app"
                     value={path}
                     onChange={(e) => onPathChange(e.target.value)}
                     autoCapitalize="off"
@@ -504,26 +683,80 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
                     }}
                   />
                 </div>
-                {folderMode === 'create' ? (
-                  <div className="space-y-1.5">
-                    <label htmlFor="hb-add-folder-name" className="hb-label">
-                      Folder name
-                    </label>
-                    <input
-                      id="hb-add-folder-name"
-                      className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-3 text-sm font-mono"
-                      placeholder="my-app"
-                      value={folderName}
-                      onChange={(e) => {
-                        setFolderName(e.target.value)
-                        if (!nameTouched) setName(e.target.value)
-                      }}
-                      autoCapitalize="off"
-                      autoCorrect="off"
-                      spellCheck={false}
-                    />
-                  </div>
-                ) : null}
+                <div className="space-y-1.5">
+                  <label htmlFor="hb-add-name" className="hb-label">
+                    Display name
+                  </label>
+                  <input
+                    id="hb-add-name"
+                    ref={nameRef}
+                    className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-3 text-sm"
+                    placeholder="My App"
+                    value={name}
+                    onChange={(e) => {
+                      setNameTouched(true)
+                      setName(e.target.value)
+                    }}
+                    enterKeyHint="done"
+                    autoComplete="off"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && step0Ok) {
+                        e.preventDefault()
+                        void goNextFromFolder()
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <label htmlFor="hb-add-path" className="hb-label">
+                    Parent folder
+                  </label>
+                  <p className="text-sm text-mute">
+                    Absolute path where the new workspace folder will be created.
+                  </p>
+                  <input
+                    id="hb-add-path"
+                    ref={pathRef}
+                    data-dialog-initial
+                    className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-3 text-sm font-mono"
+                    placeholder="/home/you/APP_PROJECTS/GENERAL"
+                    value={path}
+                    onChange={(e) => onPathChange(e.target.value)}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    enterKeyHint="next"
+                    inputMode="text"
+                    autoComplete="off"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && pathOk) {
+                        e.preventDefault()
+                        nameRef.current?.focus()
+                      }
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="hb-add-folder-name" className="hb-label">
+                    Folder name
+                  </label>
+                  <input
+                    id="hb-add-folder-name"
+                    className="w-full rounded-[var(--radius-control)] bg-panel-2 border border-line px-3 py-3 text-sm font-mono"
+                    placeholder="my-app"
+                    value={folderName}
+                    onChange={(e) => {
+                      setFolderName(e.target.value)
+                      if (!nameTouched) setName(e.target.value)
+                    }}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                  />
+                </div>
                 <div className="space-y-1.5">
                   <label htmlFor="hb-add-name" className="hb-label">
                     Display name
@@ -690,8 +923,8 @@ export function AddProjectWizard({ open, onClose, onAdded }: Props) {
                         ? 'Create & open Chat'
                         : 'Create workspace'
                       : askAi && !preset
-                        ? 'Add & open Chat'
-                        : 'Add app'}
+                        ? 'Link & open Chat'
+                        : 'Link folder'}
               </button>
             </div>
           </div>

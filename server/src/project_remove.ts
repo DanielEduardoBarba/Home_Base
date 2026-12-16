@@ -64,8 +64,9 @@ export function removeRegisteredProject(projectId: string): RemoveProjectResult 
   const { chatsDeleted, agentsUnmapped } = purgeProjectWorkspace(id);
 
   // MCP folders stay on disk; tombstone so boot reconcile does not resurrect.
+  // Link-in-place projects must leave the host folder byte-identical — no markers.
   try {
-    if (isUnderMcpWorkspaces(project.path)) {
+    if (!project.linked && isUnderMcpWorkspaces(project.path)) {
       tombstoneMcpWorkspace(project.path);
     }
   } catch {

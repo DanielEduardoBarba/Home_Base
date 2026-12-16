@@ -1119,7 +1119,37 @@ export const api = {
     request<{ path: string; exists: boolean; isDirectory?: boolean; error?: string }>(
       `/api/fs/host-stat?path=${encodeURIComponent(path)}`,
     ),
-    upsertProject: (body: {
+  folderBrowse: (path?: string) =>
+    request<{
+      roots: string[]
+      path: string | null
+      children: { name: string; path: string }[]
+    }>(
+      path
+        ? `/api/fs/folder-browse?path=${encodeURIComponent(path)}`
+        : '/api/fs/folder-browse',
+    ),
+  folderSearch: (query: string, opts?: { maxDepth?: number; limit?: number }) => {
+    const params = new URLSearchParams({ q: query })
+    if (opts?.maxDepth != null) params.set('maxDepth', String(opts.maxDepth))
+    if (opts?.limit != null) params.set('limit', String(opts.limit))
+    return request<{
+      roots: string[]
+      query: string
+      results: { name: string; path: string }[]
+    }>(`/api/fs/folder-search?${params.toString()}`)
+  },
+  linkProjectFolder: (body: {
+    path: string
+    name?: string
+    id?: string
+    preset?: string
+  }) =>
+    request<{ ok: boolean; project: Project }>('/api/projects/link', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  upsertProject: (body: {
     path: string
     preset?: string
     id?: string

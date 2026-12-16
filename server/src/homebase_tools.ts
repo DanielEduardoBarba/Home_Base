@@ -243,6 +243,8 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_fix_ownership: "projects",
   homebase_session_output: "projects",
   homebase_project_upsert: "projects",
+  homebase_folder_search: "projects",
+  homebase_project_link_folder: "projects",
   homebase_create_mcp_workspace: "projects",
   homebase_project_delete: "projects",
   homebase_run_action: "projects",
@@ -1101,6 +1103,53 @@ export function buildHomebaseTools(
     },
   };
 
+  tools.homebase_folder_search = {
+    description:
+      "Search or browse host folders under allowed roots (HOMEBASE_FOLDER_LINK_ROOTS; " +
+      "default seat home / APP_PROJECTS / MCP_WORKSPACES). Pass path to list child " +
+      "directories, or query to search directory names (bounded depth/results). " +
+      "Denied/secret dirs are hidden. Use with homebase_project_link_folder.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description:
+            "Absolute path under an allowed root to list child directories (browse). " +
+            "Omit with no query to list allowed roots.",
+        },
+        query: {
+          type: "string",
+          description: "Case-insensitive directory name substring to search for",
+        },
+        maxDepth: { type: "number", description: "Search depth (default 6, max 12)" },
+        limit: { type: "number", description: "Max search hits (default 50, max 100)" },
+      },
+    },
+    execute: async (args) => {
+      try {
+        const { browseFolders, searchFolders } = await import("./folder_link");
+        const path = String(args.path || "").trim();
+        const query = String(args.query || args.q || "").trim();
+        if (query) {
+          return json(
+            searchFolders(query, {
+              maxDepth:
+                args.maxDepth != null ? Number(args.maxDepth) : undefined,
+              limit: args.limit != null ? Number(args.limit) : undefined,
+            }),
+          );
+        }
+        return json(browseFolders(path || undefined));
+      } catch (e) {
+        return json({
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    },
+  };
+
   if (!readonly) {
     tools.homebase_project_upsert = {
       description:
@@ -1168,6 +1217,50 @@ export function buildHomebaseTools(
           return json({ ok: true, project: await projectPublic(project) });
         } catch (e) {
           return json({
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    };
+    tools.homebase_project_link_folder = {
+      description:
+        "Attach an existing host folder to Work in place (linked:true). Does not copy, " +
+        "move, chmod, or create an MCP/workspace folder — registration only. Same " +
+        "validation as folder browse/search (allow roots, realpath, deny list, duplicate " +
+        "realpath → 409). Unlink with homebase_project_delete (files stay on disk).",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Absolute path of the folder to link" },
+          name: { type: "string" },
+          id: { type: "string" },
+          preset: { type: "string" },
+        },
+        required: ["path"],
+      },
+      execute: async (args) => {
+        const { linkFolderInPlace, FolderLinkError } = await import(
+          "./folder_link"
+        );
+        try {
+          const project = linkFolderInPlace({
+            path: String(args.path || ""),
+            name: args.name ? String(args.name) : undefined,
+            id: args.id ? String(args.id) : undefined,
+            preset: args.preset ? String(args.preset) : undefined,
+          });
+          return json({ ok: true, project: await projectPublic(project) });
+        } catch (e) {
+          if (e instanceof FolderLinkError) {
+            return json({
+              ok: false,
+              error: e.message,
+              status: e.status,
+              existingProjectId: e.existingProjectId,
+            });
+          }
+          return json({
+            ok: false,
             error: e instanceof Error ? e.message : String(e),
           });
         }
