@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   calendarDaysUntil,
   mapCursorSpending,
+  normalizeSpendingAuthError,
   onDemandFromHardLimit,
   onDemandWriteBody,
   ON_DEMAND_UNLIMITED,
@@ -62,6 +63,16 @@ describe("mapCursorSpending", () => {
     expect(mapped.grokBot?.daysRemaining).toBe(3);
     expect(mapped.onDemandMode).toBe("disabled");
     expect(mapped.onDemandLimitDollars).toBeNull();
+  });
+
+  test("normalizeSpendingAuthError replaces not_authenticated with sign-in copy", () => {
+    const msg = normalizeSpendingAuthError("not_authenticated");
+    expect(msg).not.toBe("not_authenticated");
+    expect(msg.toLowerCase()).toContain("sign in");
+    expect(msg.toLowerCase()).toContain("cursor");
+    expect(normalizeSpendingAuthError("Could not load Spending.")).toBe(
+      "Could not load Spending.",
+    );
   });
 
   test("on-demand write matches Cursor's Disabled / Fixed / Unlimited payloads", () => {

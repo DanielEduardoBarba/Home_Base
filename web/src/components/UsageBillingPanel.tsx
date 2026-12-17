@@ -4,6 +4,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { fetchUsagePause, putUsagePause } from '../lib/factoryApi'
 import { useSceneRefresh } from '../lib/sceneRefresh'
+import {
+  formatUsageSpendingError,
+  usagePlanUnavailableLabel,
+} from '../lib/usageSpendingError'
 import { AccessibleDialog } from './AccessibleDialog'
 import { ConsoleIcon } from './ConsoleIcon'
 
@@ -89,7 +93,9 @@ export function UsageBillingPanel() {
       }
       const tier = planTier(next.spending?.planName)
       if (tier) setPlanPick(tier)
-      if (!next.spending?.ok && next.spending?.error) setError(next.spending.error)
+      if (!next.spending?.ok && next.spending?.error) {
+        setError(formatUsageSpendingError(next.spending.error))
+      }
       try {
         const pause = await fetchUsagePause()
         if (pause.status === 'UNKNOWN') {
@@ -247,8 +253,8 @@ export function UsageBillingPanel() {
   return (
     <div className="hb-usage">
       {error && !planOpen && (
-        <p className="hb-state-error" role="alert">
-          {error}
+        <p className="hb-state-error" role="alert" data-testid="usage-spending-error">
+          {formatUsageSpendingError(error)}
         </p>
       )}
       <section className="hb-surface hb-usage-card hb-usage-plan">
@@ -266,7 +272,8 @@ export function UsageBillingPanel() {
         <div className="hb-panel-head">
           <div className="space-y-1">
             <h2>
-              {spending?.planName || (busy ? 'Loading…' : 'Plan unavailable')}
+              {spending?.planName ||
+                (busy ? 'Loading…' : usagePlanUnavailableLabel(error || spending?.error))}
               {spending?.price && <span>{spending.price}</span>}
             </h2>
             {planReset && <p className="text-sm text-mute">{planReset}</p>}
@@ -390,7 +397,7 @@ export function UsageBillingPanel() {
       >
         {error && (
           <p className="hb-state-error" role="alert">
-            {error}
+            {formatUsageSpendingError(error)}
           </p>
         )}
         <div className="space-y-2">

@@ -7,9 +7,11 @@
  * `application=Cursor` / schema `chrome_libsecret_os_crypt_password_v2`
  * (label "Chromium Safe Storage"), or the basic_text "peanuts" password for v10.
  *
- * The token never leaves this process and is never returned to HTTP clients.
+ * Access tokens expire; current Cursor builds also store a DPoP-bound
+ * `session_rt_*` refresh token + encrypted dpopKey. Home Base refreshes in
+ * memory (never writes tokens back to state.vscdb or returns them to clients).
  */
-import { createDecipheriv, pbkdf2Sync } from "node:crypto";
+import { createDecipheriv, pbkdf2Sync, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -24,8 +26,13 @@ const LINUX_ITERATIONS = 1;
 const LINUX_BASIC_PASSWORD = "peanuts";
 const OSCRYPT_SCHEMA = "chrome_libsecret_os_crypt_password_v2";
 const CACHE_MS = 60_000;
+/** Refresh this many seconds before JWT exp. */
+const EXPIRY_SKEW_S = 60;
+const OAUTH_TOKEN_URL = "https://api2.cursor.sh/oauth/token";
+const OAUTH_CLIENT_ID = "client";
 
 let tokenCache: { fingerprint: string; token: string; at: number } | null = null;
+let refreshInFlight: Promise<CursorIdeSessionStatus> | null = null;
 
 /** Chromium OSCrypt AES-128-CBC decrypt (v10/v11 body including version prefix). */
 export function decryptOsCryptAes(blob: Buffer, masterPassword: string): string | null {
@@ -58,6 +65,46 @@ export function isJwtAccessToken(value: string): boolean {
   return value.split(".").length >= 3 && !value.startsWith(SAFE_PREFIX);
 }
 
+/** JWT `exp` as epoch seconds, or null if unreadable. */
+export function jwtExpSeconds(token: string): number | null {
+  try {
+    const part = token.split(".")[1] || "";
+    const payload = JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as {
+      exp?: unknown;
+    };
+    const exp = Number(payload.exp);
+    return Number.isFinite(exp) ? exp : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when the access JWT is missing exp or past skew. */
+export function isAccessTokenExpired(token: string, nowMs = Date.now()): boolean {
+  const exp = jwtExpSeconds(token);
+  if (exp == null) return true;
+  return exp <= Math.floor(nowMs / 1000) + EXPIRY_SKEW_S;
+}
+
+/**
+ * Cursor sometimes stores OSCrypt blobs as Electron's JSON Buffer encoding
+ * (`{"type":"Buffer","data":[…]}`) instead of a safeStorage envelope string.
+ */
+export function parseElectronBufferJson(raw: string): Buffer | null {
+  const text = raw.trim();
+  if (!text.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(text) as { type?: unknown; data?: unknown };
+    if (parsed.type !== "Buffer" || !Array.isArray(parsed.data)) return null;
+    const bytes = parsed.data.map((n) => Number(n));
+    if (bytes.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const buf = Buffer.from(bytes);
+    return buf.length >= 4 ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
 function stateDbPaths(seat: SeatUser): string[] {
   const homes = new Set<string>();
   if (seat.home) homes.add(seat.home);
@@ -68,14 +115,14 @@ function stateDbPaths(seat: SeatUser): string[] {
   );
 }
 
-function readRawAccessToken(seat: SeatUser): string | null {
+function readItemTableValue(seat: SeatUser, key: string): string | null {
   for (const path of stateDbPaths(seat)) {
     if (!existsSync(path)) continue;
     try {
       const db = new Database(path, { readonly: true });
-      const row = db
-        .query("SELECT value FROM ItemTable WHERE key = ?")
-        .get("cursorAuth/accessToken") as { value?: string } | null;
+      const row = db.query("SELECT value FROM ItemTable WHERE key = ?").get(key) as {
+        value?: string;
+      } | null;
       db.close();
       const token = String(row?.value || "").trim();
       if (token) return token;
@@ -84,6 +131,10 @@ function readRawAccessToken(seat: SeatUser): string | null {
     }
   }
   return null;
+}
+
+function readRawAccessToken(seat: SeatUser): string | null {
+  return readItemTableValue(seat, "cursorAuth/accessToken");
 }
 
 /**
@@ -175,23 +226,107 @@ function readLinuxOsCryptPassword(seat: SeatUser): string | null {
   return null;
 }
 
-function unlockSafeStorageToken(raw: string, seat: SeatUser): string | null {
-  const blob = parseSafeStorageEnvelope(raw);
-  if (!blob) return null;
+function unlockOsCryptBlob(blob: Buffer, seat: SeatUser): string | null {
   const version = blob.subarray(0, 3).toString("latin1");
-
   const keyringPw = process.platform === "linux" ? readLinuxOsCryptPassword(seat) : null;
   if (keyringPw) {
     const plain = decryptOsCryptAes(blob, keyringPw);
-    if (plain && isJwtAccessToken(plain)) return plain;
+    if (plain) return plain;
   }
-
-  // basic_text backend (no keyring): v10 + hardcoded "peanuts".
   if (version === "v10") {
     const plain = decryptOsCryptAes(blob, LINUX_BASIC_PASSWORD);
-    if (plain && isJwtAccessToken(plain)) return plain;
+    if (plain) return plain;
   }
   return null;
+}
+
+function unlockSafeStorageToken(raw: string, seat: SeatUser): string | null {
+  const blob = parseSafeStorageEnvelope(raw);
+  if (!blob) return null;
+  const plain = unlockOsCryptBlob(blob, seat);
+  return plain && isJwtAccessToken(plain) ? plain : null;
+}
+
+function unlockStoredSecret(raw: string, seat: SeatUser): string | null {
+  const envelope = parseSafeStorageEnvelope(raw);
+  if (envelope) return unlockOsCryptBlob(envelope, seat);
+  const electronBuf = parseElectronBufferJson(raw);
+  if (electronBuf) return unlockOsCryptBlob(electronBuf, seat);
+  // Plaintext fallback (older builds / already-decrypted test fixtures).
+  return raw.trim() || null;
+}
+
+type DpopKey = {
+  kind: "webcrypto-p256";
+  v: 1;
+  publicJwk: { kty: "EC"; crv: "P-256"; x: string; y: string };
+  privateKeyD: string;
+};
+
+function parseDpopKeyJson(plain: string): DpopKey | null {
+  try {
+    const parsed = JSON.parse(plain) as {
+      kind?: unknown;
+      v?: unknown;
+      publicJwk?: { kty?: unknown; crv?: unknown; x?: unknown; y?: unknown };
+      privateKeyD?: unknown;
+    };
+    if (parsed.kind !== "webcrypto-p256" || parsed.v !== 1) return null;
+    const x = String(parsed.publicJwk?.x || "");
+    const y = String(parsed.publicJwk?.y || "");
+    const d = String(parsed.privateKeyD || "");
+    if (!x || !y || !d) return null;
+    if (parsed.publicJwk?.kty !== "EC" || parsed.publicJwk?.crv !== "P-256") return null;
+    return {
+      kind: "webcrypto-p256",
+      v: 1,
+      publicJwk: { kty: "EC", crv: "P-256", x, y },
+      privateKeyD: d,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function b64url(buf: Buffer | Uint8Array): string {
+  return Buffer.from(buf).toString("base64url");
+}
+
+async function signDpopProof(key: DpopKey, htu: string): Promise<string> {
+  const publicJwk = key.publicJwk;
+  const privateKey = await crypto.subtle.importKey(
+    "jwk",
+    { kty: "EC", crv: "P-256", x: publicJwk.x, y: publicJwk.y, d: key.privateKeyD },
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  const url = new URL(htu);
+  url.search = "";
+  url.hash = "";
+  const header = { typ: "dpop+jwt", alg: "ES256", jwk: publicJwk };
+  const payload = {
+    jti: b64url(randomBytes(32)),
+    htm: "POST",
+    htu: url.toString(),
+    iat: Math.floor(Date.now() / 1000),
+  };
+  const signingInput = `${b64url(Buffer.from(JSON.stringify(header)))}.${b64url(
+    Buffer.from(JSON.stringify(payload)),
+  )}`;
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      privateKey,
+      new TextEncoder().encode(signingInput),
+    ),
+  );
+  return `${signingInput}.${b64url(sig)}`;
+}
+
+/** Pure helper for unit tests: refresh-token shape Cursor binds to DPoP. */
+export function isSessionRefreshToken(value: string): boolean {
+  return value.startsWith("session_rt_");
 }
 
 export type CursorIdeSessionStatus =
@@ -199,25 +334,11 @@ export type CursorIdeSessionStatus =
   | {
       ok: false;
       /** Machine-readable reason for UI copy. */
-      reason: "missing" | "encrypted_locked" | "unreadable";
+      reason: "missing" | "encrypted_locked" | "unreadable" | "expired";
       message: string;
     };
 
-/**
- * Resolve the Cursor IDE session JWT for dashboard Spending calls.
- * Never logs or returns the token outside this module's callers.
- */
-export function resolveCursorIdeAccessToken(): CursorIdeSessionStatus {
-  const seat = detectSeatUser();
-  const raw = readRawAccessToken(seat);
-  if (!raw) {
-    return {
-      ok: false,
-      reason: "missing",
-      message: "Sign in to Cursor on this laptop.",
-    };
-  }
-
+function decryptAccessToken(raw: string, seat: SeatUser): CursorIdeSessionStatus {
   if (isJwtAccessToken(raw)) {
     return { ok: true, token: raw };
   }
@@ -226,7 +347,8 @@ export function resolveCursorIdeAccessToken(): CursorIdeSessionStatus {
   if (
     tokenCache &&
     tokenCache.fingerprint === fingerprint &&
-    Date.now() - tokenCache.at < CACHE_MS
+    Date.now() - tokenCache.at < CACHE_MS &&
+    !isAccessTokenExpired(tokenCache.token)
   ) {
     return { ok: true, token: tokenCache.token };
   }
@@ -252,7 +374,129 @@ export function resolveCursorIdeAccessToken(): CursorIdeSessionStatus {
   };
 }
 
+async function refreshAccessTokenWithDpop(
+  seat: SeatUser,
+  fingerprint: string,
+): Promise<CursorIdeSessionStatus> {
+  const refreshRaw = readItemTableValue(seat, "cursorAuth/refreshToken");
+  const dpopRaw = readItemTableValue(seat, "cursorAuth/dpopKey");
+  if (!refreshRaw || !dpopRaw) {
+    return {
+      ok: false,
+      reason: "expired",
+      message:
+        "Cursor session expired. Open Cursor on this laptop and sign in again, then refresh Usage.",
+    };
+  }
+
+  const refreshToken = unlockStoredSecret(refreshRaw, seat);
+  const dpopPlain = unlockStoredSecret(dpopRaw, seat);
+  if (!refreshToken || !dpopPlain) {
+    return {
+      ok: false,
+      reason: "encrypted_locked",
+      message:
+        "Cursor login is encrypted on this laptop. Open Cursor once (unlock the login keyring), then refresh Usage.",
+    };
+  }
+
+  if (!isSessionRefreshToken(refreshToken)) {
+    return {
+      ok: false,
+      reason: "expired",
+      message:
+        "Cursor session expired. Open Cursor on this laptop and sign in again, then refresh Usage.",
+    };
+  }
+
+  const dpopKey = parseDpopKeyJson(dpopPlain);
+  if (!dpopKey) {
+    return {
+      ok: false,
+      reason: "unreadable",
+      message: "Cursor login on this laptop could not be read.",
+    };
+  }
+
+  try {
+    const proof = await signDpopProof(dpopKey, OAUTH_TOKEN_URL);
+    const res = await fetch(OAUTH_TOKEN_URL, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        DPoP: proof,
+      },
+      body: JSON.stringify({
+        grant_type: "refresh_token",
+        client_id: OAUTH_CLIENT_ID,
+        refresh_token: refreshToken,
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    const json = (await res.json().catch(() => null)) as {
+      access_token?: unknown;
+      error?: unknown;
+      shouldLogout?: unknown;
+    } | null;
+    const access = typeof json?.access_token === "string" ? json.access_token.trim() : "";
+    if (!res.ok || !access || !isJwtAccessToken(access)) {
+      const signedOut = json?.shouldLogout === true;
+      return {
+        ok: false,
+        reason: "expired",
+        message: signedOut
+          ? "Cursor session expired. Open Cursor on this laptop and sign in again, then refresh Usage."
+          : "Cursor session expired. Open Cursor on this laptop and sign in again, then refresh Usage.",
+      };
+    }
+    tokenCache = { fingerprint, token: access, at: Date.now() };
+    return { ok: true, token: access };
+  } catch {
+    return {
+      ok: false,
+      reason: "expired",
+      message:
+        "Cursor session expired. Open Cursor on this laptop and sign in again, then refresh Usage.",
+    };
+  }
+}
+
+/**
+ * Resolve the Cursor IDE session JWT for dashboard Spending calls.
+ * Refreshes a DPoP-bound session when the access JWT is expired.
+ * Never logs or returns the token outside this module's callers.
+ */
+export async function resolveCursorIdeAccessToken(opts?: {
+  forceRefresh?: boolean;
+}): Promise<CursorIdeSessionStatus> {
+  const seat = detectSeatUser();
+  const raw = readRawAccessToken(seat);
+  if (!raw) {
+    return {
+      ok: false,
+      reason: "missing",
+      message: "Sign in to Cursor on this laptop.",
+    };
+  }
+
+  const decrypted = decryptAccessToken(raw, seat);
+  if (!decrypted.ok) return decrypted;
+
+  const fingerprint = raw.slice(-24);
+  const needsRefresh = opts?.forceRefresh === true || isAccessTokenExpired(decrypted.token);
+  if (!needsRefresh) return decrypted;
+
+  if (!refreshInFlight) {
+    refreshInFlight = refreshAccessTokenWithDpop(seat, fingerprint).finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
+
 /** Clear the short-lived decrypted token cache (tests). */
 export function clearCursorIdeSessionCache(): void {
   tokenCache = null;
+  refreshInFlight = null;
 }

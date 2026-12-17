@@ -2,7 +2,11 @@ import { createCipheriv, pbkdf2Sync } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import {
   decryptOsCryptAes,
+  isAccessTokenExpired,
   isJwtAccessToken,
+  isSessionRefreshToken,
+  jwtExpSeconds,
+  parseElectronBufferJson,
   parseSafeStorageEnvelope,
 } from "../../src/cursor_ide_session";
 
@@ -40,5 +44,29 @@ describe("cursor_ide_session safeStorage", () => {
     const blob = encryptOsCrypt(jwt, password, "v11");
     expect(decryptOsCryptAes(blob, password)).toBe(jwt);
     expect(decryptOsCryptAes(blob, "wrong")).toBeNull();
+  });
+
+  test("parses Electron Buffer JSON wrapping an OSCrypt blob", () => {
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzMifQ.sig";
+    const blob = encryptOsCrypt(jwt, "peanuts", "v10");
+    const encoded = JSON.stringify({ type: "Buffer", data: [...blob] });
+    const parsed = parseElectronBufferJson(encoded);
+    expect(parsed).not.toBeNull();
+    expect(decryptOsCryptAes(parsed!, "peanuts")).toBe(jwt);
+    expect(parseElectronBufferJson("not-json")).toBeNull();
+  });
+
+  test("detects expired access JWTs and session_rt refresh tokens", () => {
+    const expired = `hdr.${Buffer.from(
+      JSON.stringify({ sub: "user", exp: 1_700_000_000 }),
+    ).toString("base64url")}.sig`;
+    const fresh = `hdr.${Buffer.from(
+      JSON.stringify({ sub: "user", exp: Math.floor(Date.now() / 1000) + 3600 }),
+    ).toString("base64url")}.sig`;
+    expect(jwtExpSeconds(expired)).toBe(1_700_000_000);
+    expect(isAccessTokenExpired(expired)).toBe(true);
+    expect(isAccessTokenExpired(fresh)).toBe(false);
+    expect(isSessionRefreshToken("session_rt_abc")).toBe(true);
+    expect(isSessionRefreshToken("plain-refresh")).toBe(false);
   });
 });

@@ -66,6 +66,37 @@ describe('UsageBillingPanel spending meters', () => {
     expect(await findByText('0% used')).toBeTruthy()
     expect(queryByText('Unknown')).toBeNull()
   })
+
+  test('not_authenticated shows a clear sign-in message, not the raw code', async () => {
+    globalThis.fetch = (async (url: string | URL) => {
+      const u = String(url)
+      if (u.includes('/api/factory/usage-pause')) {
+        return new Response(JSON.stringify({ status: 'ok', percent: 40 }), { status: 200 })
+      }
+      if (u.includes('/api/usage')) {
+        return new Response(
+          JSON.stringify({
+            spending: {
+              ok: false,
+              error: 'not_authenticated',
+              planName: null,
+              cursorModels: { label: 'Cursor Models', percent: null, width: 0 },
+              otherModels: { label: 'Other', percent: null, width: 0 },
+            },
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof fetch
+
+    const { findByTestId, findByText, queryByText } = render(createElement(UsageBillingPanel))
+    const alert = await findByTestId('usage-spending-error')
+    expect(alert.textContent || '').not.toBe('not_authenticated')
+    expect((alert.textContent || '').toLowerCase()).toContain('sign in')
+    expect(await findByText('Sign in to Cursor')).toBeTruthy()
+    expect(queryByText('not_authenticated')).toBeNull()
+  })
 })
 
 describe('UsageBillingPanel usage pause', () => {

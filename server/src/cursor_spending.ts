@@ -260,10 +260,45 @@ function jwtSub(token: string): string | null {
   }
 }
 
-function accessTokenOrError(): { token: string } | { error: string } {
-  const session = resolveCursorIdeAccessToken();
+/**
+ * Map raw Cursor/API auth failures (e.g. `not_authenticated`) to an actionable
+ * message for the Usage page and MCP clients.
+ */
+export function normalizeSpendingAuthError(error: string | null | undefined): string {
+  const raw = String(error || "").trim();
+  const key = raw.toLowerCase().replace(/[\s-]+/g, "_");
+  if (
+    !raw ||
+    key === "not_authenticated" ||
+    key === "unauthenticated" ||
+    key === "unauthorized" ||
+    /\b401\b/.test(raw)
+  ) {
+    return "Cursor session expired. Open Cursor on this laptop and sign in again, then refresh Usage.";
+  }
+  return raw;
+}
+
+function isAuthFailureError(error: string | null | undefined): boolean {
+  const key = String(error || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  return (
+    key === "not_authenticated" ||
+    key === "unauthenticated" ||
+    key === "unauthorized" ||
+    key.includes("session expired") ||
+    key.includes("sign in")
+  );
+}
+
+async function accessTokenOrError(opts?: {
+  forceRefresh?: boolean;
+}): Promise<{ token: string } | { error: string }> {
+  const session = await resolveCursorIdeAccessToken({ forceRefresh: opts?.forceRefresh });
   if (session.ok) return { token: session.token };
-  return { error: session.message };
+  return { error: normalizeSpendingAuthError(session.message) };
 }
 
 async function cursorJson(
@@ -290,18 +325,46 @@ async function cursorJson(
       signal: AbortSignal.timeout(12_000),
     });
     const text = await res.text();
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    const looksHtml =
+      contentType.includes("text/html") || /^\s*<(!doctype\s+html|html)\b/i.test(text);
     let json: unknown = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
+    if (text && !looksHtml) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = null;
+      }
     }
     if (!res.ok) {
       const msg =
         (json as { error?: string; message?: string } | null)?.error ||
         (json as { message?: string } | null)?.message ||
         `HTTP ${res.status}`;
-      return { ok: false, status: res.status, json, error: String(msg) };
+      return {
+        ok: false,
+        status: res.status,
+        json,
+        error: normalizeSpendingAuthError(String(msg)),
+      };
+    }
+    // Expired sessions often get HTML login pages with HTTP 200 — not success.
+    if (looksHtml) {
+      return {
+        ok: false,
+        status: res.status,
+        json: null,
+        error: normalizeSpendingAuthError("not_authenticated"),
+      };
+    }
+    // 204 / empty JSON bodies are fine (e.g. /api/auth/me); non-JSON text is not.
+    if (text && (json == null || typeof json !== "object")) {
+      return {
+        ok: false,
+        status: res.status,
+        json: null,
+        error: normalizeSpendingAuthError("not_authenticated"),
+      };
     }
     if (!json || typeof json !== "object") json = {};
     return { ok: true, status: res.status, json };
@@ -321,16 +384,7 @@ export function peekCursorSpendingCache(): { at: number; data: CursorSpending } 
   return { at: cache.at, data: cache.data };
 }
 
-/** Live Spending snapshot for the Cursor account signed in on this laptop. */
-export async function fetchCursorSpending(opts?: { force?: boolean }): Promise<CursorSpending> {
-  const resolved = accessTokenOrError();
-  if ("error" in resolved) return emptySpending(resolved.error);
-  const token = resolved.token;
-  const fingerprint = token.slice(-12);
-  if (!opts?.force && cache && cache.fingerprint === fingerprint && Date.now() - cache.at < CACHE_MS) {
-    return cache.data;
-  }
-
+async function loadSpendingWithToken(token: string): Promise<CursorSpending> {
   const sub = jwtSub(token);
   if (!sub) return emptySpending("Cursor login on this laptop could not be read.");
   const cookie = `WorkosCursorSessionToken=${sub}%3A%3A${token}`;
@@ -345,34 +399,69 @@ export async function fetchCursorSpending(opts?: { force?: boolean }): Promise<C
   ]);
 
   if (!period.ok && !summary.ok) {
-    const unauthorized = [period.status, summary.status].includes(401);
+    const unauthorized =
+      [period.status, summary.status].includes(401) ||
+      isAuthFailureError(period.error) ||
+      isAuthFailureError(summary.error);
     return emptySpending(
       unauthorized
-        ? "Cursor session expired. Open Cursor and sign in again."
-        : period.error || summary.error || "Could not load Spending.",
+        ? normalizeSpendingAuthError(period.error || summary.error || "not_authenticated")
+        : normalizeSpendingAuthError(
+            period.error || summary.error || "Could not load Spending.",
+          ),
     );
   }
 
   const email = me.ok ? String(asRecord(me.json).email || "") || null : null;
   const data = mapCursorSpending({
-    period: period.json,
-    plan: plan.json,
-    summary: summary.json,
+    period: period.ok ? period.json : null,
+    plan: plan.ok ? plan.json : null,
+    summary: summary.ok ? summary.json : null,
     sand: sand.ok ? sand.json : null,
     hard: hard.ok ? hard.json : null,
     email,
   });
-  if (!data.ok && (period.error || summary.error)) {
-    data.error = period.error || summary.error || data.error;
+  if (!data.ok) {
+    const raw = period.error || summary.error || plan.error || data.error;
+    data.error = normalizeSpendingAuthError(raw);
   }
-  cache = { at: Date.now(), fingerprint, data };
   return data;
 }
 
-function sessionCookie():
+/** Live Spending snapshot for the Cursor account signed in on this laptop. */
+export async function fetchCursorSpending(opts?: { force?: boolean }): Promise<CursorSpending> {
+  const resolved = await accessTokenOrError();
+  if ("error" in resolved) return emptySpending(resolved.error);
+  const token = resolved.token;
+  const fingerprint = token.slice(-12);
+  if (!opts?.force && cache && cache.fingerprint === fingerprint && Date.now() - cache.at < CACHE_MS) {
+    return cache.data;
+  }
+
+  let usedToken = token;
+  let data = await loadSpendingWithToken(usedToken);
+  if (!data.ok && isAuthFailureError(data.error)) {
+    const refreshed = await accessTokenOrError({ forceRefresh: true });
+    if ("error" in refreshed) {
+      data = emptySpending(refreshed.error);
+    } else {
+      usedToken = refreshed.token;
+      data = await loadSpendingWithToken(usedToken);
+      if (!data.ok) data.error = normalizeSpendingAuthError(data.error);
+    }
+  }
+
+  if (data.ok) {
+    cache = { at: Date.now(), fingerprint: usedToken.slice(-12), data };
+  }
+  return data;
+}
+
+async function sessionCookie(): Promise<
   | { cookie: string; fingerprint: string }
-  | { error: string } {
-  const resolved = accessTokenOrError();
+  | { error: string }
+> {
+  const resolved = await accessTokenOrError();
   if ("error" in resolved) return { error: resolved.error };
   const token = resolved.token;
   const sub = jwtSub(token);
@@ -388,7 +477,7 @@ export async function setCursorOnDemand(input: {
   mode: "disabled" | "fixed" | "unlimited";
   dollars?: number;
 }): Promise<CursorSpending> {
-  const session = sessionCookie();
+  const session = await sessionCookie();
   if ("error" in session) throw new Error(session.error);
   const body = onDemandWriteBody(input.mode, input.dollars);
   const res = await cursorJson(session.cookie, "POST", "/api/dashboard/set-hard-limit", body);
@@ -402,7 +491,7 @@ export async function setCursorOnDemand(input: {
  * Returns the https URL (usually Stripe) for the browser to open. Does not complete payment.
  */
 export async function startCursorPlanCheckout(tier: CursorPlanTier): Promise<{ url: string }> {
-  const session = sessionCookie();
+  const session = await sessionCookie();
   if ("error" in session) throw new Error(session.error);
   let current = `https://cursor.com/api/auth/checkoutDeepControl?tier=${encodeURIComponent(tier)}&allowTrial=false`;
   for (let hop = 0; hop < 8; hop++) {
