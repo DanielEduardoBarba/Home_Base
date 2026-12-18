@@ -2285,9 +2285,9 @@ html[data-hb-keyboard] .hb-at-picker {
 .hb-chat-textarea {
   display: block;
   width: 100%;
-  min-height: 2.75rem;
+  min-height: 2.35rem;
   max-height: 6.5rem;
-  padding: 0.625rem 0.75rem;
+  padding: 0.5rem 0.75rem;
   border-radius: 0.8rem;
   border: 1px solid var(--hb-line);
   background: var(--hb-field);
@@ -2296,6 +2296,13 @@ html[data-hb-keyboard] .hb-at-picker {
   line-height: 1.35;
   overflow-y: auto;
   field-sizing: content;
+}
+
+.hb-chat-textarea::placeholder {
+  color: var(--hb-mute);
+  opacity: 1;
+  font-size: inherit;
+  font-weight: 400;
 }
 
 .hb-chat-compose-tools {
@@ -8749,11 +8756,17 @@ html.hb-view-max .hb-topbar {
   font-size: 0.93rem;
   line-height: 1.4;
   padding: 0.38rem 0.3rem;
-  /* ≈2–3 lines before first key (match Agent .hb-chat-textarea min-height pattern). */
-  min-height: 2.8rem;
+  min-height: 2.35rem;
   max-height: 10.5rem;
   overflow-y: auto;
   field-sizing: content;
+}
+
+.hb-botchat-input::placeholder {
+  color: var(--hb-mute);
+  opacity: 1;
+  font-size: inherit;
+  font-weight: 400;
 }
 
 .hb-botshare-list {

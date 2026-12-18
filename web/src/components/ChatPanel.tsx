@@ -5177,14 +5177,14 @@ export function ChatPanel({
               rows={1}
               placeholder={
                 listening || (isAgent && voiceMode)
-                  ? 'Listening… speak in English'
+                  ? 'Listening…'
                   : streaming
-                    ? `Steer follow-up (${cwdLabel})…`
+                    ? 'Follow-up…'
                     : editingLast
-                      ? 'Edit last message…'
+                      ? 'Edit message…'
                       : draftImages.length || draftContext.length
-                        ? 'Add a note (optional)…'
-                        : `Message (@ for files · ${cwdLabel})…`
+                        ? 'Add a note…'
+                        : 'Message…'
               }
               className={`hb-chat-textarea w-full resize-none outline-none focus:border-accent ${
                 listening || (isAgent && voiceMode) ? 'border-accent/60' : 'border-line'

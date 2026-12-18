@@ -1342,11 +1342,7 @@ export function BotChatPanel({
             aria-autocomplete={group ? 'list' : undefined}
             aria-controls={mentionOpen ? mentionsId : undefined}
             aria-activedescendant={activeMention}
-            placeholder={
-              group
-                ? 'Message the team — @ to address a bot'
-                : `Message ${participants[0]?.name || 'bot'}`
-            }
+            placeholder={group ? 'Message…' : `Message ${participants[0]?.name || 'bot'}…`}
             onChange={(e) => {
               setDraft(e.target.value)
               setCaret(e.target.selectionStart ?? e.target.value.length)

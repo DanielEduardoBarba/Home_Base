@@ -1,6 +1,7 @@
 import QRCode from 'qrcode'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
+import { writeClipboard } from '../lib/termClipboard'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import { HoldButton } from './HoldButton'
 
@@ -300,12 +301,27 @@ export function WireGuardPanel() {
                     alt="WireGuard config QR"
                     className="mx-auto w-full max-w-[220px] rounded-lg"
                   />
+                  <textarea
+                    readOnly
+                    value={configText}
+                    rows={6}
+                    className="w-full rounded-lg border border-line bg-panel-2 px-2.5 py-2 text-left font-mono text-[10px] leading-snug text-mute resize-y"
+                    aria-label="WireGuard config text"
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
                   <button
                     type="button"
                     className="hb-btn hb-btn-ghost text-xs !min-h-9 w-full"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(configText)
-                      setMsg('Config copied')
+                      void writeClipboard(configText).then((ok) => {
+                        if (ok) {
+                          setError('')
+                          setMsg('Config copied')
+                        } else {
+                          setMsg('')
+                          setError('Could not copy — select the config text above')
+                        }
+                      })
                     }}
                   >
                     Copy config text
@@ -609,12 +625,27 @@ export function WireGuardPanel() {
                 alt="WireGuard config QR"
                 className="mx-auto w-full max-w-[220px] rounded-lg"
               />
+              <textarea
+                readOnly
+                value={configText}
+                rows={6}
+                className="w-full rounded-lg border border-line bg-panel-2 px-2.5 py-2 text-left font-mono text-[10px] leading-snug text-mute resize-y"
+                aria-label="WireGuard config text"
+                onFocus={(e) => e.currentTarget.select()}
+              />
               <button
                 type="button"
                 className="hb-btn hb-btn-ghost text-xs !min-h-9 w-full"
                 onClick={() => {
-                  void navigator.clipboard?.writeText(configText)
-                  setMsg('Config copied')
+                  void writeClipboard(configText).then((ok) => {
+                    if (ok) {
+                      setError('')
+                      setMsg('Config copied')
+                    } else {
+                      setMsg('')
+                      setError('Could not copy — select the config text above')
+                    }
+                  })
                 }}
               >
                 Copy config text
