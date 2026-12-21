@@ -96,6 +96,8 @@ const REASON_TAG: Record<string, string> = {
   followup: 'follow-up',
   update: 'progress',
   dm: 'after a private reply',
+  discuss: 'responding to the team',
+  ask: 'asking a teammate',
 }
 
 const PHASE_LABEL: Record<string, string> = {

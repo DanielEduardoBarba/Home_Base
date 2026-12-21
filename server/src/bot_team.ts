@@ -175,7 +175,13 @@ export function parseMentions(
   opts: { bareNames?: boolean } = {},
 ): { ids: string[]; everyone: boolean } {
   let src = String(text || "");
-  const everyone = /(^|[^\w@])@(everyone|all|team|here)\b/i.test(src);
+  const everyone =
+    /(^|[^\w@])@(everyone|all|team|here)\b/i.test(src) ||
+    // The operator greeting the whole room: "Team, …", "Hey everyone: …", "Hi all, …".
+    (opts.bareNames === true &&
+      /(^|[.!?\n]\s*)(?:(?:hey|hi|hello|ok|okay|morning|good morning|yo)[,]?\s+)?(?:everyone|everybody|team|all|guys|folks|y'all|you all|all of you)\s*[,:]/i.test(
+        src,
+      ));
   const hits = new Set<string>();
 
   // Longest alias first, blanking what matched, so "@QA Manager" never also
@@ -218,6 +224,36 @@ export function parseMentions(
 
   // Keep roster order so "who goes first" is stable.
   return { ids: members.filter((m) => hits.has(m.id)).map((m) => m.id), everyone };
+}
+
+/**
+ * Who a message hands the next step to, from its closing
+ * `Next: <owner> — <what>` line (see ROOM_HANDOFF_LINES). "operator", "none"
+ * and names outside the room match nobody.
+ */
+export function parseNextOwners(text: string, members: MentionMember[]): string[] {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 3; i--) {
+    const m = /^[>*_`\s-]*next\s*[:：]\s*(.+)$/i.exec(lines[i]!);
+    if (!m) continue;
+    const owner = m[1]!.split(/\s+[—–-]\s+|\s*[—–]\s*/)[0] || "";
+    const names = owner
+      .replace(/[*_`]/g, "")
+      .split(/\s*(?:,|&|\+|\/|\band\b)\s*/i)
+      .map((n) => n.trim().replace(/^@/, "").replace(/[.!?:]+$/, "").toLowerCase())
+      .filter(Boolean);
+    if (!names.length) return [];
+    const hits = new Set<string>();
+    for (const member of members) {
+      const aliases = mentionAliases(member, members).map((a) => a.toLowerCase());
+      if (names.some((n) => aliases.includes(n))) hits.add(member.id);
+    }
+    return members.filter((x) => hits.has(x.id)).map((x) => x.id);
+  }
+  return [];
 }
 
 /** A bot replying `[[pass]]` has nothing to add; nothing is posted. */
@@ -514,7 +550,8 @@ export type WakeReason =
   | "wrapup"
   | "followup"
   | "dm"
-  | "handover";
+  | "handover"
+  | "discuss";
 
 type Wake = {
   botId: string;
@@ -568,6 +605,14 @@ type Room = {
   wrapUpDone: boolean;
   cycles: number;
   pairHops: Map<string, number>;
+  /**
+   * Bot → teammates whose replies were posted while it was mid-turn, so its
+   * own reply was written without them. Cleared when it next reads the room.
+   */
+  missed: Map<string, Set<string>>;
+  /** When each bot last posted a reply this epoch, and who woke it for that turn. */
+  lastPostAt: Map<string, { at: number; from: Set<string> }>;
+  discussRounds: number;
   /** When each bot last read the room (for marking what is new to it). */
   seenAt: Map<string, number>;
   pumping: boolean;
@@ -604,6 +649,9 @@ function getRoom(group: BotGroup): Room {
     wrapUpDone: false,
     cycles: 0,
     pairHops: new Map(),
+    missed: new Map(),
+    lastPostAt: new Map(),
+    discussRounds: 0,
     seenAt: new Map(),
     pumping: false,
     stop: false,
@@ -652,8 +700,35 @@ function resetEpoch(room: Room): void {
   room.wrapUpDone = false;
   room.cycles = 0;
   room.pairHops.clear();
+  room.missed.clear();
+  room.lastPostAt.clear();
+  room.discussRounds = 0;
   room.budgetNoted = false;
   room.stop = false;
+}
+
+/**
+ * A reply just landed in the room. Teammates whose turns overlapped this one
+ * wrote without it: those still mid-turn, and those who already posted after
+ * this turn began (neither side saw the other's reply). Strictly one-after-
+ * the-other turns never count, and neither does an ask and its answer (the
+ * asker is woken for the answer by the follow-up path instead).
+ */
+function noteMissedBy(room: Room, authorId: string, turn: ActiveTurn): void {
+  const authorFrom = new Set(turn.wakes.map((w) => w.fromBot?.id || "").filter(Boolean));
+  const add = (botId: string, from: Set<string>) => {
+    if (botId === authorId || authorFrom.has(botId) || from.has(authorId)) return;
+    const set = room.missed.get(botId) || new Set<string>();
+    set.add(authorId);
+    room.missed.set(botId, set);
+  };
+  for (const [otherId, other] of room.active) {
+    add(otherId, new Set(other.wakes.map((w) => w.fromBot?.id || "").filter(Boolean)));
+  }
+  for (const [otherId, last] of room.lastPostAt) {
+    if (!room.active.has(otherId) && last.at > turn.startedAt) add(otherId, last.from);
+  }
+  room.lastPostAt.set(authorId, { at: Date.now(), from: authorFrom });
 }
 
 function enqueue(room: Room, wake: Wake): void {
@@ -877,6 +952,13 @@ function wakeLines(wakes: Wake[], bot: BotProfile, isLead: boolean): string[] {
           "owns it. If something is still open and can be finished now, @mention the owner with the concrete " +
           "next step instead of wrapping up. Keep it tight — do not repeat the whole thread.",
       );
+    } else if (w.reason === "discuss") {
+      add(
+        `${w.note || "Teammates"} posted in the room while you were writing your last reply, so it did not ` +
+          `take them into account (their messages are marked ▸). Respond in the room only if it moves the ` +
+          `conversation forward: answer what was put to you, disagree or correct something, or build on it ` +
+          `with something new. Do not restate what you or they already said. Otherwise reply [[pass]].`,
+      );
     } else if (w.reason === "followup") {
       add(`A follow-up you scheduled is due: ${w.note || "check on your earlier commitment"}.`);
     } else if (w.reason === "dm") {
@@ -903,6 +985,25 @@ export const ROOM_HANDOFF_LINES: string[] = [
     "Write `Next: none — done` when nothing is left.",
 ];
 
+/** Only when bots wake each other: a `Next:` owner in the room is a handoff. */
+export const ROOM_NEXT_WAKES_LINE =
+  "Naming a room member as the owner on that line wakes them in this room, the same as an @mention. " +
+  "Name a teammate only when they should act now; otherwise name the operator, or none.";
+
+/**
+ * Group-first: a turn that starts in a room is answered in the room. Members
+ * already read it, so taking the thread private only hides it from them.
+ */
+export const ROOM_STAY_LINES: string[] = [
+  "This room is where the conversation happens. Reply here, and talk to teammates who are in this room " +
+    "by @mentioning them in your message — every member reads the room.",
+  "Do not move a room conversation into private messages: do not use homebase_team_message for anyone " +
+    "who is in this room (it is posted to the room anyway). Use it only for a bot outside this room, " +
+    "or when the operator explicitly asks for a private message.",
+  "Your one-to-one chat with the operator is separate from this room: members have not seen it, so " +
+    "restate anything from it that the room needs.",
+];
+
 export function buildRoomTurnPrompt(input: {
   group: BotGroup;
   bot: BotProfile;
@@ -914,6 +1015,7 @@ export function buildRoomTurnPrompt(input: {
 }): string {
   const depth = depthPolicy(input.depthLevel);
   const collab = collabPolicy(input.collabLevel);
+  const fresh = (input.transcript || "").split("\n").filter((l) => l.startsWith("▸ ")).length;
   const lines: string[] = [
     buildGroupPromptContext(input.group.id, input.bot.id),
     ``,
@@ -923,11 +1025,13 @@ export function buildRoomTurnPrompt(input: {
     `--- Room conversation (latest last; ▸ = new since your last turn) ---`,
     input.transcript || "(no messages yet)",
     `--- end ---`,
+    ...(fresh ? [`(${fresh} new message${fresh === 1 ? "" : "s"} for you above, marked ▸.)`] : []),
     ``,
     `How this room works:`,
     `- Your reply is posted to the room under your name. Write as yourself, in the first person. ` +
       `Do not prefix your name and do not speak for teammates — each of them answers for themselves.`,
     `- If you have nothing useful to add right now, reply with exactly [[pass]] and nothing else.`,
+    ...(collab.botToBot ? ROOM_STAY_LINES.map((l) => `- ${l}`) : []),
     ...collabRoomLines(collab.level).map((l) => `- ${l}`),
     `- Do the real work with your tools in your own workspace before you say it is done, ` +
       `and report evidence (commands run, files changed, pages checked).`,
@@ -935,6 +1039,7 @@ export function buildRoomTurnPrompt(input: {
       `Ask the operator in the room when you need a decision only they can make.`,
     `- Keep messages short and concrete, the way you would in a team chat.`,
     ...ROOM_HANDOFF_LINES.map((l) => `- ${l}`),
+    ...(collab.botToBot ? [`- ${ROOM_NEXT_WAKES_LINE}`] : []),
     ``,
     `Thinking standard (reasoning depth ${depth.level}/${BOT_LEVEL_MAX}: ${depth.name}):`,
     ...depthProtocolLines(depth.level).map((l) => `- ${l}`),
@@ -1130,6 +1235,7 @@ function primaryReason(wakes: Wake[]): WakeReason {
     "review",
     "followup",
     "wrapup",
+    "discuss",
     "peer",
   ];
   for (const r of order) if (wakes.some((w) => w.reason === r)) return r;
@@ -1152,6 +1258,7 @@ async function executeTurn(
   const sinceAt = room.seenAt.get(bot.id) || 0;
   const transcript = roomTranscript(tab, sinceAt, bot.id);
   room.seenAt.set(bot.id, Date.now());
+  room.missed.delete(bot.id);
   const prompt = buildRoomTurnPrompt({
     group,
     bot,
@@ -1197,6 +1304,7 @@ async function executeTurn(
   if (turn.interrupted || first.result.status !== "done" || !first.posted) return;
 
   room.spoke.add(bot.id);
+  noteMissedBy(room, bot.id, turn);
   const posted: string[] = [first.text];
   const steps = first.result.steps;
   const didWork = isSubstantiveWork(steps);
@@ -1219,7 +1327,12 @@ async function executeTurn(
   // Assigned work is worth a second pair of eyes; a turn that was itself a
   // check only is when it went on to change something.
   const checkOnly =
-    reviewedOthers || reason === "review" || reason === "peer" || reason === "wrapup" || reason === "reply";
+    reviewedOthers ||
+    reason === "review" ||
+    reason === "peer" ||
+    reason === "wrapup" ||
+    reason === "reply" ||
+    reason === "discuss";
   const ownWork = changed || (didWork && !checkOnly);
   if (changed) room.producers.add(bot.id);
   if (ownWork) {
@@ -1253,27 +1366,15 @@ async function executeTurn(
       modelParams,
       mode,
     });
-    if (correction) posted.push(correction);
+    if (correction) {
+      posted.push(correction);
+      noteMissedBy(room, bot.id, turn);
+    }
     if (turn.interrupted) return;
   }
 
   if (!policy.botToBot || room.stop) return;
   const others = members.filter((m) => m.id !== bot.id);
-  const mentioned = new Set<string>();
-  for (const text of posted) {
-    for (const id of parseMentions(text, others).ids) mentioned.add(id);
-  }
-  const cohort = mentioned.size > 1 ? [...mentioned] : undefined;
-  for (const id of mentioned) {
-    enqueue(room, {
-      botId: id,
-      reason: "mention",
-      fromBot: { id: bot.id, name: bot.name },
-      ...(cohort ? { cohort } : {}),
-    });
-  }
-  if (!policy.followUpOnReply) return;
-
   const me = { id: bot.id, name: bot.name };
   const hop = (otherId: string): boolean => {
     const key = pairKey(bot.id, otherId);
@@ -1282,10 +1383,41 @@ async function executeTurn(
     room.pairHops.set(key, hops + 1);
     return true;
   };
+  const mentioned = new Set<string>();
+  for (const text of posted) {
+    for (const id of parseMentions(text, others).ids) mentioned.add(id);
+  }
+  // A `Next: <teammate>` handoff without an @ still reaches them, bounded per
+  // pair so two bots naming each other cannot loop.
+  // (Whoever asked for this is woken below as a follow-up on the answer instead.)
+  const askers = new Set(
+    policy.followUpOnReply
+      ? turn.wakes.filter((w) => w.reason === "mention" && w.fromBot).map((w) => w.fromBot!.id)
+      : [],
+  );
+  const handedTo = new Set<string>();
+  for (const text of posted) {
+    for (const id of parseNextOwners(text, others)) {
+      if (mentioned.has(id) || handedTo.has(id) || askers.has(id)) continue;
+      if (hop(id)) handedTo.add(id);
+    }
+  }
+  const woken = new Set([...mentioned, ...handedTo]);
+  const cohort = woken.size > 1 ? [...woken] : undefined;
+  for (const id of woken) {
+    enqueue(room, {
+      botId: id,
+      reason: "mention",
+      fromBot: me,
+      ...(cohort ? { cohort } : {}),
+    });
+  }
+  if (!policy.followUpOnReply) return;
+
   // Whoever asked gets to follow up on the answer.
   for (const w of turn.wakes) {
     if (w.reason !== "mention" || !w.fromBot || w.fromBot.id === bot.id) continue;
-    if (mentioned.has(w.fromBot.id)) continue;
+    if (woken.has(w.fromBot.id)) continue;
     if (!members.some((m) => m.id === w.fromBot!.id)) continue;
     if (hop(w.fromBot.id)) enqueue(room, { botId: w.fromBot.id, reason: "reply", fromBot: me });
   }
@@ -1294,7 +1426,7 @@ async function executeTurn(
     const waiting = new Set<string>();
     for (const w of turn.wakes) for (const id of w.cohort || []) waiting.add(id);
     for (const id of waiting) {
-      if (id === bot.id || mentioned.has(id)) continue;
+      if (id === bot.id || woken.has(id)) continue;
       if (!members.some((m) => m.id === id)) continue;
       // It already delivered its own part; if that needs changing it gets @mentioned.
       if (room.producers.has(id)) continue;
@@ -1450,6 +1582,28 @@ function pickReviewer(
 function scheduleClosers(room: Room, group: BotGroup, policy: CollabPolicy): boolean {
   const members = groupMembers(group);
   const lead = resolveGroupLead(group);
+
+  // Bots that answered side by side see each other's replies and may respond.
+  // Ends when a round adds nothing (everyone passes) or the round cap is hit.
+  if (room.missed.size && room.discussRounds < policy.maxDiscussRounds) {
+    room.discussRounds += 1;
+    let queued = 0;
+    for (const [botId, authors] of room.missed) {
+      // Only those who spoke without seeing them; makers of a change are left to it.
+      if (!room.spoke.has(botId) || room.producers.has(botId)) continue;
+      if (!members.some((m) => m.id === botId)) continue;
+      const names = [...authors]
+        .map((id) => members.find((m) => m.id === id)?.name)
+        .filter(Boolean)
+        .join(" and ");
+      if (!names) continue;
+      enqueue(room, { botId, reason: "discuss", note: names });
+      queued += 1;
+    }
+    room.missed.clear();
+    if (queued) return true;
+  }
+  room.missed.clear();
 
   if (policy.unpromptedPeers && !room.peersOffered && room.spoke.size > 0) {
     room.peersOffered = true;
@@ -1674,6 +1828,9 @@ function wakeRoomMember(group: BotGroup, wake: Wake): void {
     room.peersOffered = true;
     room.wrapUpDone = false;
     room.cycles = Math.max(0, policy.maxCycles - 1);
+    room.missed.clear();
+    room.lastPostAt.clear();
+    room.discussRounds = Math.max(0, policy.maxDiscussRounds - 1);
     room.unreviewed.clear();
     room.spoke.clear();
     room.passed.clear();
@@ -1765,6 +1922,8 @@ export function postTeamUpdate(input: {
   projectId: string;
   chatId: string;
   text: string;
+  /** "ask": a teammate message that was kept in the room instead of going private. */
+  reason?: "update" | "ask";
 }): Record<string, unknown> {
   const seat = findBotGroupBySeat(input.projectId, input.chatId);
   if (!seat) {
@@ -1788,7 +1947,12 @@ export function postTeamUpdate(input: {
     text: clip(text, 4000),
     at: Date.now(),
     bot: { id: bot.id, name: bot.name },
-    turn: { status: "done", reason: "update", startedAt: Date.now(), endedAt: Date.now() },
+    turn: {
+      status: "done",
+      reason: input.reason === "ask" ? "ask" : "update",
+      startedAt: Date.now(),
+      endedAt: Date.now(),
+    },
   };
   // Keep the bot's live card at the bottom: the update goes just above it.
   const live = room.active.get(bot.id)?.cardId;
@@ -1925,6 +2089,8 @@ export async function sendTeamMessage(input: {
   to: string;
   text: string;
   wait?: boolean;
+  /** Send privately even to a member of the room this turn is in. */
+  private?: boolean;
 }): Promise<Record<string, unknown>> {
   const sender = findBotByProjectId(input.projectId);
   if (!sender) return { ok: false, error: "Only bots can message teammates." };
@@ -1944,6 +2110,37 @@ export async function sendTeamMessage(input: {
       .bots.filter((b) => b.id !== sender.id)
       .map((b) => b.name);
     return { ok: false, error: `No teammate called "${input.to}".`, teammates: names };
+  }
+
+  // Group-first: a teammate who is in the room this turn is in already reads
+  // the room, so the message is posted there (as an @mention) instead of
+  // starting a private thread nobody else in the room can see.
+  const seat = input.private === true ? null : findBotGroupBySeat(input.projectId, input.chatId);
+  if (seat && seat.botId === sender.id) {
+    const group = getBotGroup(seat.group.id) || seat.group;
+    const others = groupMembers(group).filter((m) => m.id !== sender.id);
+    if (others.some((m) => m.id === recipient.id)) {
+      const named = parseMentions(text, others).ids.includes(recipient.id);
+      const out = postTeamUpdate({
+        projectId: input.projectId,
+        chatId: input.chatId,
+        text: named ? text : `@${recipient.name} ${text}`,
+        reason: "ask",
+      });
+      if (out.ok !== true) return out;
+      return {
+        ok: true,
+        sent: true,
+        to: recipient.name,
+        room: group.name,
+        postedInRoom: true,
+        note:
+          `${recipient.name} is in this room, so your message was posted in "${group.name}" as an @mention ` +
+          `instead of privately. They will answer in the room` +
+          (policy.followUpOnReply ? ` and you will be woken with their reply` : ``) +
+          `. Finish your turn now with what you have (say what you are waiting for).`,
+      };
+    }
   }
 
   const originKey = chatKey(input.projectId, input.chatId);
@@ -2551,6 +2748,51 @@ export function getBotsActivity(): {
     };
   }
   return { bots, groups };
+}
+
+const RECAP_MAX_ROOMS = 3;
+const RECAP_MSGS_PER_ROOM = 4;
+const RECAP_MAX_AGE_MS = 3 * 86_400_000;
+
+/**
+ * What was said lately in the team rooms a bot sits in, for its one-to-one
+ * chat: the operator can refer to a room conversation there and the bot
+ * knows what they mean. Empty when there is nothing recent.
+ */
+export function roomRecapForBot(botId: string, now = Date.now()): string {
+  const roster = listBotRoster({ includeHidden: true });
+  const recaps: Array<{ at: number; lines: string[] }> = [];
+  for (const g of roster.groups) {
+    if (!g.botIds.includes(botId)) continue;
+    let tab: ChatTab | undefined;
+    try {
+      tab = getWorkspace(g.projectId).tabs.find((t) => t.id === g.chatId);
+    } catch {
+      tab = undefined;
+    }
+    if (!tab) continue;
+    const convo = tab.messages.filter(
+      (m) =>
+        (m.role === "user" || TEXT_ROLES.has(m.role)) &&
+        String(m.text || "").trim() &&
+        m.note !== "verify" &&
+        m.turn?.status !== "working",
+    );
+    const recent = convo.slice(-RECAP_MSGS_PER_ROOM);
+    const at = recent.length ? recent[recent.length - 1]!.at || 0 : 0;
+    if (!recent.length || now - at > RECAP_MAX_AGE_MS) continue;
+    const lines = recent.map((m) => {
+      const who = m.bot?.id === botId ? `${speakerName(m)} (you)` : speakerName(m);
+      return `  ${who}: ${oneLine(m.text, 220)}`;
+    });
+    recaps.push({ at, lines: [`- "${g.name}":`, ...lines] });
+  }
+  if (!recaps.length) return "";
+  recaps.sort((a, b) => b.at - a.at);
+  return [
+    `=== RECENT IN YOUR TEAM ROOMS (context only — this one-to-one chat is not the room) ===`,
+    ...recaps.slice(0, RECAP_MAX_ROOMS).flatMap((r) => r.lines),
+  ].join("\n");
 }
 
 /** Live state of one room for a client that just connected. */

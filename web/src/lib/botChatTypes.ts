@@ -113,7 +113,7 @@ export type BotChatUtterance = {
   status?: BotTurnStatus
   /** Live sub-state while working: thinking | working | writing | double-checking. */
   phase?: string
-  /** Why this bot spoke: operator | mention | handover | reply | peer | review | wrapup | verify | followup | update. */
+  /** Why this bot spoke: operator | mention | handover | reply | peer | review | wrapup | discuss | verify | followup | update | ask. */
   reason?: string
   /** The bot double-checked this answer afterwards and it held up. */
   verified?: boolean

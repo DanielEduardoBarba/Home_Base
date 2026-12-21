@@ -520,6 +520,7 @@ export function wrapPrompt(
     const {
       findBotByProjectId,
       findBotGroupByChat,
+      findBotGroupBySeat,
       buildBotPromptContext,
       buildGroupPromptContext,
     } = require("./bots") as typeof import("./bots");
@@ -530,7 +531,18 @@ export function wrapPrompt(
     } else {
       const bot = findBotByProjectId(projectId);
       if (bot) {
-        botBit = `${buildBotPromptContext(bot.id)}\n`;
+        const seat = opts.chatId ? findBotGroupBySeat(projectId, opts.chatId) : null;
+        const roomGroupId = seat && seat.botId === bot.id ? seat.group.id : undefined;
+        botBit = `${buildBotPromptContext(bot.id, { roomGroupId })}\n`;
+        if (!roomGroupId) {
+          try {
+            const { roomRecapForBot } = require("./bot_team") as typeof import("./bot_team");
+            const recap = roomRecapForBot(bot.id);
+            if (recap) botBit += `${recap}\n`;
+          } catch {
+            /* recap is best-effort context */
+          }
+        }
         if (bot.factoryRole === "auditor") {
           const { AUDITOR_CLAIM_PROMPT } = require("./factory/auditor_claim_run") as typeof import(
             "./factory/auditor_claim_run"
@@ -4291,8 +4303,9 @@ export function buildHomebaseTools(
           "something you need. The message appears in their own chat, where the operator can see it. " +
           "Write a complete, self-contained ask: they cannot see your conversation. " +
           "wait:true blocks until they answer (use when you need the answer to continue); otherwise their " +
-          "reply arrives later as a message from them. In a team room, prefer @mentioning them in the room " +
-          "so the handoff is visible to everyone.",
+          "reply arrives later as a message from them. In a team room, talk to members of that room by " +
+          "@mentioning them in your reply instead: a message to someone who is in the room you are taking a " +
+          "turn in is posted to that room, not sent privately (unless private:true).",
         parameters: {
           type: "object",
           properties: {
@@ -4301,6 +4314,12 @@ export function buildHomebaseTools(
             wait: {
               type: "boolean",
               description: "Wait for their answer before continuing (default false)",
+            },
+            private: {
+              type: "boolean",
+              description:
+                "Only when the operator explicitly asked for a private message: send it privately even " +
+                "though they are in your current team room (default false)",
             },
           },
           required: ["to", "text"],
@@ -4315,6 +4334,7 @@ export function buildHomebaseTools(
                 to: String(args.to || ""),
                 text: String(args.text || ""),
                 wait: args.wait === true,
+                private: args.private === true,
               }),
             );
           } catch (e) {

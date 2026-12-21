@@ -1505,11 +1505,20 @@ export function botSideMigrationReport(): { guessed: Record<string, BotSide>; un
  * in that bot's workspace (one-to-one chat, team-room turns, routines, DMs).
  * Behavior scales with the two operator dials (collaboration / reasoning depth).
  */
-export function buildBotPromptContext(botId: string): string {
+export function buildBotPromptContext(
+  botId: string,
+  opts: {
+    /** This run is the bot's turn in that team room (its seat), not its own chat. */
+    roomGroupId?: string;
+  } = {},
+): string {
   ensureSharedBrowserTestingMemory();
   const bot = getBot(botId);
   if (!bot) return "";
   const store = readStore();
+  const inRoom = opts.roomGroupId
+    ? store.groups.find((g) => g.id === opts.roomGroupId && g.botIds.includes(bot.id)) || null
+    : null;
   const settings = getBotsSettings();
   const collab = collabPolicy(settings.collabLevel);
   const depth = depthPolicy(settings.reasoningDepth);
@@ -1585,7 +1594,10 @@ export function buildBotPromptContext(botId: string): string {
     `- When there is work to do, do it with your tools rather than describing what could be done. ` +
       `Say plainly what you did, what you found, and what is still open.`,
     `=== TEAMWORK (collaboration ${collab.level}/${BOT_LEVEL_MAX}: ${collab.name}) ===`,
-    ...collabSoloLines(collab.level).map((l) => `- ${l}`),
+    ...(inRoom
+      ? roomTeamworkLines(inRoom, bot.id, store.bots, collab.botToBot)
+      : collabSoloLines(collab.level)
+    ).map((l) => `- ${l}`),
     `=== MEMORY ===`,
     `- You decide what is worth remembering. Save lasting rules, preferences, and facts with ` +
       `homebase_bot_remember (kind: rule | preference | fact | workstream | entity; shared:true only for facts about ` +
@@ -1609,6 +1621,38 @@ export function buildBotPromptContext(botId: string): string {
     botTasksPromptBlock(bot.id),
   );
   return lines.join("\n");
+}
+
+/**
+ * Teamwork lines for a turn taken in a team room. Replaces the one-to-one
+ * lines (which point at private teammate messages) so a conversation that
+ * started in the room stays in the room.
+ */
+function roomTeamworkLines(
+  group: BotGroup,
+  selfId: string,
+  bots: BotProfile[],
+  botToBot: boolean,
+): string[] {
+  const names = group.botIds
+    .filter((id) => id !== selfId)
+    .map((id) => bots.find((b) => b.id === id)?.name)
+    .filter(Boolean)
+    .join(", ");
+  const out = [
+    `Right now you are taking a turn in the team room "${group.name}" (with ${names || "your teammates"}). ` +
+      `What you reply is posted there under your name, and every member reads it.`,
+  ];
+  if (!botToBot) {
+    out.push("Answer the operator yourself. Do not message other bots.");
+    return out;
+  }
+  out.push(
+    "Keep the conversation in the room: to hand off or ask a member of this room, @mention them in your reply. " +
+      "Do not message them privately with homebase_team_message.",
+    "homebase_team_message is only for a bot outside this room, or when the operator explicitly asked for a private message.",
+  );
+  return out;
 }
 
 export async function createBotGroup(input: {

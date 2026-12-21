@@ -94,6 +94,11 @@ export type CollabPolicy = {
   maxFollowUps: number;
   /** Depth of bot → bot → bot direct-message chains. */
   maxDmHops: number;
+  /**
+   * Rounds per operator message in which bots that answered at the same time
+   * see each other's replies and may respond (or pass).
+   */
+  maxDiscussRounds: number;
 };
 
 const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
@@ -110,6 +115,7 @@ const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
     selfFollowUps: false,
     maxFollowUps: 0,
     maxDmHops: 0,
+    maxDiscussRounds: 0,
   },
   {
     botToBot: true,
@@ -124,6 +130,7 @@ const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
     selfFollowUps: false,
     maxFollowUps: 0,
     maxDmHops: 1,
+    maxDiscussRounds: 0,
   },
   {
     botToBot: true,
@@ -138,6 +145,7 @@ const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
     selfFollowUps: true,
     maxFollowUps: 4,
     maxDmHops: 2,
+    maxDiscussRounds: 1,
   },
   {
     botToBot: true,
@@ -152,6 +160,7 @@ const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
     selfFollowUps: true,
     maxFollowUps: 8,
     maxDmHops: 3,
+    maxDiscussRounds: 2,
   },
   {
     botToBot: true,
@@ -166,6 +175,7 @@ const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
     selfFollowUps: true,
     maxFollowUps: 12,
     maxDmHops: 4,
+    maxDiscussRounds: 3,
   },
 ];
 
@@ -304,6 +314,12 @@ export function collabRoomLines(rawLevel: unknown): string[] {
     out.push(
       "When a teammate answers something you asked for, check it against what you needed and " +
         "either build on it or say exactly what is still missing.",
+    );
+  }
+  if (p.maxDiscussRounds > 0) {
+    out.push(
+      "When teammates answer at the same time as you, you get a chance to respond to what they said. " +
+        "Agreeing adds nothing: reply [[pass]] unless you have something different.",
     );
   }
   if (p.peerReview) {
