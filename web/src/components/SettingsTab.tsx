@@ -19,6 +19,12 @@ import {
 } from '../lib/theme'
 import { isLocalHostPage } from '../lib/types'
 import {
+  DEFAULT_PIN_AWAY_GRACE_MS,
+  PIN_AWAY_GRACE_OPTIONS,
+  formatAwayGrace,
+  normalizeAwayGraceMs,
+} from '../lib/pinAwayGrace'
+import {
   readPinIdleMs,
   readShowAccess,
   writePinIdleMs,
@@ -167,6 +173,7 @@ export function SettingsTab({
   const [lanUrl, setLanUrl] = useState<string | null>(null)
   const [pinEnabled, setPinEnabled] = useState(false)
   const [pinIdleMin, setPinIdleMin] = useState(() => Math.round(readPinIdleMs() / 60_000))
+  const [pinAwayGraceMs, setPinAwayGraceMs] = useState(DEFAULT_PIN_AWAY_GRACE_MS)
   const [pinCurrent, setPinCurrent] = useState('')
   const [pinDraft, setPinDraft] = useState('')
   const [pinConfirm, setPinConfirm] = useState('')
@@ -221,6 +228,7 @@ export function SettingsTab({
       .then((s) => {
         setPinEnabled(s.enabled)
         setPinIdleMin(Math.round(s.idleMs / 60_000))
+        setPinAwayGraceMs(normalizeAwayGraceMs(s.awayGraceMs))
         writePinIdleMs(s.idleMs)
       })
       .catch(() => undefined)
@@ -551,7 +559,9 @@ export function SettingsTab({
           {
             id: 'pin',
             title: 'App PIN',
-            hint: pinEnabled ? `On · idle ${pinIdleMin}m` : 'Off',
+            hint: pinEnabled
+              ? `On · idle ${pinIdleMin}m · away ${formatAwayGrace(pinAwayGraceMs)}`
+              : 'Off',
           },
           {
             id: 'sudo',
@@ -682,6 +692,7 @@ export function SettingsTab({
     emailOn,
     pinEnabled,
     pinIdleMin,
+    pinAwayGraceMs,
     sudoPersistent,
     sudoSession,
     sudoTtlSec,
@@ -994,7 +1005,7 @@ export function SettingsTab({
       <>
         <SceneShell
           title="App PIN"
-          hint="4-digit lock after idle or when you leave and come back. Hash and lock state live on the server."
+          hint="4-digit lock after idle, or when you leave this tab for longer than the away grace. Closing the tab locks right away. Hash and lock state live on the server."
           onBack={goHub}
         >
           <section className="hb-surface p-3.5 space-y-3">
@@ -1021,6 +1032,34 @@ export function SettingsTab({
                 ))}
               </select>
             </label>
+            <label className="flex items-center gap-2 text-sm">
+              <span className="text-mute text-xs w-24 shrink-0">Away grace</span>
+              <select
+                className="flex-1 rounded-lg bg-panel-2 border border-line px-3 py-2.5 text-sm !min-h-11 outline-none focus:border-accent"
+                value={pinAwayGraceMs}
+                onChange={(e) => {
+                  const prev = pinAwayGraceMs
+                  const ms = normalizeAwayGraceMs(Number(e.target.value))
+                  setPinAwayGraceMs(ms)
+                  void api
+                    .appPinAwayGrace(ms)
+                    .then((r) => {
+                      setPinAwayGraceMs(r.awayGraceMs)
+                      window.dispatchEvent(new Event('hb-pin-changed'))
+                    })
+                    .catch(() => setPinAwayGraceMs(prev))
+                }}
+              >
+                {PIN_AWAY_GRACE_OPTIONS.map((o) => (
+                  <option key={o.ms} value={o.ms}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="text-xs text-mute">
+              Switch tabs or apps and come back within the away grace without the PIN. Longer than that, the server locks.
+            </p>
             {pinEnabled && (
               <label className="block space-y-1.5">
                 <span className="text-xs text-mute">Current PIN</span>

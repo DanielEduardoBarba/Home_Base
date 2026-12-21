@@ -15,6 +15,8 @@ import { assertNotLocked, FAIL_THRESHOLD, HttpError, lockoutStatus, recordFailur
 
 const APP_PIN_PATH = join(RUNTIME_DIR, "app_pin.json");
 const DEFAULT_IDLE_MS = 5 * 60 * 1000;
+export const DEFAULT_AWAY_GRACE_MS = 30_000;
+export const MAX_AWAY_GRACE_MS = 10 * 60_000;
 
 export type AppPinFile = {
   enabled: boolean;
@@ -22,7 +24,20 @@ export type AppPinFile = {
   hash: string;
   idleMs: number;
   locked: boolean;
+  /** How long a hidden tab may stay away before the server locks (0 = lock on hide). */
+  awayGraceMs: number;
+  /** Server clock when a page reported hidden; null while present. */
+  awayAt: number | null;
 };
+
+export function isValidAwayGraceMs(ms: unknown): ms is number {
+  return (
+    typeof ms === "number" &&
+    Number.isInteger(ms) &&
+    ms >= 0 &&
+    ms <= MAX_AWAY_GRACE_MS
+  );
+}
 
 function chmodPrivate(path: string): void {
   try {
@@ -39,6 +54,8 @@ function emptyPin(): AppPinFile {
     hash: "",
     idleMs: DEFAULT_IDLE_MS,
     locked: false,
+    awayGraceMs: DEFAULT_AWAY_GRACE_MS,
+    awayAt: null,
   };
 }
 
@@ -47,19 +64,48 @@ function loadPin(): AppPinFile {
   try {
     const raw = JSON.parse(readFileSync(APP_PIN_PATH, "utf8")) as Partial<AppPinFile>;
     const idle = Number(raw.idleMs);
+    const enabled = !!raw.enabled && !!raw.salt && !!raw.hash;
+    const locked = !!raw.locked && enabled;
+    const awayAt = Number(raw.awayAt);
     return {
-      enabled: !!raw.enabled && !!raw.salt && !!raw.hash,
+      enabled,
       salt: String(raw.salt || ""),
       hash: String(raw.hash || ""),
       idleMs:
         Number.isFinite(idle) && idle >= 60_000
           ? Math.min(idle, 60 * 60_000)
           : DEFAULT_IDLE_MS,
-      locked: !!raw.locked && !!raw.enabled && !!raw.salt && !!raw.hash,
+      locked,
+      awayGraceMs: isValidAwayGraceMs(raw.awayGraceMs)
+        ? raw.awayGraceMs
+        : DEFAULT_AWAY_GRACE_MS,
+      awayAt:
+        enabled && !locked && raw.awayAt != null && Number.isFinite(awayAt) && awayAt > 0
+          ? awayAt
+          : null,
     };
   } catch {
     return emptyPin();
   }
+}
+
+/**
+ * Server-side away deadline: once a hidden page has been gone longer than the
+ * grace, latch the lock so a later "present" cannot clear it. A server clock
+ * that moved backwards past awayAt fails closed.
+ */
+function applyAwayDeadline(data: AppPinFile, now: number): AppPinFile {
+  if (!data.enabled || data.locked || data.awayAt == null) return data;
+  if (now - data.awayAt >= data.awayGraceMs || now < data.awayAt) {
+    data.locked = true;
+    data.awayAt = null;
+    savePin(data);
+  }
+  return data;
+}
+
+function loadPinAt(now: number): AppPinFile {
+  return applyAwayDeadline(loadPin(), now);
 }
 
 function savePin(data: AppPinFile): void {
@@ -87,17 +133,19 @@ function safeEqualHex(a: string, b: string): boolean {
   }
 }
 
-export function appPinStatus(): {
+export function appPinStatus(now = Date.now()): {
   enabled: boolean;
   locked: boolean;
   idleMs: number;
+  awayGraceMs: number;
   lockout: ReturnType<typeof import("./auth").lockoutStatus>;
 } {
-  const data = loadPin();
+  const data = loadPinAt(now);
   return {
     enabled: data.enabled,
     locked: data.enabled && data.locked,
     idleMs: data.idleMs,
+    awayGraceMs: data.awayGraceMs,
     lockout: lockoutStatus(),
   };
 }
@@ -106,8 +154,8 @@ export function isAppPinEnabled(): boolean {
   return loadPin().enabled;
 }
 
-export function isAppPinLocked(): boolean {
-  const data = loadPin();
+export function isAppPinLocked(now = Date.now()): boolean {
+  const data = loadPinAt(now);
   return data.enabled && data.locked;
 }
 
@@ -118,12 +166,63 @@ export function setAppPinIdleMs(ms: number): { idleMs: number } {
   return { idleMs: data.idleMs };
 }
 
+/** Rejects (never clamps) out-of-range values: 0..MAX_AWAY_GRACE_MS whole ms. */
+export function setAppPinAwayGraceMs(ms: unknown): { awayGraceMs: number } {
+  if (!isValidAwayGraceMs(ms)) {
+    throw new HttpError(400, {
+      code: "bad_away_grace",
+      message: `Away grace must be a whole number of ms from 0 to ${MAX_AWAY_GRACE_MS}`,
+    });
+  }
+  const data = loadPin();
+  data.awayGraceMs = ms;
+  savePin(data);
+  return { awayGraceMs: data.awayGraceMs };
+}
+
+/**
+ * Page reported hidden (tab switch / blur while alive). Records the first
+ * away time only — repeat reports never extend the window. Grace 0 locks now.
+ */
+export function markAppPinAway(now = Date.now()): { locked: boolean } {
+  const data = loadPinAt(now);
+  if (!data.enabled) return { locked: false };
+  if (data.locked) return { locked: true };
+  if (data.awayGraceMs === 0) {
+    data.locked = true;
+    data.awayAt = null;
+    savePin(data);
+    return { locked: true };
+  }
+  if (data.awayAt == null) {
+    data.awayAt = now;
+    savePin(data);
+  }
+  return { locked: false };
+}
+
+/**
+ * A visible page is back. Inside the grace this clears the away record; past
+ * it the deadline has already latched the lock and only the PIN unlocks.
+ */
+export function markAppPinPresent(now = Date.now()): { locked: boolean } {
+  const data = loadPinAt(now);
+  if (!data.enabled) return { locked: false };
+  if (data.locked) return { locked: true };
+  if (data.awayAt != null) {
+    data.awayAt = null;
+    savePin(data);
+  }
+  return { locked: false };
+}
+
 export function lockAppPin(): { locked: boolean } {
   const data = loadPin();
   if (!data.enabled) {
     throw new HttpError(400, { code: "pin_disabled", message: "App PIN is not enabled" });
   }
   data.locked = true;
+  data.awayAt = null;
   savePin(data);
   return { locked: true };
 }
@@ -154,6 +253,7 @@ export function unlockAppPin(
   }
   const data = loadPin();
   data.locked = false;
+  data.awayAt = null;
   savePin(data);
   try {
     const { recordSecurityEvent } = require("./security_log") as typeof import("./security_log");
@@ -189,6 +289,8 @@ export function setAppPin(pin: string, currentPin?: string): { enabled: boolean 
     hash: hashPin(salt, pin),
     idleMs: data.idleMs || DEFAULT_IDLE_MS,
     locked: false,
+    awayGraceMs: data.awayGraceMs,
+    awayAt: null,
   });
   return { enabled: true };
 }
@@ -197,7 +299,8 @@ export function clearAppPin(currentPin: string): { enabled: boolean } {
   if (!verifyAppPin(currentPin)) {
     throw new HttpError(401, { code: "bad_pin", message: "Current PIN is incorrect" });
   }
-  savePin(emptyPin());
+  const { awayGraceMs } = loadPin();
+  savePin({ ...emptyPin(), awayGraceMs });
   return { enabled: false };
 }
 
@@ -224,6 +327,8 @@ export function importAppPin(opts: {
         ? Math.min(idle, 60 * 60_000)
         : DEFAULT_IDLE_MS,
     locked: true,
+    awayGraceMs: data.awayGraceMs,
+    awayAt: null,
   });
   return { enabled: true, imported: true };
 }

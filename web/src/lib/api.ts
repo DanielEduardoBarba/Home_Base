@@ -2088,9 +2088,22 @@ export const api = {
       enabled: boolean
       locked: boolean
       idleMs: number
+      awayGraceMs?: number
       lockout?: { locked: boolean; retryAfter: number; failCount: number; threshold?: number }
     }>('/api/app-pin/status'),
-  appPinLock: () => request<{ ok: boolean; locked: boolean }>('/api/app-pin/lock', { method: 'POST' }),
+  // keepalive: these fire from visibilitychange / pagehide / freeze, where a
+  // plain fetch can be cancelled. Unlike sendBeacon it still carries CSRF.
+  appPinLock: () =>
+    request<{ ok: boolean; locked: boolean }>('/api/app-pin/lock', { method: 'POST', keepalive: true }),
+  appPinAway: () =>
+    request<{ ok: boolean; locked: boolean }>('/api/app-pin/away', { method: 'POST', keepalive: true }),
+  appPinPresent: () =>
+    request<{ ok: boolean; locked: boolean }>('/api/app-pin/present', { method: 'POST' }),
+  appPinAwayGrace: (awayGraceMs: number) =>
+    request<{ ok: boolean; awayGraceMs: number }>('/api/app-pin/away-grace', {
+      method: 'POST',
+      body: JSON.stringify({ awayGraceMs }),
+    }),
   appPinUnlock: (pin: string) =>
     request<{ ok: boolean; locked: boolean }>('/api/app-pin/unlock', {
       method: 'POST',

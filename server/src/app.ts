@@ -9,7 +9,10 @@ import {
   clearAppPin,
   importAppPin,
   lockAppPin,
+  markAppPinAway,
+  markAppPinPresent,
   setAppPin,
+  setAppPinAwayGraceMs,
   setAppPinIdleMs,
   unlockAppPin,
 } from "./app_pin";
@@ -948,6 +951,29 @@ app.post("/api/app-pin/idle", async (c) => {
   await requireAuth(c);
   const body = z.object({ idleMs: z.number() }).parse(await readJson(c));
   return c.json({ ok: true, ...setAppPinIdleMs(body.idleMs) });
+});
+
+// Away grace: the server stamps the hide time and latches the lock once it
+// passes, so a throttled/frozen background tab cannot keep the gate open.
+// Plain requireAuth: a locked session can neither report away/present nor
+// change the grace.
+app.post("/api/app-pin/away", async (c) => {
+  assertSameOrigin(c);
+  await requireAuth(c);
+  return c.json({ ok: true, ...markAppPinAway() });
+});
+
+app.post("/api/app-pin/present", async (c) => {
+  assertSameOrigin(c);
+  await requireAuth(c);
+  return c.json({ ok: true, ...markAppPinPresent() });
+});
+
+app.post("/api/app-pin/away-grace", async (c) => {
+  assertSameOrigin(c);
+  await requireAuth(c);
+  const body = z.object({ awayGraceMs: z.unknown() }).parse(await readJson(c));
+  return c.json({ ok: true, ...setAppPinAwayGraceMs(body.awayGraceMs) });
 });
 
 app.post("/api/app-pin/import", async (c) => {

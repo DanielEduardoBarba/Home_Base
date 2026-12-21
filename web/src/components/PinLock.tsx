@@ -5,6 +5,13 @@ import { api } from '../lib/api'
 import { clearSession, hasSession } from '../lib/auth'
 import { formatWait, parseAuthError } from '../lib/authErrors'
 import {
+  DEFAULT_PIN_AWAY_GRACE_MS,
+  PIN_PRESENT_HEARTBEAT_MS,
+  normalizeAwayGraceMs,
+  pinPresentFailureLocks,
+  pinReturnDecision,
+} from '../lib/pinAwayGrace'
+import {
   clearPinLockHideGrace,
   isPinLockSuppressed,
   takePinLockHideSuppress,
@@ -55,18 +62,20 @@ export function PinLock({ children }: { children: ReactNode }) {
   const [retryAfter, setRetryAfter] = useState(0)
   const lastActive = useRef(Date.now())
   const idleMs = useRef(readPinIdleMs())
+  const awayGraceMs = useRef(DEFAULT_PIN_AWAY_GRACE_MS)
   const enabledRef = useRef(cached.enabled)
   const lockedRef = useRef(cached.locked)
 
   enabledRef.current = enabled
   lockedRef.current = locked
 
-  const applyStatus = useCallback((s: { enabled: boolean; locked: boolean; idleMs: number }) => {
+  const applyStatus = useCallback((s: { enabled: boolean; locked: boolean; idleMs: number; awayGraceMs?: number }) => {
     const nextLocked = s.enabled && s.locked
     setEnabled(s.enabled)
     setLocked(nextLocked)
     writeCachedGate(s.enabled, nextLocked)
     idleMs.current = s.idleMs
+    awayGraceMs.current = normalizeAwayGraceMs(s.awayGraceMs)
     writePinIdleMs(s.idleMs)
     if (!nextLocked) lastActive.current = Date.now()
   }, [])
@@ -221,6 +230,15 @@ export function PinLock({ children }: { children: ReactNode }) {
         }
       }, ms)
     }
+    // Away grace: the server stamps the hide and enforces the deadline itself
+    // (a hidden tab's timers are throttled or frozen). This client only reports
+    // away/present and never unlocks without the PIN.
+    let hiddenAt: number | null = null
+    let lastPresentAt = 0
+    const sendPresent = () => {
+      lastPresentAt = Date.now()
+      return api.appPinPresent()
+    }
     const onHideEvent = (opts: { pinLockNow: boolean }) => {
       // Port tile window.open: one-shot skip of the immediate hide; if the page
       // stays hidden past scheduleMs, lock as normal.
@@ -230,42 +248,98 @@ export function PinLock({ children }: { children: ReactNode }) {
         return
       }
       clearDelayedHideLock()
-      if (!lockedRef.current) lastActive.current = 0
-      if (opts.pinLockNow && enabledRef.current && !lockedRef.current) {
+      if (!enabledRef.current || lockedRef.current) return
+      if (opts.pinLockNow) {
+        lastActive.current = 0
         void api.appPinLock().catch(() => undefined)
+        return
       }
+      if (hiddenAt == null) hiddenAt = Date.now()
+      void api.appPinAway().catch(() => undefined)
     }
     const onVis = () => {
       if (document.visibilityState === 'hidden') {
-        // Visibility alone zeros idle clock; pagehide does server PIN lock.
+        // Tab switch / minimize: start the server-side away grace.
         onHideEvent({ pinLockNow: false })
       } else if (document.visibilityState === 'visible') {
         clearDelayedHideLock()
         clearPinLockHideGrace()
+        const awayStart = hiddenAt
+        hiddenAt = null
         if (lockedRef.current) return
         if (isPinLockSuppressed()) {
           markActive()
           return
         }
-        if (Date.now() - lastActive.current >= idleMs.current) lock()
-        else markActive()
+        const decision = pinReturnDecision({
+          now: Date.now(),
+          hiddenAt: awayStart,
+          lastActive: lastActive.current,
+          idleMs: idleMs.current,
+          awayGraceMs: awayGraceMs.current,
+        })
+        if (decision === 'lock') {
+          lock()
+          return
+        }
+        void sendPresent()
+          .then((r) => {
+            if (r.locked) lock()
+            else markActive()
+          })
+          .catch((err: { status?: number }) => {
+            // 423 already raised hb-pin-lock.
+            if (err?.status === 423) return
+            if (
+              pinPresentFailureLocks({
+                now: Date.now(),
+                hiddenAt: awayStart,
+                awayGraceMs: awayGraceMs.current,
+              })
+            ) {
+              lock()
+            }
+          })
       }
     }
     const onPageHide = () => {
       onHideEvent({ pinLockNow: true })
     }
+    // Page Lifecycle freeze: the tab may be discarded next, so lock now.
+    const onFreeze = () => {
+      if (!enabledRef.current || lockedRef.current) return
+      lastActive.current = 0
+      void api.appPinLock().catch(() => undefined)
+    }
     window.addEventListener('pointerdown', onPointer, true)
     window.addEventListener('keydown', onKey, true)
     document.addEventListener('visibilitychange', onVis)
+    document.addEventListener('freeze', onFreeze)
     window.addEventListener('pagehide', onPageHide)
     const tick = window.setInterval(() => {
       if (lockedRef.current) return
-      if (Date.now() - lastActive.current >= idleMs.current) lock()
+      if (Date.now() - lastActive.current >= idleMs.current) {
+        lock()
+        return
+      }
+      // Another Home Base tab's away report must not lock a tab still in use.
+      if (
+        document.visibilityState === 'visible' &&
+        awayGraceMs.current > 0 &&
+        Date.now() - lastPresentAt >= PIN_PRESENT_HEARTBEAT_MS
+      ) {
+        void sendPresent()
+          .then((r) => {
+            if (r.locked) lock()
+          })
+          .catch(() => undefined)
+      }
     }, 5_000)
     return () => {
       window.removeEventListener('pointerdown', onPointer, true)
       window.removeEventListener('keydown', onKey, true)
       document.removeEventListener('visibilitychange', onVis)
+      document.removeEventListener('freeze', onFreeze)
       window.removeEventListener('pagehide', onPageHide)
       window.clearInterval(tick)
       clearDelayedHideLock()
