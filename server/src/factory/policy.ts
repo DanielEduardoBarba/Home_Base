@@ -3,7 +3,7 @@
  * Pure function — the only place later phases ask "may this happen".
  */
 import { HttpError } from "../auth";
-import { isHomeBaseTarget, type Floor } from "./floors";
+import { isFloorPaused, isHomeBaseTarget, type Floor } from "./floors";
 import {
   DEVCON1_ENVIRONMENT_SCOPE,
   type FloorSettings,
@@ -166,6 +166,10 @@ export function evaluateFloorAction(
       reason: "a Floor may not target Home Base itself",
       scope,
     };
+  }
+
+  if (isFloorPaused(floor)) {
+    return { allowed: false, reason: "floor is paused", scope };
   }
 
   // productionDeploy is not a toggle — always gated; refuse on DevCon1 Floors.

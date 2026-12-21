@@ -3096,6 +3096,9 @@ export async function recursiveSpendGate(projectId: string, pass: "checklist" | 
     if (!isBotProjectId(projectId)) return "";
     const bot = findBotByProjectId(projectId);
     if (!bot) return "";
+    const { botRunBlockedReason } = await import("./bots");
+    const blocked = botRunBlockedReason(bot);
+    if (blocked) return blocked;
     return botPassGate(bot.id, { count: pass !== "worker" });
   } catch {
     return "";

@@ -76,6 +76,8 @@ export type FloorSettings = {
    * a supplied table must still sum to 100.
    */
   stageWeights?: Partial<Record<FloorStage, number>>;
+  /** Per-stage model ids. Missing or empty means the stage uses defaultModel. Presets never change it. */
+  stageModels?: Partial<Record<FloorStage, string>>;
 };
 
 /** Known boolean autonomy / gate toggles. */
@@ -170,8 +172,12 @@ const KNOWN_SETTING_KEYS = new Set<string>([
   "phase5SpendCap",
   "phase5RunCap",
   "maxTokensPerJob",
+  "stageModels",
   ...TOGGLE_KEYS,
 ]);
+
+const STAGE_NAMES = new Set<string>(Object.keys(DEFAULT_STAGE_WEIGHTS));
+const MODEL_ID_MAX = 200;
 
 function productDefaults(): FloorSettings {
   return {
@@ -311,6 +317,54 @@ export function validateSettings(settings: FloorSettings): void {
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1) {
       throw new HttpError(400, "maxTokensPerJob must be a positive integer");
     }
+  }
+  if (settings.stageModels != null) validateStageModelsShape(settings.stageModels);
+}
+
+/** Stage names and value shape only. Model ids are checked against the model list by assertKnownModels. */
+export function validateStageModelsShape(raw: unknown): void {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new HttpError(400, "stageModels must be an object");
+  }
+  for (const [stage, model] of Object.entries(raw as Record<string, unknown>)) {
+    if (!STAGE_NAMES.has(stage)) throw new HttpError(400, `stageModels: unknown stage ${stage}`);
+    if (typeof model !== "string" || !model.trim() || model.length > MODEL_ID_MAX) {
+      throw new HttpError(400, `stageModels.${stage} must be a model id`);
+    }
+  }
+}
+
+type ModelIdSource = () => Promise<string[]>;
+
+let modelIdsForTests: ModelIdSource | null = null;
+
+/** Test hook: replace the model list. Pass null to clear. */
+export function _setModelIdsForTests(fn: ModelIdSource | null): void {
+  modelIdsForTests = fn;
+}
+
+async function knownModelIds(): Promise<string[]> {
+  if (modelIdsForTests) return modelIdsForTests();
+  const { listModels } = await import("../cursor");
+  const listed = (await listModels()) as { models?: Array<{ id?: unknown }> };
+  return (listed.models ?? []).map((m) => String(m?.id || "").trim()).filter(Boolean);
+}
+
+/**
+ * Every non-auto model id must be in Home Base's model list, else 400.
+ * An unavailable list refuses non-auto ids rather than letting them through.
+ */
+export async function assertKnownModels(ids: string[]): Promise<void> {
+  const wanted = ids.map((id) => String(id || "").trim()).filter((id) => id && id.toLowerCase() !== "auto");
+  if (!wanted.length) return;
+  let known: Set<string>;
+  try {
+    known = new Set(await knownModelIds());
+  } catch {
+    throw new HttpError(400, "model list unavailable; only auto can be set right now");
+  }
+  for (const id of wanted) {
+    if (!known.has(id)) throw new HttpError(400, `unknown model: ${id}`);
   }
 }
 
@@ -460,6 +514,18 @@ export function applySettingsPatch(
       // Ignore attempts to widen scope on a DevCon1 Floor.
       continue;
     }
+    if (key === "stageModels") {
+      const oldM = nextSettings.stageModels;
+      const newM = rawVal == null ? undefined : (rawVal as FloorSettings["stageModels"]);
+      if (newM != null) validateStageModelsShape(newM);
+      const empty = !newM || Object.keys(newM).length === 0;
+      if (JSON.stringify(oldM ?? {}) === JSON.stringify(newM ?? {})) continue;
+      nextSettings = { ...nextSettings };
+      if (empty) delete nextSettings.stageModels;
+      else nextSettings.stageModels = { ...newM };
+      changes.push({ key, old: oldM ?? null, new: empty ? null : newM });
+      continue;
+    }
     if (key === "stageWeights") {
       const oldW = nextSettings.stageWeights;
       const newW = rawVal as FloorSettings["stageWeights"];
@@ -586,4 +652,152 @@ export function settingsForCreate(
   const settings = clampPhase1Limits(out as FloorSettings).settings;
   validateSettings(settings);
   return scrubSettings(settings) as FloorSettings;
+}
+
+/** Quality and speed settings a preset (or the preset route) may change. Nothing else. */
+export const PRESET_ALLOWED_KEYS = [
+  "defaultModel",
+  "auditorEnabled",
+  "auditorRetries",
+  "recursiveMaxRounds",
+  "codeQualityEnabled",
+  "finalProvingEnabled",
+  "maxTokensPerJob",
+] as const;
+
+export type PresetAllowedKey = (typeof PRESET_ALLOWED_KEYS)[number];
+
+export type FloorPresetName = "careful" | "balanced" | "fast";
+
+export type FloorPreset = {
+  name: FloorPresetName;
+  label: string;
+  description: string;
+  values: Pick<
+    FloorSettings,
+    "auditorEnabled" | "auditorRetries" | "recursiveMaxRounds" | "codeQualityEnabled" | "finalProvingEnabled"
+  >;
+};
+
+export const FLOOR_PRESETS: readonly FloorPreset[] = [
+  {
+    name: "careful",
+    label: "Careful",
+    description: "Auditor checks every claim, more retries and review rounds, final proving on. Slower, fewer surprises.",
+    values: {
+      auditorEnabled: true,
+      auditorRetries: 3,
+      recursiveMaxRounds: 5,
+      codeQualityEnabled: true,
+      finalProvingEnabled: true,
+    },
+  },
+  {
+    name: "balanced",
+    label: "Balanced",
+    description: "Today's defaults: code-quality check on, auditor and final proving off.",
+    values: {
+      auditorEnabled: false,
+      auditorRetries: 2,
+      recursiveMaxRounds: 3,
+      codeQualityEnabled: true,
+      finalProvingEnabled: false,
+    },
+  },
+  {
+    name: "fast",
+    label: "Fast",
+    description: "One review round and one retry. Code-quality check stays on.",
+    values: {
+      auditorEnabled: false,
+      auditorRetries: 1,
+      recursiveMaxRounds: 1,
+      codeQualityEnabled: true,
+      finalProvingEnabled: false,
+    },
+  },
+];
+
+/** Which preset the saved settings match, or "custom". Reading never writes. */
+export function matchFloorPreset(settings: Partial<FloorSettings> | null | undefined): FloorPresetName | "custom" {
+  const s = settings || {};
+  for (const preset of FLOOR_PRESETS) {
+    const v = preset.values as Record<string, unknown>;
+    if (Object.keys(v).every((k) => (s as Record<string, unknown>)[k] === v[k])) return preset.name;
+  }
+  return "custom";
+}
+
+export type PresetRequest = {
+  preset?: unknown;
+  model?: unknown;
+  settings?: unknown;
+};
+
+export type PresetChange = { key: PresetAllowedKey; old: unknown; new: unknown };
+
+/**
+ * Build the patch for the preset route. Only PRESET_ALLOWED_KEYS can appear;
+ * any other key (top-level or in settings) is a 400. Guard switches and
+ * stageModels are therefore never touched.
+ */
+export function presetPatch(body: Record<string, unknown>): Partial<Pick<FloorSettings, PresetAllowedKey>> {
+  for (const key of Object.keys(body)) {
+    if (key !== "preset" && key !== "model" && key !== "settings") {
+      throw new HttpError(400, `preset route does not accept ${key}`);
+    }
+  }
+  const patch: Record<string, unknown> = {};
+  if (body.preset != null) {
+    const name = String(body.preset).trim().toLowerCase();
+    const preset = FLOOR_PRESETS.find((p) => p.name === name);
+    if (!preset) throw new HttpError(400, "preset must be careful, balanced, or fast");
+    Object.assign(patch, preset.values);
+  }
+  if (body.model != null) {
+    const model = String(body.model).trim();
+    if (!model || model.length > MODEL_ID_MAX) throw new HttpError(400, "model must be a model id or auto");
+    patch.defaultModel = model.toLowerCase() === "auto" ? "auto" : model;
+  }
+  if (body.settings != null) {
+    if (typeof body.settings !== "object" || Array.isArray(body.settings)) {
+      throw new HttpError(400, "settings must be an object");
+    }
+    for (const [key, val] of Object.entries(body.settings as Record<string, unknown>)) {
+      if (!(PRESET_ALLOWED_KEYS as readonly string[]).includes(key)) {
+        throw new HttpError(400, `preset route does not accept ${key}`);
+      }
+      patch[key] = val;
+    }
+  }
+  if (Object.keys(patch).length === 0) {
+    throw new HttpError(400, "preset, model, or settings required");
+  }
+  return patch as Partial<Pick<FloorSettings, PresetAllowedKey>>;
+}
+
+/** Apply a preset patch through the normal human-only settings path and report what changed. */
+export async function applyFloorPreset(
+  idOrSlug: string,
+  body: Record<string, unknown>,
+  opts: { actor: Actor },
+): Promise<{ floor: Floor; changes: PresetChange[]; preset: FloorPresetName | "custom" }> {
+  const actor = opts.actor;
+  if (!actor || actor.type !== "human" || !String(actor.id || "").trim() || actor.id === "mcp") {
+    throw new HttpError(403, "only a human session can change Floor settings");
+  }
+  const patch = presetPatch(body);
+  if (patch.defaultModel) await assertKnownModels([patch.defaultModel]);
+  const before = getFloor(idOrSlug);
+  if (!before) throw new HttpError(404, "floor not found");
+  const oldSettings = before.settings as Record<string, unknown>;
+  const floor = applySettingsPatch(idOrSlug, patch, { actor });
+  const newSettings = floor.settings as Record<string, unknown>;
+  const changes: PresetChange[] = [];
+  for (const key of PRESET_ALLOWED_KEYS) {
+    if (oldSettings[key] !== newSettings[key]) {
+      changes.push({ key, old: oldSettings[key] ?? null, new: newSettings[key] ?? null });
+    }
+  }
+  return { floor, changes, preset: matchFloorPreset(floor.settings) };
 }

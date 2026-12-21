@@ -17,7 +17,9 @@ import {
   archiveFloor,
   getFloor,
   listFloors,
+  pauseFloor,
   restoreFloor,
+  resumeFloor,
   _replaceFloorRecord,
   type Actor,
   type Floor,
@@ -29,6 +31,7 @@ import {
   createFactoryFloor,
   hasUsageOverride,
   isUsageStartGated,
+  pendingGatesFor,
   startFactoryFloor,
   type DanGate,
 } from "./lifecycle";
@@ -44,8 +47,17 @@ import { evaluateFloorAction } from "./policy";
 import { recordAuditorClaim, registerItemsFromAuditor } from "./auditor";
 import { inspectClaimsLedger, readClaims } from "./claims";
 import { failItem, getProgress, registerItems, reopenItem, verifyItem } from "./progress";
-import { applySettingsPatch, type SettingsPatch } from "./settings";
-import { recordSignoff } from "./signoffs";
+import {
+  FLOOR_PRESETS,
+  PRESET_ALLOWED_KEYS,
+  applyFloorPreset,
+  applySettingsPatch,
+  assertKnownModels,
+  matchFloorPreset,
+  type SettingsPatch,
+} from "./settings";
+import { evaluateStageGate, recordSignoff } from "./signoffs";
+import { scrubData } from "./scrub";
 import { registerFactoryPhase4Routes } from "./phase4_routes";
 import { registerFactoryPhase5Routes } from "../factory_phase5_routes";
 import { registerFactorySecretRoutes } from "./secrets_routes";
@@ -181,8 +193,14 @@ async function floorView(floor: Floor) {
   }));
   // Same gate as start (UNKNOWN / stale / at-or-over line); no forced refresh on GET.
   const usageStartGated = await isUsageStartGated({ force: false });
+  const stageGate = evaluateStageGate(floor);
+  const missingDiamond = (stageGate.missing ?? []).filter((m) => m === "diamond1" || m === "diamond2");
+  const pendingGates = scrubData(pendingGatesFor(floor, { usageStartGated, missingDiamond }));
   return {
     floor,
+    paused: Boolean(floor.paused),
+    pendingGates,
+    preset: matchFloorPreset(floor.settings),
     team,
     spend: floorSpend(floor.id),
     jobUsage: floorJobUsage(floor.id),
@@ -380,6 +398,7 @@ export function registerFactoryRoutes(app: Hono): void {
         ? { workspaceRemoteUrl: String(body.workspaceRemoteUrl) }
         : {}),
       ...(body.workspaceName ? { workspaceName: String(body.workspaceName) } : {}),
+      ...(body.wantToSee != null ? { wantToSee: String(body.wantToSee) } : {}),
     });
     return c.json({
       floor,
@@ -438,6 +457,24 @@ export function registerFactoryRoutes(app: Hono): void {
     return c.json({ floor });
   });
 
+  app.post("/api/factory/floors/:id/pause", async (c) => {
+    const human = await mutationActor(c);
+    const floor = pauseFloor(c.req.param("id"), plainHuman(human));
+    return c.json({ floor, paused: true });
+  });
+
+  app.post("/api/factory/floors/:id/resume", async (c) => {
+    const human = await mutationActor(c);
+    const floor = resumeFloor(c.req.param("id"), plainHuman(human));
+    return c.json({ floor, paused: false });
+  });
+
+  app.post("/api/factory/floors/:id/preset", async (c) => {
+    const human = await mutationActor(c);
+    const body = await readBody(c);
+    return c.json(await applyFloorPreset(c.req.param("id"), body, { actor: plainHuman(human) }));
+  });
+
   app.get("/api/factory/floors/:id/settings", async (c) => {
     await humanActor(c);
     const floor = requireFloor(c.req.param("id"));
@@ -447,6 +484,9 @@ export function registerFactoryRoutes(app: Hono): void {
       isDevcon1Instance: isDevcon1Instance(),
       settings: floor.settings,
       spendCap: floor.spendCap ?? null,
+      preset: matchFloorPreset(floor.settings),
+      presets: FLOOR_PRESETS,
+      presetKeys: PRESET_ALLOWED_KEYS,
     });
   });
 
@@ -458,6 +498,9 @@ export function registerFactoryRoutes(app: Hono): void {
       Object.assign(patch, body.settings);
     }
     if (typeof body.isDevcon1 === "boolean") patch.isDevcon1 = body.isDevcon1;
+    if (patch.stageModels && typeof patch.stageModels === "object" && !Array.isArray(patch.stageModels)) {
+      await assertKnownModels(Object.values(patch.stageModels).map((m) => String(m ?? "")));
+    }
     const confirmation = String(body.confirmation || "").trim();
     const floor = applySettingsPatch(c.req.param("id"), patch, {
       actor: plainHuman(human),

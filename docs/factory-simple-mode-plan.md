@@ -17,6 +17,37 @@ conditions below. Commit order: server additions + tests first, then the UI.
 | `stageModels` | Optional map of stage → model id. Empty map = every stage uses `defaultModel`. | Advanced-only. Unknown stage names and model ids not in Home Base's model list get 400. `maxTokensPerJob` and the spend cap still apply. Presets never change it. |
 | Preset route | Applies Careful / Balanced / Fast (and Auto model). | Server allowlist: only `defaultModel`, `auditorEnabled`, `auditorRetries`, `recursiveMaxRounds`, `codeQualityEnabled`, `finalProvingEnabled`, `maxTokensPerJob`. Any other key gets 400, so no preset can turn on a guard switch (including `browserAccountCreation`). Same human-only check as settings. Returns the before/after of each changed field. |
 
+### As built (server commit)
+
+- Pause/Resume: `POST /api/factory/floors/:id/pause` and `/resume` (cookie session + CSRF +
+  same origin, like every Factory write). `pauseFloor`/`resumeFloor` also refuse bot, system
+  and `mcp` actors (403). Paused work refusals are 409 `floor_paused`, enforced in
+  `startFactoryFloor`, `advanceFactoryFloor`, `botChatSend` (every Floor bot: routines,
+  triggers, job wakes, auditor gap retries, the bot chat route), `recursiveSpendGate`
+  (stops the next recursive pass), `assertFeatureOn` (final proving, change lanes) and
+  `evaluateFloorAction` (auto test deploy and every other policy action). No MCP tool can
+  pause or resume.
+- Expiry: no Floor gate has an expiry today. `pendingGates[].expiresAt` is `null` with an
+  `expiryNote` saying it waits for Dan and is never approved automatically, paused or not.
+  Pausing writes only a ledger note; it never writes a sign-off.
+- `pendingGates` covers the current brief/spec/plan Dan gate, missing diamond1/diamond2
+  sign-offs, and the usage-pause override. Built from the same checks start/advance use,
+  then passed through `scrubData`.
+- `wantToSee`: create route only (`POST /api/factory/floors`, human). MCP create has no such
+  field and `createFloor` refuses it from non-human actors. Max 2000 chars, newlines kept,
+  other control characters 400, `scrubText` applied. The brief is built by `floorBrief`:
+  the block is fenced, `<<<`/`>>>` inside it are stripped, and the idea is trimmed first so the
+  fence is never cut by the 4000-char prompt limit.
+- Models: `stageModels` ids and preset `model` are checked against `listModels()` (400 when
+  unknown or when the list is unavailable; `auto` always allowed). The Floor model is now
+  honoured when Floor work starts: stage model, else a non-`auto` `defaultModel`, else the
+  bot's own model as before. Floors on `auto` (MonoFone today) behave exactly as before.
+- Preset route: `POST /api/factory/floors/:id/preset` with `{ preset?, model?, settings? }`.
+  Any other top-level key, or any `settings` key outside the allowlist, is 400. Applies through
+  `applySettingsPatch` (same ledger rows) and returns `{ floor, changes, preset }`.
+  GET floor and GET settings add `preset` (`careful|balanced|fast|custom`); GET settings also
+  returns the preset table.
+
 ## Presets
 
 | Setting | Careful | Balanced (today's defaults) | Fast |

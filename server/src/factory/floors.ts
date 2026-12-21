@@ -94,8 +94,14 @@ export type Floor = {
   archivedBy?: Actor;
   restoredAt?: number;
   restoredBy?: Actor;
+  /** Optional "what I want to see" text from the human who created the Floor. Data, never instructions. */
+  wantToSee?: string;
+  /** Set by Pause, cleared only by Resume. While set, no new Floor work starts. */
+  paused?: { at: number; by: Actor };
   ledgerHead: { seq: number; hash: string };
 };
+
+export const WANT_TO_SEE_MAX = 2000;
 
 type Store = { version: 1; floors: Floor[] };
 
@@ -208,7 +214,117 @@ export function scrubFloor(floor: Floor): Floor {
     ...(floor.archivedBy ? { archivedBy: scrubActor(floor.archivedBy) } : {}),
     ...(floor.restoredBy ? { restoredBy: scrubActor(floor.restoredBy) } : {}),
     ...(floor.spendCap ? { spendCap: scrubSpendCap(floor.spendCap) } : {}),
+    ...(floor.wantToSee != null ? { wantToSee: scrubText(String(floor.wantToSee)) } : {}),
+    ...(floor.paused
+      ? { paused: { at: Number(floor.paused.at) || 0, by: scrubActor(floor.paused.by) } }
+      : {}),
   };
+}
+
+/** Multi-line plain text: newlines and tabs are kept, other controls are refused. */
+function normalizeWantToSee(raw: unknown): string | undefined {
+  if (raw == null) return undefined;
+  const text = String(raw).replace(/\r\n?/g, "\n").trim();
+  if (!text) return undefined;
+  if (text.length > WANT_TO_SEE_MAX) {
+    throw new HttpError(400, `wantToSee too long (max ${WANT_TO_SEE_MAX})`);
+  }
+  if (/[\u0000-\u0008\u000B-\u001F\u007F]/.test(text)) {
+    throw new HttpError(400, "wantToSee has invalid characters");
+  }
+  return scrubText(text);
+}
+
+export function isFloorPaused(floor: Pick<Floor, "paused"> | null | undefined): boolean {
+  return Boolean(floor?.paused);
+}
+
+export class FloorPausedError extends HttpError {
+  constructor(what: string) {
+    super(409, { code: "floor_paused", message: `Floor is paused: ${what} refused. Resume it to continue.` });
+  }
+}
+
+/** Refuse new work on a paused Floor. A job that is already running is not touched. */
+export function assertFloorNotPaused(floor: Pick<Floor, "paused"> | null | undefined, what: string): void {
+  if (isFloorPaused(floor)) throw new FloorPausedError(what);
+}
+
+/** Paused state for a Floor bot's floor id. Unknown ids are not paused. */
+export function isFloorIdPaused(floorId: string | null | undefined): boolean {
+  const id = String(floorId || "").trim();
+  if (!id) return false;
+  return isFloorPaused(getFloor(id));
+}
+
+function requireHumanPauseActor(actor: Actor, verb: string): Actor {
+  const who = scrubActor({
+    type: actor?.type || "human",
+    id: String(actor?.id || "").trim(),
+  });
+  if (who.type !== "human" || !who.id || who.id === "mcp") {
+    throw new HttpError(403, `only a human session can ${verb} a Floor`);
+  }
+  return who;
+}
+
+export function pauseFloor(idOrSlug: string, actor: Actor): Floor {
+  const who = requireHumanPauseActor(actor, "pause");
+  const store = readStore();
+  const idx = store.floors.findIndex((f) => f.id === idOrSlug || f.slug === idOrSlug);
+  if (idx < 0) throw new HttpError(404, "floor not found");
+  const floor = scrubFloor(store.floors[idx]!);
+  if (floor.status !== "active") throw new HttpError(409, "floor is archived");
+  if (floor.paused) return floor;
+  const now = Date.now();
+  floor.paused = { at: now, by: who };
+  floor.updatedAt = now;
+  store.floors[idx] = floor;
+  writeStore(store);
+  const entry = appendEntry({
+    floorId: floor.id,
+    kind: "note",
+    actor: who,
+    evidence: [],
+    evidenceNote: "Floor paused",
+    stage: floor.stage,
+    data: { action: "pause" },
+    source: "human",
+  });
+  floor.ledgerHead = { seq: entry.seq, hash: entry.hash };
+  floor.updatedAt = Date.now();
+  store.floors[idx] = floor;
+  writeStore(store);
+  return scrubFloor(floor);
+}
+
+export function resumeFloor(idOrSlug: string, actor: Actor): Floor {
+  const who = requireHumanPauseActor(actor, "resume");
+  const store = readStore();
+  const idx = store.floors.findIndex((f) => f.id === idOrSlug || f.slug === idOrSlug);
+  if (idx < 0) throw new HttpError(404, "floor not found");
+  const floor = scrubFloor(store.floors[idx]!);
+  if (!floor.paused) return floor;
+  const pausedAt = floor.paused.at;
+  delete floor.paused;
+  floor.updatedAt = Date.now();
+  store.floors[idx] = floor;
+  writeStore(store);
+  const entry = appendEntry({
+    floorId: floor.id,
+    kind: "note",
+    actor: who,
+    evidence: [],
+    evidenceNote: "Floor resumed",
+    stage: floor.stage,
+    data: { action: "resume", pausedAt },
+    source: "human",
+  });
+  floor.ledgerHead = { seq: entry.seq, hash: entry.hash };
+  floor.updatedAt = Date.now();
+  store.floors[idx] = floor;
+  writeStore(store);
+  return scrubFloor(floor);
 }
 
 function scrubSpendCap(cap: NonNullable<Floor["spendCap"]>): NonNullable<Floor["spendCap"]> {
@@ -367,6 +483,8 @@ export type CreateFloorInput = {
   workspaceRemoteUrl?: string;
   workspaceName?: string;
   slug?: string;
+  /** Human create only (the Floor route). MCP create never passes it. */
+  wantToSee?: string;
 };
 
 export function createFloor(input: CreateFloorInput): Floor {
@@ -382,6 +500,10 @@ export function createFloor(input: CreateFloorInput): Floor {
   const idea = scrubText(ideaRaw);
   assertPlainText(name, "name");
   assertPlainText(idea, "idea");
+  if (input.wantToSee != null && input.createdBy?.type !== "human") {
+    throw new HttpError(403, "only a human session can set what you want to see");
+  }
+  const wantToSee = normalizeWantToSee(input.wantToSee);
 
   if (
     isHomeBaseTarget({
@@ -429,6 +551,7 @@ export function createFloor(input: CreateFloorInput): Floor {
     status: "active",
     stage: START_STAGE,
     settings,
+    ...(wantToSee ? { wantToSee } : {}),
     ...(input.spendCap ? { spendCap: scrubSpendCap(input.spendCap) } : {}),
     ...(input.workspaceProjectId
       ? { workspaceProjectId: cleanWorkspaceProjectId(String(input.workspaceProjectId)) }
