@@ -455,7 +455,16 @@ export function botToolStallMs(): number {
   return 60 * 60_000;
 }
 
-/** True when a bot run has been quiet past its limit (longer while a tool call is running). */
+/** How long a bot run may stay quiet: longer while a tool call is running. */
+export function botRunIdleLimitMs(opts: {
+  stallMs: number;
+  toolsInFlight: number;
+  toolStallMs: number;
+}): number {
+  return opts.toolsInFlight > 0 ? Math.max(opts.stallMs, opts.toolStallMs) : opts.stallMs;
+}
+
+/** True when a bot run has been quiet past its limit (see botRunIdleLimitMs). */
 export function botRunIdleTooLong(opts: {
   now: number;
   lastActivityAt: number;
@@ -463,8 +472,7 @@ export function botRunIdleTooLong(opts: {
   toolsInFlight: number;
   toolStallMs: number;
 }): boolean {
-  const limit = opts.toolsInFlight > 0 ? Math.max(opts.stallMs, opts.toolStallMs) : opts.stallMs;
-  return opts.now - opts.lastActivityAt >= limit;
+  return opts.now - opts.lastActivityAt >= botRunIdleLimitMs(opts);
 }
 
 /** Tracks which tool calls of a run have started and not yet completed. */
@@ -4527,6 +4535,7 @@ async function startRun(
   const stallMs = botStallMs(projectId);
   const toolStallMs = botToolStallMs();
   const toolsInFlight = new Set<string>();
+  let stalledLimitMs = stallMs;
   const stallTimer =
     stallMs > 0
       ? setInterval(
@@ -4544,9 +4553,15 @@ async function startRun(
               return;
             }
             stalled = true;
+            stalledLimitMs = botRunIdleLimitMs({
+              stallMs,
+              toolsInFlight: toolsInFlight.size,
+              toolStallMs,
+            });
             appendTrace(
               "warn",
-              `bot run ${key} had no activity for ${Math.round(stallMs / 1000)}s — stopping`,
+              `bot run ${key} had no activity for ${Math.round(stalledLimitMs / 1000)}s ` +
+                `(${toolsInFlight.size} tool call(s) running) — stopping`,
               "cursor",
             );
             ac.abort();
@@ -5222,12 +5237,12 @@ async function startRun(
       }
       jobRunFailure = new Error(detail);
     } else if (stalled) {
-      const mins = Math.max(1, Math.round(stallMs / 60_000));
+      const mins = Math.max(1, Math.round(stalledLimitMs / 60_000));
       const info = classifyAgentError(
         {
           hbSource: "timeout",
           hbTimer: "bot inactivity timer",
-          hbLimitMs: stallMs,
+          hbLimitMs: stalledLimitMs,
           hbReason:
             `Stopped after ${mins} min with no activity so this chat does not hang. ` +
             `Send a message to pick it back up.`,
