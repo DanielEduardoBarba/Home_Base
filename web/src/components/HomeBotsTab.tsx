@@ -34,6 +34,7 @@ import type {
 } from '../lib/types'
 import { ConsoleIcon } from './ConsoleIcon'
 import { HomeIconButton } from './HomeGlyph'
+import { LoadState } from './LoadState'
 import { BotConnectorsPanel } from './bots/BotConnectorsPanel'
 import { BotTriggersPanel } from './bots/BotTriggersPanel'
 import { BotWorkersPanel } from './bots/BotWorkersPanel'
@@ -254,6 +255,7 @@ export function HomeBotsTab({
   const [showHidden, setShowHidden] = useState(false)
   const [selection, setSelection] = useState<Selection>(() => readStoredSelection())
   const [selectionReady, setSelectionReady] = useState(false)
+  const [rosterError, setRosterError] = useState('')
   const [drawer, setDrawer] = useState<Drawer>('none')
   const [profileSection, setProfileSection] = useState<ProfileSection>('overview')
   const [workspaceCopied, setWorkspaceCopied] = useState(false)
@@ -514,14 +516,19 @@ export function HomeBotsTab({
       setBotsDefaultModel(r.defaultModel || 'auto')
       setPrimaryBotId(r.primaryBotId || null)
       setHiddenCount(r.hiddenCount || 0)
-      setError('')
+      setRosterError('')
       setSelectionReady(true)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setRosterError(e instanceof Error ? e.message : String(e))
     }
   }, [showHidden])
 
   useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const retryRoster = useCallback(() => {
+    setRosterError('')
     void refresh()
   }, [refresh])
 
@@ -1425,24 +1432,34 @@ export function HomeBotsTab({
           <div className="hb-bots-sidebar-scroll">
             {sections.map((s) => renderSectionBlock(s.id, s.name))}
             {renderSectionBlock(null, sections.length ? 'Everyone else' : 'Your bots')}
-            {!bots.length && !groups.length ? (
-              <div className="hb-bots-empty">
-                {narrow && <RosterDrawing />}
-                <h2>No bots yet</h2>
-                <p className="hb-bots-empty-hint">
-                  Each bot has its own memory and a workspace under <code>{root || '~/BOT_WORKSPACES'}</code>.
-                </p>
-                {narrow && (
-                  <button type="button" className="hb-btn hb-btn-primary" onClick={openCreateBot} title="New bot">
-                    <ConsoleIcon name="add" /> New bot
-                  </button>
-                )}
-              </div>
-            ) : query &&
+            <LoadState
+              loaded={selectionReady}
+              error={rosterError}
+              isEmpty={!bots.length && !groups.length}
+              label="Loading your bots…"
+              errorTitle="Couldn’t load your bots."
+              onRetry={retryRoster}
+              empty={
+                <div className="hb-bots-empty">
+                  {narrow && <RosterDrawing />}
+                  <h2>No bots yet</h2>
+                  <p className="hb-bots-empty-hint">
+                    Each bot has its own memory and a workspace under <code>{root || '~/BOT_WORKSPACES'}</code>.
+                  </p>
+                  {narrow && (
+                    <button type="button" className="hb-btn hb-btn-primary" onClick={openCreateBot} title="New bot">
+                      <ConsoleIcon name="add" /> New bot
+                    </button>
+                  )}
+                </div>
+              }
+            >
+              {query &&
               !bots.some((b) => matchesSearch(`${b.name} ${b.label || ''}`)) &&
               !groups.some((g) => matchesSearch(g.name)) ? (
-              <p className="hb-bots-empty-hint" role="status">No bot or room matches “{search.trim()}”.</p>
-            ) : null}
+                <p className="hb-bots-empty-hint" role="status">No bot or room matches “{search.trim()}”.</p>
+              ) : null}
+            </LoadState>
           </div>
           {hiddenCount > 0 || showHidden ? (
             <div className="hb-bots-sidebar-foot">
@@ -1545,7 +1562,7 @@ export function HomeBotsTab({
                 }
               />
             </div>
-          ) : !narrow ? (
+          ) : !narrow && selectionReady ? (
             <div className="hb-bots-placeholder">
               <RosterDrawing />
               <h2>{bots.length || groups.length ? 'Pick a bot or a room' : 'Meet your first bot'}</h2>
