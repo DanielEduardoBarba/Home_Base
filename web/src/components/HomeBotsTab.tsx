@@ -32,6 +32,7 @@ import type {
   BotsSettings,
   Project,
 } from '../lib/types'
+import { BotsSettings as BotsSettingsPanel } from './BotsSettings'
 import { ConsoleIcon } from './ConsoleIcon'
 import { HomeIconButton } from './HomeGlyph'
 import { BotConnectorsPanel } from './bots/BotConnectorsPanel'
@@ -177,7 +178,7 @@ type Selection =
   | { kind: 'bot'; botId: string }
   | { kind: 'group'; groupId: string }
 
-type Drawer = 'none' | 'create' | 'group' | 'section' | 'profile'
+type Drawer = 'none' | 'create' | 'group' | 'section' | 'profile' | 'settings'
 /** Grok-style profile panes — one stable sheet; switch via dropdown (not bottom buttons). */
 type ProfileSection =
   | 'overview'
@@ -1140,6 +1141,12 @@ export function HomeBotsTab({
     setNewForm('')
   }
 
+  const openSettings = () => {
+    setCreateMenuOpen(false)
+    setRowMenu(null)
+    setDrawer('settings')
+  }
+
   const selectedParticipants = useMemo(() => {
     const asParticipant = (b: BotProfile) => ({
       id: b.id,
@@ -1282,7 +1289,9 @@ export function HomeBotsTab({
           ? 'New group'
           : drawer === 'section'
             ? 'New section'
-            : ''
+            : drawer === 'settings'
+              ? 'Bots settings'
+              : ''
 
   const mobileChat = narrow && mobileScene === 'chat' && (selectedBot || selectedGroup)
   const rootClass = [
@@ -1309,6 +1318,15 @@ export function HomeBotsTab({
           ) : null}
         </div>
         <div className="hb-bots-topbar-actions">
+          <button
+            type="button"
+            className="hb-btn"
+            title="Collaboration, reasoning depth and the default model"
+            aria-label="Bots settings"
+            onClick={openSettings}
+          >
+            <ConsoleIcon name="settings" /> Settings
+          </button>
           <div className={`hb-bots-menu${createMenuOpen ? ' is-open' : ''}`}>
             <button
               type="button"
@@ -1579,7 +1597,7 @@ export function HomeBotsTab({
             onOpenProfile={(botId, section) => openBotProfile(botId, section || 'overview')}
             onSetLead={selectedGroup ? (botId) => setGroupLead(selectedGroup, botId) : undefined}
             onRenameGroup={selectedGroup ? (name) => renameGroup(selectedGroup, name) : undefined}
-            onGoSettings={onGoArea ? () => onGoArea('settings') : undefined}
+            onOpenSettings={openSettings}
             onClose={toggleDetails}
           />
         ) : null}
@@ -2526,6 +2544,8 @@ export function HomeBotsTab({
                   </button>
                 </>
               ) : null}
+
+              {drawer === 'settings' ? <BotsSettingsPanel onSaved={setBotsSettings} /> : null}
 
               {drawer === 'section' ? (
                 <>

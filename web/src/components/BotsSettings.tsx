@@ -109,8 +109,8 @@ function LevelDial({
 export const VERIFY_FROM_DEPTH3_LABEL =
   'Double-check finished work from depth 3 up (normally only at depth 5). Each substantive turn gets one more pass, so it uses more AI.'
 
-export function BotsSettings() {
-  const [saved, setSaved] = useState<BotsSettingsDto | null>(null)
+export function BotsSettings({ onSaved }: { onSaved?: (settings: BotsSettingsDto) => void } = {}) {
+  const [saved, setSavedState] = useState<BotsSettingsDto | null>(null)
   const [defaultModel, setDefaultModel] = useState('auto')
   const [collabLevel, setCollabLevel] = useState(3)
   const [reasoningDepth, setReasoningDepth] = useState(3)
@@ -119,11 +119,16 @@ export function BotsSettings() {
   const [err, setErr] = useState('')
   const [msg, setMsg] = useState('')
 
+  function setSaved(r: BotsSettingsDto) {
+    setSavedState(r)
+    onSaved?.(r)
+  }
+
   useEffect(() => {
     void api
       .botsSettings()
       .then((r) => {
-        setSaved(r)
+        setSavedState(r)
         setDefaultModel(r.defaultModel || 'auto')
         setCollabLevel(r.collabLevel || 3)
         setReasoningDepth(r.reasoningDepth || 3)
