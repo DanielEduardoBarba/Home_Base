@@ -139,7 +139,20 @@ import {
   setFormaEnabled,
   startFormaInstall,
 } from "./forma";
-import { listDir, readFile, writeFile } from "./files";
+import { basename, dirname } from "node:path";
+import {
+  attachmentDisposition,
+  createEntry,
+  deleteEntry,
+  listDir,
+  MAX_UPLOAD_BYTES,
+  readFile,
+  renameEntry,
+  resolveDownload,
+  skippedDirNames,
+  uploadFile,
+  writeFile,
+} from "./files";
 import { logInfo } from "./console_log";
 import { formatGeo, geoCached, normalizeIp, warmGeo } from "./geo";
 import { evaluateLocalSeatPasswordBypass } from "./local_seat";
@@ -2274,6 +2287,145 @@ app.put("/api/projects/:projectId/fs/write", async (c) => {
   } catch (e) {
     throw new HttpError(400, e instanceof Error ? e.message : String(e));
   }
+});
+
+/** Map files.ts error codes to HTTP statuses with readable messages. */
+function fsMutationError(e: unknown, path: string): HttpError {
+  const msg = e instanceof Error ? e.message : String(e);
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  if (msg === "not_found" || code === "ENOENT") return new HttpError(404, `Not found: ${path}`);
+  if (msg === "exists" || code === "EEXIST") {
+    return new HttpError(409, { code: "exists", message: `Already exists: ${path}` });
+  }
+  if (msg === "not_empty" || code === "ENOTEMPTY") {
+    return new HttpError(409, { code: "not_empty", message: `Folder is not empty: ${path}` });
+  }
+  if (msg === "too_large") {
+    return new HttpError(413, `File too large (max ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB)`);
+  }
+  if (msg === "is_dir") return new HttpError(409, `A folder already uses that name: ${path}`);
+  if (code === "EACCES" || code === "EPERM" || /permission denied/i.test(msg)) {
+    return new HttpError(403, `Permission denied — Home Base can't change ${path}`);
+  }
+  if (/escapes|protected|project root/i.test(msg)) return new HttpError(403, msg);
+  return new HttpError(400, msg);
+}
+
+function fsProject(c: import("hono").Context) {
+  const p = loadProjects().get(c.req.param("projectId") || "");
+  if (!p) throw new HttpError(404, "Project not found");
+  return p;
+}
+
+app.post("/api/projects/:projectId/fs/create", async (c) => {
+  await requireAuth(c);
+  const p = fsProject(c);
+  const body = z
+    .object({ path: z.string().min(1), type: z.enum(["file", "dir"]) })
+    .parse(await readJson(c));
+  try {
+    const out = createEntry(p, body.path, body.type);
+    appendTrace("info", `files create ${body.type} ${out.path} project=${p.id}`, "files");
+    return c.json(out);
+  } catch (e) {
+    throw fsMutationError(e, body.path);
+  }
+});
+
+app.post("/api/projects/:projectId/fs/rename", async (c) => {
+  await requireAuth(c);
+  const p = fsProject(c);
+  const body = z
+    .object({ from: z.string().min(1), to: z.string().min(1) })
+    .parse(await readJson(c));
+  try {
+    const out = renameEntry(p, body.from, body.to);
+    appendTrace("info", `files rename ${out.from} -> ${out.path} project=${p.id}`, "files");
+    return c.json(out);
+  } catch (e) {
+    throw fsMutationError(e, body.to);
+  }
+});
+
+app.post("/api/projects/:projectId/fs/delete", async (c) => {
+  await requireAuth(c);
+  const p = fsProject(c);
+  const body = z
+    .object({ path: z.string().min(1), recursive: z.boolean().optional() })
+    .parse(await readJson(c));
+  try {
+    const out = deleteEntry(p, body.path, { recursive: body.recursive === true });
+    appendTrace("warn", `files delete ${out.type} ${out.path} project=${p.id}`, "files");
+    return c.json(out);
+  } catch (e) {
+    throw fsMutationError(e, body.path);
+  }
+});
+
+/** Raw request body = file bytes; `dir` + `name` pick the destination. */
+app.put("/api/projects/:projectId/fs/upload", async (c) => {
+  await requireAuth(c);
+  const p = fsProject(c);
+  const dir = c.req.query("dir") || "";
+  const name = c.req.query("name") || "";
+  const declared = Number(c.req.header("content-length") || 0);
+  if (declared > MAX_UPLOAD_BYTES) throw fsMutationError(new Error("too_large"), name);
+  const bytes = new Uint8Array(await c.req.arrayBuffer());
+  try {
+    const out = uploadFile(p, dir, name, bytes, { overwrite: c.req.query("overwrite") === "1" });
+    appendTrace(
+      "info",
+      `files upload ${out.path} ${out.size}b${out.replaced ? " (replaced)" : ""} project=${p.id}`,
+      "files",
+    );
+    return c.json(out);
+  } catch (e) {
+    throw fsMutationError(e, name || dir);
+  }
+});
+
+/** Files stream as-is; folders stream as `<name>.tar.gz` (skip-list honored unless all=1). */
+app.get("/api/projects/:projectId/fs/download", async (c) => {
+  await requireAuth(c);
+  const p = fsProject(c);
+  const path = c.req.query("path") || "";
+  let target;
+  try {
+    target = resolveDownload(p, path);
+  } catch (e) {
+    throw fsMutationError(e, path);
+  }
+  const common = {
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+  };
+  if (target.type === "file") {
+    const file = Bun.file(target.abs);
+    return new Response(file, {
+      status: 200,
+      headers: {
+        ...common,
+        "content-type": file.type || "application/octet-stream",
+        "content-disposition": attachmentDisposition(target.name),
+        "content-length": String(target.size),
+      },
+    });
+  }
+  const excludes =
+    c.req.query("all") === "1" ? [] : skippedDirNames().map((n) => `--exclude=${n}`);
+  const proc = Bun.spawn(
+    ["tar", "-czf", "-", ...excludes, "-C", dirname(target.abs), `./${basename(target.abs)}`],
+    { stdout: "pipe", stderr: "ignore" },
+  );
+  appendTrace("info", `files download folder ${target.abs} project=${p.id}`, "files");
+  return new Response(proc.stdout, {
+    status: 200,
+    headers: {
+      ...common,
+      "content-type": "application/gzip",
+      "content-disposition": attachmentDisposition(`${target.name}.tar.gz`),
+    },
+  });
 });
 
 app.get("/api/sessions", async (c) => {

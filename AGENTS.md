@@ -130,6 +130,7 @@ Committed presets: `config/presets/example.json` and `config/presets/homebase.js
 - Absolute paths (`/…`) may browse the host filesystem from Linux `/` (JWT required).
 - Empty / relative paths stay scoped under the project root (Cursor cwd picker).
 - Skip `node_modules`, `.git`, etc. unless `?all=1`.
+- Work → Files manages files too: `POST …/fs/create|rename|delete`, `PUT …/fs/upload?dir=&name=[&overwrite=1]` (raw body, 100 MB cap), `GET …/fs/download?path=` (folders stream as `.tar.gz`, skip-list honored unless `all=1`). Delete/rename refuse `/`, top-level system folders, and the project root or its ancestors. New entries are chowned to the parent folder's owner when homebased runs as root.
 
 ## Deploy
 

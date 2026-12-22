@@ -2030,6 +2030,39 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ path, content }),
     }),
+  fsCreate: (id: string, path: string, type: 'file' | 'dir') =>
+    request<{ ok: boolean; path: string; type: 'file' | 'dir' }>(`/api/projects/${id}/fs/create`, {
+      method: 'POST',
+      body: JSON.stringify({ path, type }),
+    }),
+  fsRename: (id: string, from: string, to: string) =>
+    request<{ ok: boolean; from: string; path: string }>(`/api/projects/${id}/fs/rename`, {
+      method: 'POST',
+      body: JSON.stringify({ from, to }),
+    }),
+  fsDelete: (id: string, path: string, opts: { recursive?: boolean } = {}) =>
+    request<{ ok: boolean; path: string; type: 'file' | 'dir' }>(`/api/projects/${id}/fs/delete`, {
+      method: 'POST',
+      body: JSON.stringify({ path, recursive: opts.recursive === true }),
+    }),
+  fsUpload: (id: string, dir: string, file: File, opts: { overwrite?: boolean } = {}) => {
+    const q = new URLSearchParams({ dir, name: file.name })
+    if (opts.overwrite) q.set('overwrite', '1')
+    return request<{ ok: boolean; path: string; size: number; replaced: boolean }>(
+      `/api/projects/${id}/fs/upload?${q.toString()}`,
+      {
+        method: 'PUT',
+        body: file,
+        headers: { 'Content-Type': 'application/octet-stream' },
+      },
+    )
+  },
+  /** Same-origin cookie auth — use as an `<a download>` href. Folders arrive as .tar.gz. */
+  fsDownloadUrl: (id: string, path: string, opts: { all?: boolean } = {}) => {
+    const q = new URLSearchParams({ path })
+    if (opts.all) q.set('all', '1')
+    return `/api/projects/${encodeURIComponent(id)}/fs/download?${q.toString()}`
+  },
   gitStatus: (id: string) =>
     request<{
       ok: boolean
