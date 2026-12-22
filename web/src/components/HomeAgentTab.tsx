@@ -566,7 +566,7 @@ export function HomeAgentTab({
           </button>
         )}
         <div className="min-w-0 flex-1">
-          <h1 className="hb-agent-bar-title truncate">Agent</h1>
+          <h1 className="hb-agent-bar-title truncate">Agents</h1>
           <p className="text-mute text-xs truncate">
             {scene.kind === 'setup' && 'Folder or project'}
             {scene.kind === 'all' && 'All chats'}

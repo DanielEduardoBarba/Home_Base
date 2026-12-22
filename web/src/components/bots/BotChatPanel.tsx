@@ -859,9 +859,9 @@ export function BotChatPanel({
                 role="note"
                 aria-label={`${name} ${tag}`}
               >
-                <span className="hb-botmsg-teammate-card-dot" style={{ background: color }} aria-hidden />
                 <div className="hb-botmsg-teammate-card-body">
                   <div className="hb-botmsg-teammate-card-meta">
+                    <span className="hb-botmsg-teammate-card-dot" style={{ background: color }} aria-hidden />
                     <strong style={{ color: `color-mix(in srgb, ${color} 28%, var(--hb-text))` }}>{name}</strong>
                     <span className="hb-botmsg-tag">{tag}</span>
                     {u.at ? <time>{clock(u.at)}</time> : null}
@@ -957,25 +957,25 @@ export function BotChatPanel({
                 u.status === 'error' ? ' is-error' : ''
               }`}
             >
-              <button
-                type="button"
-                className="hb-botmsg-avatar"
-                disabled={!who?.id || !onOpenBotProfile}
-                onClick={() => who?.id && onOpenBotProfile?.(who.id)}
-                title={who ? `Open ${who.name}` : undefined}
-                aria-label={who ? `Open ${who.name}'s profile` : undefined}
-              >
-                <BotPresenceBlob
-                  id={u.botId || name}
-                  color={color || '#64748b'}
-                  form={who?.form}
-                  size={30}
-                  streaming={live}
-                  phase={live ? (u.phase === 'thinking' ? 'thinking' : 'streaming') : 'idle'}
-                />
-              </button>
               <div className="hb-botmsg-main">
                 <div className="hb-botmsg-meta">
+                  <button
+                    type="button"
+                    className="hb-botmsg-avatar"
+                    disabled={!who?.id || !onOpenBotProfile}
+                    onClick={() => who?.id && onOpenBotProfile?.(who.id)}
+                    title={who ? `Open ${who.name}` : undefined}
+                    aria-label={who ? `Open ${who.name}'s profile` : undefined}
+                  >
+                    <BotPresenceBlob
+                      id={u.botId || name}
+                      color={color || '#64748b'}
+                      form={who?.form}
+                      size={20}
+                      streaming={live}
+                      phase={live ? (u.phase === 'thinking' ? 'thinking' : 'streaming') : 'idle'}
+                    />
+                  </button>
                   <strong style={color ? { color: `color-mix(in srgb, ${color} 22%, var(--hb-text))` } : undefined}>
                     {name}
                   </strong>

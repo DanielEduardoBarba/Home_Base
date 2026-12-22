@@ -51,7 +51,7 @@ type ViewMode = 'inline' | 'fullscreen'
 export function BrowserDock() {
   const [status, setStatus] = useState<BrowserStatus>({ running: false })
   const [frameUrl, setFrameUrl] = useState<string | null>(null)
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(true)
   const [viewMode, setViewMode] = useState<ViewMode>('inline')
   const [busy, setBusy] = useState(false)
   const [typeText, setTypeText] = useState('')
@@ -65,6 +65,7 @@ export function BrowserDock() {
   const typeInputRef = useRef<HTMLTextAreaElement | null>(null)
   const frameBlobRef = useRef<string | null>(null)
   const handleRef = useRef<WsReconnectHandle | null>(null)
+  const dockRef = useRef<HTMLDivElement | null>(null)
   const { ref: fullscreenRef, dialogProps: fullscreenProps } = useAccessibleDialog({
     open: status.running && viewMode === 'fullscreen',
     label: 'Isolated Chrome fullscreen',
@@ -182,9 +183,25 @@ export function BrowserDock() {
     return () => window.clearTimeout(t)
   }, [typeOverlay, viewMode])
 
+  const driving = status.controller === 'human' || Boolean(status.askPending)
+
+  useEffect(() => {
+    if (status.askPending) setCollapsed(false)
+  }, [status.askPending])
+
+  useEffect(() => {
+    if (collapsed || viewMode !== 'inline' || driving || typeOverlay) return
+    const onDown = (e: globalThis.PointerEvent) => {
+      const dock = dockRef.current
+      if (dock && e.target instanceof Node && !dock.contains(e.target)) setCollapsed(true)
+    }
+    document.addEventListener('pointerdown', onDown)
+    return () => document.removeEventListener('pointerdown', onDown)
+  }, [collapsed, viewMode, driving, typeOverlay])
+
   if (!status.running) return null
 
-  const human = status.controller === 'human' || Boolean(status.askPending)
+  const human = driving
 
   const normFromPointer = (
     e: PointerEvent<HTMLImageElement>,
@@ -447,72 +464,91 @@ export function BrowserDock() {
         )
       : null
 
+  if (collapsed) {
+    return (
+      <>
+        <div ref={dockRef} className="hb-browser-badge-row hb-chat-enter">
+          <button
+            type="button"
+            className="hb-browser-badge"
+            data-testid="browser-dock-badge"
+            aria-expanded={false}
+            title="Show the live Chrome view"
+            onClick={() => setCollapsed(false)}
+          >
+            <span className="hb-browser-badge-dot" aria-hidden />
+            Live Chrome · <span className={human ? 'text-amber' : 'text-sky'}>{controllerLabel(status)}</span>
+          </button>
+        </div>
+        {fullscreen}
+      </>
+    )
+  }
+
   return (
     <>
-      <div className="hb-browser-inline hb-chat-enter">
+      <div ref={dockRef} className="hb-browser-inline hb-chat-enter" data-testid="browser-dock">
         <div className="hb-browser-bar">
           <button
             type="button"
             className="hb-back-link"
-            onClick={() => setCollapsed((c) => !c)}
-            aria-expanded={!collapsed}
+            onClick={() => setCollapsed(true)}
+            aria-expanded
           >
-            {collapsed ? 'Show' : 'Hide'}
+            Minimize
           </button>
           {meta}
           {actions}
         </div>
-        {!collapsed && (
-          <div className="px-2 pb-2 space-y-1.5">
-            {askBanner}
-            <div
-              className={`hb-browser-inline-stage ${human ? 'is-control' : ''}`}
-              role="button"
-              tabIndex={0}
-              title={human ? 'Drive here, or open Fullscreen' : 'Open fullscreen'}
-              onClick={() => {
-                if (!human) setViewMode('fullscreen')
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  setViewMode('fullscreen')
-                }
-              }}
-            >
-              {frameUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  ref={inlineImgRef}
-                  src={frameUrl}
-                  alt="Isolated Chrome preview"
-                  className="hb-browser-inline-img"
-                  draggable={false}
-                  onPointerUp={(e) => {
-                    e.stopPropagation()
-                    if (human) sendClick(e, inlineImgRef.current)
-                    else setViewMode('fullscreen')
-                  }}
-                  onWheel={(e) => {
-                    e.stopPropagation()
-                    if (human) sendWheel(e, inlineImgRef.current)
-                  }}
-                />
-              ) : (
-                <div className="h-24 flex items-center justify-center text-[11px] text-mute">
-                  Waiting for live frames…
-                </div>
-              )}
-            </div>
-            {feedback}
-            {viewMode === 'inline' && typeCard}
-            {!human && (
-              <p className="text-[10px] text-mute m-0">
-                Tap preview or Fullscreen to enlarge. Take control → click a field → type card.
-              </p>
+        <div className="px-2 pb-2 space-y-1.5">
+          {askBanner}
+          <div
+            className={`hb-browser-inline-stage ${human ? 'is-control' : ''}`}
+            role="button"
+            tabIndex={0}
+            title={human ? 'Drive here, or open Fullscreen' : 'Open fullscreen'}
+            onClick={() => {
+              if (!human) setViewMode('fullscreen')
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                setViewMode('fullscreen')
+              }
+            }}
+          >
+            {frameUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                ref={inlineImgRef}
+                src={frameUrl}
+                alt="Isolated Chrome preview"
+                className="hb-browser-inline-img"
+                draggable={false}
+                onPointerUp={(e) => {
+                  e.stopPropagation()
+                  if (human) sendClick(e, inlineImgRef.current)
+                  else setViewMode('fullscreen')
+                }}
+                onWheel={(e) => {
+                  e.stopPropagation()
+                  if (human) sendWheel(e, inlineImgRef.current)
+                }}
+              />
+            ) : (
+              <div className="h-24 flex items-center justify-center text-[11px] text-mute">
+                Waiting for live frames…
+              </div>
             )}
           </div>
-        )}
+          {feedback}
+          {viewMode === 'inline' && typeCard}
+          {!human && (
+            <p className="text-[10px] text-mute m-0">
+              Tap preview or Fullscreen to enlarge. Take control → click a field → type card.
+            </p>
+          )}
+        </div>
       </div>
       {fullscreen}
     </>

@@ -79,9 +79,10 @@ test('factory scene, team, layout, and scrolling ledger', async ({ page }) => {
     )
     return cards
   })
-  expect(order.indexOf('factory')).toBeGreaterThanOrEqual(0)
-  expect(order.indexOf('factory')).toBeLessThan(order.indexOf('work'))
-  expect(order.indexOf('work')).toBeLessThan(order.indexOf('bots'))
+  expect(order.indexOf('work')).toBeGreaterThanOrEqual(0)
+  expect(order.indexOf('work')).toBeLessThan(order.indexOf('factory'))
+  expect(order.indexOf('factory')).toBeLessThan(order.indexOf('bots'))
+  expect(order.indexOf('bots')).toBeLessThan(order.indexOf('agent'))
 
   await page.getByTestId('factory-nav').click()
   const empty = page.getByTestId('factory-empty')
