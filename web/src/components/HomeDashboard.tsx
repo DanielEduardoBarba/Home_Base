@@ -30,7 +30,7 @@ const CARDS: Record<Destination, Card> = {
     desc: 'Manage product floors, teams and verified progress.',
   },
   homework: { tone: 'work', label: 'Work', desc: 'Open apps, shell, files, Git and project chat.' },
-  agent: { tone: 'agent', label: 'Agent', desc: 'Talk or type in a project folder.' },
+  agent: { tone: 'agent', label: 'Agents', desc: 'Talk or type in a project folder.' },
   bots: { tone: 'bots', label: 'Bots', desc: 'Chat with bots and teams.' },
   vision: { tone: 'vision', label: 'Vision', desc: 'View the desktop. Arm to control.' },
   'cloud-agents': { tone: 'cloud', label: 'Cloud Agents', desc: 'Run agents on approved repos.' },
@@ -69,7 +69,7 @@ export function HomeDashboard({ version, statusTools, onOpen }: Props) {
       cancel = true
     }
   }, [])
-  const tools: Destination[] = ['agent', 'bots', 'vision']
+  const tools: Destination[] = ['bots', 'agent', 'vision']
   if (showCloudAgents) tools.push('cloud-agents')
   if (showAccess) tools.push('access')
 
@@ -143,8 +143,8 @@ export function HomeDashboard({ version, statusTools, onOpen }: Props) {
         </div>
         <nav className="hb-home-actions" aria-label="Areas">
           <div className="hb-home-group hb-home-featured">
-            {card('factory')}
             {card('homework')}
+            {card('factory')}
           </div>
           <h2 className="hb-label hb-section-label">Agents &amp; tools</h2>
           <div className="hb-home-group hb-home-tools">{tools.map(card)}</div>

@@ -7905,7 +7905,7 @@ html.hb-view-max .hb-topbar {
 
 .hb-botmsg-meta {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 0.2rem 0.45rem;
   font-size: 0.7rem;
@@ -7946,7 +7946,7 @@ html.hb-view-max .hb-topbar {
 }
 
 .hb-botmsg--human .hb-botmsg-bubble {
-  max-width: min(36rem, 88%);
+  max-width: min(36rem, 85%);
   padding: 0.55rem 0.85rem;
   border-radius: 1.15rem 1.15rem 0.35rem 1.15rem;
   border: 1px solid color-mix(in srgb, var(--hb-accent) 32%, var(--hb-line));
@@ -7996,11 +7996,11 @@ html.hb-view-max .hb-topbar {
   color: var(--hb-fg);
 }
 
+/* Icon sits in the header line above the bubble, so the bubble starts at the left edge. */
 .hb-botmsg-avatar {
   flex: 0 0 auto;
-  width: 2rem;
-  height: 2rem;
-  margin-top: 0.05rem;
+  width: 1.25rem;
+  height: 1.25rem;
   padding: 0;
   border: 0;
   background: transparent;
@@ -8023,7 +8023,7 @@ html.hb-view-max .hb-topbar {
 
 .hb-botmsg--bot .hb-botmsg-bubble {
   align-self: flex-start;
-  max-width: 100%;
+  max-width: 92%;
   padding: 0.6rem 0.85rem;
   border-radius: 0.35rem 1.15rem 1.15rem 1.15rem;
   border: 1px solid var(--hb-line);
@@ -8045,7 +8045,7 @@ html.hb-view-max .hb-topbar {
   align-items: flex-start;
   align-self: stretch;
   max-width: min(100%, 36rem);
-  margin: 0.15rem auto;
+  margin: 0.15rem auto 0.15rem max(0px, calc((100% - 52rem) / 2));
   padding: 0.45rem 0.7rem;
   border-radius: 0.65rem;
   border: 1px dashed color-mix(in srgb, var(--hb-line) 85%, var(--hb-mute));
@@ -8057,8 +8057,8 @@ html.hb-view-max .hb-topbar {
   flex: 0 0 auto;
   width: 0.55rem;
   height: 0.55rem;
-  margin-top: 0.35rem;
   border-radius: 999px;
+  align-self: center;
 }
 
 .hb-botmsg-teammate-card-body {
@@ -9842,3 +9842,16 @@ html.hb-view-max .hb-topbar {
 .hb-bots-oauth-write-note { overflow-wrap: anywhere; }
 .hb-bots-oauth-write-allow { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; font-size: 0.85rem; overflow-wrap: anywhere; }
 .hb-bots-oauth-write-allow input { margin-top: 3px; flex-shrink: 0; }
+.hb-browser-badge-row { display: flex; }
+.hb-browser-badge {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  border: 1px solid var(--hb-line); border-radius: 999px;
+  background: var(--hb-glass); box-shadow: var(--hb-elevation);
+  padding: 0.3rem 0.75rem; min-height: 2rem;
+  font-size: 0.75rem; font-weight: 600; color: var(--hb-text); cursor: pointer;
+}
+.hb-browser-badge:hover { border-color: var(--hb-accent-line); }
+.hb-browser-badge-dot {
+  width: 0.5rem; height: 0.5rem; border-radius: 999px;
+  background: var(--hb-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hb-ok) 25%, transparent);
+}

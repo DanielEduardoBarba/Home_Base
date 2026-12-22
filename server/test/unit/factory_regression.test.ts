@@ -95,12 +95,13 @@ describe("factory regression", () => {
     expect(routes).toContain("head === 'work'");
     expect(routes).toContain("head === 'factory'");
     const dash = readFileSync(resolve(root, "web/src/components/HomeDashboard.tsx"), "utf8");
-    const factoryAt = dash.indexOf('testId="factory-nav"');
-    const workAt = dash.indexOf('tone="work"');
-    const botsAt = dash.indexOf('tone="bots"');
-    expect(factoryAt).toBeGreaterThan(0);
-    expect(factoryAt).toBeLessThan(workAt);
-    expect(workAt).toBeLessThan(botsAt);
+    expect(dash).toContain("data-testid={area === 'factory' ? 'factory-nav' : undefined}");
+    const workAt = dash.indexOf("{card('homework')}");
+    const factoryAt = dash.indexOf("{card('factory')}");
+    expect(workAt).toBeGreaterThan(0);
+    expect(workAt).toBeLessThan(factoryAt);
+    expect(dash).toContain("const tools: Destination[] = ['bots', 'agent', 'vision']");
+    expect(dash).toContain("label: 'Agents'");
   });
 
   test("the seed script refuses a live runtime and requires both stub env vars", () => {
