@@ -1899,7 +1899,7 @@ export function botRunBlockedReason(bot: { factoryFloorId?: string } | null | un
   if (!floorId) return "";
   const { isFloorIdPaused } = require("./factory/floors") as typeof import("./factory/floors");
   return isFloorIdPaused(floorId)
-    ? "This Floor is paused, so no further agent pass was started. Resume the Floor to continue."
+    ? "This Floor is paused. Resume to continue (Resume button on the Floor page)."
     : "";
 }
 

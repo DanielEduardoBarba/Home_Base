@@ -496,9 +496,9 @@ describe("paused: every bot run path", () => {
           onStartResult: (r) => (result = r as { ok: boolean; error?: string }),
         });
         expect(result?.ok, String(c.sourceLabel)).toBe(false);
-        expect(result?.error).toContain("Floor is paused");
+        expect(result?.error).toContain("This Floor is paused. Resume to continue");
         expect(settled.at(-1)).toMatchObject({ projectId: mgr.projectId, outcome: "error" });
-        expect(settled.at(-1)?.error).toContain("Floor is paused");
+        expect(settled.at(-1)?.error).toContain("This Floor is paused. Resume to continue");
       }
       for (const recursive of [true, false]) {
         let result: { ok: boolean; error?: string } | undefined;
@@ -510,7 +510,7 @@ describe("paused: every bot run path", () => {
           recursive,
           onStartResult: (r) => (result = r as { ok: boolean; error?: string }),
         });
-        expect(result?.error).toContain("Floor is paused");
+        expect(result?.error).toContain("This Floor is paused. Resume to continue");
       }
       resumeFloor(f.id, dan);
       let after: { ok: boolean; error?: string } | undefined;
@@ -542,7 +542,7 @@ describe("paused: every bot run path", () => {
       expect(await tickFollowUps(Date.now() + 2 * 60_000)).toBe(0);
       await new Promise((r) => setTimeout(r, 50));
       for (const s of settled.filter((x) => x.projectId === mgr.projectId)) {
-        expect(s.error).toContain("Floor is paused");
+        expect(s.error).toContain("This Floor is paused. Resume to continue");
       }
     } finally {
       off();

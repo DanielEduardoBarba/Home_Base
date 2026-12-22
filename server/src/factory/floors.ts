@@ -241,7 +241,7 @@ export function isFloorPaused(floor: Pick<Floor, "paused"> | null | undefined): 
 
 export class FloorPausedError extends HttpError {
   constructor(what: string) {
-    super(409, { code: "floor_paused", message: `Floor is paused: ${what} refused. Resume it to continue.` });
+    super(409, { code: "floor_paused", message: `This Floor is paused. Resume to continue (Resume button on the Floor page). Refused: ${what}.` });
   }
 }
 
