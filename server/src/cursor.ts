@@ -444,6 +444,39 @@ function botStallMs(projectId: string): number {
  * shows an error. Human Agent chats keep the long stall watchdog only.
  * `HOMEBASE_BOT_FIRST_TOKEN_MS=0` disables it. Default 60s.
  */
+/**
+ * A tool call that is still running (a test suite, a build) streams nothing, so
+ * while one is in flight the stall watchdog waits up to this long instead.
+ * `HOMEBASE_BOT_TOOL_STALL_MS` overrides it. Default 60 min.
+ */
+export function botToolStallMs(): number {
+  const raw = Number(process.env.HOMEBASE_BOT_TOOL_STALL_MS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  return 60 * 60_000;
+}
+
+/** True when a bot run has been quiet past its limit (longer while a tool call is running). */
+export function botRunIdleTooLong(opts: {
+  now: number;
+  lastActivityAt: number;
+  stallMs: number;
+  toolsInFlight: number;
+  toolStallMs: number;
+}): boolean {
+  const limit = opts.toolsInFlight > 0 ? Math.max(opts.stallMs, opts.toolStallMs) : opts.stallMs;
+  return opts.now - opts.lastActivityAt >= limit;
+}
+
+/** Tracks which tool calls of a run have started and not yet completed. */
+export function noteToolCallUpdate(inFlight: Set<string>, update: unknown): void {
+  if (!update || typeof update !== "object") return;
+  const e = update as Record<string, unknown>;
+  const callId = typeof e.callId === "string" ? e.callId : "";
+  if (!callId) return;
+  if (e.type === "tool-call-started" || e.type === "partial-tool-call") inFlight.add(callId);
+  else if (e.type === "tool-call-completed") inFlight.delete(callId);
+}
+
 export function botFirstTokenMs(projectId: string): number {
   if (!isBotProjectId(projectId)) return 0;
   const raw = Number(process.env.HOMEBASE_BOT_FIRST_TOKEN_MS);
@@ -4492,12 +4525,24 @@ async function startRun(
   };
   runActivityAt.set(key, Date.now());
   const stallMs = botStallMs(projectId);
+  const toolStallMs = botToolStallMs();
+  const toolsInFlight = new Set<string>();
   const stallTimer =
     stallMs > 0
       ? setInterval(
           () => {
             if (stalled || ac.signal.aborted) return;
-            if (Date.now() - (runActivityAt.get(key) || 0) < stallMs) return;
+            if (
+              !botRunIdleTooLong({
+                now: Date.now(),
+                lastActivityAt: runActivityAt.get(key) || 0,
+                stallMs,
+                toolsInFlight: toolsInFlight.size,
+                toolStallMs,
+              })
+            ) {
+              return;
+            }
             stalled = true;
             appendTrace(
               "warn",
@@ -4647,6 +4692,7 @@ async function startRun(
       onDelta: async ({ update }: { update: Record<string, unknown> }) => {
         deltaCount++;
         runActivityAt.set(key, Date.now());
+        noteToolCallUpdate(toolsInFlight, update);
         noteFirstToken();
         if (ac.signal.aborted) return;
         try {
