@@ -33,6 +33,8 @@ async function postJson(page: Page, path: string, body: unknown) {
 }
 
 async function signIn(page: Page) {
+  // These checks cover the advanced Floor screens; simple mode is the default.
+  await page.addInitScript(() => window.localStorage.setItem('hb-factory-mode', 'advanced'))
   await page.goto('/')
   const agree = page.getByRole('button', { name: /I agree/i })
   if (await agree.isVisible().catch(() => false)) {

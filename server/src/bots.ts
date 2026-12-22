@@ -1893,6 +1893,16 @@ export function _setStartCursorRunForTests(fn: StartCursorRunFn | null): void {
   startCursorRunForTests = fn;
 }
 
+/** Non-empty when this bot may not start a new agent pass (its Floor is paused). */
+export function botRunBlockedReason(bot: { factoryFloorId?: string } | null | undefined): string {
+  const floorId = String(bot?.factoryFloorId || "").trim();
+  if (!floorId) return "";
+  const { isFloorIdPaused } = require("./factory/floors") as typeof import("./factory/floors");
+  return isFloorIdPaused(floorId)
+    ? "This Floor is paused. Resume to continue (Resume button on the Floor page)."
+    : "";
+}
+
 /**
  * Dispatch a message into a bot's primary chat (MCP / API control).
  * Returns once the run has started, or with status "error" if start failed
@@ -1931,12 +1941,24 @@ export async function botChatSend(input: {
   const prompt = String(input.prompt || "").trim();
   if (!prompt) throw new HttpError(400, "prompt required");
 
+  let floorModel: string | undefined;
+  const factoryFloorId = String(bot.factoryFloorId || "").trim();
+  if (factoryFloorId) {
+    const { getFloor, assertFloorNotPaused } = await import("./factory/floors");
+    const floor = getFloor(factoryFloorId);
+    assertFloorNotPaused(floor, "bot dispatch");
+    if (floor) {
+      const { floorModelForStage } = await import("./factory/lifecycle");
+      floorModel = floorModelForStage(floor);
+    }
+  }
+
   const { createChat, getWorkspace, startCursorRun } = await loadCursor();
   const oneshotModel = String(input.model || "").trim();
   const model =
     oneshotModel && oneshotModel.toLowerCase() !== "auto"
       ? oneshotModel
-      : resolveBotModel(bot);
+      : floorModel || resolveBotModel(bot);
   let mode = input.mode
     ? normalizeBotChatMode(input.mode)
     : resolveBotChatMode(bot);

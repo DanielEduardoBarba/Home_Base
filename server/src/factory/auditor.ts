@@ -17,7 +17,7 @@ import { loadVaultKeyOrNull } from "../secrets_vault";
 import { RUNTIME_DIR, ensureRuntimeDirs, loadProjects } from "../config";
 import type { EvidenceRef } from "./ledger";
 import { appendEntry } from "./ledger";
-import { getFloor, scrubFloor, _replaceFloorRecord, type Floor, type FloorStage } from "./floors";
+import { getFloor, isFloorIdPaused, scrubFloor, _replaceFloorRecord, type Floor, type FloorStage } from "./floors";
 import { getFloorAuditor } from "./bots";
 import { isVerifiedFactoryBot, type VerifiedFactoryBot } from "./bot_actor";
 import { appendClaim, exactCommitSha, readClaims, type ClaimRecord, type ClaimVerdict } from "./claims";
@@ -667,7 +667,7 @@ export async function auditClaim(input: AuditClaimInput): Promise<AuditResult> {
     ...(escalated ? { escalated: true } : {}),
   });
 
-  if (notice && producerBotId) {
+  if (notice && producerBotId && !isFloorIdPaused(floor.id)) {
     try {
       await sendGap(producerBotId, notice);
     } catch {

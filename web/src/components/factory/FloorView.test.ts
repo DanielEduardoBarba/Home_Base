@@ -55,6 +55,7 @@ describe('FloorView usage by source', () => {
           },
         }),
         instanceLocked: false,
+        mode: 'advanced',
         reloadToken: 0,
         onBack: () => undefined,
         onArchive: () => undefined,
@@ -89,6 +90,7 @@ describe('FloorView usage by source', () => {
           },
         }),
         instanceLocked: false,
+        mode: 'advanced',
         reloadToken: 0,
         onBack: () => undefined,
         onArchive: () => undefined,
@@ -112,6 +114,7 @@ describe('FloorView usage pause override', () => {
       createElement(FloorView, {
         detail: detail({ usageOverride: false, usageStartGated: true }),
         instanceLocked: false,
+        mode: 'advanced',
         reloadToken: 0,
         onBack: () => undefined,
         onArchive: () => undefined,
@@ -130,6 +133,7 @@ describe('FloorView usage pause override', () => {
       createElement(FloorView, {
         detail: detail({ usageOverride: true }),
         instanceLocked: false,
+        mode: 'advanced',
         reloadToken: 0,
         onBack: () => undefined,
         onArchive: () => undefined,
@@ -148,6 +152,7 @@ describe('FloorView usage pause override', () => {
       createElement(FloorView, {
         detail: detail({ usageOverride: false, usageStartGated: false }),
         instanceLocked: false,
+        mode: 'advanced',
         reloadToken: 0,
         onBack: () => undefined,
         onArchive: () => undefined,
@@ -191,6 +196,7 @@ describe('FloorView usage pause override', () => {
         createElement(FloorView, {
           detail: detail({ usageOverride: false, usageStartGated: true }),
           instanceLocked: false,
+          mode: 'advanced',
           reloadToken: 0,
           onBack: () => undefined,
           onArchive: () => undefined,

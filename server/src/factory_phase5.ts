@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { HttpError } from "./auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import type { Actor, Floor, FloorSettings } from "./factory/floors";
-import { getFloor, _replaceFloorRecord } from "./factory/floors";
+import { assertFloorNotPaused, getFloor, _replaceFloorRecord } from "./factory/floors";
 import { appendEntry } from "./factory/ledger";
 import { REDACTED, isSecretShaped, scrubText } from "./factory/scrub";
 
@@ -37,6 +37,7 @@ export function assertFeatureOn(
   floor: Floor,
   key: "finalProvingEnabled" | "changeLanesEnabled",
 ): void {
+  assertFloorNotPaused(floor, key === "finalProvingEnabled" ? "final proving" : "change lanes");
   if (floor.settings?.[key] !== true) {
     throw new HttpError(
       403,
