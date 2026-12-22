@@ -4040,6 +4040,17 @@ export async function startCursorRun(
     recursive?: boolean;
   },
 ): Promise<void> {
+  const blocked = await botRunBlockedForProject(projectId);
+  if (blocked) {
+    appendChatStartFailure(projectId, opts.chatId, blocked);
+    try {
+      opts.onStartResult?.({ ok: false, error: blocked });
+    } catch {
+      /* botChatSend waiters must not break the caller */
+    }
+    emitRunSettled({ projectId, chatId: opts.chatId, outcome: "error", error: blocked, hasQueued: false });
+    return;
+  }
   if (!opts.jobId && !opts.runtimeSandbox && !opts.keepTabMode) {
     const on =
       opts.recursive === true
@@ -4056,6 +4067,18 @@ export async function startCursorRun(
     }
   }
   return startRun(projectId, opts);
+}
+
+/**
+ * Every run in a bot workspace passes here: room turns, team messages,
+ * follow-ups, verify passes, workers, approved actions and direct chat.
+ * Non-empty when that bot may not start a new turn.
+ */
+async function botRunBlockedForProject(projectId: string): Promise<string> {
+  const { isBotProjectId } = await import("./bot_chat_wire");
+  if (!isBotProjectId(projectId)) return "";
+  const { botRunBlockedReason, findBotByProjectId } = await import("./bots");
+  return botRunBlockedReason(findBotByProjectId(projectId));
 }
 
 async function runAsRecursiveJob(

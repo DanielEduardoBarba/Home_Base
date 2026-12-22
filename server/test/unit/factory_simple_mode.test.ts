@@ -460,3 +460,121 @@ describe("stageModels", () => {
     expect(body.changes.length).toBeGreaterThan(0);
   });
 });
+
+describe("paused: every bot run path", () => {
+  async function pausedManager() {
+    const f = floor();
+    const mgr = listFloorBots(f.id).find((b) => b.factoryRole === "floor_manager")!;
+    pauseFloor(f.id, dan);
+    return { f, mgr };
+  }
+
+  test("startCursorRun refuses a paused Floor bot for every caller and settles with the notice", async () => {
+    const { f, mgr } = await pausedManager();
+    const { onCursorRunSettled, startCursorRun } = await import("../../src/cursor");
+    const settled: Array<{ projectId: string; outcome: string; error?: string }> = [];
+    const off = onCursorRunSettled((i) => settled.push(i));
+    try {
+      const callers = [
+        { source: "system", sourceLabel: "team room" },
+        { source: "mcp", sourceLabel: "teammate message" },
+        { source: "system", sourceLabel: "follow-up" },
+        { source: "system", sourceLabel: "double-check" },
+        { source: "mcp", sourceLabel: "Background worker" },
+        { source: "mcp", sourceLabel: "Approved action" },
+        { source: "web", sourceLabel: undefined },
+      ] as const;
+      for (const c of callers) {
+        let result: { ok: boolean; error?: string } | undefined;
+        await startCursorRun(mgr.projectId, {
+          chatId: mgr.primaryChatId,
+          prompt: "do work",
+          model: "auto",
+          mode: "agent",
+          source: c.source,
+          sourceLabel: c.sourceLabel,
+          onStartResult: (r) => (result = r as { ok: boolean; error?: string }),
+        });
+        expect(result?.ok, String(c.sourceLabel)).toBe(false);
+        expect(result?.error).toContain("Floor is paused");
+        expect(settled.at(-1)).toMatchObject({ projectId: mgr.projectId, outcome: "error" });
+        expect(settled.at(-1)?.error).toContain("Floor is paused");
+      }
+      for (const recursive of [true, false]) {
+        let result: { ok: boolean; error?: string } | undefined;
+        await startCursorRun(mgr.projectId, {
+          chatId: mgr.primaryChatId,
+          prompt: "do work",
+          model: "auto",
+          mode: "agent",
+          recursive,
+          onStartResult: (r) => (result = r as { ok: boolean; error?: string }),
+        });
+        expect(result?.error).toContain("Floor is paused");
+      }
+      resumeFloor(f.id, dan);
+      let after: { ok: boolean; error?: string } | undefined;
+      await startCursorRun(mgr.projectId, {
+        chatId: mgr.primaryChatId,
+        prompt: "do work",
+        model: "auto",
+        mode: "agent",
+        recursive: false,
+        onStartResult: (r) => (after = r as { ok: boolean; error?: string }),
+      });
+      expect(String(after?.error || "")).not.toContain("paused");
+    } finally {
+      off();
+    }
+  });
+
+  test("a follow-up a paused Floor bot scheduled starts no run", async () => {
+    const { mgr } = await pausedManager();
+    const { setBotsSettings } = await import("../../src/bots");
+    const { scheduleFollowUp, tickFollowUps } = await import("../../src/bot_team");
+    const { onCursorRunSettled } = await import("../../src/cursor");
+    setBotsSettings({ collabLevel: 5 });
+    const made = scheduleFollowUp({ projectId: mgr.projectId, chatId: mgr.primaryChatId, inMinutes: 1, note: "check" });
+    expect(made.ok).toBe(true);
+    const settled: Array<{ projectId: string; error?: string }> = [];
+    const off = onCursorRunSettled((i) => settled.push(i));
+    try {
+      expect(await tickFollowUps(Date.now() + 2 * 60_000)).toBe(0);
+      await new Promise((r) => setTimeout(r, 50));
+      for (const s of settled.filter((x) => x.projectId === mgr.projectId)) {
+        expect(s.error).toContain("Floor is paused");
+      }
+    } finally {
+      off();
+    }
+  });
+
+  test("teammate messages and workers cannot reach a Floor bot at all", async () => {
+    const { mgr } = await pausedManager();
+    const { createBot, setBotsSettings } = await import("../../src/bots");
+    const { sendTeamMessage } = await import("../../src/bot_team");
+    const { startBotWorker } = await import("../../src/bot_workers");
+    setBotsSettings({ collabLevel: 5 });
+    const mate = await createBot({ name: "Atlas", isTest: true });
+    const dm = await sendTeamMessage({ projectId: mate.projectId, chatId: mate.primaryChatId, to: mgr.name, text: "go" });
+    expect(dm.ok).toBe(false);
+    await expectStatus(() => startBotWorker({ botId: mgr.id, prompt: "work", createdBy: "operator" }), 404);
+  });
+
+  test("a normal bot is not affected by a paused Floor", async () => {
+    await pausedManager();
+    const { createBot } = await import("../../src/bots");
+    const { startCursorRun } = await import("../../src/cursor");
+    const mate = await createBot({ name: "Nova", isTest: true });
+    let result: { ok: boolean; error?: string } | undefined;
+    await startCursorRun(mate.projectId, {
+      chatId: mate.primaryChatId,
+      prompt: "hi",
+      model: "auto",
+      mode: "agent",
+      recursive: false,
+      onStartResult: (r) => (result = r as { ok: boolean; error?: string }),
+    });
+    expect(String(result?.error || "")).not.toContain("paused");
+  });
+});
