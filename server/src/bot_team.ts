@@ -612,6 +612,8 @@ type Room = {
   missed: Map<string, Set<string>>;
   /** When each bot last posted a reply this epoch, and who woke it for that turn. */
   lastPostAt: Map<string, { at: number; from: Set<string> }>;
+  /** Bots already resumed once after a stalled turn; cleared when they finish one. */
+  stallResumed: Set<string>;
   discussRounds: number;
   /** When each bot last read the room (for marking what is new to it). */
   seenAt: Map<string, number>;
@@ -651,6 +653,7 @@ function getRoom(group: BotGroup): Room {
     pairHops: new Map(),
     missed: new Map(),
     lastPostAt: new Map(),
+    stallResumed: new Set(),
     discussRounds: 0,
     seenAt: new Map(),
     pumping: false,
@@ -729,6 +732,15 @@ function noteMissedBy(room: Room, authorId: string, turn: ActiveTurn): void {
     if (!room.active.has(otherId) && last.at > turn.startedAt) add(otherId, last.from);
   }
   room.lastPostAt.set(authorId, { at: Date.now(), from: authorFrom });
+}
+
+export const STALL_RESUME_NOTE =
+  "your last run in this room stopped after no activity before it finished. " +
+  "Pick up where you left off and post your result";
+
+/** The bot inactivity watchdog's error (see the stall branch in cursor.ts). */
+export function isStallError(error: string | undefined): boolean {
+  return /bot inactivity timer/i.test(String(error || ""));
 }
 
 function enqueue(room: Room, wake: Wake): void {
@@ -1186,6 +1198,11 @@ async function runCard(
   }
 
   const text = String(result.text || "").trim();
+  // A reply that was written in full before the inactivity timer fired still
+  // counts: it is posted, and its @mentions and Next: handoffs are routed.
+  if (result.status === "error" && text && isStallError(result.error)) {
+    result = { ...result, status: "done" };
+  }
   const pass = result.status === "done" && isPassReply(text);
   const steps = result.steps.length ? result.steps : card.steps || [];
   const empty = !text && !steps.length;
@@ -1301,7 +1318,20 @@ async function executeTurn(
     room.passed.add(bot.id);
     return;
   }
+  if (
+    !turn.interrupted &&
+    !room.stop &&
+    first.result.status === "error" &&
+    isStallError(first.result.error)
+  ) {
+    if (!room.stallResumed.has(bot.id)) {
+      room.stallResumed.add(bot.id);
+      enqueue(room, { botId: bot.id, reason: "followup", note: STALL_RESUME_NOTE });
+    }
+    return;
+  }
   if (turn.interrupted || first.result.status !== "done" || !first.posted) return;
+  room.stallResumed.delete(bot.id);
 
   room.spoke.add(bot.id);
   noteMissedBy(room, bot.id, turn);
