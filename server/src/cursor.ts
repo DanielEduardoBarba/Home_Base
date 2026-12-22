@@ -3578,6 +3578,7 @@ export async function handleCursorMessage(
       send({ type: "error", error: "Nothing to regenerate", chatId });
       return;
     }
+    if (await refuseBlockedBotRun(projectId, { chatId })) return;
     const lastUser = tab.messages[lastUserIdx]!;
     const prompt = lastUser.text || "";
     const images = lastUser.images ? [...lastUser.images] : [];
@@ -3717,6 +3718,7 @@ export async function handleCursorMessage(
       return;
     }
     if (action === "build") {
+      if (await refuseBlockedBotRun(projectId, { chatId })) return;
       planMsg.planState = "building";
       tab.mode = "agent";
       tab.updatedAt = Date.now();
@@ -4040,17 +4042,7 @@ export async function startCursorRun(
     recursive?: boolean;
   },
 ): Promise<void> {
-  const blocked = await botRunBlockedForProject(projectId);
-  if (blocked) {
-    appendChatStartFailure(projectId, opts.chatId, blocked);
-    try {
-      opts.onStartResult?.({ ok: false, error: blocked });
-    } catch {
-      /* botChatSend waiters must not break the caller */
-    }
-    emitRunSettled({ projectId, chatId: opts.chatId, outcome: "error", error: blocked, hasQueued: false });
-    return;
-  }
+  if (await refuseBlockedBotRun(projectId, opts)) return;
   if (!opts.jobId && !opts.runtimeSandbox && !opts.keepTabMode) {
     const on =
       opts.recursive === true
@@ -4079,6 +4071,32 @@ async function botRunBlockedForProject(projectId: string): Promise<string> {
   if (!isBotProjectId(projectId)) return "";
   const { botRunBlockedReason, findBotByProjectId } = await import("./bots");
   return botRunBlockedReason(findBotByProjectId(projectId));
+}
+
+/**
+ * startRun and startCursorRun both call this first, so send, retry, plan
+ * Build, queued prompts and the recursive wrapper are all covered. A blocked
+ * chat also drops its whole queue: nothing may fire later on Resume.
+ */
+async function refuseBlockedBotRun(
+  projectId: string,
+  opts: { chatId: string; onStartResult?: (result: CursorRunStartResult) => void },
+): Promise<boolean> {
+  const blocked = await botRunBlockedForProject(projectId);
+  if (!blocked) return false;
+  const key = sessionKey(projectId, opts.chatId);
+  if (promptQueues.has(key)) {
+    promptQueues.delete(key);
+    broadcast(projectId, { type: "queued", chatId: opts.chatId, position: 0 });
+  }
+  appendChatStartFailure(projectId, opts.chatId, blocked);
+  try {
+    opts.onStartResult?.({ ok: false, error: blocked });
+  } catch {
+    /* botChatSend waiters must not break the caller */
+  }
+  emitRunSettled({ projectId, chatId: opts.chatId, outcome: "error", error: blocked, hasQueued: false });
+  return true;
 }
 
 async function runAsRecursiveJob(
@@ -4208,6 +4226,7 @@ async function startRun(
     onStartResult?: (result: CursorRunStartResult) => void;
   },
 ): Promise<void> {
+  if (await refuseBlockedBotRun(projectId, opts)) return;
   const images = opts.images || [];
   const contextPaths = opts.contextPaths || [];
   let prompt = opts.prompt.trim();

@@ -578,3 +578,155 @@ describe("paused: every bot run path", () => {
     expect(String(result?.error || "")).not.toContain("paused");
   });
 });
+
+describe("paused: queued prompts, Retry and plan Build", () => {
+  const savedKey = process.env.CURSOR_API_KEY;
+  let sends = 0;
+  let release: () => void = () => undefined;
+
+  async function fakeAgent(hold: boolean) {
+    const { _setAgentFactoryForTests } = await import("../../src/cursor");
+    const { SDK_WORKER_HANDLE } = await import("../../src/cursor_sdk_host");
+    sends = 0;
+    const gate = new Promise<void>((r) => (release = r));
+    _setAgentFactoryForTests(async () => ({
+      agent: {
+        [SDK_WORKER_HANDLE]: true,
+        agentId: "agent-paused",
+        close: async () => undefined,
+        send: async () => {
+          sends++;
+          return {
+            id: `run-${sends}`,
+            stream: async function* () {},
+            wait: async () => {
+              if (hold) await gate;
+              return { status: "finished", result: "done" };
+            },
+            cancel: async () => undefined,
+          };
+        },
+      } as never,
+    }));
+  }
+
+  beforeEach(() => {
+    process.env.CURSOR_API_KEY = "test-key-not-sent";
+  });
+
+  afterEach(async () => {
+    release();
+    const { _setAgentFactoryForTests } = await import("../../src/cursor");
+    _setAgentFactoryForTests(null);
+    if (savedKey === undefined) delete process.env.CURSOR_API_KEY;
+    else process.env.CURSOR_API_KEY = savedKey;
+  });
+
+  const notices = (text: string) => text.split("This Floor is paused. Resume to continue").length - 1;
+  const chatText = async (projectId: string, chatId: string) => {
+    const { getWorkspace } = await import("../../src/cursor");
+    const tab = getWorkspace(projectId).tabs.find((t) => t.id === chatId);
+    return JSON.stringify(tab?.messages || []);
+  };
+
+  test("a prompt queued while the bot is busy does not start after a pause, and the queue is cleared", async () => {
+    const f = floor();
+    const mgr = listFloorBots(f.id).find((b) => b.factoryRole === "floor_manager")!;
+    const { startCursorRun, subscribeCursor } = await import("../../src/cursor");
+    await fakeAgent(true);
+    const events: Array<Record<string, unknown>> = [];
+    const stop = subscribeCursor(mgr.projectId, (e) => events.push(e as Record<string, unknown>));
+    try {
+      const busy = startCursorRun(mgr.projectId, {
+        chatId: mgr.primaryChatId,
+        prompt: "first",
+        model: "auto",
+        mode: "agent",
+        recursive: false,
+        quiet: true,
+      });
+      for (let i = 0; i < 200 && sends === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(sends).toBe(1);
+      for (const prompt of ["queued one", "queued two"]) {
+        await startCursorRun(mgr.projectId, {
+          chatId: mgr.primaryChatId,
+          prompt,
+          model: "auto",
+          mode: "agent",
+          recursive: false,
+          interject: false,
+        } as Parameters<typeof startCursorRun>[1]);
+      }
+      expect(events.filter((e) => e.type === "queued").at(-1)?.position).toBe(2);
+      pauseFloor(f.id, dan);
+      release();
+      await busy;
+      await new Promise((r) => setTimeout(r, 50));
+      expect(sends).toBe(1);
+      expect(events.filter((e) => e.type === "queued").at(-1)?.position).toBe(0);
+      const text = await chatText(mgr.projectId, mgr.primaryChatId);
+      expect(notices(text)).toBe(1);
+      expect(text).not.toContain("queued two");
+      resumeFloor(f.id, dan);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sends).toBe(1);
+    } finally {
+      stop();
+    }
+  });
+
+  test("Retry on a paused Floor bot starts no run and keeps the chat as it was", async () => {
+    const f = floor();
+    const { addFactoryBot } = await import("../../src/factory/bots");
+    const builder = await addFactoryBot(f, "builder");
+    const { getWorkspace, handleCursorMessage } = await import("../../src/cursor");
+    await fakeAgent(false);
+    const chatId = "c-retry";
+    getWorkspace(builder.projectId).tabs.push({
+      id: chatId,
+      title: "Retry",
+      cwd: "",
+      mode: "agent",
+      messages: [
+        { id: "u1", role: "user", text: "build it", ts: 1 },
+        { id: "a1", role: "assistant", text: "partial", ts: 2 },
+      ],
+    } as never);
+    pauseFloor(f.id, dan);
+    const sent: Array<Record<string, unknown>> = [];
+    await handleCursorMessage(builder.projectId, { type: "regenerate", chatId }, (m) => sent.push(m as Record<string, unknown>));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sends).toBe(0);
+    const text = await chatText(builder.projectId, chatId);
+    expect(notices(text)).toBe(1);
+    expect(text).toContain("build it");
+    expect(text).toContain("partial");
+  });
+
+  test("plan Build on a paused Floor bot starts no run and leaves the plan unbuilt", async () => {
+    const f = floor();
+    const { addFactoryBot } = await import("../../src/factory/bots");
+    const builder = await addFactoryBot(f, "builder");
+    const { getWorkspace, handleCursorMessage } = await import("../../src/cursor");
+    await fakeAgent(false);
+    const chatId = "c-plan";
+    getWorkspace(builder.projectId).tabs.push({
+      id: chatId,
+      title: "Plan",
+      cwd: "",
+      mode: "plan",
+      messages: [{ id: "p1", role: "plan", text: "1. do it", ts: 1, planState: "open" }],
+    } as never);
+    pauseFloor(f.id, dan);
+    await handleCursorMessage(
+      builder.projectId,
+      { type: "plan_action", chatId, messageId: "p1", action: "build" },
+      () => undefined,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sends).toBe(0);
+    const tab = getWorkspace(builder.projectId).tabs.find((t) => t.id === chatId)!;
+    expect(tab.messages.find((m) => m.id === "p1")?.planState).toBe("open");
+    expect(notices(JSON.stringify(tab.messages))).toBe(1);
+  });
+});
