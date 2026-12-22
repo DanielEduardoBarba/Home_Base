@@ -7463,6 +7463,11 @@ html.hb-view-max .hb-topbar {
   overflow: hidden;
 }
 
+/* The dialog takes focus only so Escape and Tab work; its frame already shows it. */
+.hb-bots-modal:focus {
+  outline: none;
+}
+
 /* Stable Grok-like profile sheet — size stays put while sections change. */
 .hb-bots-modal--profile {
   width: min(52rem, calc(100vw - 1.25rem));

@@ -45,7 +45,7 @@ export function BotDetailsPanel({
   onOpenProfile,
   onSetLead,
   onRenameGroup,
-  onGoSettings,
+  onOpenSettings,
   onClose,
 }: {
   bot?: BotProfile | null
@@ -62,7 +62,7 @@ export function BotDetailsPanel({
   ) => void
   onSetLead?: (botId: string | null) => void
   onRenameGroup?: (name: string) => void
-  onGoSettings?: () => void
+  onOpenSettings?: () => void
   onClose: () => void
 }) {
   const [followUps, setFollowUps] = useState<FollowUp[]>([])
@@ -298,9 +298,9 @@ export function BotDetailsPanel({
                 </dd>
               </div>
             </dl>
-            {onGoSettings ? (
-              <button type="button" className="hb-bots-details-link" onClick={onGoSettings}>
-                Change in Settings
+            {onOpenSettings ? (
+              <button type="button" className="hb-bots-details-link" onClick={onOpenSettings}>
+                Change
               </button>
             ) : null}
           </section>
