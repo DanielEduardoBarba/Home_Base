@@ -821,17 +821,27 @@ function describeHeld(group: BotGroup, held: HeldWake[], withNotes: boolean): st
   });
 }
 
+function heldNote(room: Room, group: BotGroup): ChatMsg | undefined {
+  return room.heldNoteId ? roomTab(group).messages.find((m) => m.id === room.heldNoteId) : undefined;
+}
+
+function saveHeldNote(group: BotGroup, msg: ChatMsg): void {
+  roomTab(group).updatedAt = Date.now();
+  saveChatWorkspace(group.projectId, { now: true });
+  roomEvent(group, { type: "room-msg", msg });
+}
+
 /**
  * Write the room's "Paused here" note, carrying the held turns so a restart keeps them.
- * `fresh` starts a new note unless the current one is still the last message.
+ * The note is reused while it is still the last message, otherwise a new one is posted.
  */
-function writeHeldNote(room: Room, group: BotGroup, text: string, fresh = false): void {
+function writeHeldNote(room: Room, group: BotGroup, text: string): void {
   try {
     const tab = roomTab(group);
-    let msg = room.heldNoteId ? tab.messages.find((m) => m.id === room.heldNoteId) : undefined;
-    if (msg && fresh && tab.messages[tab.messages.length - 1] !== msg) {
+    let msg = heldNote(room, group);
+    if (msg && tab.messages[tab.messages.length - 1] !== msg) {
       delete msg.roomHeld;
-      roomEvent(group, { type: "room-msg", msg });
+      saveHeldNote(group, msg);
       msg = undefined;
     }
     if (!msg) {
@@ -839,12 +849,10 @@ function writeHeldNote(room: Room, group: BotGroup, text: string, fresh = false)
       tab.messages.push(msg);
       room.heldNoteId = msg.id;
     }
-    if (text) msg.text = oneLine(text, 600);
+    msg.text = oneLine(text, 600);
     if (room.held.length) msg.roomHeld = room.held.map((h) => ({ ...h }));
     else delete msg.roomHeld;
-    tab.updatedAt = Date.now();
-    saveChatWorkspace(group.projectId, { now: true });
-    roomEvent(group, { type: "room-msg", msg });
+    saveHeldNote(group, msg);
   } catch {
     /* room chat may be gone */
   }
@@ -872,15 +880,23 @@ function holdQueue(room: Room, group: BotGroup, policy: CollabPolicy): void {
       ? `${paused} Waiting: ${describeHeld(group, room.held, false).join(", ")}. ` +
           `Send "continue" to pick these up, or tell the team what to do instead.`
       : `${paused} Send a message to continue.`,
-    true,
   );
 }
 
-function clearHeld(room: Room, group: BotGroup): void {
-  if (!room.held.length) return;
+/** Forget the held turns. False when the pause note is gone too (the chat was cleared). */
+function clearHeld(room: Room, group: BotGroup): boolean {
   room.held = [];
-  if (room.heldNoteId) writeHeldNote(room, group, "");
-  room.heldNoteId = null;
+  try {
+    const msg = heldNote(room, group);
+    room.heldNoteId = null;
+    if (!msg) return false;
+    delete msg.roomHeld;
+    saveHeldNote(group, msg);
+    return true;
+  } catch {
+    room.heldNoteId = null;
+    return false;
+  }
 }
 
 /** Resume (keep) or cancel (drop) the turns held from a budget pause. */
@@ -2007,14 +2023,19 @@ function interruptTurn(room: Room, botId: string): void {
   turn.abort.abort();
 }
 
-/** Operator pressed Stop in a room: halt every member and drop queued turns. */
+/** Operator pressed Stop in a room: halt every member and drop queued and held turns. */
 export async function stopRoom(groupId: string): Promise<boolean> {
-  const room = rooms.get(groupId);
-  if (!room || !room.pumping) return false;
+  const group = getBotGroup(groupId);
+  // A paused room is idle but may still hold turns (restored from its note after a restart).
+  const room = rooms.get(groupId) || (group ? getRoom(group) : undefined);
+  if (!room) return false;
+  const held = group && room.held.length ? describeHeld(group, room.held, false) : [];
+  if (held.length && clearHeld(room, group!)) {
+    postRoomNote(group!, `Stopped. Dropped the turns held from the pause: ${held.join(", ")}.`);
+  }
+  if (!room.pumping) return held.length > 0;
   room.stop = true;
   room.queue = [];
-  const group = getBotGroup(groupId);
-  if (group) clearHeld(room, group);
   for (const botId of [...room.active.keys()]) interruptTurn(room, botId);
   bump(room);
   return true;

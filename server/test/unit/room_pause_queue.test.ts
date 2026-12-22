@@ -181,6 +181,30 @@ describe("a pause holds the queue", () => {
     expect(notes(group).some((m) => m.text.startsWith("Picking the turns held"))).toBe(true);
   });
 
+  test("Stop on a paused room drops the held turns", async () => {
+    const { group, calls, pingPong } = await pausedRoom();
+    pingPong.on = false;
+    _resetBotTeamForTests();
+    expect(await stopRoom(group.id)).toBe(true);
+    expect(heldOnNotes(group)).toBe(0);
+    expect(notes(group).some((m) => m.text.startsWith("Stopped. Dropped the turns held"))).toBe(true);
+    // Nothing is left to pick up: "continue" is an ordinary message for the lead.
+    await _roomHumanMessageForTests(group.id, "continue");
+    expect(await _waitRoomIdleForTests(group.id)).toBe(true);
+    expect(calls.slice(10).map((c) => c.bot)).toEqual(["Atlas"]);
+    expect(calls[10]!.prompt).toContain("The operator wrote to the room");
+    // A room with nothing running and nothing held has nothing to stop.
+    expect(await stopRoom(group.id)).toBe(false);
+  });
+
+  test("clearing the room chat drops the held turns without posting into it", async () => {
+    const { group } = await pausedRoom();
+    // Chat clear empties the history first, then stops the room.
+    roomMessages(group).length = 0;
+    expect(await stopRoom(group.id)).toBe(true);
+    expect(roomMessages(group)).toEqual([]);
+  });
+
   test("a held queue survives a restart", async () => {
     const { group, calls, pingPong } = await pausedRoom();
     pingPong.on = false;
