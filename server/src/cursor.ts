@@ -189,6 +189,17 @@ export type ChatMsg = {
     /** The bot re-checked this work in a separate pass and it held up. */
     verified?: boolean;
   };
+  /**
+   * Bots: on a room's "Paused here" note, the turns that were waiting when the
+   * turn budget ran out. Kept so they survive a restart until the operator's
+   * next message settles them; emptied once they are resumed or dropped.
+   */
+  roomHeld?: Array<{
+    botId: string;
+    reason: string;
+    fromBot?: { id: string; name: string };
+    note?: string;
+  }>;
   /** Bots: id of the message this one replies to. */
   replyTo?: string;
   /** Bots: bot ids the author addressed with @mentions. */

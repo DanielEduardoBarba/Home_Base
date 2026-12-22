@@ -573,7 +573,15 @@ type Wake = {
    * waiting on it ("@Dev fix it, @QA verify after").
    */
   cohort?: string[];
+  /**
+   * Turns held from a budget pause. The bot answering the operator's next
+   * message decides whether they resume or are dropped (see settleHeld).
+   */
+  held?: HeldWake[];
 };
+
+/** A queued turn kept across a budget pause (no images: they are not persisted). */
+type HeldWake = Pick<Wake, "botId" | "reason" | "fromBot" | "note">;
 
 type ActiveTurn = {
   botId: string;
@@ -625,7 +633,10 @@ type Room = {
   seenAt: Map<string, number>;
   pumping: boolean;
   stop: boolean;
-  budgetNoted: boolean;
+  /** Turns that were waiting when the budget ran out, until the operator settles them. */
+  held: HeldWake[];
+  /** The "Paused here" note that lists (and persists) `held`. */
+  heldNoteId: string | null;
   version: number;
   kick: (() => void) | null;
   idleWaiters: Array<() => void>;
@@ -664,18 +675,24 @@ function getRoom(group: BotGroup): Room {
     seenAt: new Map(),
     pumping: false,
     stop: false,
-    budgetNoted: false,
+    held: [],
+    heldNoteId: null,
     version: 0,
     kick: null,
     idleWaiters: [],
   };
   rooms.set(group.id, room);
   // First touch since boot: nothing is running, so any card still marked
-  // "working" was cut off by a restart — never show it as live.
+  // "working" was cut off by a restart — never show it as live. Turns held by
+  // a budget pause are restored so a restart does not lose them.
   try {
     const tab = roomTab(group);
     let dirty = false;
     for (const m of tab.messages) {
+      if (m.roomHeld?.length) {
+        room.held = m.roomHeld.map((h) => ({ ...h, reason: h.reason as WakeReason }));
+        room.heldNoteId = m.id;
+      }
       if (m.turn?.status === "working") {
         m.turn = { ...m.turn, status: "interrupted", endedAt: m.turn.endedAt || Date.now() };
         delete m.turn.phase;
@@ -712,7 +729,6 @@ function resetEpoch(room: Room): void {
   room.missed.clear();
   room.lastPostAt.clear();
   room.discussRounds = 0;
-  room.budgetNoted = false;
   room.stop = false;
 }
 
@@ -749,15 +765,136 @@ export function isStallError(error: string | undefined): boolean {
   return /bot inactivity timer/i.test(String(error || ""));
 }
 
-function enqueue(room: Room, wake: Wake): void {
-  const dup = room.queue.some(
-    (w) =>
-      w.botId === wake.botId &&
-      w.reason === wake.reason &&
-      (w.fromBot?.id || "") === (wake.fromBot?.id || "") &&
-      (w.note || "") === (wake.note || ""),
+function sameWake(a: HeldWake, b: HeldWake): boolean {
+  return (
+    a.botId === b.botId &&
+    a.reason === b.reason &&
+    (a.fromBot?.id || "") === (b.fromBot?.id || "") &&
+    (a.note || "") === (b.note || "")
   );
-  if (!dup) room.queue.push(wake);
+}
+
+function enqueue(room: Room, wake: Wake): void {
+  if (!room.queue.some((w) => sameWake(w, wake))) room.queue.push(wake);
+}
+
+const MAX_HELD = 12;
+
+/** A bare "continue": the operator just wants the held turns to go on. */
+export function isContinueMessage(text: string): boolean {
+  return /^\s*(continue|keep going|go on|go ahead|carry on|resume|proceed)\s*[.!]*\s*$/i.test(
+    String(text || ""),
+  );
+}
+
+/** The `Queue: keep|drop` line a bot deciding on held turns closes with, taken out of its reply. */
+export function takeQueueLine(text: string): { text: string; queue: "keep" | "drop" | null } {
+  const lines = String(text || "").trim().split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 4; i--) {
+    const m = /^[>*_`\s-]*queue\s*[:：][*_`\s]*(keep|drop)\b/i.exec(lines[i]!.trim());
+    if (!m) continue;
+    lines.splice(i, 1);
+    return { text: lines.join("\n").trim(), queue: m[1]!.toLowerCase() as "keep" | "drop" };
+  }
+  return { text: lines.join("\n"), queue: null };
+}
+
+const HELD_REASON: Record<WakeReason, string> = {
+  operator: "your message",
+  mention: "mentioned",
+  reply: "reply",
+  peer: "asked",
+  review: "review",
+  wrapup: "wrap-up",
+  followup: "follow-up",
+  dm: "direct message",
+  handover: "handover",
+  discuss: "discussion",
+};
+
+function describeHeld(group: BotGroup, held: HeldWake[], withNotes: boolean): string[] {
+  const names = new Map(groupMembers(group).map((m) => [m.id, m.name]));
+  return held.map((h) => {
+    const from = h.fromBot ? ` by ${h.fromBot.name}` : "";
+    const note = withNotes && h.note ? `: ${oneLine(h.note, 160)}` : "";
+    return `${names.get(h.botId) || "a teammate"} (${HELD_REASON[h.reason] || h.reason}${from})${note}`;
+  });
+}
+
+/**
+ * Write the room's "Paused here" note, carrying the held turns so a restart keeps them.
+ * `fresh` starts a new note unless the current one is still the last message.
+ */
+function writeHeldNote(room: Room, group: BotGroup, text: string, fresh = false): void {
+  try {
+    const tab = roomTab(group);
+    let msg = room.heldNoteId ? tab.messages.find((m) => m.id === room.heldNoteId) : undefined;
+    if (msg && fresh && tab.messages[tab.messages.length - 1] !== msg) {
+      delete msg.roomHeld;
+      roomEvent(group, { type: "room-msg", msg });
+      msg = undefined;
+    }
+    if (!msg) {
+      msg = { id: newId(), role: "system", text: "", at: Date.now(), note: "info" };
+      tab.messages.push(msg);
+      room.heldNoteId = msg.id;
+    }
+    if (text) msg.text = oneLine(text, 600);
+    if (room.held.length) msg.roomHeld = room.held.map((h) => ({ ...h }));
+    else delete msg.roomHeld;
+    tab.updatedAt = Date.now();
+    saveChatWorkspace(group.projectId, { now: true });
+    roomEvent(group, { type: "room-msg", msg });
+  } catch {
+    /* room chat may be gone */
+  }
+}
+
+/** The budget ran out with turns still queued: keep them for the operator's next message. */
+function holdQueue(room: Room, group: BotGroup, policy: CollabPolicy): void {
+  for (const w of room.queue) {
+    const h: HeldWake = {
+      botId: w.botId,
+      reason: w.reason,
+      ...(w.fromBot ? { fromBot: w.fromBot } : {}),
+      ...(w.note ? { note: w.note } : {}),
+    };
+    if (!room.held.some((x) => sameWake(x, h))) room.held.push(h);
+  }
+  room.held = room.held.slice(-MAX_HELD);
+  const paused =
+    `Paused here: the team used its ${policy.maxTurns} turns for this message ` +
+    `(Collaboration is ${policy.level}/${BOT_LEVEL_MAX}).`;
+  writeHeldNote(
+    room,
+    group,
+    room.held.length
+      ? `${paused} Waiting: ${describeHeld(group, room.held, false).join(", ")}. ` +
+          `Send "continue" to pick these up, or tell the team what to do instead.`
+      : `${paused} Send a message to continue.`,
+    true,
+  );
+}
+
+function clearHeld(room: Room, group: BotGroup): void {
+  if (!room.held.length) return;
+  room.held = [];
+  if (room.heldNoteId) writeHeldNote(room, group, "");
+  room.heldNoteId = null;
+}
+
+/** Resume (keep) or cancel (drop) the turns held from a budget pause. */
+function settleHeld(room: Room, group: BotGroup, decision: "keep" | "drop"): void {
+  const held = room.held;
+  if (!held.length) return;
+  const who = describeHeld(group, held, false).join(", ");
+  clearHeld(room, group);
+  if (decision === "drop") {
+    postRoomNote(group, `Dropped the turns held from the pause: ${who}.`);
+    return;
+  }
+  for (const h of held) enqueue(room, { ...h });
+  postRoomNote(group, `Picking the turns held from the pause back up: ${who}.`);
 }
 
 function roomEvent(group: BotGroup, payload: Record<string, unknown>): void {
@@ -1022,11 +1159,23 @@ export const ROOM_STAY_LINES: string[] = [
     "restate anything from it that the room needs.",
 ];
 
+function heldDecisionLines(group: BotGroup, held: HeldWake[]): string[] {
+  return [
+    `When the team last paused (out of turns), these turns were still waiting. They are held, not lost:`,
+    ...describeHeld(group, held, true).map((l) => `- ${l}`),
+    `Decide from the operator's message what happens to them, and end your reply with one more line ` +
+      `after your Next: line:`,
+    `- \`Queue: keep\` when the work should go on: the operator wants to continue, or their message adds to it.`,
+    `- \`Queue: drop\` when the operator changed direction or wants to start over.`,
+    `Without that line the held turns go on.`,
+  ];
+}
+
 export function buildRoomTurnPrompt(input: {
   group: BotGroup;
   bot: BotProfile;
   isLead: boolean;
-  wakes: Array<Pick<Wake, "reason" | "addressed" | "fromBot" | "note">>;
+  wakes: Array<Pick<Wake, "reason" | "addressed" | "fromBot" | "note" | "held">>;
   transcript: string;
   collabLevel: number;
   depthLevel: number;
@@ -1034,12 +1183,14 @@ export function buildRoomTurnPrompt(input: {
   const depth = depthPolicy(input.depthLevel);
   const collab = collabPolicy(input.collabLevel);
   const fresh = (input.transcript || "").split("\n").filter((l) => l.startsWith("▸ ")).length;
+  const held = input.wakes.flatMap((w) => w.held || []);
   const lines: string[] = [
     buildGroupPromptContext(input.group.id, input.bot.id),
     ``,
     `Why you are up:`,
     ...wakeLines(input.wakes as Wake[], input.bot, input.isLead).map((l) => `- ${l}`),
     ``,
+    ...(held.length ? [...heldDecisionLines(input.group, held), ``] : []),
     `--- Room conversation (latest last; ▸ = new since your last turn) ---`,
     input.transcript || "(no messages yet)",
     `--- end ---`,
@@ -1130,6 +1281,8 @@ type CardOutcome = {
   posted: boolean;
   pass: boolean;
   text: string;
+  /** The deciding bot's call on turns held from a pause (null: it did not say). */
+  queue: "keep" | "drop" | null;
 };
 
 /** Run one agent turn for a bot and stream it into its room card. */
@@ -1203,7 +1356,10 @@ async function runCard(
     };
   }
 
-  const text = String(result.text || "").trim();
+  const decidesHeld = turn.wakes.some((w) => w.held?.length);
+  const { text, queue } = decidesHeld
+    ? takeQueueLine(String(result.text || ""))
+    : { text: String(result.text || "").trim(), queue: null };
   // A reply that was written in full (it closes with its Next: line) before the
   // inactivity timer fired still counts: its @mentions and handoffs are routed.
   // Anything shorter, like a progress line, is posted and the turn is resumed.
@@ -1219,7 +1375,7 @@ async function runCard(
   const empty = !text && !steps.length;
   if (pass || (empty && result.status !== "error")) {
     removeCard(group, card);
-    return { result, posted: false, pass, text: "" };
+    return { result, posted: false, pass, text: "", queue };
   }
 
   card.streaming = false;
@@ -1240,7 +1396,13 @@ async function runCard(
   }
   saveChatWorkspace(group.projectId, { now: true });
   roomEvent(group, { type: "room-msg", msg: card });
-  return { result, posted: Boolean(card.text), pass: false, text: result.status === "done" ? text : "" };
+  return {
+    result,
+    posted: Boolean(card.text),
+    pass: false,
+    text: result.status === "done" ? text : "",
+    queue,
+  };
 }
 
 function roomMode(bot: BotProfile): string {
@@ -1325,6 +1487,11 @@ async function executeTurn(
     mode,
   });
 
+  // An interrupted or failed turn leaves held turns held for the next message.
+  const held = turn.wakes.flatMap((w) => w.held || []);
+  if (held.length && !turn.interrupted && first.result.status === "done") {
+    settleHeld(room, group, first.queue === "drop" ? "drop" : "keep");
+  }
   if (first.pass) {
     room.passed.add(bot.id);
     return;
@@ -1337,7 +1504,12 @@ async function executeTurn(
   ) {
     if (!room.stallResumed.has(bot.id)) {
       room.stallResumed.add(bot.id);
-      enqueue(room, { botId: bot.id, reason: "followup", note: STALL_RESUME_NOTE });
+      enqueue(room, {
+        botId: bot.id,
+        reason: "followup",
+        note: STALL_RESUME_NOTE,
+        ...(held.length ? { held } : {}),
+      });
     }
     return;
   }
@@ -1761,14 +1933,7 @@ async function pumpRoom(room: Room): Promise<void> {
             if (scheduleClosers(room, group, policy)) continue;
             break;
           }
-          if (blocked && !room.budgetNoted) {
-            room.budgetNoted = true;
-            postRoomNote(
-              group,
-              `Paused here: the team used its ${policy.maxTurns} turns for this message ` +
-                `(Collaboration is ${policy.level}/${BOT_LEVEL_MAX}). Send a message to continue.`,
-            );
-          }
+          if (blocked) holdQueue(room, group, policy);
           // Nothing running and nothing startable — never spin.
           room.queue = [];
           break;
@@ -1848,6 +2013,8 @@ export async function stopRoom(groupId: string): Promise<boolean> {
   if (!room || !room.pumping) return false;
   room.stop = true;
   room.queue = [];
+  const group = getBotGroup(groupId);
+  if (group) clearHeld(room, group);
   for (const botId of [...room.active.keys()]) interruptTurn(room, botId);
   bump(room);
   return true;
@@ -1863,7 +2030,6 @@ function wakeRoomMember(group: BotGroup, wake: Wake): void {
     const allowance = Math.max(2, Math.floor(policy.maxTurns / 4));
     room.turnsUsed = Math.min(room.turnsUsed, Math.max(0, policy.maxTurns - allowance));
     room.stop = false;
-    room.budgetNoted = false;
     // No unprompted pile-on for bot-initiated work, but new work still gets
     // one review and (if several bots end up contributing) a wrap-up.
     room.peersOffered = true;
@@ -1939,6 +2105,11 @@ async function roomHumanMessage(
   room.queue = room.queue.filter(
     (w) => w.reason !== "peer" && w.reason !== "review" && w.reason !== "wrapup",
   );
+  if (room.held.length && addressed === "lead" && isContinueMessage(input.prompt)) {
+    settleHeld(room, group, "keep");
+    ensurePump(room);
+    return;
+  }
   // Several bots named in one message may depend on each other's part.
   const cohort = addressed === "direct" && targets.length > 1 ? targets : undefined;
   for (const botId of targets) {
@@ -1951,6 +2122,12 @@ async function roomHumanMessage(
       images: input.images.length ? input.images : undefined,
       ...(cohort ? { cohort } : {}),
     });
+  }
+  // One bot answering this message decides what happens to turns held from a pause.
+  if (room.held.length) {
+    const decider = lead && targets.includes(lead.id) ? lead.id : targets[0];
+    const wake = room.queue.find((w) => w.botId === decider && w.reason === "operator");
+    if (wake) wake.held = [...room.held];
   }
   ensurePump(room);
 }
