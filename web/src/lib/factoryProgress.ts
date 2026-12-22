@@ -434,10 +434,10 @@ export type FocusEntry = {
   ts: number
 }
 
-export function developmentFocus(
-  team: FocusBot[],
+export function developmentFocus<T extends FocusBot>(
+  team: T[],
   entries: FocusEntry[],
-): Array<FocusBot & { caption: string }> {
+): Array<T & { caption: string }> {
   return team.map((bot) => {
     const claims = entries.filter((e) => e.kind === 'claim' && e.actor.id === bot.id)
     const last = claims[claims.length - 1]

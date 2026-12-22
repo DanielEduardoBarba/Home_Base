@@ -178,6 +178,19 @@ function floorCodeQuality(floorId: string): { status: "pass" | "needs_you"; reas
   return { status: "needs_you", reasons };
 }
 
+/** Floor bots with the face the Bots list draws for them (avatar chip, color, form). */
+function floorTeam(floorId: string) {
+  return listFloorBots(floorId).map((b) => ({
+    id: b.id,
+    name: b.name,
+    role: b.factoryRole || "",
+    hidden: b.hidden === true,
+    avatar: b.avatar,
+    color: b.color,
+    ...(b.form ? { form: b.form } : {}),
+  }));
+}
+
 async function floorView(floor: Floor) {
   const progress = getProgress(floor.id);
   const ledgerIntegrity = verifyChain(floor.id);
@@ -185,12 +198,7 @@ async function floorView(floor: Floor) {
   // Spend cap is display-only. Crossing it does not mark the Floor blocked.
   const blocked = !ledgerIntegrity.ok || openEscalation;
   const attention = claimsNeedsYou(floor.id);
-  const team = listFloorBots(floor.id).map((b) => ({
-    id: b.id,
-    name: b.name,
-    role: b.factoryRole || "",
-    hidden: b.hidden === true,
-  }));
+  const team = floorTeam(floor.id);
   // Same gate as start (UNKNOWN / stale / at-or-over line); no forced refresh on GET.
   const usageStartGated = await isUsageStartGated({ force: false });
   const stageGate = evaluateStageGate(floor);
@@ -339,6 +347,7 @@ export function registerFactoryRoutes(app: Hono): void {
         blocked: !chain.ok || openEscalation,
         needsYou: attention.needsYou,
         needsYouMessage: attention.needsYouMessage,
+        team: floorTeam(floor.id),
       };
     });
     return c.json({ floors });
