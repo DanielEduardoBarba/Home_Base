@@ -2294,6 +2294,7 @@ function fsMutationError(e: unknown, path: string): HttpError {
   const msg = e instanceof Error ? e.message : String(e);
   const code = (e as NodeJS.ErrnoException | undefined)?.code;
   if (msg === "not_found" || code === "ENOENT") return new HttpError(404, `Not found: ${path}`);
+  if (/not found/i.test(msg)) return new HttpError(404, msg);
   if (msg === "exists" || code === "EEXIST") {
     return new HttpError(409, { code: "exists", message: `Already exists: ${path}` });
   }
@@ -2343,7 +2344,8 @@ app.post("/api/projects/:projectId/fs/rename", async (c) => {
     appendTrace("info", `files rename ${out.from} -> ${out.path} project=${p.id}`, "files");
     return c.json(out);
   } catch (e) {
-    throw fsMutationError(e, body.to);
+    const missingSource = e instanceof Error && e.message === "not_found";
+    throw fsMutationError(e, missingSource ? body.from : body.to);
   }
 });
 

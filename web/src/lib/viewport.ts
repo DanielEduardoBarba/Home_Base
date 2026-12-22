@@ -97,12 +97,25 @@ export function installViewportHeight(): () => void {
     }
   }
 
+  // A tap moves focus on mousedown and hit-tests mouseup/click afterwards.
+  // Re-pinning the shell inside that gap drops a bottom sheet by the keyboard
+  // height, so the click lands on the backdrop instead of the tapped button.
+  // Let the tap finish before resizing.
+  let focusTimer: ReturnType<typeof setTimeout> | null = null
+  const syncAfterFocusChange = () => {
+    if (focusTimer) clearTimeout(focusTimer)
+    focusTimer = setTimeout(() => {
+      focusTimer = null
+      sync()
+    }, 0)
+  }
+
   sync()
   window.addEventListener('resize', sync)
   window.addEventListener('orientationchange', sync)
   window.addEventListener('pageshow', sync)
-  window.addEventListener('focusin', sync)
-  window.addEventListener('focusout', sync)
+  window.addEventListener('focusin', syncAfterFocusChange)
+  window.addEventListener('focusout', syncAfterFocusChange)
   window.addEventListener('visibilitychange', sync)
   document.addEventListener('fullscreenchange', sync)
   const vv = window.visualViewport
@@ -113,8 +126,9 @@ export function installViewportHeight(): () => void {
     window.removeEventListener('resize', sync)
     window.removeEventListener('orientationchange', sync)
     window.removeEventListener('pageshow', sync)
-    window.removeEventListener('focusin', sync)
-    window.removeEventListener('focusout', sync)
+    window.removeEventListener('focusin', syncAfterFocusChange)
+    window.removeEventListener('focusout', syncAfterFocusChange)
+    if (focusTimer) clearTimeout(focusTimer)
     window.removeEventListener('visibilitychange', sync)
     document.removeEventListener('fullscreenchange', sync)
     vv?.removeEventListener('resize', sync)

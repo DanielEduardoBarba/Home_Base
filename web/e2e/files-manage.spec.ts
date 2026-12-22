@@ -3,7 +3,7 @@
  * HB_URL + HB_FILES_ROOT (a registered project's path) + optional HB_FILES_PASSWORD.
  */
 import { expect, test, type Page } from '@playwright/test'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 test.describe.configure({ timeout: 120_000 })
@@ -151,4 +151,66 @@ test('new, edit + save, rename, download, upload, replace, delete', async ({ pag
   await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
   await expect(page.locator('.cm-content')).toHaveCount(0)
   expect(existsSync(join(root, renamed))).toBe(false)
+})
+
+/**
+ * iPhone soft keyboard: a shrunken visualViewport while a field is focused, and
+ * Safari's tap order — mousedown blurs the field, then mouseup is hit-tested and
+ * click goes to the common ancestor of both targets.
+ */
+test('rename submits when the tap dismisses the soft keyboard', async ({ page }, info) => {
+  const tag = info.project.name
+  const before = `kb-${tag}.txt`
+  const after = `kb-renamed-${tag}.txt`
+  rmSync(join(root, after), { force: true })
+  writeFileSync(join(root, before), 'kb')
+
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('hb-fake-keyboard') !== '1') return
+    const keyboard = 320
+    const typing = () => /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || '')
+    const vv = new EventTarget()
+    Object.defineProperty(vv, 'height', { get: () => window.innerHeight - (typing() ? keyboard : 0) })
+    Object.defineProperty(vv, 'width', { get: () => window.innerWidth })
+    Object.defineProperty(vv, 'offsetTop', { get: () => 0 })
+    Object.defineProperty(window, 'visualViewport', { get: () => vv, configurable: true })
+    const resize = () => setTimeout(() => vv.dispatchEvent(new Event('resize')), 50)
+    document.addEventListener('focusin', resize)
+    document.addEventListener('focusout', resize)
+  })
+  await signIn(page)
+  await page.evaluate(() => sessionStorage.setItem('hb-fake-keyboard', '1'))
+  await page.goto('/work/files')
+  await showList(page)
+  await page.getByRole('button', { name: `Actions for ${before}`, exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Rename' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('textbox')).toBeFocused()
+  await dialog.getByRole('textbox').click()
+  await dialog.getByRole('textbox').fill(after)
+  await expect(dialog.getByRole('textbox')).toHaveValue(after)
+  await expect(page.locator('html')).toHaveAttribute('data-hb-keyboard', '')
+
+  const landed = await page.evaluate(() => {
+    const btn = [...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button')].find(
+      (b) => b.textContent?.trim() === 'Rename',
+    )!
+    const r = btn.getBoundingClientRect()
+    const at = { bubbles: true, cancelable: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }
+    btn.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerType: 'touch' }))
+    btn.dispatchEvent(new MouseEvent('mousedown', at))
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    const up = document.elementFromPoint(at.clientX, at.clientY)!
+    up.dispatchEvent(new PointerEvent('pointerup', { ...at, pointerType: 'touch' }))
+    up.dispatchEvent(new MouseEvent('mouseup', at))
+    let common: Element | null = btn
+    while (common && !common.contains(up)) common = common.parentElement
+    common?.dispatchEvent(new MouseEvent('click', at))
+    return btn.contains(up)
+  })
+  expect(landed).toBe(true)
+  await expect(row(page, after)).toBeVisible()
+  expect(existsSync(join(root, before))).toBe(false)
+  expect(readFileSync(join(root, after), 'utf8')).toBe('kb')
+  rmSync(join(root, after), { force: true })
 })

@@ -1218,6 +1218,7 @@ export function FilesTab({
         key="name"
         open
         onClose={closeOp}
+        closeOnOverlay={false}
         title={renaming ? `Rename ${kindLabel}` : `New ${kindLabel}`}
         panelClassName={opPanel}
       >

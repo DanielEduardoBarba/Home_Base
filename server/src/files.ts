@@ -237,6 +237,16 @@ function assertMutable(project: Project, abs: string): void {
   }
 }
 
+/** Like `existsSync`, but a dangling symlink still counts as an entry. */
+function entryExists(abs: string): boolean {
+  try {
+    lstatSync(abs);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function createEntry(
   project: Project,
   rel: string,
@@ -262,12 +272,13 @@ export function renameEntry(
   const from = resolvePath(project, fromRel);
   const to = resolvePath(project, toRel);
   validEntryName(basename(to));
-  if (!existsSync(from)) throw new Error("not_found");
+  if (!entryExists(from)) throw new Error("not_found");
   assertMutable(project, from);
-  if (from !== to && existsSync(to)) throw new Error("exists");
+  assertMutable(project, to);
+  if (from !== to && entryExists(to)) throw new Error("exists");
   if (to.startsWith(`${from}/`)) throw new Error("Cannot move a folder inside itself");
   if (!existsSync(dirname(to)) || !statSync(dirname(to)).isDirectory()) {
-    throw new Error("not_found");
+    throw new Error(`Destination folder not found: ${dirname(to)}`);
   }
   if (from !== to) renameSync(from, to);
   return {
