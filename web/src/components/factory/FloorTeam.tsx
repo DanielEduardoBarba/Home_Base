@@ -11,14 +11,18 @@ import {
 import { developmentFocus } from '../../lib/factoryProgress'
 import type { FactoryLedgerEntry, FactoryTeamBot } from '../../lib/factoryApi'
 import { ConsoleIcon } from '../ConsoleIcon'
+import { FloorBotFace } from './FloorBotFace'
 
 export function FloorTeam({
   team,
   entries,
+  working,
   onAdd,
 }: {
   team: FactoryTeamBot[]
   entries: FactoryLedgerEntry[]
+  /** Bot id → has a run going. */
+  working?: Record<string, boolean>
   onAdd: (role: string, name: string) => Promise<void>
 }) {
   const [role, setRole] = useState('developer')
@@ -42,9 +46,7 @@ export function FloorTeam({
           const title = roleLabel(bot.role)
           return (
             <li key={bot.id} data-testid="floor-team-bot">
-              <span className="hb-floor-avatar" aria-hidden>
-                {bot.name.slice(0, 1)}
-              </span>
+              <FloorBotFace bot={bot} live={working?.[bot.id] === true} />
               <span>
                 <strong>{bot.name}</strong>
                 {!nameAlreadyHasRole(bot.name, title) && (

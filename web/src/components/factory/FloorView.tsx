@@ -22,12 +22,13 @@ import { formatStoredPercent, settingsSurface, spendCapDisplay } from '../../lib
 import {
   builtSoFar,
   floorStatus,
-  latestActivity,
   needsYouItems,
   useFactoryMode,
   type FactoryMode,
   type NeedsYouItem,
 } from '../../lib/factorySimple'
+import { idleReason } from '../../lib/factoryLive'
+import { ActivityFeed, StageTrack, WorkingNow, useFloorLive } from './FloorLive'
 import { FloorSettingsMenu } from './FloorSettingsMenu'
 import { FloorSimpleSettings } from './FloorSimpleSettings'
 import { FloorTeam } from './FloorTeam'
@@ -73,16 +74,6 @@ export async function clickUsagePauseOverrideApprove(
   } finally {
     opts.setBusy?.(false)
   }
-}
-
-function timeAgo(ts: number, now = Date.now()): string {
-  const s = Math.max(0, Math.round((now - ts) / 1000))
-  if (s < 60) return 'just now'
-  const m = Math.round(s / 60)
-  if (m < 60) return `${m} min ago`
-  const h = Math.round(m / 60)
-  if (h < 48) return `${h} h ago`
-  return `${Math.round(h / 24)} days ago`
 }
 
 export function FloorView({
@@ -141,7 +132,8 @@ export function FloorView({
   const needs = needsYouItems(detail)
   const status = floorStatus(detail, needs.length)
   const built = builtSoFar(progress, entries)
-  const latest = latestActivity(entries)
+  const live = useFloorLive(floor.id, onReload)
+  const idle = idleReason(detail, needs)
   const sections = [
     { id: 'floor-progress', name: 'Progress' },
     { id: 'floor-criteria', name: 'Criteria & sign-off' },
@@ -188,6 +180,31 @@ export function FloorView({
       setActionError(err instanceof Error ? err.message : 'Refused')
     } finally {
       setActionBusy(false)
+    }
+  }
+
+  function onIdleAction() {
+    switch (idle.action) {
+      case 'resume':
+        void run(() => resumeFactoryFloor(floor.id))
+        break
+      case 'restore':
+        onRestore()
+        break
+      case 'dan_gate':
+        if (idle.item) setGateAsk(idle.item)
+        break
+      case 'signoff':
+        setSignoffOpen(true)
+        break
+      case 'usage':
+        void clickUsagePauseOverrideApprove(floor.id, { onReload, setBusy: setUsageBusy })
+        break
+      case 'advanced':
+        setMode('advanced')
+        break
+      default:
+        onReload()
     }
   }
 
@@ -346,20 +363,20 @@ export function FloorView({
             {actionError}
           </p>
         )}
-        <div
-          className="hb-floor-status hb-surface"
-          data-tone={status.tone}
-          data-testid="floor-status"
-          role="status"
-        >
-          <strong>{status.headline}</strong>
-          <span>{status.line}</span>
-          {latest && (
-            <span className="text-xs text-mute" data-testid="floor-latest">
-              Latest: {latest.label} · {timeAgo(latest.ts)}
-            </span>
-          )}
+        <WorkingNow
+          team={team}
+          live={live}
+          idle={idle}
+          idleBusy={actionBusy || usageBusy}
+          onIdleAction={onIdleAction}
+        />
+        <div className="hb-floor-status hb-surface" data-tone={status.tone} data-testid="floor-status">
+          <strong role="status" aria-live="polite">
+            {status.headline}
+          </strong>
+          <StageTrack stage={floor.stage} progress={progress} now={live.now || undefined} />
         </div>
+        <ActivityFeed team={team} live={live} />
         {usageOverride && (
           <span className="hb-floor-warning" data-testid="floor-usage-override">
             Usage pause override on
@@ -508,7 +525,14 @@ export function FloorView({
                 onReload()
               }}
             />
-            <FloorTeam team={team} entries={entries} onAdd={onAdd} />
+            <FloorTeam
+              team={team}
+              entries={entries}
+              working={Object.fromEntries(
+                Object.entries(live.activity).map(([id, act]) => [id, act.working]),
+              )}
+              onAdd={onAdd}
+            />
           </div>
           <p className="hb-floor-hint">
             The ledger is the Floor&apos;s record: every claim, sign-off and setting change, in order.

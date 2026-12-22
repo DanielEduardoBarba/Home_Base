@@ -3,6 +3,7 @@
  */
 import { getCsrfToken } from './auth'
 import type { FactoryEta } from './factoryView'
+import type { BotPresenceForm } from './types'
 
 export type FactorySpendCap = { period?: string; value?: number; unit?: string } | null
 
@@ -21,6 +22,8 @@ export type FactoryFloor = {
   /** What Dan wants to see at the end (operator text, shown back as data). */
   wantToSee?: string
   paused?: { at: number; by?: { type: string; id: string } } | null
+  /** Floor bots, on the list response only. */
+  team?: FactoryTeamBot[]
 }
 
 export type FactoryPresetName = 'careful' | 'balanced' | 'fast'
@@ -49,6 +52,10 @@ export type FactoryTeamBot = {
   name: string
   role: string
   hidden?: boolean
+  /** Short initials or glyph, as on the Bots list. */
+  avatar?: string
+  color?: string
+  form?: BotPresenceForm
 }
 
 export type FactoryDrop = {
