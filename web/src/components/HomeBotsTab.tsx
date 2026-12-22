@@ -284,6 +284,7 @@ export function HomeBotsTab({
   const [createMenuOpen, setCreateMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
+  const modalRef = useRef<HTMLDivElement>(null)
   const resizingRef = useRef(false)
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -1147,6 +1148,13 @@ export function HomeBotsTab({
     setDrawer('settings')
   }
 
+  // Escape and the Tab trap live on the dialog, so focus has to start inside it.
+  // Dialogs whose first field autofocuses keep that; the rest focus the dialog itself.
+  useEffect(() => {
+    const modal = modalRef.current
+    if (drawer !== 'none' && modal && !modal.contains(document.activeElement)) modal.focus()
+  }, [drawer])
+
   const selectedParticipants = useMemo(() => {
     const asParticipant = (b: BotProfile) => ({
       id: b.id,
@@ -1320,12 +1328,12 @@ export function HomeBotsTab({
         <div className="hb-bots-topbar-actions">
           <button
             type="button"
-            className="hb-btn"
-            title="Collaboration, reasoning depth and the default model"
+            className="hb-bots-icon-btn"
+            title="Bots settings: collaboration, reasoning depth and the default model"
             aria-label="Bots settings"
             onClick={openSettings}
           >
-            <ConsoleIcon name="settings" /> Settings
+            <ConsoleIcon name="settings" />
           </button>
           <div className={`hb-bots-menu${createMenuOpen ? ' is-open' : ''}`}>
             <button
@@ -1804,10 +1812,12 @@ export function HomeBotsTab({
           onClick={() => setDrawer('none')}
         >
           <div
+            ref={modalRef}
             className={`hb-bots-modal${drawer === 'profile' ? ' hb-bots-modal--profile' : ''}`}
             role="dialog"
             aria-modal="true"
             aria-label={drawerTitle}
+            tabIndex={-1}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               // Let the embedded file editor handle its own Tab and Escape shortcuts.
