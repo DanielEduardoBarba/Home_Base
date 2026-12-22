@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { PresentRequest, WorkScene } from '../lib/chatTypes'
+import type { LoadStatus } from '../lib/loadState'
 import type { Project } from '../lib/types'
 import type { WorkItem } from '../lib/uiPrefs'
 import { AppsTab } from './AppsTab'
@@ -16,6 +17,7 @@ import { ShellTab } from './ShellTab'
  */
 export function WorkTab({
   projects,
+  projectsLoad,
   selectedId,
   onSelect,
   onRefresh,
@@ -25,6 +27,7 @@ export function WorkTab({
   presentKey = 0,
 }: {
   projects: Project[]
+  projectsLoad?: LoadStatus
   selectedId: string
   onSelect: (id: string) => void
   onRefresh: () => void | Promise<void>
@@ -108,6 +111,7 @@ export function WorkTab({
             <div className="hb-work-scroll">
               <AppsTab
                 projects={projects}
+                projectsLoad={projectsLoad}
                 selectedId={selectedId}
                 onSelect={onSelect}
                 onRefresh={onRefresh}

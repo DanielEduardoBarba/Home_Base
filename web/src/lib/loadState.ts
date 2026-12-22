@@ -21,6 +21,13 @@ export function hasStaleError({ loaded, loading = false, error }: LoadInput): bo
   return loaded && !loading && !!error
 }
 
+/** Load progress handed from the component that owns the request to the ones that render it. */
+export type LoadStatus = {
+  loaded: boolean
+  error?: string
+  onRetry?: () => void
+}
+
 /** Fast loads never flash a spinner. */
 export const LOAD_SHOW_DELAY_MS = 300
 /** After this long the spinner adds "Still connecting…". */
