@@ -6,10 +6,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -102,6 +104,23 @@ describe("file helpers", () => {
     expect(() => deleteEntry(project, "/tmp", { recursive: true })).toThrow("protected");
     expect(() => renameEntry(project, root, `${root}-moved`)).toThrow("project root");
     expect(existsSync(root)).toBe(true);
+    writeFileSync(join(root, "keep.txt"), "k");
+    expect(() => renameEntry(project, join(root, "keep.txt"), "/hb-moved-to-root.txt")).toThrow(
+      "protected",
+    );
+    expect(existsSync(join(root, "keep.txt"))).toBe(true);
+  });
+
+  test("renameEntry handles dangling symlinks and names the missing side", () => {
+    const { root, project } = tempProject();
+    symlinkSync(join(root, "gone"), join(root, "link"));
+    renameEntry(project, join(root, "link"), join(root, "link2"));
+    expect(lstatSync(join(root, "link2")).isSymbolicLink()).toBe(true);
+    expect(() => renameEntry(project, join(root, "nope"), join(root, "x"))).toThrow("not_found");
+    writeFileSync(join(root, "a.txt"), "A");
+    expect(() => renameEntry(project, join(root, "a.txt"), join(root, "missing", "a.txt"))).toThrow(
+      "Destination folder not found",
+    );
   });
 
   test("uploadFile writes bytes, refuses overwrite unless asked", () => {
@@ -187,6 +206,12 @@ describe("files HTTP routes", () => {
       to: join(root, "docs", "logo.png"),
     });
     expect(ren.status).toBe(200);
+    const stale = await post("rename", {
+      from: join(root, "docs", "pic.png"),
+      to: join(root, "docs", "other.png"),
+    });
+    expect(stale.status).toBe(404);
+    expect(JSON.stringify(await stale.json())).toContain("pic.png");
 
     const dl = await app.request(
       `${base}/download?path=${encodeURIComponent(join(root, "docs", "logo.png"))}`,

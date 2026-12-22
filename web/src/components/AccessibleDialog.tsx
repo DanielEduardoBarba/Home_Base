@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, type CSSProperties, type ReactNode } from 'react'
+import { useId, useRef, type CSSProperties, type ReactNode } from 'react'
 import { useAccessibleDialog, type UseAccessibleDialogOptions } from '../lib/useAccessibleDialog'
 
 const DEFAULT_OVERLAY =
@@ -41,6 +41,8 @@ export function AccessibleDialog({
   closeOnOverlay = true,
 }: Props) {
   const id = useId()
+  /** A press that starts on the panel (e.g. a button) must not close via the backdrop. */
+  const pressOnOverlay = useRef(false)
   const headingId = titleId || `hb-dialog-title-${id}`
   const resolvedLabelledBy = labelledBy || (title ? headingId : undefined)
   const { ref, dialogProps } = useAccessibleDialog<HTMLDivElement>({
@@ -60,7 +62,18 @@ export function AccessibleDialog({
       className={overlayClassName}
       style={overlayStyle}
       role="presentation"
-      onClick={closeOnOverlay ? onClose : undefined}
+      onPointerDown={(e) => {
+        pressOnOverlay.current = e.target === e.currentTarget
+      }}
+      onClick={
+        closeOnOverlay
+          ? (e) => {
+              const fromOverlay = pressOnOverlay.current
+              pressOnOverlay.current = false
+              if (fromOverlay && e.target === e.currentTarget) onClose?.()
+            }
+          : undefined
+      }
     >
       <div
         ref={ref}
