@@ -2556,6 +2556,55 @@ html[data-hb-keyboard] .hb-vv-overlay-panel {
   }
 }
 
+/* —— Shared Loading / Error states (LoadState.tsx) —— */
+.hb-loadstate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 6rem;
+  padding: 1.25rem 1rem;
+  text-align: center;
+}
+
+.hb-loadstate-spinner {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-width: 2px;
+}
+
+.hb-loadstate-msg {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--hb-text);
+}
+
+.hb-loadstate-hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--hb-mute);
+  overflow-wrap: anywhere;
+}
+
+.hb-loadstate--error .hb-loadstate-msg {
+  color: var(--hb-danger);
+}
+
+.hb-loadstate-stale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.4rem;
+  font-size: 0.75rem;
+  color: var(--hb-danger);
+  background: color-mix(in srgb, var(--hb-danger) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+
 /* —— Toasts / notification center —— */
 .hb-toast-stack {
   position: fixed;

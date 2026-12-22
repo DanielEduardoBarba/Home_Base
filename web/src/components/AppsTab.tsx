@@ -8,6 +8,7 @@ import {
 } from '../lib/portTile'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import type { ActionDef, Project } from '../lib/types'
+import type { LoadStatus } from '../lib/loadState'
 import { useServerIdentity } from '../lib/serverIdentity'
 import { AddProjectWizard, type AddProjectResult } from './AddProjectWizard'
 import { BrandTitle } from './BrandTitle'
@@ -15,6 +16,7 @@ import { ConsoleIcon } from './ConsoleIcon'
 import { HoldButton } from './HoldButton'
 import { useAccessibleDialog } from '../lib/useAccessibleDialog'
 import { IconBtn } from './IconBtn'
+import { LoadState } from './LoadState'
 import { ProjectSelect } from './ProjectSelect'
 import { WorkspaceDrawing } from './WorkspaceDrawing'
 import { CursorJobsPanel } from './CursorJobsPanel'
@@ -48,6 +50,7 @@ function groupBy(actions: ActionDef[]): [string, ActionDef[]][] {
 
 export function AppsTab({
   projects,
+  projectsLoad = { loaded: true },
   selectedId,
   onSelect,
   onRefresh,
@@ -57,6 +60,7 @@ export function AppsTab({
   embedded = false,
 }: {
   projects: Project[]
+  projectsLoad?: LoadStatus
   selectedId: string
   onSelect: (id: string) => void
   onRefresh: () => void | Promise<void>
@@ -304,19 +308,30 @@ export function AppsTab({
     return (
       <div className={pageClass}>
         {brand}
-        <section className="hb-surface hb-empty hb-work-empty">
-          <WorkspaceDrawing kind="work" />
-          <h2 className="hb-empty-title">No apps yet.</h2>
-          <p>Add your first project.</p>
-          <button
-            type="button"
-            className="hb-btn hb-btn-primary mt-2"
-            onClick={() => setAddOpen(true)}
-          >
-            <ConsoleIcon name="add" />
-            New workspace
-          </button>
-        </section>
+        <LoadState
+          loaded={projectsLoad.loaded}
+          // Refresh errors after a good load show in the app chrome, not here.
+          error={projectsLoad.loaded ? '' : projectsLoad.error}
+          isEmpty
+          label="Loading your apps…"
+          errorTitle="Couldn’t load your apps."
+          onRetry={projectsLoad.onRetry}
+          empty={
+            <section className="hb-surface hb-empty hb-work-empty">
+              <WorkspaceDrawing kind="work" />
+              <h2 className="hb-empty-title">No apps yet.</h2>
+              <p>Add your first project.</p>
+              <button
+                type="button"
+                className="hb-btn hb-btn-primary mt-2"
+                onClick={() => setAddOpen(true)}
+              >
+                <ConsoleIcon name="add" />
+                New workspace
+              </button>
+            </section>
+          }
+        />
         <AddProjectWizard
           open={addOpen}
           onClose={() => setAddOpen(false)}

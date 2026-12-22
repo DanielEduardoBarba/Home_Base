@@ -14,6 +14,7 @@ import {
   webhookUrl,
   type TriggerDraft,
 } from '../../lib/botTriggerForm'
+import { LoadState } from '../LoadState'
 
 type Reveal = { triggerId: string; name: string; secret: string; url: string }
 
@@ -24,15 +25,19 @@ export function BotTriggersPanel({ botId }: { botId: string }) {
   const [reveal, setReveal] = useState<Reveal | null>(null)
   const [copied, setCopied] = useState('')
   const [busy, setBusy] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
 
   const load = useCallback(async () => {
     try {
       setTriggers((await api.botTriggers(botId)).triggers)
+      setLoaded(true)
+      setLoadError('')
       setError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setLoadError(e instanceof Error ? e.message : String(e))
     }
   }, [botId])
 
@@ -95,7 +100,15 @@ export function BotTriggersPanel({ botId }: { botId: string }) {
         </div>
       ) : null}
 
-      {triggers.length ? (
+      <LoadState
+        loaded={loaded}
+        error={loadError}
+        isEmpty={!triggers.length}
+        label="Loading triggers…"
+        errorTitle="Couldn’t load triggers."
+        onRetry={() => void load()}
+        empty={<p className="hb-bots-empty-hint">No triggers yet.</p>}
+      >
         <ul className="hb-bots-routine-list hb-bots-connector-list">
           {triggers.map((t) => (
             <li key={t.id}>
@@ -158,9 +171,7 @@ export function BotTriggersPanel({ botId }: { botId: string }) {
             </li>
           ))}
         </ul>
-      ) : (
-        <p className="hb-bots-empty-hint">No triggers yet.</p>
-      )}
+      </LoadState>
 
       {adding ? (
         <form

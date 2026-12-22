@@ -10,6 +10,7 @@ import {
   type Phase5Lane,
   type Phase5Run,
 } from '../../lib/factoryPhase5'
+import { LoadState } from '../LoadState'
 
 function latestRun(runs: Phase5Run[]): Phase5Run | null {
   return runs.length ? runs[runs.length - 1]! : null
@@ -96,6 +97,7 @@ export function FactoryPhase5Panel({
   const visible = phase5Visible(settings)
   const [data, setData] = useState<Phase5Snapshot | null>(null)
   const [error, setError] = useState('')
+  const [retryKey, setRetryKey] = useState(0)
 
   useEffect(() => {
     if (!visible) return
@@ -113,30 +115,31 @@ export function FactoryPhase5Panel({
     return () => {
       cancel = true
     }
-  }, [floorId, reloadToken, visible])
+  }, [floorId, reloadToken, retryKey, visible])
 
   if (!visible) return null
-  if (error) {
-    return (
-      <p className="text-sm text-danger break-words" role="alert" data-testid="factory-phase5-error">
-        {error}
-      </p>
-    )
-  }
-  if (!data) {
-    return (
-      <p className="text-sm text-mute" role="status">
-        Loading final proving…
-      </p>
-    )
-  }
   return (
-    <FactoryPhase5View
-      provingOn={settings.finalProvingEnabled === true}
-      lanesOn={settings.changeLanesEnabled === true}
-      runs={data.runs}
-      lanes={data.lanes}
-      specVersion={data.specVersion}
-    />
+    <LoadState
+      loaded={data !== null}
+      error={error}
+      isEmpty={false}
+      label="Loading final proving…"
+      errorTitle="Couldn’t load final proving."
+      onRetry={() => {
+        setError('')
+        setRetryKey((k) => k + 1)
+      }}
+      empty={null}
+    >
+      {data ? (
+        <FactoryPhase5View
+          provingOn={settings.finalProvingEnabled === true}
+          lanesOn={settings.changeLanesEnabled === true}
+          runs={data.runs}
+          lanes={data.lanes}
+          specVersion={data.specVersion}
+        />
+      ) : null}
+    </LoadState>
   )
 }

@@ -55,6 +55,7 @@ import {
   type WorkItem,
 } from './lib/uiPrefs'
 import { useVisibleInterval } from './lib/visibility'
+import type { LoadStatus } from './lib/loadState'
 import { logActivity, presenceHeartbeat } from './lib/activity'
 
 const tabFallback = () => (
@@ -264,6 +265,7 @@ function AuthedApp() {
   const [notFoundPath, setNotFoundPath] = useState<string | null>(null)
   const applyingHistory = useRef(false)
   const [projects, setProjects] = useState<Project[]>([])
+  const [projectsLoaded, setProjectsLoaded] = useState(false)
   const [attachSessionIds, setAttachSessionIds] = useState<string[] | null>(null)
   const mainScrollRef = useRef<HTMLElement | null>(null)
   const [workPresent, setWorkPresent] = useState<PresentRequest | null>(null)
@@ -619,6 +621,7 @@ function AuthedApp() {
         api.health().catch(() => null),
       ])
       setProjects(data.projects)
+      setProjectsLoaded(true)
       setLoadError('')
       failStreak.current = 0
       setHostLink('live')
@@ -673,6 +676,18 @@ function AuthedApp() {
     }
   }, [selectedId])
 
+  const projectsLoad = useMemo<LoadStatus>(
+    () => ({
+      loaded: projectsLoaded,
+      error: loadError,
+      onRetry: () => {
+        setLoadError('')
+        void refreshProjects()
+      },
+    }),
+    [projectsLoaded, loadError, refreshProjects],
+  )
+
   const onProjectAdded = useCallback(
     (result: AddProjectResult) => {
       setAddOpen(false)
@@ -710,9 +725,12 @@ function AuthedApp() {
   if (tab === 'apps') {
     body = (
       <div className="h-full overflow-y-auto">
-        {loadError && <p className="hb-page !pb-0 pt-3 text-sm text-danger">{loadError}</p>}
+        {projectsLoaded && loadError && (
+          <p className="hb-page !pb-0 pt-3 text-sm text-danger">{loadError}</p>
+        )}
         <AppsTab
           projects={workProjects}
+          projectsLoad={projectsLoad}
           selectedId={selectedId}
           onSelect={selectProject}
           onRefresh={refreshProjects}
@@ -736,6 +754,7 @@ function AuthedApp() {
     body = (
       <WorkTab
         projects={workProjects}
+        projectsLoad={projectsLoad}
         selectedId={selectedId}
         onSelect={selectProject}
         onRefresh={refreshProjects}
@@ -877,7 +896,7 @@ function AuthedApp() {
         )
         break
       case 'agent':
-        scene = <HomeAgentTab projects={workProjects} {...projectProps} />
+        scene = <HomeAgentTab projects={workProjects} projectsLoad={projectsLoad} {...projectProps} />
         break
       case 'bots':
         scene = (

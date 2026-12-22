@@ -4,6 +4,7 @@ import { useSceneRefresh } from '../lib/sceneRefresh'
 import type { TraceLine } from '../lib/types'
 import { useVisibleInterval } from '../lib/visibility'
 import { ConsoleIcon } from './ConsoleIcon'
+import { LoadState } from './LoadState'
 
 const MAX = 300
 
@@ -58,6 +59,7 @@ export function LogsTab() {
   const [journalLines, setJournalLines] = useState<TraceLine[]>([])
   const [filter, setFilter] = useState<LogFilter>('all')
   const [error, setError] = useState('')
+  const [loaded, setLoaded] = useState({ trace: false, journald: false })
   const [paused, setPaused] = useState(false)
   const [copied, setCopied] = useState('')
   const stickBottom = useRef(true)
@@ -69,10 +71,12 @@ export function LogsTab() {
       if (filter === 'journald') {
         const data = await api.traceJournal(MAX)
         setJournalLines(data.items.slice(-MAX))
+        setLoaded((l) => ({ ...l, journald: true }))
         setError(data.error || '')
       } else {
         const data = await api.trace(MAX)
         setLines(data.items.slice(-MAX))
+        setLoaded((l) => ({ ...l, trace: true }))
         setError('')
       }
     } catch (e) {
@@ -91,6 +95,8 @@ export function LogsTab() {
     }
     return [...set].sort()
   }, [lines])
+
+  const sourceLoaded = filter === 'journald' ? loaded.journald : loaded.trace
 
   const visible =
     filter === 'journald'
@@ -184,7 +190,7 @@ export function LogsTab() {
             </p>
             <span role="status" className={copied ? 'text-accent' : ''}>{copied || 'Tap a line to copy'}</span>
           </div>
-          {error && <p className="hb-state-error" role="alert">{error}</p>}
+          {error && sourceLoaded && <p className="hb-state-error" role="alert">{error}</p>}
         </div>
       </div>
 
@@ -198,9 +204,21 @@ export function LogsTab() {
       >
         <ul className="hb-logs-feed">
           {visible.length === 0 && (
-            <li className="hb-empty">
-              <ConsoleIcon name="ledger" />
-              No log lines yet.
+            <li>
+              <LoadState
+                loaded={sourceLoaded}
+                error={sourceLoaded ? '' : error}
+                isEmpty
+                label="Loading logs…"
+                errorTitle="Couldn’t load logs."
+                onRetry={() => void load()}
+                empty={
+                  <div className="hb-empty">
+                    <ConsoleIcon name="ledger" />
+                    No log lines yet.
+                  </div>
+                }
+              />
             </li>
           )}
           {visible.map((l, idx) => (

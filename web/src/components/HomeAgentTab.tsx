@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../lib/api'
 import type { PresentRequest } from '../lib/chatTypes'
+import type { LoadStatus } from '../lib/loadState'
 import { useNotify } from '../lib/NotifyContext'
 import type { FsEntry, Project } from '../lib/types'
 import { useSceneRefresh } from '../lib/sceneRefresh'
@@ -20,6 +21,7 @@ import {
   type AgentScenePref,
 } from '../lib/uiPrefs'
 import { HomeIconButton } from './HomeGlyph'
+import { LoadState } from './LoadState'
 import { ConsoleIcon } from './ConsoleIcon'
 import { SwipeDeleteRow } from './SwipeDeleteRow'
 
@@ -112,11 +114,13 @@ function mapSummaryToRow(
  */
 export function HomeAgentTab({
   projects,
+  projectsLoad = { loaded: true },
   selectedId,
   onSelect,
   onHome,
 }: {
   projects: Project[]
+  projectsLoad?: LoadStatus
   selectedId: string
   onSelect: (id: string) => void
   onHome: () => void
@@ -162,7 +166,8 @@ export function HomeAgentTab({
   }, [])
   const [error, setError] = useState('')
   const [chats, setChats] = useState<ChatRow[]>([])
-  const [loadingChats, setLoadingChats] = useState(false)
+  const [loadingChats, setLoadingChats] = useState(true)
+  const [chatsError, setChatsError] = useState('')
   const [busy, setBusy] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [browseOpen, setBrowseOpen] = useState(false)
@@ -237,6 +242,7 @@ export function HomeAgentTab({
     async (projectId: string, cwd: string, opts?: { soft?: boolean }) => {
       if (!opts?.soft) {
         setLoadingChats(true)
+        setChatsError('')
         setError('')
       }
       try {
@@ -254,7 +260,9 @@ export function HomeAgentTab({
         setChats(rows)
       } catch (e) {
         if (!opts?.soft) {
-          reportError(e instanceof Error ? e.message : String(e))
+          const message = e instanceof Error ? e.message : String(e)
+          reportError(message)
+          setChatsError(message)
           setChats([])
         }
       } finally {
@@ -268,6 +276,7 @@ export function HomeAgentTab({
     async (opts?: { soft?: boolean }) => {
       if (!opts?.soft) {
         setLoadingChats(true)
+        setChatsError('')
         setError('')
       }
       try {
@@ -284,7 +293,9 @@ export function HomeAgentTab({
         setChats(lists.flat().sort((a, b) => b.updatedAt - a.updatedAt))
       } catch (e) {
         if (!opts?.soft) {
-          reportError(e instanceof Error ? e.message : String(e))
+          const message = e instanceof Error ? e.message : String(e)
+          reportError(message)
+          setChatsError(message)
           setChats([])
         }
       } finally {
@@ -294,10 +305,14 @@ export function HomeAgentTab({
     [projects, reportError],
   )
 
-  useEffect(() => {
+  const reloadChats = useCallback(() => {
     if (scene.kind === 'chats') void loadChats(scene.projectId, scene.cwd)
     else if (scene.kind === 'all') void loadAllChats()
   }, [scene, loadChats, loadAllChats])
+
+  useEffect(() => {
+    reloadChats()
+  }, [reloadChats])
 
   const chatsLive = useMemo(
     () => chats.some((c) => c.running || c.activity?.live),
@@ -697,7 +712,15 @@ export function HomeAgentTab({
             <section className="hb-agent-section hb-agent-projects">
               <h2 className="hb-agent-setup-dirs-label">Projects</h2>
               {projects.length === 0 && (
-                <p className="text-mute text-sm">No projects yet — add one from Work.</p>
+                <LoadState
+                  loaded={projectsLoad.loaded}
+                  error={projectsLoad.error}
+                  isEmpty
+                  label="Loading projects…"
+                  errorTitle="Couldn’t load projects."
+                  onRetry={projectsLoad.onRetry}
+                  empty={<p className="text-mute text-sm">No projects yet — add one from Work.</p>}
+                />
               )}
               {projects.map((p) => {
                 const open = p.id === focusProjectId
@@ -774,11 +797,21 @@ export function HomeAgentTab({
             {scene.kind === 'all' && (
               <p className="hb-agent-setup-dirs-label">Across every project & folder</p>
             )}
-            {loadingChats && <p className="text-mute text-sm px-1">Loading chats…</p>}
-            {!loadingChats && chats.length === 0 && (
-              <p className="text-mute text-sm px-1">
-                {scene.kind === 'all' ? 'No chats yet.' : 'No chats in this folder yet.'}
-              </p>
+            {chats.length === 0 && (
+              <LoadState
+                loaded={!loadingChats && !chatsError}
+                loading={loadingChats}
+                error={chatsError}
+                isEmpty
+                label="Loading chats…"
+                errorTitle="Couldn’t load chats."
+                onRetry={reloadChats}
+                empty={
+                  <p className="text-mute text-sm px-1">
+                    {scene.kind === 'all' ? 'No chats yet.' : 'No chats in this folder yet.'}
+                  </p>
+                }
+              />
             )}
             {chats.map((c) => {
               const live = c.activity?.live
