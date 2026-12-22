@@ -1,10 +1,16 @@
 'use client'
 
 import type { FactoryFloor } from '../../lib/factoryApi'
+import { etaText } from '../../lib/factoryLive'
 import { formatStoredPercent } from '../../lib/factoryProgress'
-import { etaLabel, stageCountLabel, stageTitle } from '../../lib/factoryView'
+import { stagePlain } from '../../lib/factorySimple'
+import { stageCountLabel } from '../../lib/factoryView'
 import { ConsoleIcon } from '../ConsoleIcon'
 import { WorkspaceDrawing } from '../WorkspaceDrawing'
+import { FloorBotFace } from './FloorBotFace'
+import { useBotsWorking } from './FloorLive'
+
+const FACES_SHOWN = 5
 
 export function FloorList({
   floors,
@@ -15,6 +21,7 @@ export function FloorList({
   onOpen: (id: string) => void
   onRestore: (id: string) => void
 }) {
+  const working = useBotsWorking(floors.length > 0)
   if (!floors.length) {
     return (
       <div className="hb-factory-empty hb-empty hb-surface" data-testid="factory-empty">
@@ -32,7 +39,11 @@ export function FloorList({
       <ul>
         {floors.map((floor) => {
           const percent = floor.progress?.percentVerified ?? 0
-          const eta = etaLabel(floor.progress?.eta)
+          const eta = etaText(floor.progress)
+          const team = [...(floor.team || [])].sort(
+            (a, b) => Number(working[b.id] === true) - Number(working[a.id] === true),
+          )
+          const busy = team.filter((bot) => working[bot.id]).length
           return (
             <li
               key={floor.id}
@@ -65,14 +76,24 @@ export function FloorList({
                     )}
                   </span>
                   <span className="hb-floor-stage-label" data-testid={`floor-stage-${floor.stage}`}>
-                    {stageTitle(floor.stage)} · {stageCountLabel(floor.stage)}
+                    {stagePlain(floor.stage)} · step {stageCountLabel(floor.stage)}
                   </span>
+                  {team.length > 0 && (
+                    <span className="hb-floor-row-faces" data-testid="floor-row-faces">
+                      {team.slice(0, FACES_SHOWN).map((bot) => (
+                        <FloorBotFace key={bot.id} bot={bot} size={22} live={working[bot.id] === true} />
+                      ))}
+                      <span>
+                        {busy ? `${busy} working` : `${team.length} bot${team.length === 1 ? '' : 's'}`}
+                      </span>
+                    </span>
+                  )}
                 </span>
                 <span className="hb-floor-progress">
                   <span className="flex justify-between gap-2 flex-wrap">
                     <span data-testid="floor-percent">{formatStoredPercent(percent)} verified</span>
                     <span className="text-mute" data-testid="floor-eta">
-                      ETA {eta}
+                      {eta}
                     </span>
                   </span>
                   <span className="hb-meter" aria-hidden>
