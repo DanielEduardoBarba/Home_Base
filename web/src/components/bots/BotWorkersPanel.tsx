@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { runningCount, sortWorkers, workerStatusLabel, type WorkerRow } from '../../lib/botWorkersView'
+import { LoadState } from '../LoadState'
 
 export function BotWorkersPanel({
   botId,
@@ -21,6 +22,8 @@ export function BotWorkersPanel({
   const [caps, setCaps] = useState<{ perBot: number; total: number } | null>(null)
   const [open, setOpen] = useState<string>('')
   const [busy, setBusy] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
 
   const load = useCallback(async () => {
@@ -28,9 +31,11 @@ export function BotWorkersPanel({
       const all = await api.botWorkersAll()
       setCaps(all.caps)
       setRows(scope === 'all' ? all.workers : all.workers.filter((w) => w.botId === botId))
+      setLoaded(true)
+      setLoadError('')
       setError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setLoadError(e instanceof Error ? e.message : String(e))
     }
   }, [botId, scope])
 
@@ -92,7 +97,15 @@ export function BotWorkersPanel({
         </button>
       </div>
       {error ? <p className="hb-bots-error" role="alert">{error}</p> : null}
-      {sorted.length ? (
+      <LoadState
+        loaded={loaded}
+        error={loadError}
+        isEmpty={!sorted.length}
+        label="Loading workers…"
+        errorTitle="Couldn’t load workers."
+        onRetry={() => void load()}
+        empty={<p className="hb-bots-empty-hint">{scope === 'all' ? 'No workers yet.' : 'This bot has no workers yet.'}</p>}
+      >
         <ul className="hb-bots-routine-list hb-bots-connector-list">
           {sorted.map((w) => (
             <li key={w.id} className="hb-bots-worker-row">
@@ -142,9 +155,7 @@ export function BotWorkersPanel({
             </li>
           ))}
         </ul>
-      ) : (
-        <p className="hb-bots-empty-hint">{scope === 'all' ? 'No workers yet.' : 'This bot has no workers yet.'}</p>
-      )}
+      </LoadState>
     </div>
   )
 }

@@ -5,6 +5,7 @@ import { api, type CloudAgentRow, type CloudAgentSettings } from '../lib/api'
 import { AccessibleDialog } from './AccessibleDialog'
 import { ConsoleIcon } from './ConsoleIcon'
 import { HomeIconButton } from './HomeGlyph'
+import { LoadState } from './LoadState'
 import { CLOUD_AGENTS_CSS, cloudAgentStatusLabel } from './cloudAgentsLayout'
 
 type Props = { onHome: () => void }
@@ -21,6 +22,8 @@ function when(ms: number): string {
 export function CloudAgentsTab({ onHome }: Props) {
   const [agents, setAgents] = useState<CloudAgentRow[]>([])
   const [loading, setLoading] = useState(true)
+  const [loaded, setLoaded] = useState(false)
+  const [listError, setListError] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<CloudAgentRow | null>(null)
   const detailRequest = useRef(0)
@@ -50,19 +53,31 @@ export function CloudAgentsTab({ onHome }: Props) {
     setAgents(list.agents || [])
   }, [])
 
+  const fetchList = useCallback(
+    (isCancelled: () => boolean = () => false) => {
+      setLoading(true)
+      setListError('')
+      loadList()
+        .then(() => {
+          if (!isCancelled()) setLoaded(true)
+        })
+        .catch((e: unknown) => {
+          if (!isCancelled()) setListError(e instanceof Error ? e.message : 'Could not load Cloud Agents')
+        })
+        .finally(() => {
+          if (!isCancelled()) setLoading(false)
+        })
+    },
+    [loadList],
+  )
+
   useEffect(() => {
     let cancel = false
-    loadList()
-      .catch((e: unknown) => {
-        if (!cancel) setError(e instanceof Error ? e.message : 'Could not load Cloud Agents')
-      })
-      .finally(() => {
-        if (!cancel) setLoading(false)
-      })
+    fetchList(() => cancel)
     return () => {
       cancel = true
     }
-  }, [loadList])
+  }, [fetchList])
 
   useEffect(() => {
     if (provider && provider !== 'cursor') onHome()
@@ -158,7 +173,7 @@ export function CloudAgentsTab({ onHome }: Props) {
         <header className="hb-ca-header hb-chrome">
           <HomeIconButton onClick={onHome} />
           <h1>Cloud Agents</h1>
-          {!loading && <span className="hb-tag">{agents.length}</span>}
+          {loaded && <span className="hb-tag">{agents.length}</span>}
         </header>
         {error && !launchOpen && pane === 'list' && (
           <p className="hb-state-error m-3" role="alert">
@@ -206,18 +221,26 @@ export function CloudAgentsTab({ onHome }: Props) {
               </button>
             </li>
           ))}
-          {loading && (
-            <li className="hb-empty" role="status">
-              Loading agents…
+          {!agents.length || listError ? (
+            <li>
+              <LoadState
+                loaded={loaded}
+                loading={loading}
+                error={listError}
+                isEmpty={!agents.length}
+                label="Loading agents…"
+                errorTitle="Couldn’t load Cloud Agents."
+                onRetry={() => fetchList()}
+                empty={
+                  <div className="hb-empty">
+                    <ConsoleIcon name="cloud" />
+                    <h2 className="hb-empty-title">No cloud agents yet.</h2>
+                    <p>Launch an agent with a repository, a starting ref and a prompt.</p>
+                  </div>
+                }
+              />
             </li>
-          )}
-          {!loading && !error && !agents.length && (
-            <li className="hb-empty">
-              <ConsoleIcon name="cloud" />
-              <h2 className="hb-empty-title">No cloud agents yet.</h2>
-              <p>Launch an agent with a repository, a starting ref and a prompt.</p>
-            </li>
-          )}
+          ) : null}
         </ul>
       </div>
       <section className="hb-ca-detail" data-testid="ca-detail">

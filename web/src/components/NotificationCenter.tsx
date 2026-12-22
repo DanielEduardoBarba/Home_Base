@@ -5,6 +5,7 @@ import { useNotify } from '../lib/NotifyContext'
 import type { NotificationItem } from '../lib/types'
 import { ConsoleIcon } from './ConsoleIcon'
 import { HoldButton } from './HoldButton'
+import { LoadState } from './LoadState'
 
 const PAGE = 25
 
@@ -59,12 +60,15 @@ function HistoryDrawer() {
   const [items, setItems] = useState<NotificationItem[]>([])
   const [total, setTotal] = useState(0)
   const [offset, setOffset] = useState(0)
+  const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
   const [flash, setFlash] = useState('')
 
   const load = useCallback(async () => {
     if (!historyOpen) return
     setError('')
+    setLoadError('')
     try {
       const data = await api.notifications({
         offset,
@@ -73,8 +77,9 @@ function HistoryDrawer() {
       })
       setItems(data.items)
       setTotal(data.total)
+      setLoaded(true)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setLoadError(e instanceof Error ? e.message : String(e))
     }
   }, [historyOpen, offset])
 
@@ -143,12 +148,20 @@ function HistoryDrawer() {
         </div>
         <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5">
           {error && <p className="hb-state-error" role="alert">{error}</p>}
-          {!items.length && !error && (
-            <div className="hb-empty">
-              <ConsoleIcon name="archive" />
-              No read alerts yet
-            </div>
-          )}
+          <LoadState
+            loaded={loaded}
+            error={loadError}
+            isEmpty={!items.length}
+            label="Loading alerts…"
+            errorTitle="Couldn’t load alerts."
+            onRetry={() => void load()}
+            empty={
+              <div className="hb-empty">
+                <ConsoleIcon name="archive" />
+                No read alerts yet
+              </div>
+            }
+          />
           {items.map((n) => (
             <AlertRow key={n.id} n={n} />
           ))}

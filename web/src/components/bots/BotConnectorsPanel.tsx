@@ -20,6 +20,7 @@ import {
   type ConnectorDraft,
 } from '../../lib/botConnectorForm'
 import { OAUTH_WRITE_BLOCK_NOTE } from '../../lib/oauthWriteBlockNote'
+import { LoadState } from '../LoadState'
 
 type Mode = 'browse' | 'guided' | 'custom'
 
@@ -33,6 +34,8 @@ export function BotConnectorsPanel({ botId }: { botId: string }) {
   const [secretName, setSecretName] = useState('')
   const [secretValue, setSecretValue] = useState('')
   const [busy, setBusy] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
 
   const load = useCallback(async () => {
@@ -40,9 +43,11 @@ export function BotConnectorsPanel({ botId }: { botId: string }) {
       const r = await api.botConnectors(botId)
       setConnectors(r.connectors)
       setSecrets(r.secrets)
+      setLoaded(true)
+      setLoadError('')
       setError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setLoadError(e instanceof Error ? e.message : String(e))
     }
   }, [botId])
 
@@ -93,7 +98,15 @@ export function BotConnectorsPanel({ botId }: { botId: string }) {
       <p className="hb-bots-empty-hint hb-bots-oauth-write-note">{OAUTH_WRITE_BLOCK_NOTE}</p>
       {error ? <p className="hb-bots-error" role="alert">{error}</p> : null}
 
-      {connectors.length ? (
+      <LoadState
+        loaded={loaded}
+        error={loadError}
+        isEmpty={!connectors.length}
+        label="Loading connectors…"
+        errorTitle="Couldn’t load connectors."
+        onRetry={() => void load()}
+        empty={<p className="hb-bots-empty-hint">No connectors yet.</p>}
+      >
         <ul className="hb-bots-routine-list hb-bots-connector-list">
           {connectors.map((c) => {
             const missing = missingSecretNames(c, stored)
@@ -161,9 +174,7 @@ export function BotConnectorsPanel({ botId }: { botId: string }) {
             )
           })}
         </ul>
-      ) : (
-        <p className="hb-bots-empty-hint">No connectors yet.</p>
-      )}
+      </LoadState>
 
       {mode === 'browse' ? (
         <div className="hb-bots-connector-catalog">
@@ -474,9 +485,9 @@ export function BotConnectorsPanel({ botId }: { botId: string }) {
             </li>
           ))}
         </ul>
-      ) : (
+      ) : loaded ? (
         <p className="hb-bots-empty-hint">No secrets stored for this bot.</p>
-      )}
+      ) : null}
       <form
         className="hb-bots-connector-form hb-bots-secret-form"
         onSubmit={(e) => {

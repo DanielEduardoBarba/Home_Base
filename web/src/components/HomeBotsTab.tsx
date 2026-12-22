@@ -517,6 +517,7 @@ export function HomeBotsTab({
       setPrimaryBotId(r.primaryBotId || null)
       setHiddenCount(r.hiddenCount || 0)
       setRosterError('')
+      setError('')
       setSelectionReady(true)
     } catch (e) {
       setRosterError(e instanceof Error ? e.message : String(e))

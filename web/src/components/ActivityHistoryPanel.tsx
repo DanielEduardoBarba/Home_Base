@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import { HoldButton } from './HoldButton'
+import { LoadState } from './LoadState'
 
 type Ev = Awaited<ReturnType<typeof api.activityHistory>>['events'][number]
 
@@ -15,6 +16,8 @@ export function ActivityHistoryPanel() {
   )
   const [events, setEvents] = useState<Ev[]>([])
   const [total, setTotal] = useState(0)
+  const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
 
@@ -29,9 +32,11 @@ export function ActivityHistoryPanel() {
       setDay(r.day)
       setEvents(r.events)
       setTotal(r.total)
+      setLoaded(true)
+      setLoadError('')
       setError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setLoadError(e instanceof Error ? e.message : String(e))
     }
   }, [day, source])
 
@@ -84,9 +89,15 @@ export function ActivityHistoryPanel() {
       </section>
 
       <section className="hb-surface p-3.5 space-y-2 max-h-[50vh] overflow-y-auto">
-        {events.length === 0 ? (
-          <p className="text-xs text-mute">No events yet.</p>
-        ) : (
+        <LoadState
+          loaded={loaded}
+          error={loadError}
+          isEmpty={events.length === 0}
+          label="Loading activity…"
+          errorTitle="Couldn’t load activity."
+          onRetry={() => void load()}
+          empty={<p className="text-xs text-mute">No events yet.</p>}
+        >
           <ul className="space-y-2">
             {events.map((ev) => (
               <li
@@ -106,7 +117,7 @@ export function ActivityHistoryPanel() {
               </li>
             ))}
           </ul>
-        )}
+        </LoadState>
       </section>
 
       {day ? (
