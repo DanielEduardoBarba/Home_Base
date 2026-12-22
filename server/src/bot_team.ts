@@ -226,34 +226,40 @@ export function parseMentions(
   return { ids: members.filter((m) => hits.has(m.id)).map((m) => m.id), everyone };
 }
 
-/**
- * Who a message hands the next step to, from its closing
- * `Next: <owner> — <what>` line (see ROOM_HANDOFF_LINES). "operator", "none"
- * and names outside the room match nobody.
- */
-export function parseNextOwners(text: string, members: MentionMember[]): string[] {
+/** The text after `Next:` on one of a message's last 3 lines, or null. */
+export function closingNextLine(text: string): string | null {
   const lines = String(text || "")
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
   for (let i = lines.length - 1; i >= 0 && i >= lines.length - 3; i--) {
     const m = /^[>*_`\s-]*next\s*[:：]\s*(.+)$/i.exec(lines[i]!);
-    if (!m) continue;
-    const owner = m[1]!.split(/\s+[—–-]\s+|\s*[—–]\s*/)[0] || "";
-    const names = owner
-      .replace(/[*_`]/g, "")
-      .split(/\s*(?:,|&|\+|\/|\band\b)\s*/i)
-      .map((n) => n.trim().replace(/^@/, "").replace(/[.!?:]+$/, "").toLowerCase())
-      .filter(Boolean);
-    if (!names.length) return [];
-    const hits = new Set<string>();
-    for (const member of members) {
-      const aliases = mentionAliases(member, members).map((a) => a.toLowerCase());
-      if (names.some((n) => aliases.includes(n))) hits.add(member.id);
-    }
-    return members.filter((x) => hits.has(x.id)).map((x) => x.id);
+    if (m) return m[1]!;
   }
-  return [];
+  return null;
+}
+
+/**
+ * Who a message hands the next step to, from its closing
+ * `Next: <owner> — <what>` line (see ROOM_HANDOFF_LINES). "operator", "none"
+ * and names outside the room match nobody.
+ */
+export function parseNextOwners(text: string, members: MentionMember[]): string[] {
+  const next = closingNextLine(text);
+  if (next === null) return [];
+  const owner = next.split(/\s+[—–-]\s+|\s*[—–]\s*/)[0] || "";
+  const names = owner
+    .replace(/[*_`]/g, "")
+    .split(/\s*(?:,|&|\+|\/|\band\b)\s*/i)
+    .map((n) => n.trim().replace(/^@/, "").replace(/[.!?:]+$/, "").toLowerCase())
+    .filter(Boolean);
+  if (!names.length) return [];
+  const hits = new Set<string>();
+  for (const member of members) {
+    const aliases = mentionAliases(member, members).map((a) => a.toLowerCase());
+    if (names.some((n) => aliases.includes(n))) hits.add(member.id);
+  }
+  return members.filter((x) => hits.has(x.id)).map((x) => x.id);
 }
 
 /** A bot replying `[[pass]]` has nothing to add; nothing is posted. */
@@ -1198,9 +1204,14 @@ async function runCard(
   }
 
   const text = String(result.text || "").trim();
-  // A reply that was written in full before the inactivity timer fired still
-  // counts: it is posted, and its @mentions and Next: handoffs are routed.
-  if (result.status === "error" && text && isStallError(result.error)) {
+  // A reply that was written in full (it closes with its Next: line) before the
+  // inactivity timer fired still counts: its @mentions and handoffs are routed.
+  // Anything shorter, like a progress line, is posted and the turn is resumed.
+  if (
+    result.status === "error" &&
+    isStallError(result.error) &&
+    closingNextLine(text) !== null
+  ) {
     result = { ...result, status: "done" };
   }
   const pass = result.status === "done" && isPassReply(text);

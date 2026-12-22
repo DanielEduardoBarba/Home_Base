@@ -132,8 +132,8 @@ beforeEach(() => {
   dropTestBots();
 });
 
-const { botRunIdleTooLong, noteToolCallUpdate } = await import("../../src/cursor");
-const { STALL_RESUME_NOTE, isStallError } = await import("../../src/bot_team");
+const { botRunIdleLimitMs, botRunIdleTooLong, noteToolCallUpdate } = await import("../../src/cursor");
+const { STALL_RESUME_NOTE, closingNextLine, isStallError } = await import("../../src/bot_team");
 
 const STALL =
   "Timeout (bot inactivity timer, limit 20 min): Stopped after 20 min with no activity so this chat does not hang.";
@@ -156,6 +156,18 @@ describe("stall watchdog", () => {
     expect(botRunIdleTooLong({ ...base, now: 19 * 60_000, toolsInFlight: 0 })).toBe(false);
   });
 
+  test("the limit reported is the one that applied", () => {
+    expect(botRunIdleLimitMs({ ...base, toolsInFlight: 0 })).toBe(20 * 60_000);
+    expect(botRunIdleLimitMs({ ...base, toolsInFlight: 2 })).toBe(60 * 60_000);
+  });
+
+  test("only a closing Next: line marks a finished reply", () => {
+    expect(closingNextLine("Done.\nNext: Nova — review")).toBe("Nova — review");
+    expect(closingNextLine("**Next:** none — done")).not.toBeNull();
+    expect(closingNextLine("I'm checking the build now.")).toBeNull();
+    expect(closingNextLine("")).toBeNull();
+  });
+
   test("the stall error is recognised", () => {
     expect(isStallError(STALL)).toBe(true);
     expect(isStallError("This Floor is paused. Resume to continue")).toBe(false);
@@ -164,18 +176,36 @@ describe("stall watchdog", () => {
 });
 
 describe("room continuity after a stall", () => {
-  test("a reply written before the stall still routes its @mention", async () => {
+  test("a full reply written before the stall still routes its @mention", async () => {
     setBotsSettings({ collabLevel: 3, reasoningDepth: 1 });
     const { group } = await makeTeam([["Atlas", "Lead"], ["Nova", "Dev"]]);
+    const reply = "Plan set. @Nova build it.\nNext: Nova — build it";
     const { calls } = useScript((ctx, n) =>
       ctx.bot.name === "Atlas" && n === 1
-        ? { status: "error", text: "Plan set. @Nova build it.", error: STALL }
+        ? { status: "error", text: reply, error: STALL }
         : { text: "[[pass]]" },
     );
     await _roomHumanMessageForTests(group.id, "@Atlas what next?");
     expect(await _waitRoomIdleForTests(group.id)).toBe(true);
     expect(calls.map((c) => c.bot)).toContain("Nova");
-    expect(spoken(group)[0]).toBe("Atlas: Plan set. @Nova build it.");
+    expect(calls.filter((c) => c.bot === "Atlas").length).toBe(1);
+    expect(spoken(group)[0]).toBe(`Atlas: ${reply}`);
+  });
+
+  test("a progress line before the stall is posted and the turn is resumed once", async () => {
+    setBotsSettings({ collabLevel: 3, reasoningDepth: 1 });
+    const { group } = await makeTeam([["Atlas", "Lead"], ["Nova", "Dev"]]);
+    const { calls } = useScript((ctx) =>
+      ctx.bot.name === "Atlas"
+        ? { status: "error", text: "I'm checking the build now.", error: STALL }
+        : { text: "[[pass]]" },
+    );
+    await _roomHumanMessageForTests(group.id, "@Atlas what next?");
+    expect(await _waitRoomIdleForTests(group.id)).toBe(true);
+    const atlas = calls.filter((c) => c.bot === "Atlas");
+    expect(atlas.length).toBe(2);
+    expect(atlas[1]!.prompt).toContain(STALL_RESUME_NOTE);
+    expect(spoken(group)[0]).toBe("Atlas: I'm checking the build now.");
   });
 
   test("a stalled turn with nothing posted is resumed exactly once", async () => {
