@@ -53,6 +53,11 @@ export function FloorList({
                     <strong>{floor.name}</strong>
                     {floor.isDevcon1 && <span className="hb-tag">DevCon1</span>}
                     {floor.status === 'archived' && <span className="hb-tag">Archived</span>}
+                    {floor.paused && floor.status !== 'archived' && (
+                      <span className="hb-tag hb-tag--warn" data-testid="floor-row-paused">
+                        Paused
+                      </span>
+                    )}
                     {floor.blocked && (
                       <span className="hb-tag hb-tag--danger" aria-label="Blocked">
                         Blocked

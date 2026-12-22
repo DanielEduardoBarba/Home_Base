@@ -11,6 +11,9 @@ import {
   type FloorTargetRow,
   spendCapFromInput,
 } from '../../lib/factoryView'
+import { useFactoryMode } from '../../lib/factorySimple'
+
+export const WANT_TO_SEE_MAX = 2000
 
 export function FloorCreateDialog({
   open,
@@ -30,10 +33,13 @@ export function FloorCreateDialog({
     workspaceProjectId?: string
     workspaceName?: string
     spendCap?: { value: number }
+    wantToSee?: string
   }) => Promise<void>
 }) {
+  const [mode] = useFactoryMode()
   const [name, setName] = useState('')
   const [idea, setIdea] = useState('')
+  const [wantToSee, setWantToSee] = useState('')
   const [devcon1, setDevcon1] = useState(true)
   const [spendCap, setSpendCap] = useState('')
   const [targetId, setTargetId] = useState('')
@@ -93,6 +99,7 @@ export function FloorCreateDialog({
           void onCreate({
             name: name.trim(),
             idea: idea.trim(),
+            ...(wantToSee.trim() ? { wantToSee: wantToSee.trim() } : {}),
             ...flag,
             ...(cap.spendCap ? { spendCap: cap.spendCap } : {}),
             ...(target ? { workspaceProjectId: target.id, workspaceName: target.name } : {}),
@@ -125,6 +132,23 @@ export function FloorCreateDialog({
             required
           />
         </label>
+        <label className="block text-sm">
+          What I want to see
+          <textarea
+            className="mt-1 w-full hb-input min-h-16"
+            placeholder="Optional. What should be on screen when it's done?"
+            value={wantToSee}
+            onChange={(e) => setWantToSee(e.target.value)}
+            maxLength={WANT_TO_SEE_MAX}
+            data-testid="factory-create-want"
+          />
+        </label>
+        <details
+          className="hb-disclosure"
+          open={mode === 'advanced'}
+          data-testid="factory-create-more"
+        >
+          <summary className="text-sm">More options</summary>
         <div className="hb-floor-policy">
           <label className="hb-factory-check">
             <input
@@ -176,6 +200,7 @@ export function FloorCreateDialog({
             </select>
           </label>
         ) : null}
+        </details>
         {error ? (
           <p className="text-sm text-danger break-words" role="alert">
             {error}

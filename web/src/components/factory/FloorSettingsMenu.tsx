@@ -1,13 +1,13 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AccessibleDialog } from '../AccessibleDialog'
 import { HoldButton } from '../HoldButton'
 import { IosToggle } from '../IosToggle'
 import { SectionJump } from '../SectionJump'
 import { ConsoleIcon } from '../ConsoleIcon'
 import { fetchCursorModels, type FactorySettings, type FactorySpendCap } from '../../lib/factoryApi'
-import { defaultsBlurb } from '../../lib/factoryView'
+import { defaultsBlurb, FACTORY_STAGES, stageTitle } from '../../lib/factoryView'
 import {
   SETTING_ROWS,
   devcon1FlagChange,
@@ -18,25 +18,30 @@ import {
   settingChangeNeedsHold,
   settingsPatchBody,
   spendCapDisplay,
-  type SettingGroup,
 } from '../../lib/factoryProgress'
+import { ADVANCED_SECTIONS, describeSettingValue } from '../../lib/factorySimple'
 
-const GROUPS: SettingGroup[] = [
-  'Autonomy',
-  'Accounts and secrets',
-  'Merge and release',
-  'Approvals',
-]
-const SECTIONS = [
-  { id: 'floor-defaults', name: 'Floor defaults' },
-  ...GROUPS.map((name, i) => ({
-    id: `floor-permissions-${i}`,
-    name,
-  })),
-]
+const SECTIONS = ADVANCED_SECTIONS.map((s) => ({ id: s.id, name: s.title }))
+const GROUP_SECTIONS = ADVANCED_SECTIONS.filter((s) => s.group)
 
 function boolOf(settings: FactorySettings, key: string): boolean {
   return settings[key] === true
+}
+
+export function stageModelsPatch(
+  current: unknown,
+  stage: string,
+  model: string,
+): Record<string, string> {
+  const next: Record<string, string> = {}
+  if (current && typeof current === 'object' && !Array.isArray(current)) {
+    for (const [k, v] of Object.entries(current as Record<string, unknown>)) {
+      if (typeof v === 'string' && v) next[k] = v
+    }
+  }
+  if (model) next[stage] = model
+  else delete next[stage]
+  return next
 }
 
 export function FloorSettingsMenu({
@@ -49,6 +54,7 @@ export function FloorSettingsMenu({
   spendCap,
   spendTokens,
   onPatch,
+  simpleBody,
 }: {
   open: boolean
   presentation: 'sheet' | 'popover'
@@ -59,6 +65,8 @@ export function FloorSettingsMenu({
   spendCap: FactorySpendCap
   spendTokens: number
   onPatch: (body: Record<string, unknown>) => Promise<void>
+  /** Simple mode: presets only. Advanced settings render when this is absent. */
+  simpleBody?: ReactNode
 }) {
   const [models, setModels] = useState<Array<{ id: string; displayName?: string }>>([])
   const [error, setError] = useState('')
@@ -119,46 +127,47 @@ export function FloorSettingsMenu({
   if (!modelOptions.some((m) => m.id === modelValue)) {
     modelOptions.push({ id: modelValue, displayName: modelValue })
   }
+  const stageModels = (settings.stageModels as Record<string, string> | undefined) || {}
+  const stageModelCount = Object.keys(stageModels).length
+  const qualityHint = ADVANCED_SECTIONS.find((s) => s.id === 'floor-quality')?.hint
+  const identityHint = ADVANCED_SECTIONS.find((s) => s.id === 'floor-identity')?.hint
+  const scope = Array.isArray(settings.environmentScope)
+    ? (settings.environmentScope as unknown[]).join(', ')
+    : describeSettingValue(settings.environmentScope)
 
-  const body = (
-    <div className="hb-floor-preferences">
-      <div className="hb-preferences-bar">
-        {panel && (
-          <h2 id="floor-settings-title" className="hb-dialog-title mr-auto">
-            Floor settings
-          </h2>
-        )}
-        <SectionJump label="Sections" sections={SECTIONS} scrollPane={popover} />
-        <button type="button" className="hb-btn hb-btn-sm" onClick={onClose}>
-          <ConsoleIcon name="close" /> Close
-        </button>
-        {error && (
-          <p className="hb-state-error" role="alert">
-            {error}
-          </p>
-        )}
-      </div>
-      <section id="floor-defaults" tabIndex={-1} className="hb-floor-defaults">
-        <h3 className="hb-label">Floor defaults</h3>
-        <p className="text-xs text-mute break-words">
-          Only a human can change these settings. Changes save to this Floor.
+  const bar = (
+    <div className="hb-preferences-bar">
+      {panel && (
+        <h2 id="floor-settings-title" className="hb-dialog-title mr-auto">
+          Floor settings
+        </h2>
+      )}
+      {!simpleBody && <SectionJump label="Sections" sections={SECTIONS} scrollPane={popover} />}
+      <button type="button" className="hb-btn hb-btn-sm" onClick={onClose}>
+        <ConsoleIcon name="close" /> Close
+      </button>
+      {error && (
+        <p className="hb-state-error" role="alert">
+          {error}
         </p>
-        <div data-testid="toggle-isDevcon1">
-          <IosToggle
-            checked={instanceLocked ? true : floorIsDevcon1}
-            disabled={instanceLocked}
-            label="DevCon1 Floor"
-            hint={defaultsBlurb(instanceLocked ? true : floorIsDevcon1, instanceLocked)}
-            onChange={(next) => {
-              const flag = devcon1FlagChange(instanceLocked, next)
-              if (!flag.ok) {
-                setError(flag.error)
-                return
-              }
-              void send(settingsPatchBody({ key: 'isDevcon1', value: flag.isDevcon1 }))
-            }}
-          />
-        </div>
+      )}
+    </div>
+  )
+
+  const body = simpleBody ? (
+    <div className="hb-floor-preferences">
+      {bar}
+      {simpleBody}
+    </div>
+  ) : (
+    <div className="hb-floor-preferences">
+      {bar}
+      <p className="text-xs text-mute break-words">
+        Only a human can change these settings. Changes save to this Floor right away.
+      </p>
+      <section id="floor-quality" tabIndex={-1} className="hb-floor-defaults">
+        <h3 className="hb-label">Quality &amp; speed</h3>
+        <p className="text-xs text-mute break-words">{qualityHint}</p>
         <label className="block text-sm">
           Default model
           <select
@@ -211,17 +220,85 @@ export function FloorSettingsMenu({
             />
           </label>
         </div>
-        <p className="text-xs text-mute break-words">
-          {cap
-            ? `${cap.text}. Crossing it does not block the Floor or prevent changes.`
-            : 'No spend cap shown.'}
-        </p>
+        <label className="block text-sm">
+          Token cap per job
+          <input
+            key={String(settings.maxTokensPerJob)}
+            className="mt-1 w-full hb-input"
+            inputMode="numeric"
+            data-testid="setting-maxTokensPerJob"
+            placeholder="No cap"
+            defaultValue={settings.maxTokensPerJob == null ? '' : String(settings.maxTokensPerJob)}
+            onBlur={(e) => {
+              const raw = e.currentTarget.value.trim()
+              if (!raw || raw === String(settings.maxTokensPerJob ?? '')) return
+              const n = Number(raw)
+              if (!Number.isInteger(n) || n < 1) {
+                setError('Token cap per job must be a whole number above 0')
+                return
+              }
+              void send(settingsPatchBody({ key: 'maxTokensPerJob', value: n }))
+            }}
+          />
+        </label>
+        <div data-testid="toggle-codeQualityEnabled">
+          <IosToggle
+            checked={settings.codeQualityEnabled !== false}
+            label="Code-quality check"
+            hint="On: each build is checked for code quality before it counts as done."
+            onChange={(value) =>
+              void send(settingsPatchBody({ key: 'codeQualityEnabled', value }))
+            }
+          />
+        </div>
+        <details className="hb-disclosure" data-testid="setting-stageModels">
+          <summary className="text-sm">
+            Model per stage{stageModelCount ? ` (${stageModelCount} set)` : ''}
+          </summary>
+          <p className="text-xs text-mute break-words">
+            Leave a stage on the Floor model unless it needs a different one.
+          </p>
+          <div className="hb-floor-stage-models">
+            {FACTORY_STAGES.map((stage) => {
+              const value = stageModels[stage] || ''
+              const options = modelOptions.some((m) => m.id === value) || !value
+                ? modelOptions
+                : [...modelOptions, { id: value, displayName: value }]
+              return (
+                <label key={stage} className="block text-sm">
+                  {stageTitle(stage)}
+                  <select
+                    className="mt-1 w-full hb-input"
+                    value={value}
+                    data-testid={`stage-model-${stage}`}
+                    onChange={(e) =>
+                      void send(
+                        settingsPatchBody({
+                          key: 'stageModels',
+                          value: stageModelsPatch(stageModels, stage, e.target.value),
+                        }),
+                      )
+                    }
+                  >
+                    <option value="">Floor model</option>
+                    {options.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName || m.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )
+            })}
+          </div>
+        </details>
       </section>
       <div className="hb-floor-permissions">
-        {GROUPS.map((group, index) => (
-          <section key={group} id={`floor-permissions-${index}`} tabIndex={-1}>
-            <h3 className="hb-label">{group}</h3>
-            {SETTING_ROWS.filter((row) => row.group === group).map((row) => {
+        {GROUP_SECTIONS.map((section) => (
+          <section key={section.id} id={section.id} tabIndex={-1}>
+            <h3 className="hb-label">{section.title}</h3>
+            <p className="text-xs text-mute break-words">{section.hint}</p>
+            {SETTING_ROWS.filter((row) => row.group === section.group).map((row) => {
               const checked = boolOf(settings, row.key)
               const next = !checked
               const locked = phase1LimitLocked(row.key)
@@ -272,6 +349,48 @@ export function FloorSettingsMenu({
           </section>
         ))}
       </div>
+      <section id="floor-identity" tabIndex={-1} className="hb-floor-defaults">
+        <h3 className="hb-label">Floor identity</h3>
+        <p className="text-xs text-mute break-words">{identityHint}</p>
+        <div data-testid="toggle-isDevcon1">
+          <IosToggle
+            checked={instanceLocked ? true : floorIsDevcon1}
+            disabled={instanceLocked}
+            label="DevCon1 Floor"
+            hint={defaultsBlurb(instanceLocked ? true : floorIsDevcon1, instanceLocked)}
+            onChange={(next) => {
+              const flag = devcon1FlagChange(instanceLocked, next)
+              if (!flag.ok) {
+                setError(flag.error)
+                return
+              }
+              void send(settingsPatchBody({ key: 'isDevcon1', value: flag.isDevcon1 }))
+            }}
+          />
+        </div>
+        <p className="text-xs text-mute break-words">
+          {cap
+            ? `${cap.text}. Crossing it does not block the Floor or prevent changes.`
+            : 'No spend cap shown.'}
+        </p>
+        <dl className="hb-floor-readonly text-xs" data-testid="floor-identity-readonly">
+          <dt>Environments</dt>
+          <dd data-testid="setting-environmentScope">{scope}</dd>
+          <dt>Final proving caps</dt>
+          <dd data-testid="setting-phase5Caps">
+            spend {describeSettingValue(settings.phase5SpendCap)} · runs{' '}
+            {describeSettingValue(settings.phase5RunCap)}
+          </dd>
+          <dt>Stage weights</dt>
+          <dd data-testid="setting-stageWeights" className="break-words">
+            {settings.stageWeights && typeof settings.stageWeights === 'object'
+              ? Object.entries(settings.stageWeights as Record<string, unknown>)
+                  .map(([stage, w]) => `${stageTitle(stage)} ${String(w)}`)
+                  .join(' · ')
+              : 'default'}
+          </dd>
+        </dl>
+      </section>
       <AccessibleDialog
         open={mergeConfirm}
         confirm

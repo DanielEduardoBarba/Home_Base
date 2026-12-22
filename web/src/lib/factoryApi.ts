@@ -18,7 +18,31 @@ export type FactoryFloor = {
   progress?: { percentVerified: number; eta: FactoryEta; drops?: unknown[] }
   blocked?: boolean
   spend?: { tokens: number; turns: number }
+  /** What Dan wants to see at the end (operator text, shown back as data). */
+  wantToSee?: string
+  paused?: { at: number; by?: { type: string; id: string } } | null
 }
+
+export type FactoryPresetName = 'careful' | 'balanced' | 'fast'
+
+export type FactoryPreset = {
+  name: FactoryPresetName
+  label: string
+  description: string
+  values: Record<string, unknown>
+}
+
+/** A decision waiting on a human. Approving goes through the existing gate / sign-off routes. */
+export type FactoryPendingGate = {
+  kind: 'dan_gate' | 'signoff' | 'usage'
+  gate: string
+  stage: string
+  asks: string
+  expiresAt: number | null
+  expiryNote: string
+}
+
+export type FactorySettingChange = { key: string; old: unknown; new: unknown }
 
 export type FactoryTeamBot = {
   id: string
@@ -114,6 +138,10 @@ export type FactoryFloorDetail = {
   needsYou?: boolean
   needsYouMessage?: string | null
   progress: FactoryProgress
+  /** Paused: nothing runs on this Floor until a human resumes it. */
+  paused?: boolean
+  pendingGates?: FactoryPendingGate[]
+  preset?: FactoryPresetName | 'custom'
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -159,7 +187,26 @@ export const createFactoryFloor = (body: {
   workspaceProjectId?: string
   workspaceName?: string
   spendCap?: { value: number }
+  wantToSee?: string
 }) => call<{ floor: FactoryFloor; manager: FactoryTeamBot | null }>('POST', '/api/factory/floors', body)
+
+/** Human-only. While paused nothing runs on the Floor, including direct messages to its bots. */
+export const pauseFactoryFloor = (id: string) =>
+  call<{ floor: FactoryFloor; paused: true }>('POST', `/api/factory/floors/${encodeURIComponent(id)}/pause`, {})
+
+export const resumeFactoryFloor = (id: string) =>
+  call<{ floor: FactoryFloor; paused: false }>('POST', `/api/factory/floors/${encodeURIComponent(id)}/resume`, {})
+
+/** Human-only. The server only accepts preset keys; anything else is a 400. */
+export const applyFactoryPreset = (
+  id: string,
+  body: { preset?: FactoryPresetName; model?: string; settings?: Record<string, unknown> },
+) =>
+  call<{ floor: FactoryFloor; changes: FactorySettingChange[]; preset: FactoryPresetName | 'custom' }>(
+    'POST',
+    `/api/factory/floors/${encodeURIComponent(id)}/preset`,
+    body,
+  )
 
 export const registerFactoryItems = (id: string, stage: string, label: string) =>
   call<{ items: FactoryProgressItem[] }>(
@@ -191,6 +238,9 @@ export const fetchFactorySettings = (id: string) =>
     isDevcon1Instance: boolean
     settings: FactorySettings
     spendCap: FactorySpendCap
+    preset?: FactoryPresetName | 'custom'
+    presets?: FactoryPreset[]
+    presetKeys?: string[]
   }>('GET', `/api/factory/floors/${encodeURIComponent(id)}/settings`)
 
 export const patchFactorySettings = (

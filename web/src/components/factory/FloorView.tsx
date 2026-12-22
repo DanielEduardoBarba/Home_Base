@@ -8,16 +8,28 @@ import { SectionJump } from '../SectionJump'
 import {
   fetchFactoryLedger,
   patchFactorySettings,
+  pauseFactoryFloor,
   postFactoryDanGate,
   postFactorySignoff,
   registerFactoryItems,
+  resumeFactoryFloor,
   type FactoryFloorDetail,
   type FactoryLedgerEntry,
 } from '../../lib/factoryApi'
 import { etaLabel, stageCountLabel, stageTitle } from '../../lib/factoryView'
 import { phase5Visible } from '../../lib/factoryPhase5'
 import { formatStoredPercent, settingsSurface, spendCapDisplay } from '../../lib/factoryProgress'
+import {
+  builtSoFar,
+  floorStatus,
+  latestActivity,
+  needsYouItems,
+  useFactoryMode,
+  type FactoryMode,
+  type NeedsYouItem,
+} from '../../lib/factorySimple'
 import { FloorSettingsMenu } from './FloorSettingsMenu'
+import { FloorSimpleSettings } from './FloorSimpleSettings'
 import { FloorTeam } from './FloorTeam'
 import { FactoryPhase5Panel } from './FactoryPhase5Panel'
 import { LedgerPanel } from './LedgerPanel'
@@ -28,6 +40,8 @@ import { SpecDesignPanel } from './SpecDesignPanel'
 /** Sources with no producer yet — show label instead of a silent 0. */
 const USAGE_SOURCES_WITHOUT_PRODUCER = ['grok', 'other'] as const
 const NO_DATA_SOURCE_YET = 'no data source yet'
+
+export const PAUSED_NOTICE = 'This Floor is paused. Resume to continue.'
 
 export function formatFloorSourceToken(
   source: 'cursor' | 'grok' | 'other' | 'unknown',
@@ -61,6 +75,16 @@ export async function clickUsagePauseOverrideApprove(
   }
 }
 
+function timeAgo(ts: number, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - ts) / 1000))
+  if (s < 60) return 'just now'
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min ago`
+  const h = Math.round(m / 60)
+  if (h < 48) return `${h} h ago`
+  return `${Math.round(h / 24)} days ago`
+}
+
 export function FloorView({
   detail,
   instanceLocked,
@@ -71,6 +95,7 @@ export function FloorView({
   onRestore,
   onAdd,
   onReload,
+  mode: forcedMode,
 }: {
   detail: FactoryFloorDetail
   instanceLocked: boolean
@@ -81,6 +106,8 @@ export function FloorView({
   onRestore: () => void
   onAdd: (role: string, name: string) => Promise<void>
   onReload: () => void
+  /** Fixes the mode (tests). Otherwise the per-browser choice, simple by default. */
+  mode?: FactoryMode
 }) {
   const {
     floor,
@@ -88,15 +115,13 @@ export function FloorView({
     spend,
     spendCap,
     blocked,
-    needsYou,
-    needsYouMessage,
     team,
     jobUsage,
     codeQuality,
     usageOverride,
-    usageStartGated,
   } = detail
-  const showUsageOverrideApprove = !usageOverride && usageStartGated !== false
+  const [mode, setMode] = useFactoryMode(forcedMode)
+  const advanced = mode === 'advanced'
   const percent = formatStoredPercent(progress?.percentVerified ?? 0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [signoffOpen, setSignoffOpen] = useState(false)
@@ -106,9 +131,17 @@ export function FloorView({
   const [filter, setFilter] = useState({ kind: '', stage: '', actor: '' })
   const [ledgerError, setLedgerError] = useState('')
   const [archiveAsk, setArchiveAsk] = useState(false)
+  const [gateAsk, setGateAsk] = useState<NeedsYouItem | null>(null)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
   const cap = spendCapDisplay(spendCap, spend.tokens)
   const archived = floor.status === 'archived'
+  const paused = detail.paused === true
   const showProving = phase5Visible(floor.settings || {})
+  const needs = needsYouItems(detail)
+  const status = floorStatus(detail, needs.length)
+  const built = builtSoFar(progress, entries)
+  const latest = latestActivity(entries)
   const sections = [
     { id: 'floor-progress', name: 'Progress' },
     { id: 'floor-criteria', name: 'Criteria & sign-off' },
@@ -145,15 +178,113 @@ export function FloorView({
     }
   }, [floor.id, filter, reloadToken])
 
+  async function run(action: () => Promise<unknown>) {
+    setActionBusy(true)
+    setActionError('')
+    try {
+      await action()
+      onReload()
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Refused')
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const pauseButton = archived ? null : paused ? (
+    <button
+      type="button"
+      className="hb-btn hb-btn-primary"
+      data-testid="floor-resume"
+      disabled={actionBusy}
+      onClick={() => void run(() => resumeFactoryFloor(floor.id))}
+    >
+      Resume
+    </button>
+  ) : (
+    <button
+      type="button"
+      className="hb-btn"
+      data-testid="floor-pause"
+      disabled={actionBusy}
+      title="Stop all work on this Floor until you resume it"
+      onClick={() => void run(() => pauseFactoryFloor(floor.id))}
+    >
+      Pause
+    </button>
+  )
+
+  const usageButton = (
+    <button
+      type="button"
+      className="hb-btn hb-btn-warn"
+      data-testid="floor-usage-override-approve"
+      disabled={usageBusy}
+      onClick={() => {
+        void clickUsagePauseOverrideApprove(floor.id, { onReload, setBusy: setUsageBusy })
+      }}
+    >
+      Allow start over usage pause
+    </button>
+  )
+
+  const floorActions = (
+    <div className="hb-floor-actions" id="floor-actions" tabIndex={-1}>
+      <div>
+        <h2>Floor actions</h2>
+        <p className="text-sm text-mute">
+          {archived
+            ? 'Return this Floor to the active list.'
+            : 'Archiving keeps the ledger and Floor Manager.'}
+        </p>
+      </div>
+      {archived ? (
+        <button type="button" className="hb-btn" data-testid="floor-restore" onClick={onRestore}>
+          Restore
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="hb-btn"
+          data-testid="floor-archive"
+          onClick={() => setArchiveAsk(true)}
+        >
+          <ConsoleIcon name="archive" /> Archive
+        </button>
+      )}
+    </div>
+  )
+
   return (
-    <div className="hb-floor">
+    <div className="hb-floor" data-mode={mode}>
       <header data-testid="floor-header" className="hb-floor-head">
         <div className="hb-floor-nav">
           {onHome && <HomeIconButton onClick={onHome} />}
           <button type="button" className="hb-back-link mr-auto" onClick={onBack}>
             <ConsoleIcon name="previous" /> Floors
           </button>
-          <SectionJump label="Jump to" sections={sections} />
+          {advanced && <SectionJump label="Jump to" sections={sections} />}
+          <div className="hb-floor-mode" role="group" aria-label="View">
+            <button
+              type="button"
+              className="hb-btn hb-btn-sm"
+              aria-pressed={!advanced}
+              data-testid="floor-mode-simple"
+              onClick={() => setMode('simple')}
+            >
+              Simple
+            </button>
+            <button
+              type="button"
+              className="hb-btn hb-btn-sm"
+              aria-pressed={advanced}
+              data-testid="floor-mode-advanced"
+              onClick={() => setMode('advanced')}
+            >
+              Advanced
+            </button>
+          </div>
+          {pauseButton}
           <button
             type="button"
             className="hb-btn"
@@ -178,10 +309,22 @@ export function FloorView({
             await patchFactorySettings(floor.id, body)
             onReload()
           }}
+          simpleBody={
+            advanced ? undefined : (
+              <FloorSimpleSettings
+                floorId={floor.id}
+                settings={floor.settings || {}}
+                preset={detail.preset}
+                onApplied={onReload}
+                onAdvanced={() => setMode('advanced')}
+              />
+            )
+          }
         />
         <div className="hb-floor-name">
           <h1>{floor.name}</h1>
           {floor.isDevcon1 && <span className="hb-tag">DevCon1</span>}
+          {paused && <span className="hb-tag hb-tag--warn">Paused</span>}
           {blocked && (
             <span className="hb-tag hb-tag--danger" aria-label="Blocked">
               Blocked
@@ -189,157 +332,280 @@ export function FloorView({
           )}
           {archived && <span className="hb-tag">Archived</span>}
         </div>
-        {needsYou && (
-          <p className="hb-state-error" role="status" data-testid="floor-needs-you">
-            Needs you. {needsYouMessage || 'claims ledger damaged'}
+        {paused && (
+          <div className="hb-floor-warning hb-floor-paused" role="status" data-testid="floor-paused-notice">
+            <span>
+              {PAUSED_NOTICE} Nothing runs on this Floor while it is paused, including messages to its
+              bots.
+            </span>
+            {pauseButton}
+          </div>
+        )}
+        {actionError && (
+          <p className="hb-state-error" role="alert">
+            {actionError}
           </p>
         )}
-        {codeQuality?.status === 'needs_you' && (
-          <div className="hb-floor-warning">
-            <strong>Code quality needs you</strong>
-            {codeQuality.reasons.slice(0, 4).map((reason) => (
-              <p key={reason}>{reason}</p>
-            ))}
-          </div>
-        )}
-        <div className="hb-floor-overview hb-surface" id="floor-progress" tabIndex={-1}>
-          <div className="hb-floor-metrics">
-            <div>
-              <h2 className="hb-label">Progress</h2>
-              <strong data-testid="floor-percent">{percent} verified</strong>
-              <span className="hb-meter" aria-hidden>
-                <span
-                  style={{ width: `${Math.min(100, Math.max(0, progress.percentVerified))}%` }}
-                />
-              </span>
-            </div>
-            <div>
-              <span className="hb-label">Current stage</span>
-              <strong>{stageTitle(floor.stage)}</strong>
-              <span>{stageCountLabel(floor.stage)}</span>
-            </div>
-            <div>
-              <span className="hb-label">ETA</span>
-              <strong data-testid="floor-eta">{etaLabel(progress.eta)}</strong>
-            </div>
-            <div>
-              <span className="hb-label">Spend</span>
-              <strong>
-                {spend.tokens} tokens · {spend.turns} turns
-              </strong>
-              <span>{cap ? cap.text : 'No spend cap shown'}</span>
-            </div>
-          </div>
-          {cap?.over && (
-            <p className="hb-floor-warning">Above the shown cap. This does not block the Floor.</p>
+        <div
+          className="hb-floor-status hb-surface"
+          data-tone={status.tone}
+          data-testid="floor-status"
+          role="status"
+        >
+          <strong>{status.headline}</strong>
+          <span>{status.line}</span>
+          {latest && (
+            <span className="text-xs text-mute" data-testid="floor-latest">
+              Latest: {latest.label} · {timeAgo(latest.ts)}
+            </span>
           )}
-          <ProgressView progress={progress} stage={floor.stage} />
         </div>
-        {usageOverride ? (
+        {usageOverride && (
           <span className="hb-floor-warning" data-testid="floor-usage-override">
             Usage pause override on
           </span>
-        ) : showUsageOverrideApprove ? (
-          <button
-            type="button"
-            className="hb-btn hb-btn-warn justify-self-start"
-            data-testid="floor-usage-override-approve"
-            disabled={usageBusy}
-            onClick={() => {
-              void clickUsagePauseOverrideApprove(floor.id, { onReload, setBusy: setUsageBusy })
-            }}
-          >
-            Allow start over usage pause
-          </button>
-        ) : null}
+        )}
+        {needs.length > 0 && (
+          <section className="hb-floor-needs hb-surface" data-testid="floor-needs-you" aria-label="Needs you">
+            <h2 className="hb-label">Needs you</h2>
+            <ul>
+              {needs.map((item) => (
+                <li key={item.id} data-testid={`floor-need-${item.id}`}>
+                  <div className="min-w-0">
+                    <strong>{item.title}</strong>
+                    <p className="text-sm break-words">
+                      {item.id === 'ledger' ? `Needs you. ${item.body}` : item.body}
+                    </p>
+                    {item.note && <p className="text-xs text-mute">{item.note}</p>}
+                  </div>
+                  {item.action === 'usage' ? (
+                    usageButton
+                  ) : item.action === 'dan_gate' ? (
+                    <button
+                      type="button"
+                      className="hb-btn hb-btn-primary"
+                      data-testid={`floor-gate-${item.gate}`}
+                      disabled={actionBusy}
+                      onClick={() => setGateAsk(item)}
+                    >
+                      Review &amp; approve
+                    </button>
+                  ) : item.action === 'signoff' ? (
+                    <button type="button" className="hb-btn" onClick={() => setSignoffOpen(true)}>
+                      Record sign-off
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {advanced && (
+          <div className="hb-floor-overview hb-surface" id="floor-progress" tabIndex={-1}>
+            <div className="hb-floor-metrics">
+              <div>
+                <h2 className="hb-label">Progress</h2>
+                <strong data-testid="floor-percent">{percent} verified</strong>
+                <span className="hb-meter" aria-hidden>
+                  <span
+                    style={{ width: `${Math.min(100, Math.max(0, progress.percentVerified))}%` }}
+                  />
+                </span>
+              </div>
+              <div>
+                <span className="hb-label">Current stage</span>
+                <strong>{stageTitle(floor.stage)}</strong>
+                <span>{stageCountLabel(floor.stage)}</span>
+              </div>
+              <div>
+                <span className="hb-label">ETA</span>
+                <strong data-testid="floor-eta">{etaLabel(progress.eta)}</strong>
+              </div>
+              <div>
+                <span className="hb-label">Spend</span>
+                <strong>
+                  {spend.tokens} tokens · {spend.turns} turns
+                </strong>
+                <span>{cap ? cap.text : 'No spend cap shown'}</span>
+              </div>
+            </div>
+            {cap?.over && (
+              <p className="hb-floor-warning">Above the shown cap. This does not block the Floor.</p>
+            )}
+            <ProgressView progress={progress} stage={floor.stage} />
+          </div>
+        )}
       </header>
-      <div className="hb-factory-floor-grid">
-        <Criteria
-          progress={progress}
-          onSignoff={() => setSignoffOpen(true)}
-          onRegister={async (stage, label) => {
-            await registerFactoryItems(floor.id, stage, label)
-            onReload()
-          }}
-        />
-        <FloorTeam team={team} entries={entries} onAdd={onAdd} />
-      </div>
-      {ledgerError && (
+      {!advanced && (
+        <>
+          <section className="hb-floor-built hb-surface" data-testid="floor-built" aria-label="Built so far">
+            <h2 className="hb-label">Built so far</h2>
+            {built.verifiedCount === 0 && built.stagesDone.length === 0 && built.merges === 0 ? (
+              <p className="text-sm text-mute">Nothing verified yet. Checks show here as they pass.</p>
+            ) : (
+              <>
+                <p className="text-sm">
+                  {built.verifiedCount} check{built.verifiedCount === 1 ? '' : 's'} verified
+                  {built.stagesDone.length ? ` · done: ${built.stagesDone.join(', ')}` : ''}
+                  {built.merges ? ` · ${built.merges} merge${built.merges === 1 ? '' : 's'}` : ''}
+                  {built.deploys ? ` · ${built.deploys} deploy${built.deploys === 1 ? '' : 's'}` : ''}
+                </p>
+                {built.verified.length > 0 && (
+                  <ul className="text-sm">
+                    {built.verified.map((label, i) => (
+                      <li key={`${label}-${i}`}>{label}</li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+            <p className="text-xs text-mute">
+              Spend {spend.tokens} tokens · {spend.turns} turns{cap ? ` · ${cap.text}` : ''}
+            </p>
+          </section>
+          <section className="hb-floor-asked hb-surface" aria-label="What you asked for">
+            <h2 className="hb-label">What you asked for</h2>
+            <p className="text-sm break-words whitespace-pre-wrap">{floor.idea}</p>
+            {floor.wantToSee && (
+              <>
+                <h3 className="hb-label mt-2">What you want to see</h3>
+                <p className="text-sm break-words whitespace-pre-wrap" data-testid="floor-want">
+                  {floor.wantToSee}
+                </p>
+              </>
+            )}
+          </section>
+          <p className="text-sm text-mute">
+            Team, ledger, spec, design and health are in{' '}
+            <button type="button" className="hb-link" onClick={() => setMode('advanced')}>
+              Advanced
+            </button>
+            .
+          </p>
+          <details className="hb-surface hb-disclosure" data-testid="floor-more">
+            <summary>More</summary>
+            {floorActions}
+          </details>
+        </>
+      )}
+      {ledgerError && advanced && (
         <p className="hb-state-error" role="alert">
           {ledgerError}
         </p>
       )}
-      <LedgerPanel
-        entries={entries}
-        kind={filter.kind}
-        stage={filter.stage}
-        actor={filter.actor}
-        onChange={setFilter}
-      />
-      <SpecDesignPanel floorId={floor.id} />
-      {showProving && (
-        <details className="hb-surface hb-disclosure" id="floor-proving">
-          <summary>
-            <ConsoleIcon name="shield" /> Final proving &amp; change lanes
-          </summary>
-          <FactoryPhase5Panel
-            floorId={floor.id}
-            settings={floor.settings || {}}
-            reloadToken={reloadToken}
+      {advanced && (
+        <>
+          <p className="hb-floor-hint">
+            Criteria are the checks each stage must pass; QA or Ops record sign-offs. Team lists the
+            bots working this Floor.
+          </p>
+          <div className="hb-factory-floor-grid">
+            <Criteria
+              progress={progress}
+              onSignoff={() => setSignoffOpen(true)}
+              onRegister={async (stage, label) => {
+                await registerFactoryItems(floor.id, stage, label)
+                onReload()
+              }}
+            />
+            <FloorTeam team={team} entries={entries} onAdd={onAdd} />
+          </div>
+          <p className="hb-floor-hint">
+            The ledger is the Floor&apos;s record: every claim, sign-off and setting change, in order.
+          </p>
+          <LedgerPanel
+            entries={entries}
+            kind={filter.kind}
+            stage={filter.stage}
+            actor={filter.actor}
+            onChange={setFilter}
           />
-        </details>
-      )}
-      <details className="hb-surface hb-disclosure" id="floor-activity">
-        <summary>
-          <ConsoleIcon name="progress" /> Health &amp; activity
-          <span className="hb-tag" data-testid="floor-code-quality">
-            Code quality {codeQuality?.status === 'needs_you' ? 'needs you' : 'pass'}
-          </span>
-        </summary>
-        {jobUsage && (
-          <p className="font-mono text-xs mb-3" data-testid="floor-job-usage">
-            Job tokens {jobUsage.totalTokens}
-            {jobUsage.complete ? '' : ' (incomplete)'}
-            {jobUsage.overCap.length ? ` · ${jobUsage.overCap.length} over cap` : ''}
-            {jobUsage.bySourceDisplay || jobUsage.bySource ? (
-              <span data-testid="floor-job-usage-by-source">
-                {' · by source '}
-                {(['cursor', 'grok', 'other', 'unknown'] as const)
-                  .map(
-                    (source) =>
-                      `${source} ${formatFloorSourceToken(source, jobUsage.bySourceDisplay?.[source] ?? jobUsage.bySource?.[source])}`,
-                  )
-                  .join(' / ')}
+          <p className="hb-floor-hint">The spec, the design and a style playground for the screens.</p>
+          <SpecDesignPanel floorId={floor.id} />
+          {showProving && (
+            <details className="hb-surface hb-disclosure" id="floor-proving">
+              <summary>
+                <ConsoleIcon name="shield" /> Final proving &amp; change lanes
+              </summary>
+              <p className="hb-floor-hint">
+                Final proving re-checks the finished product; change lanes carry later fixes.
+              </p>
+              <FactoryPhase5Panel
+                floorId={floor.id}
+                settings={floor.settings || {}}
+                reloadToken={reloadToken}
+              />
+            </details>
+          )}
+          <details className="hb-surface hb-disclosure" id="floor-activity">
+            <summary>
+              <ConsoleIcon name="progress" /> Health &amp; activity
+              <span className="hb-tag" data-testid="floor-code-quality">
+                Code quality {codeQuality?.status === 'needs_you' ? 'needs you' : 'pass'}
               </span>
-            ) : null}
-          </p>
-        )}
-        <FloorActivity progress={progress} entries={entries} blocked={blocked} />
-      </details>
-      <footer className="hb-floor-actions" id="floor-actions" tabIndex={-1}>
-        <div>
-          <h2>Floor actions</h2>
-          <p className="text-sm text-mute">
-            {archived
-              ? 'Return this Floor to the active list.'
-              : 'Archiving keeps the ledger and Floor Manager.'}
-          </p>
-        </div>
-        {archived ? (
-          <button type="button" className="hb-btn" data-testid="floor-restore" onClick={onRestore}>
-            Restore
-          </button>
-        ) : (
+            </summary>
+            <p className="hb-floor-hint">Recent work, token use per job, and the code-quality result.</p>
+            {codeQuality?.status === 'needs_you' && (
+              <div className="hb-floor-warning">
+                <strong>Code quality needs you</strong>
+                {codeQuality.reasons.slice(0, 4).map((reason) => (
+                  <p key={reason}>{reason}</p>
+                ))}
+              </div>
+            )}
+            {jobUsage && (
+              <p className="font-mono text-xs mb-3" data-testid="floor-job-usage">
+                Job tokens {jobUsage.totalTokens}
+                {jobUsage.complete ? '' : ' (incomplete)'}
+                {jobUsage.overCap.length ? ` · ${jobUsage.overCap.length} over cap` : ''}
+                {jobUsage.bySourceDisplay || jobUsage.bySource ? (
+                  <span data-testid="floor-job-usage-by-source">
+                    {' · by source '}
+                    {(['cursor', 'grok', 'other', 'unknown'] as const)
+                      .map(
+                        (source) =>
+                          `${source} ${formatFloorSourceToken(source, jobUsage.bySourceDisplay?.[source] ?? jobUsage.bySource?.[source])}`,
+                      )
+                      .join(' / ')}
+                  </span>
+                ) : null}
+              </p>
+            )}
+            <FloorActivity progress={progress} entries={entries} blocked={blocked} />
+          </details>
+          <footer>{floorActions}</footer>
+        </>
+      )}
+      <AccessibleDialog
+        open={gateAsk !== null}
+        onClose={() => setGateAsk(null)}
+        title={gateAsk?.title || 'Approve'}
+        label={gateAsk?.title || 'Approve'}
+        confirm
+      >
+        <p className="text-sm break-words">{gateAsk?.body}</p>
+        <p className="text-xs text-mute break-words">
+          This records your approval in the Floor ledger. It approves only this one step.
+        </p>
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            className="hb-btn"
-            data-testid="floor-archive"
-            onClick={() => setArchiveAsk(true)}
+            className="hb-btn hb-btn-primary"
+            data-testid="floor-gate-confirm"
+            disabled={actionBusy}
+            onClick={() => {
+              const gate = gateAsk?.gate as 'brief' | 'spec' | 'plan' | undefined
+              setGateAsk(null)
+              if (gate) void run(() => postFactoryDanGate(floor.id, gate))
+            }}
           >
-            <ConsoleIcon name="archive" /> Archive
+            Approve
           </button>
-        )}
-      </footer>
+          <button type="button" className="hb-btn" data-dialog-cancel onClick={() => setGateAsk(null)}>
+            Cancel
+          </button>
+        </div>
+      </AccessibleDialog>
       <AccessibleDialog
         open={archiveAsk}
         onClose={() => setArchiveAsk(false)}
