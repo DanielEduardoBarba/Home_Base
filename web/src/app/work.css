@@ -331,29 +331,102 @@
 }
 .hb-files-filter .hb-input { padding-inline: 0.5rem; }
 .hb-files-filter .hb-work-check { gap: 0.375rem; }
-.hb-files-list button {
+.hb-files-item {
   display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--hb-line-soft);
+}
+.hb-files-row {
+  display: flex;
+  flex: 1;
   align-items: center;
   gap: 0.625rem;
-  width: 100%;
+  min-width: 0;
   min-height: 2.375rem;
-  padding: 0.5rem 0.875rem;
+  padding: 0.5rem 0.25rem 0.5rem 0.875rem;
   text-align: left;
   font-size: 0.875rem;
   border-left: 2px solid transparent;
-  border-bottom: 1px solid var(--hb-line-soft);
   outline-offset: -2px;
 }
 .hb-files-list .hb-glyph { color: var(--hb-mute); }
-.hb-files-list [data-kind='dir'] .hb-glyph:first-child { color: var(--hb-sky); fill: var(--hb-glow-sky); }
-.hb-files-list .hb-glyph:last-child { margin-left: auto; width: 0.875rem; }
-.hb-files-list button:hover { background: var(--hb-panel-2); }
-.hb-files-list button[aria-current] {
-  background: var(--hb-accent-soft);
+.hb-files-row[data-kind='dir'] > .hb-glyph:first-child { color: var(--hb-sky); fill: var(--hb-glow-sky); }
+.hb-files-row > .hb-glyph:last-child { margin-left: auto; width: 0.875rem; }
+.hb-files-size {
+  margin-left: auto;
+  flex: none;
+  font: 400 0.6875rem/1 var(--font-mono);
+  color: var(--hb-mute);
+}
+.hb-files-item:hover { background: var(--hb-panel-2); }
+.hb-files-item:has(.hb-files-row[aria-current]) { background: var(--hb-accent-soft); }
+.hb-files-row[aria-current] {
   border-left-color: var(--hb-accent);
   color: var(--hb-accent);
 }
-.hb-files-list [aria-current] .hb-glyph { color: inherit; }
+.hb-files-row[aria-current] .hb-glyph { color: inherit; }
+.hb-files-row-more {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  color: var(--hb-mute);
+  opacity: 0;
+  outline-offset: -2px;
+}
+.hb-files-row-more:hover, .hb-files-row-more:focus-visible { color: var(--hb-accent); }
+.hb-files-item:is(:hover, :focus-within) .hb-files-row-more,
+.hb-files-item:has(.hb-files-row[aria-current]) .hb-files-row-more { opacity: 1; }
+:is(.hb-files-row-more, .hb-files-more) .hb-glyph { stroke-width: 3; }
+.hb-files-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--hb-line);
+}
+.hb-files-actions .hb-btn { gap: 0.375rem; }
+.hb-files-actions .hb-btn .hb-glyph { width: 0.95rem; height: 0.95rem; }
+.hb-files-icon { width: 2rem; height: 2rem; min-width: 2rem; }
+.hb-files-icon .hb-glyph { width: 1rem; height: 1rem; }
+.hb-files-tree { position: relative; }
+.hb-files-tree[data-drop] { box-shadow: inset 0 0 0 2px var(--hb-accent); }
+.hb-files-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--hb-panel) 82%, transparent);
+  color: var(--hb-accent);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.hb-files-drop .hb-glyph { width: 1.75rem; height: 1.75rem; }
+.hb-files-sheet { display: grid; gap: 0.25rem; }
+.hb-files-sheet button {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-control);
+  font-size: 0.875rem;
+  text-align: left;
+}
+.hb-files-sheet button:hover:not(:disabled), .hb-files-sheet button:focus-visible { background: var(--hb-panel-2); }
+.hb-files-sheet button:disabled { opacity: 0.4; cursor: not-allowed; }
+.hb-files-sheet .hb-glyph { color: var(--hb-mute); }
+.hb-files-sheet .text-danger .hb-glyph { color: inherit; }
+@media (pointer: coarse) {
+  .hb-files-row-more { opacity: 1; width: 2.75rem; }
+}
 .hb-files-diff-tools { flex-wrap: wrap; padding-block: 0.375rem; background: var(--hb-glass); }
 .hb-files-diff-tools .hb-seg-btn { padding: 0.35rem 0.625rem; font-size: 0.75rem; }
 .hb-work-files .hb-files-empty { min-height: 0; overflow: auto; }
@@ -511,11 +584,12 @@
   :is(.hb-work-panel, .hb-git-page, .hb-shell-toolbar, .hb-shell-vault, .hb-shell-sessions,
       .hb-files-toolbar, .hb-files-filter, .hb-files-diff-tools, .hb-logs-controls)
     :is(.hb-btn, .hb-icon-btn, .hb-select, input.hb-input, .hb-seg-btn, .hb-diff-nav-btn),
-  .hb-files-list button, .hb-work-check, .hb-apps-port,
+  .hb-files-row, .hb-files-sheet button, .hb-files-actions .hb-btn, .hb-work-check, .hb-apps-port,
   .hb-shell-controls :is(.hb-shell-back, .hb-shell-sudo-btn), .hb-work-shell .hb-shell-tab {
     min-height: 2.75rem;
   }
   .hb-files-diff-tools .hb-diff-nav-btn, .hb-files-filter .hb-icon-btn { min-width: 2.75rem; }
+  .hb-files-icon { min-width: 2.75rem; min-height: 2.75rem; }
   .hb-git-page :is(input.hb-input, textarea, .hb-select), .hb-work-panel .hb-select,
   .hb-apps-tools :is(input, select, textarea), .hb-work-job textarea, .hb-files-filter .hb-input,
   .hb-files-toolbar .hb-select, .hb-logs-controls .hb-select, .hb-shell-vault .hb-input {

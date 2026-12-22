@@ -31,6 +31,12 @@ const paths = {
   ledger: 'M5 3.5h14v17H5zM9 8h6m-6 4h6m-6 4h3',
   spec: 'M5 20V4h9l5 5v11zM14 4v5h5M9 13h6m-6 3.5h4',
   progress: 'M3 18l5.5-6 4 3L21 6m-6 0h6v6',
+  upload: 'M12 15V4m-4.5 4.5L12 4l4.5 4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15',
+  download: 'M12 4v11m-4.5-4.5L12 15l4.5-4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15',
+  more: 'M5.5 12h.01M12 12h.01M18.5 12h.01',
+  rename: 'M4 20h4l10.5-10.5a2.1 2.1 0 0 0-4-4L4 16zM13.5 6.5l4 4',
+  folderAdd: 'M3.5 6.5h5l2 2h10v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 2.5 18V8a1.5 1.5 0 0 1 1-1.5zM12 11.5v5m-2.5-2.5h5',
+  fileAdd: 'M5 20V4h9l5 5v11zM14 4v5h5M12 11.5v5m-2.5-2.5h5',
 }
 
 export type ConsoleIconName = keyof typeof paths

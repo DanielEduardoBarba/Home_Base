@@ -13,13 +13,34 @@ import {
 import { EditorView } from '@codemirror/view'
 import { oneDark } from '@codemirror/theme-one-dark'
 import CodeMirror from '@uiw/react-codemirror'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react'
 import { api } from '../lib/api'
 import { useSceneRefresh } from '../lib/sceneRefresh'
 import type { FsEntry, Project } from '../lib/types'
 import { readWorkPlace, writeWorkPlace } from '../lib/uiPrefs'
 import { registerLeaveBlocker } from '../lib/navGuard'
 import { formatFsAccessError } from '../lib/fsAccessError'
+import { fileSizeLabel } from '../lib/botChatFiles'
+import {
+  MAX_UPLOAD_BYTES,
+  entryNameError,
+  isUneditableError,
+  isWithin,
+  joinPath,
+  opErrorMessage,
+  remapPath,
+  splitUploadConflicts,
+  stemRange,
+} from '../lib/filesOps'
 import { AccessibleDialog } from './AccessibleDialog'
 import { ConsoleIcon } from './ConsoleIcon'
 
@@ -144,7 +165,16 @@ type ConfirmKind =
   | { type: 'save' }
   | { type: 'revert' }
   | { type: 'navigate'; path: string }
+  | { type: 'open'; path: string }
   | { type: 'leave' }
+  | null
+
+type FileOp =
+  | { type: 'menu'; entry: FsEntry }
+  | { type: 'new'; kind: 'file' | 'dir' }
+  | { type: 'rename'; entry: FsEntry }
+  | { type: 'delete'; entry: FsEntry }
+  | { type: 'replace'; fresh: File[]; conflicts: File[] }
   | null
 
 export function FilesTab({
@@ -214,6 +244,17 @@ export function FilesTab({
   const [showAll, setShowAll] = useState(false)
   const [confirm, setConfirm] = useState<ConfirmKind>(null)
   const [busy, setBusy] = useState(false)
+  const [op, setOp] = useState<FileOp>(null)
+  const [opName, setOpName] = useState('')
+  const [opError, setOpError] = useState('')
+  /** Picked file the text editor cannot show (binary / too large) — offer Download instead. */
+  const [unopenable, setUnopenable] = useState<{ path: string; reason: string } | null>(null)
+  const [dragOver, setDragOver] = useState(false)
+  const uploadInputRef = useRef<HTMLInputElement>(null)
+  /** Rename preselects the name stem on first focus only, so clicking back in keeps the caret. */
+  const stemSelectedRef = useRef(false)
+  const dirRef = useRef(dir)
+  dirRef.current = dir
   const hasDiff = diffBefore != null || diffAfter != null
   const [viewMode, setViewMode] = useState<'diff' | 'file'>(hasDiff ? 'diff' : 'file')
   const diffViewRef = useRef<EditorView | null>(null)
@@ -329,6 +370,7 @@ export function FilesTab({
         if (!opts?.keepFile) {
           setFilePath(null)
           clearBuffer()
+          setUnopenable(null)
           setStatus(abs)
         }
         setNavOpen(true)
@@ -369,6 +411,8 @@ export function FilesTab({
     const savedFile = place?.file && underRoot(place.file, root) ? toAbs(place.file) : null
     setFilePath(null)
     clearBuffer()
+    setUnopenable(null)
+    setOp(null)
     setDir(savedDir)
     setEntries([])
     setNavOpen(!minimal)
@@ -471,6 +515,7 @@ export function FilesTab({
     try {
       const data = await api.fsRead(project.id, abs)
       const opened = toAbs(data.path)
+      setUnopenable(null)
       setFilePath(opened)
       adoptBuffer(data.content, data.content)
       setLanguage(data.language)
@@ -484,7 +529,245 @@ export function FilesTab({
       }
       if (window.innerWidth < 768) setNavOpen(false)
     } catch (e) {
+      const message = opErrorMessage(e)
+      if (isUneditableError(message)) {
+        setFilePath(null)
+        clearBuffer()
+        setUnopenable({ path: abs, reason: message })
+        setStatus(abs)
+        if (window.innerWidth < 768) setNavOpen(false)
+        return
+      }
       setError(formatFsAccessError(e))
+    }
+  }
+
+  /** Open a file, asking first when the current buffer has unsaved edits. */
+  function requestOpen(path: string) {
+    const abs = toAbs(path)
+    if (abs === filePath) {
+      if (window.innerWidth < 768) setNavOpen(false)
+      return
+    }
+    if (dirty) {
+      setConfirm({ type: 'open', path: abs })
+      return
+    }
+    void openFile(abs)
+  }
+
+  /** Re-list the current folder without touching the editor or mobile pane. */
+  async function refreshList() {
+    if (!project) return
+    const at = dirRef.current
+    try {
+      const data = await api.fsList(project.id, at, { all: showAll })
+      if (dirRef.current === at) setEntries(data.entries)
+    } catch (e) {
+      setError(formatFsAccessError(e, at))
+    }
+  }
+
+  function openOp(next: FileOp) {
+    stemSelectedRef.current = false
+    setOpError('')
+    setOpName(next?.type === 'rename' ? next.entry.name : '')
+    setOp(next)
+  }
+
+  function closeOp() {
+    if (busy) return
+    setOp(null)
+  }
+
+  /** Root-level folders and the project root (or its ancestors) are refused server-side too. */
+  function isProtectedEntry(entry: FsEntry): boolean {
+    const abs = toAbs(entry.path)
+    return parentDir(abs) === '/' || isWithin(projectRoot, abs)
+  }
+
+  function triggerDownload(entry: FsEntry) {
+    if (!project) return
+    const a = document.createElement('a')
+    a.href = api.fsDownloadUrl(project.id, toAbs(entry.path), { all: showAll })
+    a.download = entry.type === 'dir' ? `${entry.name}.tar.gz` : entry.name
+    a.rel = 'noopener'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setStatus(`downloading ${entry.type === 'dir' ? `${entry.name}.tar.gz` : entry.name}`)
+  }
+
+  async function copyPath(entry: FsEntry) {
+    try {
+      await navigator.clipboard.writeText(toAbs(entry.path))
+      setStatus(`copied ${toAbs(entry.path)}`)
+    } catch {
+      setStatus('copy failed — clipboard unavailable')
+    }
+    setOp(null)
+  }
+
+  async function submitName() {
+    if (!project || !op || (op.type !== 'new' && op.type !== 'rename')) return
+    const current = op.type === 'rename' ? op.entry.name : undefined
+    const siblings = entries.map((e) => e.name)
+    const problem = entryNameError(opName, siblings, current)
+    if (problem) {
+      setOpError(problem)
+      return
+    }
+    const name = opName.trim()
+    if (op.type === 'rename' && name === op.entry.name) {
+      setOp(null)
+      return
+    }
+    setBusy(true)
+    setOpError('')
+    try {
+      if (op.type === 'new') {
+        const path = joinPath(dir, name)
+        await api.fsCreate(project.id, path, op.kind)
+        setOp(null)
+        await refreshList()
+        setStatus(`created ${path}`)
+        if (op.kind === 'file') requestOpen(path)
+      } else {
+        const from = toAbs(op.entry.path)
+        const to = joinPath(parentDir(from), name)
+        await api.fsRename(project.id, from, to)
+        setOp(null)
+        if (filePath && isWithin(filePath, from)) {
+          const next = remapPath(filePath, from, to)
+          setFilePath(next)
+          setLanguage(guessLanguageFromPath(next))
+        }
+        if (unopenable && isWithin(unopenable.path, from)) {
+          setUnopenable({ ...unopenable, path: remapPath(unopenable.path, from, to) })
+        }
+        await refreshList()
+        setStatus(`renamed to ${to}`)
+      }
+    } catch (e) {
+      setOpError(opErrorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmDelete(entry: FsEntry) {
+    if (!project) return
+    const abs = toAbs(entry.path)
+    setBusy(true)
+    setOpError('')
+    try {
+      await api.fsDelete(project.id, abs, { recursive: entry.type === 'dir' })
+      setOp(null)
+      if (filePath && isWithin(filePath, abs)) {
+        setFilePath(null)
+        clearBuffer()
+      }
+      if (unopenable && isWithin(unopenable.path, abs)) setUnopenable(null)
+      await refreshList()
+      setStatus(`deleted ${abs}`)
+    } catch (e) {
+      setOpError(opErrorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function startUpload(files: File[]) {
+    if (!files.length) return
+    setError('')
+    const { fresh, conflicts } = splitUploadConflicts(
+      files,
+      entries.map((e) => e.name),
+    )
+    if (conflicts.length) {
+      openOp({ type: 'replace', fresh, conflicts })
+      return
+    }
+    void runUpload(fresh, [])
+  }
+
+  async function runUpload(fresh: File[], replace: File[]) {
+    if (!project) return
+    setOp(null)
+    const target = dir
+    const queue = [
+      ...fresh.map((file) => ({ file, overwrite: false })),
+      ...replace.map((file) => ({ file, overwrite: true })),
+    ]
+    if (!queue.length) return
+    const failed: string[] = []
+    let sent = 0
+    setBusy(true)
+    for (let i = 0; i < queue.length; i++) {
+      const { file, overwrite } = queue[i]!
+      setStatus(`uploading ${i + 1}/${queue.length} · ${file.name} (${fileSizeLabel(file.size)})`)
+      if (file.size > MAX_UPLOAD_BYTES) {
+        failed.push(`${file.name}: larger than ${fileSizeLabel(MAX_UPLOAD_BYTES)}`)
+        continue
+      }
+      try {
+        await api.fsUpload(project.id, target, file, { overwrite })
+        sent++
+      } catch (e) {
+        failed.push(`${file.name}: ${opErrorMessage(e)}`)
+      }
+    }
+    setBusy(false)
+    await refreshList()
+    const reopened = replace.some((f) => joinPath(target, f.name) === filePath)
+    if (reopened && filePath && !dirty) {
+      try {
+        const data = await api.fsRead(project.id, filePath)
+        adoptBuffer(data.content, data.content)
+      } catch {
+        /* keep buffer */
+      }
+    }
+    setStatus(`uploaded ${sent} of ${queue.length} to ${target}`)
+    if (failed.length) setError(`Upload failed — ${failed.join(' · ')}`)
+  }
+
+  function hasDraggedFiles(e: ReactDragEvent): boolean {
+    return Array.from(e.dataTransfer?.types || []).includes('Files')
+  }
+
+  function onDropFiles(e: ReactDragEvent) {
+    if (!hasDraggedFiles(e)) return
+    e.preventDefault()
+    setDragOver(false)
+    const files: File[] = []
+    let skippedFolders = 0
+    const items = Array.from(e.dataTransfer.items || [])
+    if (items.length) {
+      for (const item of items) {
+        if (item.kind !== 'file') continue
+        if (item.webkitGetAsEntry?.()?.isDirectory) {
+          skippedFolders++
+          continue
+        }
+        const file = item.getAsFile()
+        if (file) files.push(file)
+      }
+    } else {
+      files.push(...Array.from(e.dataTransfer.files))
+    }
+    startUpload(files)
+    if (skippedFolders) {
+      setError(
+        `${skippedFolders} folder${skippedFolders === 1 ? '' : 's'} skipped — drop files, or upload a zip/tarball.`,
+      )
+    }
+  }
+
+  function onFilesKeyDown(e: ReactKeyboardEvent) {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+      e.preventDefault()
+      if (filePath && dirty && !busy) setConfirm({ type: 'save' })
     }
   }
 
@@ -529,6 +812,12 @@ export function FilesTab({
   const folderEntries = useMemo(() => filterEntries(entries, filter), [entries, filter])
   const showEditActions = !!filePath && userEdited && dirty
   const hereLabel = leafName(dir)
+  const openPath = filePath || unopenable?.path || null
+  const openEntry = useMemo<FsEntry | null>(() => {
+    if (!openPath) return null
+    const listed = entries.find((e) => toAbs(e.path) === openPath)
+    return listed || { name: leafName(openPath), path: openPath, type: 'file' }
+  }, [openPath, entries])
   const pathNav = useRef<HTMLElement>(null)
 
   // Keep the current leaf in view without scrolling the editor or stealing focus.
@@ -669,26 +958,52 @@ export function FilesTab({
         })}
       </nav>
 
-      {showEditActions && (
+      {(showEditActions || openEntry) && (
         <div className="hb-files-edit-actions">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => setConfirm({ type: 'revert' })}
-            className="hb-btn hb-btn-ghost hb-work-compact"
-            title="Revert unsaved changes"
-          >
-            Revert
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => setConfirm({ type: 'save' })}
-            className="hb-btn hb-btn-primary hb-work-compact"
-            title="Save file"
-          >
-            Save
-          </button>
+          {openEntry && !showEditActions && (
+            <>
+              <button
+                type="button"
+                className="hb-icon-btn hb-icon-btn-ghost hb-files-icon"
+                onClick={() => triggerDownload(openEntry)}
+                title={`Download ${openEntry.name}`}
+                aria-label={`Download ${openEntry.name}`}
+              >
+                <ConsoleIcon name="download" />
+              </button>
+              <button
+                type="button"
+                className="hb-icon-btn hb-icon-btn-ghost hb-files-icon hb-files-more"
+                onClick={() => openOp({ type: 'menu', entry: openEntry })}
+                title="Rename, delete, copy path"
+                aria-label={`More actions for ${openEntry.name}`}
+              >
+                <ConsoleIcon name="more" />
+              </button>
+            </>
+          )}
+          {showEditActions && (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirm({ type: 'revert' })}
+                className="hb-btn hb-btn-ghost hb-work-compact"
+                title="Revert unsaved changes"
+              >
+                Revert
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirm({ type: 'save' })}
+                className="hb-btn hb-btn-primary hb-work-compact"
+                title="Save file (Ctrl/⌘+S)"
+              >
+                Save
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -700,19 +1015,37 @@ export function FilesTab({
         <li className="hb-empty">{filter && entries.length ? 'No matching files' : 'Empty folder'}</li>
       )}
       {folderEntries.map((e) => (
-        <li key={e.path}>
+        <li key={e.path} className="hb-files-item">
           <button
             type="button"
+            className="hb-files-row"
             data-kind={e.type}
-            aria-current={filePath === e.path ? 'true' : undefined}
-            onClick={() => (e.type === 'dir' ? goToFolder(e.path) : void openFile(e.path))}
+            aria-current={openPath === toAbs(e.path) ? 'true' : undefined}
+            onClick={() => (e.type === 'dir' ? goToFolder(e.path) : requestOpen(e.path))}
+            onContextMenu={(ev) => {
+              ev.preventDefault()
+              openOp({ type: 'menu', entry: e })
+            }}
             title={e.path}
           >
             {e.type === 'dir' ? <FolderGlyph /> : <ConsoleIcon name="spec" />}
             <span className={`truncate font-medium ${e.ignored ? 'text-mute italic' : ''}`}>
               {e.name}
             </span>
-            {e.type === 'dir' && <ConsoleIcon name="next" />}
+            {e.type === 'dir' ? (
+              <ConsoleIcon name="next" />
+            ) : (
+              <span className="hb-files-size">{fileSizeLabel(e.size ?? 0)}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className="hb-files-row-more"
+            onClick={() => openOp({ type: 'menu', entry: e })}
+            title="Download, rename, delete"
+            aria-label={`Actions for ${e.name}`}
+          >
+            <ConsoleIcon name="more" />
           </button>
         </li>
       ))}
@@ -785,9 +1118,11 @@ export function FilesTab({
                   return
                 }
                 const path = confirm.path
+                const opening = confirm.type === 'open'
                 setConfirm(null)
                 setDirty(false)
-                void loadDir(path)
+                if (opening) void openFile(path)
+                else void loadDir(path)
               }}
             >
               Discard
@@ -796,6 +1131,228 @@ export function FilesTab({
         </div>
     </AccessibleDialog>
   ) : null
+
+  const opPanel = 'w-full max-w-sm hb-surface p-4 sm:p-5 space-y-4 hb-enter'
+  let opDialog: ReactNode = null
+  if (op?.type === 'menu') {
+    const e = op.entry
+    const locked = isProtectedEntry(e)
+    const isDir = e.type === 'dir'
+    opDialog = (
+      <AccessibleDialog key="menu" open onClose={closeOp} title={e.name} panelClassName={opPanel}>
+        <p className="font-mono text-[11px] text-mute break-all leading-relaxed">
+          {toAbs(e.path)}
+          {!isDir && e.size != null ? ` · ${fileSizeLabel(e.size)}` : ''}
+        </p>
+        <div className="hb-files-sheet" role="menu" aria-label={`Actions for ${e.name}`}>
+          {toAbs(e.path) !== openPath && (
+            <button
+              type="button"
+              role="menuitem"
+              data-dialog-initial
+              onClick={() => {
+                setOp(null)
+                if (isDir) goToFolder(e.path)
+                else requestOpen(e.path)
+              }}
+            >
+              {isDir ? <FolderGlyph /> : <ConsoleIcon name="spec" />}
+              {isDir ? 'Open folder' : 'Open'}
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOp(null)
+              triggerDownload(e)
+            }}
+          >
+            <ConsoleIcon name="download" />
+            {isDir ? 'Download as .tar.gz' : 'Download'}
+          </button>
+          <button type="button" role="menuitem" onClick={() => void copyPath(e)}>
+            <ConsoleIcon name="ledger" />
+            Copy path
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={locked}
+            onClick={() => openOp({ type: 'rename', entry: e })}
+          >
+            <ConsoleIcon name="rename" />
+            Rename
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="text-danger"
+            disabled={locked}
+            onClick={() => openOp({ type: 'delete', entry: e })}
+          >
+            <ConsoleIcon name="delete" />
+            Delete
+          </button>
+        </div>
+        {locked && (
+          <p className="text-[11px] text-mute leading-relaxed">
+            System folders and the workspace root can’t be renamed or deleted here.
+          </p>
+        )}
+        <div className="flex justify-end">
+          <button type="button" className="hb-btn hb-btn-ghost text-sm" data-dialog-cancel onClick={closeOp}>
+            Close
+          </button>
+        </div>
+      </AccessibleDialog>
+    )
+  } else if (op?.type === 'new' || op?.type === 'rename') {
+    const renaming = op.type === 'rename'
+    const kindLabel = renaming
+      ? op.entry.type === 'dir' ? 'folder' : 'file'
+      : op.kind === 'dir' ? 'folder' : 'file'
+    const where = renaming ? parentDir(toAbs(op.entry.path)) : toAbs(dir)
+    opDialog = (
+      <AccessibleDialog
+        key="name"
+        open
+        onClose={closeOp}
+        title={renaming ? `Rename ${kindLabel}` : `New ${kindLabel}`}
+        panelClassName={opPanel}
+      >
+        <form
+          className="space-y-3"
+          onSubmit={(ev) => {
+            ev.preventDefault()
+            void submitName()
+          }}
+        >
+          <label className="block text-xs text-mute space-y-1">
+            <span>Name</span>
+            <input
+              data-dialog-initial
+              className="hb-input w-full font-mono"
+              value={opName}
+              placeholder={kindLabel === 'folder' ? 'new-folder' : 'untitled.txt'}
+              onChange={(ev) => {
+                setOpName(ev.target.value)
+                if (opError) setOpError('')
+              }}
+              onFocus={(ev) => {
+                if (!renaming || stemSelectedRef.current) return
+                stemSelectedRef.current = true
+                const [start, end] = stemRange(ev.target.value)
+                ev.target.setSelectionRange(start, end)
+              }}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={opError ? true : undefined}
+            />
+          </label>
+          <p className="font-mono text-[11px] text-mute break-all">in {where}</p>
+          {opError && (
+            <p className="text-danger text-xs leading-relaxed" role="alert">
+              {opError}
+            </p>
+          )}
+          <div className="flex gap-2 justify-end">
+            <button type="button" className="hb-btn hb-btn-ghost text-sm" data-dialog-cancel onClick={closeOp}>
+              Cancel
+            </button>
+            <button type="submit" className="hb-btn hb-btn-primary text-sm" disabled={busy}>
+              {renaming ? 'Rename' : 'Create'}
+            </button>
+          </div>
+        </form>
+      </AccessibleDialog>
+    )
+  } else if (op?.type === 'delete') {
+    const e = op.entry
+    const isDir = e.type === 'dir'
+    const losesEdits = dirty && !!filePath && isWithin(filePath, toAbs(e.path))
+    opDialog = (
+      <AccessibleDialog
+        key="delete"
+        open
+        onClose={closeOp}
+        confirm
+        title={`Delete ${e.name}?`}
+        panelClassName={opPanel}
+      >
+        <p className="text-xs text-mute leading-relaxed">
+          {isDir
+            ? 'This permanently deletes the folder and everything inside it.'
+            : 'This permanently deletes the file.'}
+          {losesEdits ? ' Your unsaved edits will be lost.' : ''} There is no undo.
+        </p>
+        <p className="font-mono text-[11px] text-mute break-all">{toAbs(e.path)}</p>
+        {opError && (
+          <p className="text-danger text-xs leading-relaxed" role="alert">
+            {opError}
+          </p>
+        )}
+        <div className="flex gap-2 justify-end">
+          <button type="button" className="hb-btn hb-btn-ghost text-sm" data-dialog-cancel onClick={closeOp}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="hb-btn hb-btn-danger text-sm"
+            disabled={busy}
+            onClick={() => void confirmDelete(e)}
+          >
+            Delete
+          </button>
+        </div>
+      </AccessibleDialog>
+    )
+  } else if (op?.type === 'replace') {
+    const { fresh, conflicts } = op
+    const shown = conflicts.slice(0, 6)
+    opDialog = (
+      <AccessibleDialog
+        key="replace"
+        open
+        onClose={closeOp}
+        confirm
+        title={conflicts.length === 1 ? 'Replace existing file?' : `Replace ${conflicts.length} existing files?`}
+        panelClassName={opPanel}
+      >
+        <p className="text-xs text-mute leading-relaxed">
+          {conflicts.length === 1 ? 'A file with this name' : 'Files with these names'} already{' '}
+          {conflicts.length === 1 ? 'exists' : 'exist'} in {toAbs(dir)}:
+        </p>
+        <ul className="font-mono text-[11px] text-text space-y-0.5 break-all">
+          {shown.map((f) => (
+            <li key={f.name}>{f.name}</li>
+          ))}
+          {conflicts.length > shown.length && (
+            <li className="text-mute">and {conflicts.length - shown.length} more</li>
+          )}
+        </ul>
+        <div className="flex flex-wrap gap-2 justify-end">
+          <button type="button" className="hb-btn hb-btn-ghost text-sm" data-dialog-cancel onClick={closeOp}>
+            Cancel
+          </button>
+          {fresh.length > 0 && (
+            <button type="button" className="hb-btn hb-btn-ghost text-sm" onClick={() => void runUpload(fresh, [])}>
+              Skip existing
+            </button>
+          )}
+          <button
+            type="button"
+            className="hb-btn hb-btn-danger text-sm"
+            onClick={() => void runUpload(fresh, conflicts)}
+          >
+            Replace
+          </button>
+        </div>
+      </AccessibleDialog>
+    )
+  }
 
   const editorPane =
     viewMode === 'diff' && hasDiff ? (
@@ -835,6 +1392,35 @@ export function FilesTab({
         }}
         className="flex-1 min-h-0 text-[13px] overflow-hidden [&_.cm-editor]:h-full [&_.cm-scroller]:h-full [&_.cm-scroller]:overscroll-contain"
       />
+    ) : unopenable && openEntry && !minimal ? (
+      <div className="flex-1 hb-empty hb-files-empty">
+        <span className="hb-work-symbol"><ConsoleIcon name="spec" /></span>
+        <div>
+          <p className="hb-empty-title mb-1 break-all">{openEntry.name}</p>
+          <p className="text-xs max-w-xs mx-auto leading-relaxed">
+            {unopenable.reason.replace(/\.$/, '')}.
+            {openEntry.size != null ? ` ${fileSizeLabel(openEntry.size)}.` : ''} You can still
+            download, rename, or delete it.
+          </p>
+          <div className="flex gap-2 justify-center mt-4">
+            <button
+              type="button"
+              className="hb-btn hb-btn-primary text-sm"
+              onClick={() => triggerDownload(openEntry)}
+            >
+              <ConsoleIcon name="download" />
+              Download
+            </button>
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost text-sm"
+              onClick={() => openOp({ type: 'menu', entry: openEntry })}
+            >
+              More…
+            </button>
+          </div>
+        </div>
+      </div>
     ) : (
       <div className="flex-1 hb-empty hb-files-empty">
         {!minimal && <span className="hb-work-symbol"><ConsoleIcon name="spec" /></span>}
@@ -842,6 +1428,7 @@ export function FilesTab({
           <p className="hb-empty-title mb-1">Select a file</p>
           <p className="text-xs max-w-xs mx-auto leading-relaxed">
             Choose a file from the current folder, or use the path bar to change folders.
+            {!minimal && ' Drop files on the folder list to upload them here.'}
           </p>
         </div>
       </div>
@@ -849,7 +1436,7 @@ export function FilesTab({
 
   if (minimal) {
     return (
-      <div className="h-full flex flex-col min-h-0 hb-files-minimal">
+      <div className="h-full flex flex-col min-h-0 hb-files-minimal" onKeyDown={onFilesKeyDown}>
         <div className="hb-files-minimal-bar shrink-0">
           <span
             className={`truncate font-mono text-[11px] min-w-0 flex-1 ${
@@ -914,7 +1501,10 @@ export function FilesTab({
   }
 
   return (
-    <div className={`hb-work-files h-full flex flex-col min-h-0 ${embedded ? '' : 'hb-with-nav'}`}>
+    <div
+      className={`hb-work-files h-full flex flex-col min-h-0 ${embedded ? '' : 'hb-with-nav'}`}
+      onKeyDown={onFilesKeyDown}
+    >
       <div className="hb-chrome hb-chrome--kb-keep shrink-0">
         <div className="hb-files-toolbar">
           {!embedded && (
@@ -954,6 +1544,22 @@ export function FilesTab({
           className={`hb-files-tree ${
             navOpen ? 'flex' : 'hidden'
           } md:flex w-full md:w-72 lg:w-[19rem] xl:w-80 shrink-0 flex-col min-h-0`}
+          data-drop={dragOver ? 'true' : undefined}
+          onDragEnter={(e) => {
+            if (!hasDraggedFiles(e)) return
+            e.preventDefault()
+            setDragOver(true)
+          }}
+          onDragOver={(e) => {
+            if (!hasDraggedFiles(e)) return
+            e.preventDefault()
+            e.dataTransfer.dropEffect = 'copy'
+            if (!dragOver) setDragOver(true)
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false)
+          }}
+          onDrop={onDropFiles}
         >
           {shortcuts}
 
@@ -991,7 +1597,69 @@ export function FilesTab({
             </label>
           </div>
 
+          <div className="hb-files-actions" role="toolbar" aria-label="Folder actions">
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost hb-btn-sm"
+              disabled={busy}
+              onClick={() => openOp({ type: 'new', kind: 'file' })}
+              title={`New file in ${dir}`}
+            >
+              <ConsoleIcon name="fileAdd" />
+              File
+            </button>
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost hb-btn-sm"
+              disabled={busy}
+              onClick={() => openOp({ type: 'new', kind: 'dir' })}
+              title={`New folder in ${dir}`}
+            >
+              <ConsoleIcon name="folderAdd" />
+              Folder
+            </button>
+            <button
+              type="button"
+              className="hb-btn hb-btn-ghost hb-btn-sm"
+              disabled={busy}
+              onClick={() => uploadInputRef.current?.click()}
+              title={`Upload files to ${dir} (or drop them here)`}
+            >
+              <ConsoleIcon name="upload" />
+              Upload
+            </button>
+            <button
+              type="button"
+              className="hb-icon-btn hb-icon-btn-ghost hb-files-icon ml-auto"
+              disabled={toAbs(dir) === '/'}
+              onClick={() => triggerDownload({ name: hereLabel, path: dir, type: 'dir' })}
+              title={`Download ${hereLabel} as .tar.gz${showAll ? '' : ' (skips node_modules, .git, dist…)'}`}
+              aria-label={`Download folder ${hereLabel}`}
+            >
+              <ConsoleIcon name="download" />
+            </button>
+            <input
+              ref={uploadInputRef}
+              type="file"
+              multiple
+              hidden
+              tabIndex={-1}
+              onChange={(e) => {
+                const files = Array.from(e.target.files || [])
+                e.target.value = ''
+                startUpload(files)
+              }}
+            />
+          </div>
+
           {folderList}
+
+          {dragOver && (
+            <div className="hb-files-drop" aria-hidden>
+              <ConsoleIcon name="upload" />
+              <span>Drop to upload to {hereLabel}</span>
+            </div>
+          )}
         </aside>
 
         <div
@@ -1027,6 +1695,7 @@ export function FilesTab({
       </div>
 
       {confirmDialog}
+      {opDialog}
     </div>
   )
 }
