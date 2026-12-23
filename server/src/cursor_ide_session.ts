@@ -138,6 +138,41 @@ function readRawAccessToken(seat: SeatUser): string | null {
 }
 
 /**
+ * PyGObject lookup for the OSCrypt password. It must not ask for
+ * LOAD_COLLECTIONS: that reads every item in the keyring, and one entry that is
+ * listed but no longer exists then fails the whole lookup.
+ */
+export const KEYRING_LOOKUP_SCRIPT = [
+  "import os, sys",
+  "app = os.environ.get('HB_CURSOR_APP', '')",
+  "schema = os.environ.get('HB_CURSOR_SCHEMA', '')",
+  "try:",
+  "  import gi",
+  "  gi.require_version('Secret', '1')",
+  "  from gi.repository import Secret",
+  "except Exception:",
+  "  raise SystemExit(0)",
+  "try:",
+  "  service = Secret.Service.get_sync(",
+  "    Secret.ServiceFlags.OPEN_SESSION)",
+  "  items = Secret.Service.search_sync(",
+  "    service,",
+  "    Secret.Schema.new(schema, Secret.SchemaFlags.NONE, {",
+  "      'application': Secret.SchemaAttributeType.STRING,",
+  "    }),",
+  "    {'application': app},",
+  "    Secret.SearchFlags.UNLOCK | Secret.SearchFlags.LOAD_SECRETS,",
+  "  )",
+  "  if not items: raise SystemExit(0)",
+  "  secret = items[0].get_secret()",
+  "  if secret is None: raise SystemExit(0)",
+  "  text = secret.get_text()",
+  "  if text: sys.stdout.write(text)",
+  "except Exception:",
+  "  raise SystemExit(0)",
+].join("\n");
+
+/**
  * Read Cursor's OSCrypt master password from the seat user's Secret Service.
  * Prefer secret-tool; fall back to PyGObject (gi.repository.Secret).
  */
@@ -179,38 +214,9 @@ function readLinuxOsCryptPassword(seat: SeatUser): string | null {
   // PyGObject is commonly present on GNOME seats even when secret-tool is not.
   const python = Bun.which("python3") || Bun.which("python");
   if (!python) return null;
-  const script = [
-    "import os, sys",
-    "app = os.environ.get('HB_CURSOR_APP', '')",
-    "schema = os.environ.get('HB_CURSOR_SCHEMA', '')",
-    "try:",
-    "  import gi",
-    "  gi.require_version('Secret', '1')",
-    "  from gi.repository import Secret",
-    "except Exception:",
-    "  raise SystemExit(0)",
-    "try:",
-    "  service = Secret.Service.get_sync(",
-    "    Secret.ServiceFlags.OPEN_SESSION | Secret.ServiceFlags.LOAD_COLLECTIONS)",
-    "  items = Secret.Service.search_sync(",
-    "    service,",
-    "    Secret.Schema.new(schema, Secret.SchemaFlags.NONE, {",
-    "      'application': Secret.SchemaAttributeType.STRING,",
-    "    }),",
-    "    {'application': app},",
-    "    Secret.SearchFlags.UNLOCK | Secret.SearchFlags.LOAD_SECRETS,",
-    "  )",
-    "  if not items: raise SystemExit(0)",
-    "  secret = items[0].get_secret()",
-    "  if secret is None: raise SystemExit(0)",
-    "  text = secret.get_text()",
-    "  if text: sys.stdout.write(text)",
-    "except Exception:",
-    "  raise SystemExit(0)",
-  ].join("\n");
 
   for (const application of apps) {
-    const argv = wrapArgvForUser(seat, [python, "-c", script]);
+    const argv = wrapArgvForUser(seat, [python, "-c", KEYRING_LOOKUP_SCRIPT]);
     const r = spawnSync(argv[0]!, argv.slice(1), {
       encoding: "utf8",
       env: {
