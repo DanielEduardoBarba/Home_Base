@@ -10,7 +10,7 @@ process.env.HOMEBASE_BOT_WORKSPACES_ROOT = botRoot;
 process.env.HOMEBASE_PROJECTS = projectsPath;
 writeFileSync(projectsPath, '{"projects":[]}\n');
 
-import { afterAll, beforeEach, describe as bunDescribe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe as bunDescribe, expect, test, setDefaultTimeout } from "bun:test";
 import type { BotGroup, BotProfile } from "../../src/bots";
 import type { TurnContext, TurnResult } from "../../src/bot_team";
 import type { ChatMsg } from "../../src/cursor";
@@ -127,6 +127,9 @@ async function makeTeam(names: Array<[string, string?]>): Promise<{
   const group = await createBotGroup({ name: "Squad", botIds: bots.map((b) => b.id) });
   return { bots, group };
 }
+
+// A full room budget is 30+ bot turns, more than the 5s default on a busy laptop.
+setDefaultTimeout(30_000);
 
 beforeEach(() => {
   dropTestBots();
@@ -358,14 +361,14 @@ describe("team rooms: each bot is its own agent", () => {
     }));
     await _roomHumanMessageForTests(group.id, "@Atlas start");
     await _waitRoomIdleForTests(group.id);
-    // Level 2 allows 10 bot turns per operator message — never an endless loop.
-    expect(calls.length).toBe(10);
+    // Level 2 allows 30 bot turns per operator message — never an endless loop.
+    expect(calls.length).toBe(30);
     const note = roomMessages(group).find((m) => m.role === "system");
-    expect(note?.text).toContain("used its 10 turns");
+    expect(note?.text).toContain("used its 30 turns");
     // A new operator message gets a fresh budget.
     await _roomHumanMessageForTests(group.id, "@Atlas again");
     await _waitRoomIdleForTests(group.id);
-    expect(calls.length).toBe(20);
+    expect(calls.length).toBe(60);
   });
 
   test("a failing turn is reported in the room and never left on 'working'", async () => {

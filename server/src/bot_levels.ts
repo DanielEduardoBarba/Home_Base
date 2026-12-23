@@ -104,7 +104,7 @@ export type CollabPolicy = {
 const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
   {
     botToBot: false,
-    maxTurns: 6,
+    maxTurns: 18,
     maxParallel: 2,
     followUpOnReply: false,
     maxPairHops: 0,
@@ -119,7 +119,7 @@ const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
   },
   {
     botToBot: true,
-    maxTurns: 10,
+    maxTurns: 30,
     maxParallel: 2,
     followUpOnReply: false,
     maxPairHops: 1,
@@ -134,7 +134,7 @@ const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
   },
   {
     botToBot: true,
-    maxTurns: 18,
+    maxTurns: 54,
     maxParallel: 3,
     followUpOnReply: true,
     maxPairHops: 2,
@@ -149,7 +149,7 @@ const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
   },
   {
     botToBot: true,
-    maxTurns: 28,
+    maxTurns: 84,
     maxParallel: 3,
     followUpOnReply: true,
     maxPairHops: 3,
@@ -164,7 +164,7 @@ const COLLAB_TABLE: Omit<CollabPolicy, "level" | "name">[] = [
   },
   {
     botToBot: true,
-    maxTurns: 40,
+    maxTurns: 120,
     maxParallel: 4,
     followUpOnReply: true,
     maxPairHops: 4,

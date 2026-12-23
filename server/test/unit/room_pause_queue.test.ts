@@ -10,7 +10,7 @@ process.env.HOMEBASE_BOT_WORKSPACES_ROOT = botRoot;
 process.env.HOMEBASE_PROJECTS = projectsPath;
 writeFileSync(projectsPath, '{"projects":[]}\n');
 
-import { afterAll, beforeEach, describe as bunDescribe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe as bunDescribe, expect, test, setDefaultTimeout } from "bun:test";
 import type { BotGroup, BotProfile } from "../../src/bots";
 import type { TurnContext, TurnResult } from "../../src/bot_team";
 import type { ChatMsg } from "../../src/cursor";
@@ -102,7 +102,7 @@ const HELD_BLOCK = "held, not lost";
 
 /**
  * Atlas leads; Atlas and Nova hand the work back and forth until `pingPong.on`
- * is turned off. Collaboration 2 allows 10 turns, so the 10th (Nova's) leaves
+ * is turned off. Collaboration 2 allows 30 turns, so the 30th (Nova's) leaves
  * Atlas queued when the budget runs out.
  */
 async function pausedRoom(decide: (ctx: TurnContext) => Reply | null = () => null): Promise<{
@@ -125,9 +125,12 @@ async function pausedRoom(decide: (ctx: TurnContext) => Reply | null = () => nul
   });
   await _roomHumanMessageForTests(group.id, "@Atlas start");
   expect(await _waitRoomIdleForTests(group.id)).toBe(true);
-  expect(calls.length).toBe(10);
+  expect(calls.length).toBe(30);
   return { bots, group, calls, pingPong };
 }
+
+// A full room budget is 30+ bot turns, more than the 5s default on a busy laptop.
+setDefaultTimeout(30_000);
 
 beforeEach(() => {
   dropTestBots();
@@ -161,7 +164,7 @@ describe("reading the operator and the deciding bot", () => {
 describe("a pause holds the queue", () => {
   test("the queued turn is held on the pause note, not dropped", async () => {
     const { group } = await pausedRoom();
-    const note = notes(group).find((m) => m.text.includes("used its 10 turns"))!;
+    const note = notes(group).find((m) => m.text.includes("used its 30 turns"))!;
     expect(note.text).toContain("Waiting: Atlas (mentioned by Nova)");
     expect(note.text).toContain('Send "continue"');
     expect(note.roomHeld?.map((h) => h.reason)).toEqual(["mention"]);
@@ -172,11 +175,11 @@ describe("a pause holds the queue", () => {
     pingPong.on = false;
     await _roomHumanMessageForTests(group.id, "continue");
     expect(await _waitRoomIdleForTests(group.id)).toBe(true);
-    expect(calls.length).toBe(11);
+    expect(calls.length).toBe(31);
     // Atlas answers Nova's hand-off, not a fresh operator message.
-    expect(calls[10]!.bot).toBe("Atlas");
-    expect(calls[10]!.prompt).toContain("Nova");
-    expect(calls[10]!.prompt).not.toContain(HELD_BLOCK);
+    expect(calls[30]!.bot).toBe("Atlas");
+    expect(calls[30]!.prompt).toContain("Nova");
+    expect(calls[30]!.prompt).not.toContain(HELD_BLOCK);
     expect(heldOnNotes(group)).toBe(0);
     expect(notes(group).some((m) => m.text.startsWith("Picking the turns held"))).toBe(true);
   });
@@ -191,8 +194,8 @@ describe("a pause holds the queue", () => {
     // Nothing is left to pick up: "continue" is an ordinary message for the lead.
     await _roomHumanMessageForTests(group.id, "continue");
     expect(await _waitRoomIdleForTests(group.id)).toBe(true);
-    expect(calls.slice(10).map((c) => c.bot)).toEqual(["Atlas"]);
-    expect(calls[10]!.prompt).toContain("The operator wrote to the room");
+    expect(calls.slice(30).map((c) => c.bot)).toEqual(["Atlas"]);
+    expect(calls[30]!.prompt).toContain("The operator wrote to the room");
     // A room with nothing running and nothing held has nothing to stop.
     expect(await stopRoom(group.id)).toBe(false);
   });
@@ -212,7 +215,7 @@ describe("a pause holds the queue", () => {
     _resetBotTeamForTests();
     await _roomHumanMessageForTests(group.id, "keep going");
     expect(await _waitRoomIdleForTests(group.id)).toBe(true);
-    expect(calls.slice(10).map((c) => c.bot)).toEqual(["Atlas"]);
+    expect(calls.slice(30).map((c) => c.bot)).toEqual(["Atlas"]);
     expect(heldOnNotes(group)).toBe(0);
   });
 });
@@ -225,9 +228,9 @@ describe("the bot answering after a pause decides", () => {
     pingPong.on = false;
     await _roomHumanMessageForTests(group.id, "@Nova forget that, write the docs instead");
     expect(await _waitRoomIdleForTests(group.id)).toBe(true);
-    expect(calls.slice(10).map((c) => c.bot)).toEqual(["Nova"]);
-    expect(calls[10]!.prompt).toContain(HELD_BLOCK);
-    expect(calls[10]!.prompt).toContain("- Atlas (mentioned by Nova)\n");
+    expect(calls.slice(30).map((c) => c.bot)).toEqual(["Nova"]);
+    expect(calls[30]!.prompt).toContain(HELD_BLOCK);
+    expect(calls[30]!.prompt).toContain("- Atlas (mentioned by Nova)\n");
     const card = roomMessages(group).filter((m) => m.bot?.name === "Nova").pop()!;
     expect(card.text).toBe("Switching to the docs.\nNext: none — done");
     expect(heldOnNotes(group)).toBe(0);
@@ -241,7 +244,7 @@ describe("the bot answering after a pause decides", () => {
       pingPong.on = false;
       await _roomHumanMessageForTests(group.id, "@Nova also add a changelog line");
       expect(await _waitRoomIdleForTests(group.id)).toBe(true);
-      expect(calls.slice(10).map((c) => c.bot)).toEqual(["Nova", "Atlas"]);
+      expect(calls.slice(30).map((c) => c.bot)).toEqual(["Nova", "Atlas"]);
       expect(heldOnNotes(group)).toBe(0);
     }
   });
@@ -263,6 +266,6 @@ describe("the bot answering after a pause decides", () => {
     release();
     expect(await _waitRoomIdleForTests(group.id)).toBe(true);
     expect(heldOnNotes(group)).toBe(0);
-    expect(calls.slice(10).map((c) => c.bot)).toEqual(["Nova"]);
+    expect(calls.slice(30).map((c) => c.bot)).toEqual(["Nova"]);
   });
 });
