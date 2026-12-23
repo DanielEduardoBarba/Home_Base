@@ -19,6 +19,7 @@ import {
 } from "./floors";
 import { appendEntry, readEntries } from "./ledger";
 import { STAGE_ORDER } from "./progress";
+import { newReviewRun, reviewProblem, verdictInstruction } from "./review_verdict";
 import { loadUsagePause } from "./usage_pause";
 
 export type DanGate = "brief" | "spec" | "plan" | "usage";
@@ -369,10 +370,12 @@ const STAGE_TASKS: Record<FloorStage, string> = {
 };
 
 /** The job for the Floor's current stage, followed by the brief it serves. */
-export function stagePrompt(floor: Floor): string {
+export function stagePrompt(floor: Floor, reviewRun = ""): string {
+  const verdict = verdictInstruction(floor.stage, reviewRun);
   return [
     `Your task for this step (${floor.stage}): ${STAGE_TASKS[floor.stage]}`,
     "Do not commit, push, merge or switch branches. End with a short plain-language summary of what you did.",
+    ...(verdict ? [verdict] : []),
     "",
     floorBrief(floor),
   ].join("\n");
@@ -437,9 +440,10 @@ export async function startFactoryFloor(
   const branch = featureBranchFor(floor);
   const source = jobSourceFor(input.actor);
   const model = floorModelForStage(floor);
+  const reviewRun = newReviewRun(floor.stage);
   const job = await startCursorJob({
     projectId,
-    prompt: stagePrompt(floor),
+    prompt: stagePrompt(floor, reviewRun),
     title: `Floor · ${floor.name}`.slice(0, 80),
     branch,
     ...(model ? { model } : {}),
@@ -460,6 +464,7 @@ export async function startFactoryFloor(
     jobId: job.id,
     branch,
     source,
+    ...(reviewRun ? { reviewRun } : {}),
   });
   return { status: "started", floor: updated, job, branch };
 }
@@ -533,6 +538,15 @@ export function advanceFactoryFloor(
       stage: updated.stage,
       reason: `Dan approval required for ${gate}`,
     };
+  }
+
+  const problem = reviewProblem(floor);
+  if (problem) {
+    const updated = appendMcpNote(floor, input.actor, `Advance refused: ${problem}`, {
+      action: "advance",
+      refused: "review_verdict",
+    });
+    return { status: "refused", reason: problem, floor: updated };
   }
 
   // Leaving a gated stage after human sign-off — still never auto-approve.
