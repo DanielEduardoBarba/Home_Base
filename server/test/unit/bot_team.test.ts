@@ -878,4 +878,25 @@ describe("teammate messages and follow-ups", () => {
     );
     expect(spoken(group)).toEqual(["Nova: Deploying.", "Nova: Deploy is healthy."]);
   });
+
+  test("a follow-up into a room that spent its budget gets only a small slice", async () => {
+    setBotsSettings({ collabLevel: 3, reasoningDepth: 1 });
+    const { group, bots } = await makeTeam([["Atlas"], ["Nova"]]);
+    const nova = bots[1]!;
+    let seatChat = "";
+    const { calls } = useScript((ctx) => {
+      if (ctx.bot.name === "Nova") seatChat = ctx.chatId;
+      return { text: ctx.bot.name === "Atlas" ? "@Nova your move" : "@Atlas your move" };
+    });
+    await _roomHumanMessageForTests(group.id, "@Atlas start");
+    await _waitRoomIdleForTests(group.id);
+    const spent = calls.length;
+    expect(spent).toBeGreaterThan(18);
+
+    scheduleFollowUp({ projectId: nova.projectId, chatId: seatChat, inMinutes: 5, note: "check" });
+    expect(await tickFollowUps(Date.now() + 6 * 60_000)).toBe(1);
+    await _waitRoomIdleForTests(group.id);
+    // Level 3: a twelfth of 54.
+    expect(calls.length - spent).toBe(4);
+  });
 });
