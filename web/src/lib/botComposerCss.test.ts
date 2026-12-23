@@ -13,7 +13,7 @@ describe('hb-botchat-input composer height', () => {
     const block = css.match(/\.hb-botchat-input\s*\{[^}]+\}/)
     expect(block).toBeTruthy()
     const body = block![0]
-    expect(body).toMatch(/min-height:\s*2\.8rem/)
+    expect(body).toMatch(/min-height:\s*2\.35rem/)
     expect(body).toMatch(/field-sizing:\s*content/)
     expect(body).toMatch(/max-height:\s*10\.5rem/)
   })

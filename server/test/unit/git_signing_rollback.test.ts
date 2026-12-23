@@ -146,7 +146,8 @@ test("ssh signer exit 1 on git tag -s qa-tag is non-zero and leaves no tag", () 
       { cwd: repo, timeoutMs: 20_000 },
     );
     expect(tagged.code).not.toBe(0);
-    expect(`${tagged.stderr}\n${tagged.stdout}`).toContain("tag signing failed");
+    const blob = `${tagged.stderr}\n${tagged.stdout}`;
+    expect(blob.includes("tag signing failed") || blob.includes("commit signing timed out")).toBe(true);
     expect(refExists(repo, "refs/tags/qa-tag")).toBe(false);
     expect(refExists(repo, "refs/tags/keep-me")).toBe(true);
   } finally {

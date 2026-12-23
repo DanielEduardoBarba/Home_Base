@@ -122,6 +122,8 @@ for (const key of ["gpg.ssh.program", "gpg.x509.program", "core.sshCommand", "co
         prove(repo, marker, ["status", "--short"]);
       } else if (key === "gpg.ssh.program") {
         plainGit(repo, ["config", "gpg.format", "ssh"], env);
+        plainGit(repo, ["config", "user.signingkey", join(root, "proof-key.pub")], env);
+        spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(root, "proof-key")]);
         plainGit(repo, ["config", "gpg.ssh.program", evil], env);
         plainGit(repo, ["config", "commit.gpgsign", "true"], env);
         prove(repo, marker, ["-c", "commit.gpgsign=true", "commit", "--allow-empty", "-m", "proof"]);
