@@ -1,5 +1,5 @@
 /**
- * The QA and UI review steps may only be left on a clear pass. The review job
+ * The QA, UI review and final proving steps may only be left on a clear pass. The job
  * ends its report with a verdict line tagged with a code for that run, so a
  * report left over from an earlier run cannot count. Anything else (no report,
  * no line, an old code, extra wording) keeps the Floor where it is.
@@ -16,6 +16,7 @@ import { scrubText } from "./scrub";
 const REVIEW_REPORTS: Partial<Record<FloorStage, { name: string; path: string }>> = {
   qa: { name: "QA", path: "docs/factory/qa.md" },
   ui_judge: { name: "UI review", path: "docs/factory/ui-review.md" },
+  final_proving: { name: "Final proving", path: "docs/factory/proving.md" },
 };
 
 const REPORT_MAX_BYTES = 1_000_000;

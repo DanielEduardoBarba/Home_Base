@@ -288,7 +288,7 @@ describe("factory driver", () => {
 
 describe("factory driver: review verdicts", () => {
   /** A Floor parked at a review stage, as if every earlier step were done. */
-  function atStage(stage: "qa" | "ui_judge") {
+  function atStage(stage: "qa" | "ui_judge" | "final_proving") {
     const { floor, project } = setup();
     _replaceFloorRecord({ ...getFloor(floor.id)!, stage });
     return { floor, project };
@@ -308,7 +308,7 @@ describe("factory driver: review verdicts", () => {
     ["a pass left over from an earlier run", () => "Verdict: PASS (run 00000000)\n", /earlier run/],
   ];
 
-  for (const stage of ["qa", "ui_judge"] as const) {
+  for (const stage of ["qa", "ui_judge", "final_proving"] as const) {
     for (const [name, report, why] of cases) {
       test(`${stage}: ${name} stops the Floor until Retry passes`, async () => {
         const { floor } = atStage(stage);
