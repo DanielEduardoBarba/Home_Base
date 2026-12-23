@@ -231,7 +231,8 @@ describe("factory reliability", () => {
     expect(timed.error).toMatch(/\[ref hb-[0-9a-f]{6}\]$/);
     expect(porcelain()).toBe(before);
     expect(execFileSync("git", ["stash", "list"], { cwd: repo, encoding: "utf8" })).toBe("");
-  });
+    // Two real jobs: about 4.6 s alone, so the 5 s default fails under load.
+  }, 30_000);
 
   test("a restart mid-job marks the job interrupted and does not change git", async () => {
     const repo = initRepo();
