@@ -229,14 +229,17 @@ describe("existing floors are not rewritten by reads", () => {
 });
 
 describe("paused", () => {
-  test("only a human can pause or resume", async () => {
+  test("a human or a Home Base bot can pause or resume; MCP cannot", async () => {
     const f = floor();
-    await expectStatus(() => pauseFloor(f.id, bot), 403);
     await expectStatus(() => pauseFloor(f.id, mcp), 403);
     await expectStatus(() => pauseFloor(f.id, { type: "human", id: "mcp" }), 403);
-    pauseFloor(f.id, dan);
-    await expectStatus(() => resumeFloor(f.id, bot), 403);
+    pauseFloor(f.id, bot);
+    expect(getFloor(f.id)!.paused?.by).toMatchObject({ type: "bot" });
     await expectStatus(() => resumeFloor(f.id, mcp), 403);
+    expect(getFloor(f.id)!.paused).toBeTruthy();
+    resumeFloor(f.id, bot);
+    expect(getFloor(f.id)!.paused).toBeFalsy();
+    pauseFloor(f.id, dan);
     expect(getFloor(f.id)!.paused).toBeTruthy();
   });
 

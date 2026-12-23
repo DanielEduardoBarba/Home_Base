@@ -262,9 +262,11 @@ function requireHumanPauseActor(actor: Actor, verb: string): Actor {
   const who = scrubActor({
     type: actor?.type || "human",
     id: String(actor?.id || "").trim(),
+    ...(actor?.label ? { label: actor.label } : {}),
   });
-  if (who.type !== "human" || !who.id || who.id === "mcp") {
-    throw new HttpError(403, `only a human session can ${verb} a Floor`);
+  // A Home Base bot may pause and resume too. MCP and system callers may not.
+  if ((who.type !== "human" && who.type !== "bot") || !who.id || who.id === "mcp") {
+    throw new HttpError(403, `only a human session or a Home Base bot can ${verb} a Floor`);
   }
   return who;
 }
@@ -290,7 +292,7 @@ export function pauseFloor(idOrSlug: string, actor: Actor): Floor {
     evidenceNote: "Floor paused",
     stage: floor.stage,
     data: { action: "pause" },
-    source: "human",
+    source: who.type === "bot" ? "bot" : "human",
   });
   floor.ledgerHead = { seq: entry.seq, hash: entry.hash };
   floor.updatedAt = Date.now();
@@ -319,7 +321,7 @@ export function resumeFloor(idOrSlug: string, actor: Actor): Floor {
     evidenceNote: "Floor resumed",
     stage: floor.stage,
     data: { action: "resume", pausedAt },
-    source: "human",
+    source: who.type === "bot" ? "bot" : "human",
   });
   floor.ledgerHead = { seq: entry.seq, hash: entry.hash };
   floor.updatedAt = Date.now();

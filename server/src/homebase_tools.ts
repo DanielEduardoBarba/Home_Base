@@ -4762,9 +4762,11 @@ export function buildHomebaseTools(
     /* provider gate unavailable — omit the tools */
   }
 
-  // Operator MCP only. Reads call the Factory store. Claims repair is the one
-  // write: it quarantines a damaged tail and does not delete those bytes.
-  if (surface === "mcp") {
+  // Operator MCP, and Home Base bots (seatmates). Reads call the Factory store.
+  // Claims repair is the one MCP-only write: it quarantines a damaged tail and does not delete those bytes.
+  const factoryBot = surface === "cursor" && isSeatmateProjectId(projectId);
+  const factoryWrite = surface === "mcp" || (factoryBot && !readonly);
+  if (surface === "mcp" || factoryBot) {
     tools.homebase_factory_floor_list = {
       description:
         "List Factory Floors (non-archived unless includeArchived). Read-only. Progress and spend cap are display-only.",
@@ -4792,6 +4794,14 @@ export function buildHomebaseTools(
         return json(factoryFloorGetPayload(String(args.floorId || args.id || "")));
       },
     };
+    const factoryActor = async () => {
+      if (!factoryBot) return undefined;
+      const { findBotByProjectId } = await import("./bots");
+      const bot = findBotByProjectId(projectId);
+      if (!bot) throw new Error("bot not found");
+      return { type: "bot" as const, id: bot.id, label: bot.name };
+    };
+    if (factoryWrite) {
     tools.homebase_factory_floor_create = {
       description:
         "Create a Factory Floor for a registered project (projectId, title, brief). " +
@@ -4813,6 +4823,7 @@ export function buildHomebaseTools(
             projectId: String(args.projectId || ""),
             title: String(args.title || ""),
             brief: String(args.brief || ""),
+            actor: await factoryActor(),
           }),
         );
       },
@@ -4829,9 +4840,11 @@ export function buildHomebaseTools(
         required: ["floorId"],
       },
       execute: async (args) => {
-        const { factoryFloorStartPayload } = await import("./factory/tools");
         // Intentionally ignore any override / approve / bypass args — UI only.
-        return json(await factoryFloorStartPayload(String(args.floorId || "")));
+        const toolsMod = await import("./factory/tools");
+        const actor = await factoryActor();
+        if (actor) return json(await toolsMod.factoryFloorRunPayload(String(args.floorId || ""), actor));
+        return json(await toolsMod.factoryFloorStartPayload(String(args.floorId || "")));
       },
     };
     tools.homebase_factory_floor_advance = {
@@ -4849,14 +4862,17 @@ export function buildHomebaseTools(
       },
       execute: async (args) => {
         const { factoryFloorAdvancePayload } = await import("./factory/tools");
+        const advanceActor = await factoryActor();
         // Intentionally no approve / bypass / autoApprove params.
         return json(
           factoryFloorAdvancePayload(String(args.floorId || ""), {
             ...(args.toStage != null ? { toStage: String(args.toStage) } : {}),
+            ...(advanceActor ? { actor: advanceActor } : {}),
           }),
         );
       },
     };
+    }
     tools.homebase_factory_ledger_read = {
       description:
         "Read a Factory Floor ledger page. Read-only. Optional afterSeq, limit, kind, stage, actor.",
@@ -4911,7 +4927,7 @@ export function buildHomebaseTools(
         );
       },
     };
-    tools.homebase_factory_claims_repair = {
+    if (surface === "mcp") tools.homebase_factory_claims_repair = {
       description:
         "Repair a damaged Factory claims ledger. Keeps the longest valid prefix of rows, moves the bad tail into a side file next to the ledger, and checks the chain again. Does not delete those bytes. Admin only, same operator gate as the other Factory tools.",
       parameters: {
@@ -4932,6 +4948,69 @@ export function buildHomebaseTools(
         );
       },
     };
+  }
+
+  // Home Base bots: the rest of the Floor page actions, recorded as that bot.
+  // Approving a gate, sign-offs, the usage override, settings and archive stay human-only.
+  if (surface === "cursor" && isSeatmateProjectId(projectId)) {
+    const botActor = async () => {
+      const { findBotByProjectId } = await import("./bots");
+      const bot = findBotByProjectId(projectId);
+      if (!bot) throw new Error("bot not found");
+      return { type: "bot" as const, id: bot.id, label: bot.name };
+    };
+    const floorArg = {
+      type: "object",
+      properties: { floorId: { type: "string" } },
+      required: ["floorId"],
+    };
+    tools.homebase_factory_floor_view = {
+      description:
+        "Read one Factory Floor the way the Floor page shows it: stage, work state (ready, running, failed with the reason, waiting_you, no_workspace, done), paused, what is waiting on a human (brief/spec/plan approval, sign-offs), usage gate, spend, and team. Read-only.",
+      parameters: floorArg,
+      execute: async (args) => {
+        const { factoryFloorViewPayload } = await import("./factory/tools");
+        return json(await factoryFloorViewPayload(String(args.floorId || args.id || "")));
+      },
+    };
+    if (!readonly) {
+      tools.homebase_factory_floor_workspace = {
+        description:
+          "Choose the registered project folder a Factory Floor builds in. Same checks as the Floor page: refuses Home Base itself, bot workspaces, a project another Floor uses, and a change while a step runs.",
+        parameters: {
+          type: "object",
+          properties: { floorId: { type: "string" }, projectId: { type: "string" } },
+          required: ["floorId", "projectId"],
+        },
+        execute: async (args) => {
+          const { factoryFloorWorkspacePayload } = await import("./factory/tools");
+          return json(
+            await factoryFloorWorkspacePayload(
+              String(args.floorId || ""),
+              String(args.projectId || ""),
+              await botActor(),
+            ),
+          );
+        },
+      };
+      tools.homebase_factory_floor_pause = {
+        description:
+          "Pause a Factory Floor. The running step finishes; nothing new starts until Resume.",
+        parameters: floorArg,
+        execute: async (args) => {
+          const { factoryFloorPausePayload } = await import("./factory/tools");
+          return json(await factoryFloorPausePayload(String(args.floorId || ""), await botActor()));
+        },
+      };
+      tools.homebase_factory_floor_resume = {
+        description: "Resume a paused Factory Floor. It carries on from where it stopped.",
+        parameters: floorArg,
+        execute: async (args) => {
+          const { factoryFloorResumePayload } = await import("./factory/tools");
+          return json(await factoryFloorResumePayload(String(args.floorId || ""), await botActor()));
+        },
+      };
+    }
   }
 
   return tools;
