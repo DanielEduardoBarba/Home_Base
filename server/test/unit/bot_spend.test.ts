@@ -31,7 +31,7 @@ const fakeAgent = () => ({
     await o.onDelta?.({
       update: {
         type: "turn-ended",
-        usage: { inputTokens: 700, outputTokens: 300, cacheReadTokens: 500, cacheWriteTokens: 0 },
+        usage: { inputTokens: 22_000, outputTokens: 3_000, cacheReadTokens: 500, cacheWriteTokens: 0 },
       },
     });
     return {
@@ -145,7 +145,8 @@ describeIso("spending cap through the real run path", () => {
       const bots = await import("../../src/bots");
       const cursor = await import("../../src/cursor");
       const bot = await bots.createBot({ name: "SpendBot" });
-      spend.setBotSpendCap(bot.id, { period: "day", maxTokens: 1500 });
+      // The smallest cap that can be set: two 25,000-token runs reach it exactly.
+      spend.setBotSpendCap(bot.id, { period: "day", maxTokens: spend.MIN_TOKEN_CAP });
       const run = (prompt: string) =>
         cursor.startCursorRun(bot.projectId, {
           chatId: bot.primaryChatId,
@@ -160,11 +161,11 @@ describeIso("spending cap through the real run path", () => {
       await run("one");
       await Bun.sleep(20);
       expect(sends).toBe(1);
-      expect(spend.getBotSpend(bot.id).usage.tokens).toBe(1000);
+      expect(spend.getBotSpend(bot.id).usage.tokens).toBe(25_000);
       await run("two");
       await Bun.sleep(20);
       expect(sends).toBe(2);
-      expect(spend.getBotSpend(bot.id).usage.tokens).toBe(2000);
+      expect(spend.getBotSpend(bot.id).usage.tokens).toBe(50_000);
 
       const events: Array<{ type?: string; error?: string }> = [];
       const stop = cursor.subscribeCursor(bot.projectId, (e) => events.push(e as never));
@@ -175,7 +176,7 @@ describeIso("spending cap through the real run path", () => {
       const notices = tab().messages.filter((m) => m.role === "system" && String(m.id).startsWith("hb-spend-cap-"));
       expect(notices).toHaveLength(1); // once per chat per window
       expect(notices[0]!.note).toBe("error"); // visible in the Bots chat
-      expect(notices[0]!.text).toContain("2,000 of 1,500 tokens this day");
+      expect(notices[0]!.text).toContain("50,000 of 50,000 tokens this day");
       expect(tab().messages.some((m) => m.role === "user" && m.text === "three")).toBe(true);
       expect(events.some((e) => e.type === "error" && String(e.error).includes("spending cap"))).toBe(true);
       expect(tab().running).toBeFalsy();
