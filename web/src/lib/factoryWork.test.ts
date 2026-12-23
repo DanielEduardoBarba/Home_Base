@@ -44,4 +44,11 @@ describe('a Floor says what is really happening', () => {
     expect(failed.idle.text).toContain('model exploded')
     expect(look(detail('no_workspace')).idle.action).toBe('workspace')
   })
+
+  test('a finished step that stopped offers Continue and says why', () => {
+    const d = detail('ready', 'build')
+    d.work = { state: 'ready', stage: 'build', jobId: 'j', note: 'It used 5,000 tokens.' }
+    expect(look(d).idle.button).toBe('Continue')
+    expect(look(d).idle.text).toContain('5,000 tokens')
+  })
 })

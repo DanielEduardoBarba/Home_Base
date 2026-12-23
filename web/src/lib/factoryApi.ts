@@ -117,6 +117,7 @@ export type FactoryWork = {
   startedAt?: number
   finishedAt?: number
   error?: string
+  note?: string
 }
 
 export type FactoryFloorDetail = {

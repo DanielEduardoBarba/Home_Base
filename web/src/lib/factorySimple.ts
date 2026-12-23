@@ -120,8 +120,8 @@ function gateItem(gate: FactoryPendingGate): NeedsYouItem {
 
 /** Don't ask Dan to approve a step whose work is not there to read yet. */
 function notWrittenYet(detail: FactoryFloorDetail, gate: FactoryPendingGate): boolean {
-  if (gate.kind === 'usage') return false
   const state = detail.work?.state
+  if (gate.kind === 'usage') return state === 'running'
   if (state === 'running' || state === 'failed') return true
   // The brief is Dan's own words, so it can be approved before anything runs.
   return state === 'ready' && detail.floor.stage !== 'feasibility'

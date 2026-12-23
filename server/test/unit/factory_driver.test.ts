@@ -1,7 +1,7 @@
 /**
  * Factory driver: a Floor moves on by itself between human decisions.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +9,12 @@ import { join } from "node:path";
 import { _resetBotsStoreForTests } from "../../src/bots";
 import { upsertProjectFromInput } from "../../src/config";
 import { createChat, getWorkspace } from "../../src/cursor";
-import { _resetCursorJobsForTests, _setCursorJobDepsForTests } from "../../src/cursor_jobs";
+import {
+  _resetCursorJobsForTests,
+  _setCursorJobDepsForTests,
+  listCursorJobs,
+  recordCursorJobUsage,
+} from "../../src/cursor_jobs";
 import {
   _resetFactoryDriverForTests,
   driveFloor,
@@ -17,16 +22,22 @@ import {
   setFloorWorkspace,
   startFloorStep,
 } from "../../src/factory/driver";
+import { hasUsageOverride, startFactoryFloor } from "../../src/factory/lifecycle";
 import { _resetFloorsForTests, getFloor, pauseFloor, resumeFloor } from "../../src/factory/floors";
+import { mapCursorSpending } from "../../src/cursor_spending";
+import * as usageStats from "../../src/usage_stats";
+import * as cursorSpending from "../../src/cursor_spending";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { _resetLedgerForTests } from "../../src/factory/ledger";
 import { approveDanGate, createFactoryFloor } from "../../src/factory/lifecycle";
+import { applySettingsPatch } from "../../src/factory/settings";
 import { _resetProgressForTests } from "../../src/factory/progress";
 
 const dan = { type: "human" as const, id: "dan" };
 const dirs: string[] = [];
 let prompts: string[] = [];
 let runError = "";
+let tokensPerJob = 0;
 let seq = 0;
 
 function makeRepo(): string {
@@ -57,6 +68,16 @@ function stubRuns(projects: Map<string, string>) {
     workspace: getWorkspace as never,
     runner: async (projectId, opts) => {
       prompts.push(opts.prompt);
+      const job = listCursorJobs(50).find((j) => j.chatId === opts.chatId);
+      if (tokensPerJob && job) {
+        recordCursorJobUsage(job.id, {
+          inputTokens: tokensPerJob,
+          outputTokens: 0,
+          totalTokens: tokensPerJob,
+          model: null,
+          source: "cursor",
+        });
+      }
       const tab = getWorkspace(projectId).tabs.find((t) => t.id === opts.chatId);
       tab?.messages.push({ id: `a-${++seq}`, role: "assistant", text: "Did the step.", at: Date.now() });
       opts.onStarted?.();
@@ -75,6 +96,29 @@ async function until(check: () => boolean) {
   throw new Error("timed out waiting for the Floor to move");
 }
 
+const spies: Array<{ mockRestore: () => void }> = [];
+
+/** Cursor plan usage as the Floor's pause line sees it. */
+function usageAt(percent: number) {
+  for (const s of spies.splice(0)) s.mockRestore();
+  spies.push(spyOn(cursorSpending, "peekCursorSpendingCache").mockReturnValue(null));
+  spies.push(
+    spyOn(usageStats, "usageOverview").mockImplementation(async () => ({
+      spending: mapCursorSpending({
+        period: { planUsage: { autoPercentUsed: percent, apiPercentUsed: 1 } },
+        plan: { planInfo: { planName: "Ultra" } },
+        summary: { individualUsage: { onDemand: { enabled: false } } },
+        hard: { noUsageBasedAllowed: true },
+      }),
+      homebase: {} as never,
+      cursor: {} as never,
+      ai: {} as never,
+      projects: 1,
+      generatedAt: Date.now(),
+    })),
+  );
+}
+
 function setup() {
   const project = makeProject();
   stubRuns(new Map([[project.id, project.repo]]));
@@ -84,8 +128,6 @@ function setup() {
     brief: "A tiny app",
     actor: dan,
   });
-  // Usage is unknown in tests; this is Dan's own override.
-  approveDanGate({ floorId: floor.id, gate: "usage", actor: dan });
   return { floor, project };
 }
 
@@ -102,10 +144,13 @@ beforeEach(() => {
   _setFactoryInstanceForTests(false);
   prompts = [];
   runError = "";
+  tokensPerJob = 0;
+  usageAt(5);
 });
 
 afterEach(() => {
   _setCursorJobDepsForTests(null);
+  for (const s of spies.splice(0)) s.mockRestore();
   _setFactoryInstanceForTests(undefined);
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -162,7 +207,55 @@ describe("factory driver", () => {
     await driveFloor(floor.id, "resume", dan);
     expect(prompts).toHaveLength(0);
     await startFloorStep(floor.id, dan);
+    await until(() => stageOfFloor(floor.id) === "spec1" && stateOfFloor(floor.id) === "waiting_you");
+  }, 30_000);
+
+  test("a usage override covers one step only", async () => {
+    const { floor } = setup();
+    usageAt(99);
+    approveDanGate({ floorId: floor.id, gate: "brief", actor: dan });
+    approveDanGate({ floorId: floor.id, gate: "usage", actor: dan });
+    await driveFloor(floor.id, "approve", dan);
     await until(() => stageOfFloor(floor.id) === "spec1");
+    await Bun.sleep(300);
+
+    expect(prompts).toHaveLength(1);
+    expect(hasUsageOverride(floor.id)).toBe(false);
+    expect(stateOfFloor(floor.id)).toBe("ready");
+    // Dan can allow the next step, again only that one.
+    approveDanGate({ floorId: floor.id, gate: "usage", actor: dan });
+    await driveFloor(floor.id, "approve", dan);
+    await until(() => prompts.length === 2 && stateOfFloor(floor.id) !== "running");
+  }, 30_000);
+
+  test("a step started over MCP does not carry on by itself", async () => {
+    const { floor } = setup();
+    approveDanGate({ floorId: floor.id, gate: "brief", actor: dan });
+    await startFactoryFloor({ floorId: floor.id, actor: { type: "system", id: "mcp" } });
+    await until(() => stateOfFloor(floor.id) === "ready" && prompts.length === 1);
+    await Bun.sleep(500);
+    expect(stageOfFloor(floor.id)).toBe("feasibility");
+    expect(prompts).toHaveLength(1);
+
+    await startFloorStep(floor.id, dan);
+    await until(() => stageOfFloor(floor.id) === "spec1" && stateOfFloor(floor.id) === "waiting_you");
+  }, 30_000);
+
+  test("a job over the token cap stops until Dan continues", async () => {
+    const { floor } = setup();
+    applySettingsPatch(floor.id, { maxTokensPerJob: 1000 }, { actor: dan });
+    tokensPerJob = 5000;
+    approveDanGate({ floorId: floor.id, gate: "brief", actor: dan });
+    await driveFloor(floor.id, "approve", dan);
+    await until(() => stateOfFloor(floor.id) === "ready" && prompts.length === 1);
+    await driveFloor(floor.id, "resume", dan);
+    await Bun.sleep(300);
+    expect(prompts).toHaveLength(1);
+    expect(floorWork(getFloor(floor.id)!).note).toContain("over your cap of 1,000");
+
+    tokensPerJob = 100;
+    await startFloorStep(floor.id, dan);
+    await until(() => stageOfFloor(floor.id) === "spec1" && stateOfFloor(floor.id) === "waiting_you");
   }, 30_000);
 
   test("a Floor without a folder says so, and can be given one", async () => {

@@ -236,11 +236,15 @@ export function idleReason(
     }
   }
   if (work?.state === 'ready') {
-    return {
-      text: `Not running. Next: ${stagePlain(detail.floor.stage).toLowerCase()}`,
-      action: 'start',
-      button: 'Start',
-    }
+    const stage = stagePlain(detail.floor.stage).toLowerCase()
+    // A job id means this step already ran and is only waiting to move on.
+    return work.jobId
+      ? {
+          text: `Finished ${stage}. ${work.note || 'Not carrying on by itself.'}`,
+          action: 'start',
+          button: 'Continue',
+        }
+      : { text: `Not running. Next: ${stage}`, action: 'start', button: 'Start' }
   }
   if (work?.state === 'done') {
     return { text: 'Every step is finished', action: 'advanced', button: 'Open details' }

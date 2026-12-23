@@ -4,9 +4,10 @@
  * until something needs a human: a Dan gate, a diamond sign-off, the usage
  * pause line, Pause, or a failed step.
  *
- * Every chain begins with a human action (Start, an approval, a sign-off or
- * Resume). The driver never records a gate or sign-off itself, and stage jobs
- * keep git writes off.
+ * Only a chain Dan started runs on by itself; a step started over MCP stops
+ * when it finishes. A job over the Floor's token cap also stops until Dan says
+ * to continue. The driver never records a gate or sign-off itself, and stage
+ * jobs keep git writes off.
  */
 import { getCursorJob, isActiveCursorJobStatus } from "../cursor_jobs";
 import { HttpError } from "../auth";
@@ -54,6 +55,8 @@ export type FloorWork = {
   startedAt?: number;
   finishedAt?: number;
   error?: string;
+  /** Why a finished step did not carry on by itself. */
+  note?: string;
 };
 
 const DRIVER_ACTOR: Actor = { type: "system", id: "factory" };
@@ -63,15 +66,15 @@ const startErrors = new Map<string, { stage: string; error: string }>();
 /** One drive per Floor at a time, so two clicks cannot start two jobs. */
 const driveTail = new Map<string, Promise<unknown>>();
 
-type StageRun = { jobId: string };
+type StageRun = { jobId: string; byDan: boolean; actor: Actor };
 
 function latestStageRun(floor: Floor): StageRun | null {
   const entries = readEntries(floor.id);
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
-    const data = entry.data as { action?: string; jobId?: string } | undefined;
+    const data = entry.data as { action?: string; jobId?: string; source?: string } | undefined;
     if (entry.stage === floor.stage && data?.action === "start" && data.jobId) {
-      return { jobId: String(data.jobId) };
+      return { jobId: String(data.jobId), byDan: data.source === "dan", actor: entry.actor };
     }
   }
   return null;
@@ -100,6 +103,14 @@ function waitingOnHuman(floor: Floor): boolean {
     if (!signed) return true;
   }
   return !evaluateStageGate(floor).allowed;
+}
+
+/** Set when the job used more than the Floor's "max tokens per job". */
+function overTokenCap(floor: Floor, jobId: string): string {
+  const cap = (floor.settings as { maxTokensPerJob?: number } | undefined)?.maxTokensPerJob;
+  const used = getCursorJob(jobId)?.usage?.totalTokens;
+  if (typeof cap !== "number" || typeof used !== "number" || used <= cap) return "";
+  return `It used ${used.toLocaleString("en-US")} tokens, over your cap of ${cap.toLocaleString("en-US")} per job.`;
 }
 
 const isLastStage = (floor: Floor) => STAGE_ORDER.indexOf(floor.stage) >= STAGE_ORDER.length - 1;
@@ -134,7 +145,8 @@ export function floorWork(floor: Floor): FloorWork {
   }
   if (waitingOnHuman(floor)) return { ...base, state: "waiting_you" };
   if (isLastStage(floor)) return { ...base, state: "done" };
-  return { ...base, state: "ready" };
+  const note = overTokenCap(floor, run.jobId);
+  return { ...base, state: "ready", ...(note ? { note } : {}) };
 }
 
 async function startStage(floor: Floor, actor: Actor): Promise<void> {
@@ -165,11 +177,15 @@ async function drive(floorId: string, trigger: DriveTrigger, actor: Actor): Prom
     return;
   }
   if (waitingOnHuman(floor) || isLastStage(floor)) return;
+  // Carrying on without a click is only for Dan's own chain, within the cap.
+  if (trigger === "job" && !run!.byDan) return;
+  if (trigger !== "start" && overTokenCap(floor, run!.jobId)) return;
 
   const moved = advanceFactoryFloor({ floorId: floor.id, actor: DRIVER_ACTOR });
   if (moved.status !== "advanced") return;
   floor = moved.floor;
-  await startStage(floor, actor);
+  // The chain stays Dan's: the next job is his, like the one that just finished.
+  await startStage(floor, trigger === "job" ? run!.actor : actor);
 }
 
 /** Choose the project a Floor builds in. Refused while a step is running. */

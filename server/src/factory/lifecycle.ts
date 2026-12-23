@@ -110,9 +110,18 @@ function hasDanSignoff(floorId: string, gate: DanGate): boolean {
   return false;
 }
 
-/** Per-Floor usage pause override — human UI sign-off only. */
+/**
+ * Usage pause override — human UI sign-off only. It covers one step: the next
+ * job that starts on the Floor uses it up.
+ */
 export function hasUsageOverride(floorId: string): boolean {
-  return hasDanSignoff(floorId, "usage");
+  let open = false;
+  for (const e of readEntries(floorId)) {
+    const data = e.data as { role?: string; action?: string; jobId?: string } | undefined;
+    if (e.kind === "signoff" && data?.role === "usage" && e.actor?.type === "human") open = true;
+    else if (data?.action === "start" && data.jobId) open = false;
+  }
+  return open;
 }
 
 function appendMcpNote(
@@ -569,7 +578,7 @@ export function approveDanGate(input: {
   if (gate !== "usage" && STAGE_FOR_GATE[gate] !== floor.stage) {
     throw new HttpError(409, `floor is not on the ${gate} gate stage`);
   }
-  if (hasDanSignoff(floor.id, gate)) {
+  if (gate === "usage" ? hasUsageOverride(floor.id) : hasDanSignoff(floor.id, gate)) {
     throw new HttpError(409, `${gate} already approved`);
   }
   const entry = appendEntry({
