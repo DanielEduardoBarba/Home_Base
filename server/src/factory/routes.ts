@@ -5,6 +5,7 @@
 import type { Context, Hono } from "hono";
 import { HttpError, bearerFromHeader } from "../auth";
 import { botChatSend, findFactoryBot } from "../bots";
+import { driveFloor, floorWork, setFloorWorkspace, startFloorStep } from "./driver";
 import { getBotSpend } from "../bot_spend";
 import { assertSameOrigin, requireAuth } from "../http";
 import { verifyRunHookSecret } from "../internal_secrets";
@@ -32,7 +33,6 @@ import {
   hasUsageOverride,
   isUsageStartGated,
   pendingGatesFor,
-  startFactoryFloor,
   type DanGate,
 } from "./lifecycle";
 import {
@@ -206,6 +206,7 @@ async function floorView(floor: Floor) {
   const pendingGates = scrubData(pendingGatesFor(floor, { usageStartGated, missingDiamond }));
   return {
     floor,
+    work: floorWork(floor),
     paused: Boolean(floor.paused),
     pendingGates,
     preset: matchFloorPreset(floor.settings),
@@ -417,11 +418,19 @@ export function registerFactoryRoutes(app: Hono): void {
 
   app.post("/api/factory/floors/:id/start", async (c) => {
     const human = await mutationActor(c);
-    const result = await startFactoryFloor({
-      floorId: c.req.param("id"),
-      actor: plainHuman(human),
-    });
+    const result = await startFloorStep(c.req.param("id"), plainHuman(human));
     return c.json(result);
+  });
+
+  app.post("/api/factory/floors/:id/workspace", async (c) => {
+    const human = await mutationActor(c);
+    const body = await readBody(c);
+    const floor = setFloorWorkspace(
+      c.req.param("id"),
+      String(body.projectId || ""),
+      plainHuman(human),
+    );
+    return c.json({ floor, work: floorWork(floor) });
   });
 
   app.post("/api/factory/floors/:id/advance", async (c) => {
@@ -440,13 +449,13 @@ export function registerFactoryRoutes(app: Hono): void {
   app.post("/api/factory/floors/:id/dan-gates/:gate", async (c) => {
     const human = await mutationActor(c);
     const gate = String(c.req.param("gate") || "").trim() as DanGate;
-    return c.json(
-      approveDanGate({
-        floorId: c.req.param("id"),
-        gate,
-        actor: plainHuman(human),
-      }),
-    );
+    const approved = approveDanGate({
+      floorId: c.req.param("id"),
+      gate,
+      actor: plainHuman(human),
+    });
+    await driveFloor(approved.floorId, "approve", plainHuman(human));
+    return c.json(approved);
   });
 
   app.get("/api/factory/floors/:id", async (c) => {
@@ -475,6 +484,7 @@ export function registerFactoryRoutes(app: Hono): void {
   app.post("/api/factory/floors/:id/resume", async (c) => {
     const human = await mutationActor(c);
     const floor = resumeFloor(c.req.param("id"), plainHuman(human));
+    await driveFloor(floor.id, "resume", plainHuman(human));
     return c.json({ floor, paused: false });
   });
 
@@ -805,6 +815,7 @@ export function registerFactoryRoutes(app: Hono): void {
       ...(Array.isArray(body.evidence) ? { evidence: body.evidence as never } : {}),
       ...(body.evidenceNote != null ? { evidenceNote: String(body.evidenceNote) } : {}),
     });
+    await driveFloor(floor.id, "approve", plainHuman(human));
     return c.json(result);
   });
 

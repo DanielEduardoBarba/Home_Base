@@ -334,6 +334,41 @@ export function floorBrief(floor: Pick<Floor, "name" | "idea" | "wantToSee">): s
   return `${head}${floor.idea.slice(0, room)}${block}`.slice(0, PROMPT_MAX);
 }
 
+const STAGE_TASKS: Record<FloorStage, string> = {
+  feasibility:
+    "Check whether this idea can be built in this workspace. Write docs/factory/feasibility.md: what exists already, the approach, the risks, and a clear yes or no.",
+  spec1:
+    "Write docs/factory/spec.md: what will be built, screen by screen, with acceptance criteria a tester can check. Do not write product code yet.",
+  spec2:
+    "Review docs/factory/spec.md as a critic. Fill gaps, remove vagueness, and make every acceptance criterion testable. Do not write product code yet.",
+  diamond1:
+    "Write docs/factory/review-1.md: a short review of the idea and spec for the operator to sign off, listing open questions and risks. Do not write product code.",
+  plan:
+    "Write docs/factory/plan.md: the build order as small verifiable steps, the files involved, and how each step is tested. Do not write product code yet.",
+  build:
+    "Build the product described in docs/factory/spec.md, following docs/factory/plan.md. Run the tests and fix what fails. Finish every step of the plan.",
+  qa:
+    "Test the product against every acceptance criterion in docs/factory/spec.md. Fix what fails. Write docs/factory/qa.md with each criterion, the result and the evidence.",
+  ui_judge:
+    "Review every screen for Apple-quality UI and UX: clarity, spacing, states (loading, empty, error), accessibility and small screens. Fix what falls short and note it in docs/factory/ui-review.md.",
+  release:
+    "Prepare the release: build it, check it starts cleanly, and write docs/factory/release.md with how to run and ship it. Do not deploy, publish or submit anything.",
+  final_proving:
+    "Prove the product works end to end from a clean start. Fix what fails and write the evidence to docs/factory/proving.md.",
+  diamond2:
+    "Write docs/factory/review-2.md: what was built, how it was verified and what is left, for the operator's final sign-off.",
+};
+
+/** The job for the Floor's current stage, followed by the brief it serves. */
+export function stagePrompt(floor: Floor): string {
+  return [
+    `Your task for this step (${floor.stage}): ${STAGE_TASKS[floor.stage]}`,
+    "Do not commit, push, merge or switch branches. End with a short plain-language summary of what you did.",
+    "",
+    floorBrief(floor),
+  ].join("\n");
+}
+
 /** Model for a Floor job on a stage: stageModels, then a non-auto defaultModel, else undefined (bot default). */
 export function floorModelForStage(floor: Pick<Floor, "settings" | "stage">, stage?: FloorStage): string | undefined {
   const settings = floor.settings as { stageModels?: Partial<Record<FloorStage, string>>; defaultModel?: string };
@@ -395,7 +430,7 @@ export async function startFactoryFloor(
   const model = floorModelForStage(floor);
   const job = await startCursorJob({
     projectId,
-    prompt: floorBrief(floor),
+    prompt: stagePrompt(floor),
     title: `Floor · ${floor.name}`.slice(0, 80),
     branch,
     ...(model ? { model } : {}),

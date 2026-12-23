@@ -112,12 +112,15 @@ export function WorkingNow({
   idle,
   idleBusy,
   onIdleAction,
+  step,
 }: {
   team: FactoryTeamBot[]
   live: FloorLiveState
   idle: IdleReason
   idleBusy?: boolean
   onIdleAction: () => void
+  /** The stage job running in the Floor's project, if any. */
+  step?: { label: string; since?: number }
 }) {
   const now = live.now || Date.now()
   const cards = workingCards(team, live.activity, live.since, now)
@@ -125,8 +128,22 @@ export function WorkingNow({
     <section className="hb-floor-now hb-surface" data-testid="floor-working-now" aria-label="Working now">
       <h2 className="hb-label">Working now</h2>
       <div role="status" aria-live="polite" className="hb-floor-now-body">
-        {cards.length ? (
+        {cards.length || step ? (
           <ul className="hb-floor-now-list">
+            {step && (
+              <li className="hb-floor-now-card" data-testid="floor-working-step">
+                <span className="hb-floor-spinner" aria-hidden />
+                <span className="min-w-0">
+                  <strong className="block">{step.label}</strong>
+                  <span className="block text-sm">
+                    A bot is on this step now. The next one starts when it finishes.
+                  </span>
+                  {step.since ? (
+                    <span className="block text-xs text-mute">for {elapsedText(now - step.since)}</span>
+                  ) : null}
+                </span>
+              </li>
+            )}
             {cards.map((card) => (
               <li key={card.id} className="hb-floor-now-card" data-testid="floor-working-bot">
                 <FloorBotFace bot={{ ...card, role: card.roleKey }} live />

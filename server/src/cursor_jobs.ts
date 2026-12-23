@@ -1206,6 +1206,15 @@ async function finishJob(
   if (job.callbackUrl) {
     syncPendingFromJob(job, callbackAuthByJobId.get(job.id));
   }
+  // A Factory Floor step: move the Floor on. Detached so it never delays the job.
+  detach(async () => {
+    try {
+      const { onFactoryJobFinished } = await import("./factory/driver");
+      await onFactoryJobFinished(job.id, job.projectId);
+    } catch (e) {
+      appendTrace("warn", `factory follow-up for job ${job.id}: ${e instanceof Error ? e.message : String(e)}`, "cursor-job");
+    }
+  });
   await deliverWebhook(job);
   return publicJob(job);
 }

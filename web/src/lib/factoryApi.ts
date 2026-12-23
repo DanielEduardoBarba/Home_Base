@@ -109,7 +109,18 @@ export type FactoryLedgerEntry = {
   claim?: string
 }
 
+/** Where the Floor's current step stands, as the server sees it. */
+export type FactoryWork = {
+  state: 'no_workspace' | 'ready' | 'running' | 'failed' | 'waiting_you' | 'done'
+  stage: string
+  jobId?: string
+  startedAt?: number
+  finishedAt?: number
+  error?: string
+}
+
 export type FactoryFloorDetail = {
+  work?: FactoryWork
   floor: FactoryFloor & { settings?: FactorySettings }
   team: FactoryTeamBot[]
   spend: { tokens: number; turns: number }
@@ -302,6 +313,11 @@ export const putUsagePause = (percent: number) =>
 
 export const postFactoryFloorStart = (id: string) =>
   call<Record<string, unknown>>('POST', `/api/factory/floors/${encodeURIComponent(id)}/start`, {})
+
+export const postFactoryFloorWorkspace = (id: string, projectId: string) =>
+  call<Record<string, unknown>>('POST', `/api/factory/floors/${encodeURIComponent(id)}/workspace`, {
+    projectId,
+  })
 
 export const postFactoryFloorAdvance = (id: string, body: { toStage?: string } = {}) =>
   call<Record<string, unknown>>(
