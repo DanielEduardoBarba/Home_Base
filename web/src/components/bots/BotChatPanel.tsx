@@ -540,15 +540,20 @@ export function BotChatPanel({
   }
 
   // Grow the box with the message (up to a few lines). Empty state keeps CSS min-height (~2–3 lines).
+  // Collapsing to "auto" relays out the whole page, so only do it when text was removed.
+  const sizedLengthRef = useRef(0)
   useLayoutEffect(() => {
     const el = inputRef.current
     if (!el) return
-    el.style.height = 'auto'
+    const shrank = draft.length <= sizedLengthRef.current
+    sizedLengthRef.current = draft.length
+    if (shrank) el.style.height = 'auto'
+    else if (el.scrollHeight <= el.clientHeight) return
     const next = Math.min(Math.max(el.scrollHeight, 45), 168)
     el.style.height = `${next}px`
   }, [draft])
 
-  const startReply = (u: BotChatUtterance) => {
+  const startReply = useCallback((u: BotChatUtterance) => {
     const id = u.replyTargetId || u.id
     setReplyTo({
       id,
@@ -556,7 +561,7 @@ export function BotChatPanel({
       text: u.text.replace(/\s+/g, ' ').trim().slice(0, 120),
     })
     inputRef.current?.focus()
-  }
+  }, [])
 
   const attachDocs = (files: File[]) => {
     if (!files.length) return
@@ -671,6 +676,217 @@ export function BotChatPanel({
       !(a.kind === 'connector_send' && a.draft),
   )
   const profileBotId = !group && participants[0] ? participants[0].id : undefined
+
+  // Typing re-renders this panel on every key. The transcript is memoized so a
+  // long room history is not rebuilt each time (callbacks go through a ref).
+  const openProfileRef = useRef(onOpenBotProfile)
+  openProfileRef.current = onOpenBotProfile
+  const canOpenProfile = !!onOpenBotProfile
+  const transcript = useMemo(
+    () =>
+      utterances.map((u) => {
+        if (u.kind === 'note') {
+          return (
+            <div
+              key={u.id}
+              className={`hb-botmsg-note${u.noteKind === 'error' ? ' is-error' : ''}`}
+              role="note"
+            >
+              {u.text}
+            </div>
+          )
+        }
+
+        // Grok-style: teammate handoffs/replies are compact cards, not chat bubbles
+        // (keeps a single-bot DM looking 1:1 instead of a group thread).
+        if (u.kind === 'teammate') {
+          const who = u.botId ? byId.get(u.botId) : undefined
+          const name = u.botName || who?.name || 'Teammate'
+          const color = u.color || who?.color || '#64748b'
+          const tag = u.reason === 'reply' ? 'replied' : 'handed off'
+          return (
+            <div
+              key={u.id}
+              className="hb-botmsg-teammate-card"
+              role="note"
+              aria-label={`${name} ${tag}`}
+            >
+              <div className="hb-botmsg-teammate-card-body">
+                <div className="hb-botmsg-teammate-card-meta">
+                  <span className="hb-botmsg-teammate-card-dot" style={{ background: color }} aria-hidden />
+                  <strong style={{ color: `color-mix(in srgb, ${color} 28%, var(--hb-text))` }}>{name}</strong>
+                  <span className="hb-botmsg-tag">{tag}</span>
+                  {u.at ? <time>{clock(u.at)}</time> : null}
+                  {who?.id && canOpenProfile ? (
+                    <button
+                      type="button"
+                      className="hb-botmsg-teammate-card-open"
+                      onClick={() => openProfileRef.current?.(who.id)}
+                    >
+                      Open
+                    </button>
+                  ) : null}
+                </div>
+                {u.text.trim() ? <p className="hb-botmsg-teammate-card-text">{u.text}</p> : null}
+              </div>
+            </div>
+          )
+        }
+
+        if (u.kind === 'human') {
+          const images = renderableImages(u.images)
+          return (
+            <div key={u.id} className={`hb-botmsg hb-botmsg--human is-${u.delivery || 'sent'}`}>
+              <div className="hb-botmsg-meta">
+                <span>{u.sourceLabel ? `You · ${u.sourceLabel}` : 'You'}</span>
+                {u.at ? <time>{clock(u.at)}</time> : null}
+              </div>
+              <div className="hb-botmsg-bubble">
+                {u.replyTo ? (
+                  <div className="hb-botmsg-quote">
+                    <strong>{u.replyTo.who}</strong>
+                    <span>{u.replyTo.text}</span>
+                  </div>
+                ) : null}
+                {images.length ? (
+                  <div className="hb-botchat-attach-row">
+                    {images.map((img, i) => (
+                      <a
+                        key={`${u.id}-img-${i}`}
+                        href={chatImageSrc(img)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="hb-botchat-attach-thumb"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={chatImageSrc(img)} alt={img.name || 'attachment'} />
+                      </a>
+                    ))}
+                  </div>
+                ) : null}
+                {u.files?.length ? (
+                  <ul className="hb-botchat-files">
+                    {u.files.map((f, i) => (
+                      <li key={`${u.id}-file-${i}`} title={f.path || f.name}>
+                        <span className="hb-botchat-file-name">{f.name}</span>
+                        <span className="hb-botchat-file-size">{fileSizeLabel(f.size)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {u.text && !(u.files?.length && u.text === '(file)') ? (
+                  <p className="hb-botchat-human-text">{u.text}</p>
+                ) : null}
+              </div>
+              {u.delivery === 'sending' ? (
+                <div className="hb-botmsg-delivery">Sending…</div>
+              ) : u.delivery === 'failed' ? (
+                <div className="hb-botmsg-delivery is-failed" role="alert">
+                  Not delivered
+                  <button type="button" onClick={() => retrySend(u.id.replace(/^pending-/, ''))}>
+                    Retry
+                  </button>
+                  <button type="button" onClick={() => discardSend(u.id.replace(/^pending-/, ''))}>
+                    Discard
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          )
+        }
+
+        const who = u.botId ? byId.get(u.botId) : undefined
+        const live = u.status === 'working'
+        const name = u.botName || who?.name || title || 'Bot'
+        const color = u.color || who?.color
+        const tag = u.reason ? REASON_TAG[u.reason] : ''
+        const hasShares = !!u.shares?.length
+        const hasText = !!u.text.trim() || hasShares
+        return (
+          <div
+            key={u.id}
+            className={`hb-botmsg hb-botmsg--bot${live ? ' is-live' : ''}${
+              u.status === 'error' ? ' is-error' : ''
+            }`}
+          >
+            <div className="hb-botmsg-main">
+              <div className="hb-botmsg-meta">
+                <button
+                  type="button"
+                  className="hb-botmsg-avatar"
+                  disabled={!who?.id || !canOpenProfile}
+                  onClick={() => who?.id && openProfileRef.current?.(who.id)}
+                  title={who ? `Open ${who.name}` : undefined}
+                  aria-label={who ? `Open ${who.name}'s profile` : undefined}
+                >
+                  <BotPresenceBlob
+                    id={u.botId || name}
+                    color={color || '#64748b'}
+                    form={who?.form}
+                    size={20}
+                    streaming={live}
+                    phase={live ? (u.phase === 'thinking' ? 'thinking' : 'streaming') : 'idle'}
+                  />
+                </button>
+                <strong style={color ? { color: `color-mix(in srgb, ${color} 22%, var(--hb-text))` } : undefined}>
+                  {name}
+                </strong>
+                {tag ? <span className="hb-botmsg-tag">{tag}</span> : null}
+                {u.status === 'interrupted' ? <span className="hb-botmsg-tag">stopped</span> : null}
+                {u.verified && !live ? (
+                  <span
+                    className="hb-botmsg-tag is-verified"
+                    title={`${name} re-checked this afterwards and it held up`}
+                  >
+                    ✓ double-checked
+                  </span>
+                ) : null}
+                {u.at && !live ? <time>{clock(u.endedAt || u.at)}</time> : null}
+              </div>
+              <div className="hb-botmsg-bubble">
+                {u.steps?.length ? (
+                  <ActivityTrail
+                    steps={u.steps}
+                    live={live}
+                    startedAt={u.startedAt}
+                    endedAt={u.endedAt}
+                  />
+                ) : null}
+                {u.text.trim() ? <ChatMarkdown text={u.text} projectId={projectId} /> : null}
+                {hasShares ? <BotShareCards projectId={projectId} shares={u.shares!} /> : null}
+                {live ? (
+                  <p className="hb-botchat-thinking" aria-live="polite">
+                    <span className="hb-botchat-thinking-label">
+                      {PHASE_LABEL[u.phase || 'thinking'] || 'working'}
+                    </span>
+                    <span className="hb-botchat-thinking-dots" aria-hidden>
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <Elapsed since={u.startedAt} />
+                  </p>
+                ) : null}
+              </div>
+              {!live && hasText ? (
+                <div className="hb-botmsg-actions">
+                  <button type="button" onClick={() => startReply(u)}>
+                    Reply
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void navigator.clipboard?.writeText(u.text).catch(() => undefined)}
+                  >
+                    Copy
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )
+      }),
+    [utterances, byId, projectId, title, canOpenProfile, startReply, retrySend, discardSend],
+  )
 
   // A new email draft or secret request starts from what the bot proposed.
   useEffect(() => {
@@ -832,207 +1048,7 @@ export function BotChatPanel({
           </div>
         ) : null}
 
-        {utterances.map((u) => {
-          if (u.kind === 'note') {
-            return (
-              <div
-                key={u.id}
-                className={`hb-botmsg-note${u.noteKind === 'error' ? ' is-error' : ''}`}
-                role="note"
-              >
-                {u.text}
-              </div>
-            )
-          }
-
-          // Grok-style: teammate handoffs/replies are compact cards, not chat bubbles
-          // (keeps a single-bot DM looking 1:1 instead of a group thread).
-          if (u.kind === 'teammate') {
-            const who = u.botId ? byId.get(u.botId) : undefined
-            const name = u.botName || who?.name || 'Teammate'
-            const color = u.color || who?.color || '#64748b'
-            const tag = u.reason === 'reply' ? 'replied' : 'handed off'
-            return (
-              <div
-                key={u.id}
-                className="hb-botmsg-teammate-card"
-                role="note"
-                aria-label={`${name} ${tag}`}
-              >
-                <div className="hb-botmsg-teammate-card-body">
-                  <div className="hb-botmsg-teammate-card-meta">
-                    <span className="hb-botmsg-teammate-card-dot" style={{ background: color }} aria-hidden />
-                    <strong style={{ color: `color-mix(in srgb, ${color} 28%, var(--hb-text))` }}>{name}</strong>
-                    <span className="hb-botmsg-tag">{tag}</span>
-                    {u.at ? <time>{clock(u.at)}</time> : null}
-                    {who?.id && onOpenBotProfile ? (
-                      <button
-                        type="button"
-                        className="hb-botmsg-teammate-card-open"
-                        onClick={() => onOpenBotProfile(who.id)}
-                      >
-                        Open
-                      </button>
-                    ) : null}
-                  </div>
-                  {u.text.trim() ? <p className="hb-botmsg-teammate-card-text">{u.text}</p> : null}
-                </div>
-              </div>
-            )
-          }
-
-          if (u.kind === 'human') {
-            const images = renderableImages(u.images)
-            return (
-              <div key={u.id} className={`hb-botmsg hb-botmsg--human is-${u.delivery || 'sent'}`}>
-                <div className="hb-botmsg-meta">
-                  <span>{u.sourceLabel ? `You · ${u.sourceLabel}` : 'You'}</span>
-                  {u.at ? <time>{clock(u.at)}</time> : null}
-                </div>
-                <div className="hb-botmsg-bubble">
-                  {u.replyTo ? (
-                    <div className="hb-botmsg-quote">
-                      <strong>{u.replyTo.who}</strong>
-                      <span>{u.replyTo.text}</span>
-                    </div>
-                  ) : null}
-                  {images.length ? (
-                    <div className="hb-botchat-attach-row">
-                      {images.map((img, i) => (
-                        <a
-                          key={`${u.id}-img-${i}`}
-                          href={chatImageSrc(img)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="hb-botchat-attach-thumb"
-                        >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={chatImageSrc(img)} alt={img.name || 'attachment'} />
-                        </a>
-                      ))}
-                    </div>
-                  ) : null}
-                  {u.files?.length ? (
-                    <ul className="hb-botchat-files">
-                      {u.files.map((f, i) => (
-                        <li key={`${u.id}-file-${i}`} title={f.path || f.name}>
-                          <span className="hb-botchat-file-name">{f.name}</span>
-                          <span className="hb-botchat-file-size">{fileSizeLabel(f.size)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {u.text && !(u.files?.length && u.text === '(file)') ? (
-                    <p className="hb-botchat-human-text">{u.text}</p>
-                  ) : null}
-                </div>
-                {u.delivery === 'sending' ? (
-                  <div className="hb-botmsg-delivery">Sending…</div>
-                ) : u.delivery === 'failed' ? (
-                  <div className="hb-botmsg-delivery is-failed" role="alert">
-                    Not delivered
-                    <button type="button" onClick={() => retrySend(u.id.replace(/^pending-/, ''))}>
-                      Retry
-                    </button>
-                    <button type="button" onClick={() => discardSend(u.id.replace(/^pending-/, ''))}>
-                      Discard
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            )
-          }
-
-          const who = u.botId ? byId.get(u.botId) : undefined
-          const live = u.status === 'working'
-          const name = u.botName || who?.name || title || 'Bot'
-          const color = u.color || who?.color
-          const tag = u.reason ? REASON_TAG[u.reason] : ''
-          const hasShares = !!u.shares?.length
-          const hasText = !!u.text.trim() || hasShares
-          return (
-            <div
-              key={u.id}
-              className={`hb-botmsg hb-botmsg--bot${live ? ' is-live' : ''}${
-                u.status === 'error' ? ' is-error' : ''
-              }`}
-            >
-              <div className="hb-botmsg-main">
-                <div className="hb-botmsg-meta">
-                  <button
-                    type="button"
-                    className="hb-botmsg-avatar"
-                    disabled={!who?.id || !onOpenBotProfile}
-                    onClick={() => who?.id && onOpenBotProfile?.(who.id)}
-                    title={who ? `Open ${who.name}` : undefined}
-                    aria-label={who ? `Open ${who.name}'s profile` : undefined}
-                  >
-                    <BotPresenceBlob
-                      id={u.botId || name}
-                      color={color || '#64748b'}
-                      form={who?.form}
-                      size={20}
-                      streaming={live}
-                      phase={live ? (u.phase === 'thinking' ? 'thinking' : 'streaming') : 'idle'}
-                    />
-                  </button>
-                  <strong style={color ? { color: `color-mix(in srgb, ${color} 22%, var(--hb-text))` } : undefined}>
-                    {name}
-                  </strong>
-                  {tag ? <span className="hb-botmsg-tag">{tag}</span> : null}
-                  {u.status === 'interrupted' ? <span className="hb-botmsg-tag">stopped</span> : null}
-                  {u.verified && !live ? (
-                    <span
-                      className="hb-botmsg-tag is-verified"
-                      title={`${name} re-checked this afterwards and it held up`}
-                    >
-                      ✓ double-checked
-                    </span>
-                  ) : null}
-                  {u.at && !live ? <time>{clock(u.endedAt || u.at)}</time> : null}
-                </div>
-                <div className="hb-botmsg-bubble">
-                  {u.steps?.length ? (
-                    <ActivityTrail
-                      steps={u.steps}
-                      live={live}
-                      startedAt={u.startedAt}
-                      endedAt={u.endedAt}
-                    />
-                  ) : null}
-                  {u.text.trim() ? <ChatMarkdown text={u.text} projectId={projectId} /> : null}
-                  {hasShares ? <BotShareCards projectId={projectId} shares={u.shares!} /> : null}
-                  {live ? (
-                    <p className="hb-botchat-thinking" aria-live="polite">
-                      <span className="hb-botchat-thinking-label">
-                        {PHASE_LABEL[u.phase || 'thinking'] || 'working'}
-                      </span>
-                      <span className="hb-botchat-thinking-dots" aria-hidden>
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                      <Elapsed since={u.startedAt} />
-                    </p>
-                  ) : null}
-                </div>
-                {!live && hasText ? (
-                  <div className="hb-botmsg-actions">
-                    <button type="button" onClick={() => startReply(u)}>
-                      Reply
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void navigator.clipboard?.writeText(u.text).catch(() => undefined)}
-                    >
-                      Copy
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          )
-        })}
+        {transcript}
 
         {assist ? (
           <div className="hb-botchat-card hb-botchat-card--assist" role="dialog" aria-label="A bot needs you">
