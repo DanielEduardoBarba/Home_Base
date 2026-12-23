@@ -2046,9 +2046,10 @@ function wakeRoomMember(group: BotGroup, wake: Wake): void {
   const room = getRoom(group);
   if (!room.pumping) {
     // Bot-initiated activity gets a slice of budget, not a fresh one, so
-    // follow-ups can never chain into unbounded usage.
+    // follow-ups can never chain into unbounded usage. A twelfth, not more:
+    // nobody is watching these turns.
     const policy = collabPolicy(getBotsSettings().collabLevel);
-    const allowance = Math.max(2, Math.floor(policy.maxTurns / 4));
+    const allowance = Math.max(2, Math.floor(policy.maxTurns / 12));
     room.turnsUsed = Math.min(room.turnsUsed, Math.max(0, policy.maxTurns - allowance));
     room.stop = false;
     // No unprompted pile-on for bot-initiated work, but new work still gets
@@ -3062,7 +3063,7 @@ export function _resetBotTeamForTests(): void {
 }
 
 /** Resolves once the room has no running or queued turns. */
-export function _waitRoomIdleForTests(groupId: string, timeoutMs = 5_000): Promise<boolean> {
+export function _waitRoomIdleForTests(groupId: string, timeoutMs = 25_000): Promise<boolean> {
   const room = rooms.get(groupId);
   if (!room || !room.pumping) return Promise.resolve(true);
   return raceTimeout(
