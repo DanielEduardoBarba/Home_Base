@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { api } from '../../lib/api'
 import { AccessibleDialog } from '../AccessibleDialog'
 import { ConsoleIcon } from '../ConsoleIcon'
 import { HomeIconButton } from '../HomeGlyph'
@@ -10,16 +11,19 @@ import {
   patchFactorySettings,
   pauseFactoryFloor,
   postFactoryDanGate,
+  postFactoryFloorStart,
+  postFactoryFloorWorkspace,
   postFactorySignoff,
   registerFactoryItems,
   resumeFactoryFloor,
   type FactoryFloorDetail,
   type FactoryLedgerEntry,
 } from '../../lib/factoryApi'
-import { etaLabel, stageCountLabel, stageTitle } from '../../lib/factoryView'
+import { etaLabel, filterFactoryTargets, stageCountLabel, stageTitle } from '../../lib/factoryView'
 import { phase5Visible } from '../../lib/factoryPhase5'
 import { formatStoredPercent, settingsSurface, spendCapDisplay } from '../../lib/factoryProgress'
 import {
+  stagePlain,
   builtSoFar,
   floorStatus,
   needsYouItems,
@@ -43,6 +47,13 @@ const USAGE_SOURCES_WITHOUT_PRODUCER = ['grok', 'other'] as const
 const NO_DATA_SOURCE_YET = 'no data source yet'
 
 export const PAUSED_NOTICE = 'This Floor is paused. Resume to continue.'
+
+/** Pause stops new work; a step already running finishes and still uses usage. */
+export function pausedDetail(stepRunning: boolean): string {
+  return stepRunning
+    ? 'The step already running will finish and still uses usage. Nothing new starts.'
+    : 'Nothing runs on this Floor while it is paused, including messages to its bots.'
+}
 
 export function formatFloorSourceToken(
   source: 'cursor' | 'grok' | 'other' | 'unknown',
@@ -133,6 +144,28 @@ export function FloorView({
   const status = floorStatus(detail, needs.length)
   const built = builtSoFar(progress, entries)
   const live = useFloorLive(floor.id, onReload)
+  const running = detail.work?.state === 'running'
+  const [folders, setFolders] = useState<Array<{ id: string; name: string }> | null>(null)
+  const [folder, setFolder] = useState('')
+
+  // A finished job does not always write to the ledger, so ask while one runs.
+  const reloadRef = useRef(onReload)
+  reloadRef.current = onReload
+  useEffect(() => {
+    if (!running) return
+    const t = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') reloadRef.current()
+    }, 8000)
+    return () => window.clearInterval(t)
+  }, [running])
+
+  function chooseFolder() {
+    setFolder('')
+    void run(async () => {
+      const res = await api.projects()
+      setFolders(filterFactoryTargets(res.projects).map((p) => ({ id: p.id, name: p.name })))
+    })
+  }
   const idle = idleReason(detail, needs)
   const sections = [
     { id: 'floor-progress', name: 'Progress' },
@@ -185,6 +218,12 @@ export function FloorView({
 
   function onIdleAction() {
     switch (idle.action) {
+      case 'start':
+        void run(() => postFactoryFloorStart(floor.id))
+        break
+      case 'workspace':
+        chooseFolder()
+        break
       case 'resume':
         void run(() => resumeFactoryFloor(floor.id))
         break
@@ -352,8 +391,7 @@ export function FloorView({
         {paused && (
           <div className="hb-floor-warning hb-floor-paused" role="status" data-testid="floor-paused-notice">
             <span>
-              {PAUSED_NOTICE} Nothing runs on this Floor while it is paused, including messages to its
-              bots.
+              {PAUSED_NOTICE} {pausedDetail(running)}
             </span>
             {pauseButton}
           </div>
@@ -369,6 +407,11 @@ export function FloorView({
           idle={idle}
           idleBusy={actionBusy || usageBusy}
           onIdleAction={onIdleAction}
+          step={
+            running
+              ? { label: stagePlain(floor.stage), since: detail.work?.startedAt, paused }
+              : undefined
+          }
         />
         <div className="hb-floor-status hb-surface" data-tone={status.tone} data-testid="floor-status">
           <strong role="status" aria-live="polite">
@@ -609,7 +652,8 @@ export function FloorView({
       >
         <p className="text-sm break-words">{gateAsk?.body}</p>
         <p className="text-xs text-mute break-words">
-          This records your approval in the Floor ledger. It approves only this one step.
+          This records your approval in the Floor ledger. It approves only this one step. Work then
+          continues until something else needs you, and uses your Cursor usage.
         </p>
         <div className="flex flex-wrap gap-2">
           <button
@@ -626,6 +670,45 @@ export function FloorView({
             Approve
           </button>
           <button type="button" className="hb-btn" data-dialog-cancel onClick={() => setGateAsk(null)}>
+            Cancel
+          </button>
+        </div>
+      </AccessibleDialog>
+      <AccessibleDialog
+        open={folders !== null}
+        onClose={() => setFolders(null)}
+        title="Where should this Floor build?"
+        label="Choose a project folder"
+      >
+        <p className="text-sm">The bots write their work into this project. You can start it next.</p>
+        <select
+          className="hb-input"
+          aria-label="Project folder"
+          data-testid="floor-folder-select"
+          value={folder}
+          onChange={(e) => setFolder(e.target.value)}
+        >
+          <option value="">Choose a project…</option>
+          {(folders || []).map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="hb-btn hb-btn-primary"
+            data-testid="floor-folder-save"
+            disabled={!folder || actionBusy}
+            onClick={() => {
+              setFolders(null)
+              void run(() => postFactoryFloorWorkspace(floor.id, folder))
+            }}
+          >
+            Use this folder
+          </button>
+          <button type="button" className="hb-btn" data-dialog-cancel onClick={() => setFolders(null)}>
             Cancel
           </button>
         </div>

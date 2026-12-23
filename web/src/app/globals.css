@@ -9909,3 +9909,17 @@ html.hb-view-max .hb-topbar {
   width: 0.5rem; height: 0.5rem; border-radius: 999px;
   background: var(--hb-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hb-ok) 25%, transparent);
 }
+
+.hb-floor-spinner {
+  flex: none;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 999px;
+  border: 3px solid color-mix(in srgb, var(--hb-accent, #3b82f6) 25%, transparent);
+  border-top-color: var(--hb-accent, #3b82f6);
+  animation: hb-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-floor-spinner { animation: none; }
+}

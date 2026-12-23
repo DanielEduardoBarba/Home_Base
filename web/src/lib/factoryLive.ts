@@ -170,7 +170,16 @@ export function nextSince(
   return next
 }
 
-export type IdleAction = 'resume' | 'restore' | 'dan_gate' | 'signoff' | 'usage' | 'advanced' | 'refresh'
+export type IdleAction =
+  | 'resume'
+  | 'restore'
+  | 'start'
+  | 'workspace'
+  | 'dan_gate'
+  | 'signoff'
+  | 'usage'
+  | 'advanced'
+  | 'refresh'
 
 export type IdleReason = {
   text: string
@@ -189,7 +198,28 @@ export function idleReason(
   if (detail.floor.status === 'archived') {
     return { text: 'Archived: nothing runs here', action: 'restore', button: 'Restore' }
   }
-  if (detail.paused) return { text: 'Paused: nothing runs until you resume', action: 'resume', button: 'Resume' }
+  if (detail.paused) {
+    const text =
+      detail.work?.state === 'running'
+        ? 'Paused: the running step is still finishing'
+        : 'Paused: nothing runs until you resume'
+    return { text, action: 'resume', button: 'Resume' }
+  }
+  const work = detail.work
+  if (work?.state === 'no_workspace') {
+    return {
+      text: 'Choose the project folder this Floor builds in',
+      action: 'workspace',
+      button: 'Choose folder',
+    }
+  }
+  if (work?.state === 'failed') {
+    return {
+      text: `This step stopped: ${work.error || 'no reason was given'}`,
+      action: 'start',
+      button: 'Retry',
+    }
+  }
   const ask = needs.find((n) => n.action !== null)
   if (ask) {
     const button =
@@ -210,6 +240,20 @@ export function idleReason(
       action: 'refresh',
       button: 'Check again',
     }
+  }
+  if (work?.state === 'ready') {
+    const stage = stagePlain(detail.floor.stage).toLowerCase()
+    // A job id means this step already ran and is only waiting to move on.
+    return work.jobId
+      ? {
+          text: `Finished ${stage}. ${work.note || 'Not carrying on by itself.'}`,
+          action: 'start',
+          button: 'Continue',
+        }
+      : { text: `Not running. Next: ${stage}`, action: 'start', button: 'Start' }
+  }
+  if (work?.state === 'done') {
+    return { text: 'Every step is finished', action: 'advanced', button: 'Open details' }
   }
   return {
     text: 'Between steps: the Floor Manager hands out the next job',

@@ -60,7 +60,10 @@ export function isInternalFactoryWorkspace(row: { id?: string; name?: string }):
 }
 
 export function filterFactoryTargets<T extends { id?: string; name?: string }>(rows: T[]): T[] {
-  return rows.filter((row) => !isHomeBaseTargetRow(row) && !isInternalFactoryWorkspace(row))
+  // A bot's own workspace holds its memory and files, so a Floor never builds there.
+  return rows.filter(
+    (row) => !isHomeBaseTargetRow(row) && !isInternalFactoryWorkspace(row) && !row.id?.startsWith('hb-bot-'),
+  )
 }
 
 export type FloorTargetRow = { id: string; name: string }

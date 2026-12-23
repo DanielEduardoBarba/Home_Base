@@ -1206,6 +1206,15 @@ async function finishJob(
   if (job.callbackUrl) {
     syncPendingFromJob(job, callbackAuthByJobId.get(job.id));
   }
+  // A Factory Floor step: move the Floor on. Detached so it never delays the job.
+  detach(async () => {
+    try {
+      const { onFactoryJobFinished } = await import("./factory/driver");
+      await onFactoryJobFinished(job.id, job.projectId);
+    } catch (e) {
+      appendTrace("warn", `factory follow-up for job ${job.id}: ${e instanceof Error ? e.message : String(e)}`, "cursor-job");
+    }
+  });
   await deliverWebhook(job);
   return publicJob(job);
 }
@@ -1259,10 +1268,8 @@ function noteCodeQuality(job: CursorJob, text: string, id = `cq-${job.id}`): voi
 function flagTokenCap(job: CursorJob, floorId: string): void {
   if (!floorId) return;
   const { getFloor } = require("./factory/floors") as typeof import("./factory/floors");
-  const cap = (getFloor(floorId)?.settings as { maxTokensPerJob?: number } | undefined)
-    ?.maxTokensPerJob;
-  const total = job.usage?.totalTokens;
-  if (typeof cap === "number" && typeof total === "number" && total > cap) {
+  const { exceededTokenCap } = require("./factory/settings") as typeof import("./factory/settings");
+  if (exceededTokenCap(getFloor(floorId)?.settings, job.usage?.totalTokens) !== null) {
     job.overTokenCap = true;
   }
 }

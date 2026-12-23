@@ -118,6 +118,15 @@ function gateItem(gate: FactoryPendingGate): NeedsYouItem {
   }
 }
 
+/** Don't ask Dan to approve a step whose work is not there to read yet. */
+function notWrittenYet(detail: FactoryFloorDetail, gate: FactoryPendingGate): boolean {
+  const state = detail.work?.state
+  if (gate.kind === 'usage') return state === 'running'
+  if (state === 'running' || state === 'failed') return true
+  // The brief is Dan's own words, so it can be approved before anything runs.
+  return state === 'ready' && detail.floor.stage !== 'feasibility'
+}
+
 /**
  * Everything waiting on a human, one card each. Approving still goes through
  * the gate and sign-off routes one at a time; there is no approve-all.
@@ -133,7 +142,7 @@ export function needsYouItems(detail: FactoryFloorDetail): NeedsYouItem[] {
     })
   }
   if (detail.pendingGates) {
-    items.push(...detail.pendingGates.map(gateItem))
+    items.push(...detail.pendingGates.filter((g) => !notWrittenYet(detail, g)).map(gateItem))
   } else if (!detail.usageOverride && detail.usageStartGated !== false) {
     items.push({
       id: 'usage',
@@ -173,7 +182,19 @@ export function floorStatus(detail: FactoryFloorDetail, needs: number): FloorSta
   if (needs > 0) {
     return { headline: needs === 1 ? 'Waiting for you' : `Waiting for you (${needs})`, tone: 'warn', line }
   }
-  return { headline: 'Working', tone: 'ok', line }
+  switch (detail.work?.state) {
+    case 'running':
+    case undefined:
+      return { headline: 'Working', tone: 'ok', line }
+    case 'failed':
+      return { headline: 'Stopped', tone: 'danger', line }
+    case 'no_workspace':
+      return { headline: 'Needs a project folder', tone: 'warn', line }
+    case 'done':
+      return { headline: 'Finished', tone: 'ok', line }
+    default:
+      return { headline: 'Not running', tone: 'mute', line }
+  }
 }
 
 export type BuiltSoFar = {
