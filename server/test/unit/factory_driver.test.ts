@@ -3,9 +3,9 @@
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { _resetBotsStoreForTests } from "../../src/bots";
 import { upsertProjectFromInput } from "../../src/config";
 import { createChat, getWorkspace } from "../../src/cursor";
@@ -22,8 +22,8 @@ import {
   setFloorWorkspace,
   startFloorStep,
 } from "../../src/factory/driver";
-import { hasUsageOverride, startFactoryFloor } from "../../src/factory/lifecycle";
-import { _resetFloorsForTests, getFloor, pauseFloor, resumeFloor } from "../../src/factory/floors";
+import { advanceFactoryFloor, hasUsageOverride, startFactoryFloor } from "../../src/factory/lifecycle";
+import { _replaceFloorRecord, _resetFloorsForTests, getFloor, pauseFloor, resumeFloor } from "../../src/factory/floors";
 import { mapCursorSpending } from "../../src/cursor_spending";
 import * as usageStats from "../../src/usage_stats";
 import * as cursorSpending from "../../src/cursor_spending";
@@ -38,6 +38,8 @@ const dirs: string[] = [];
 let prompts: string[] = [];
 let runError = "";
 let tokensPerJob = 0;
+/** What a review job leaves as its report, given the run code from its prompt. null = no report. */
+let reviewReport: (run: string) => string | null = (run) => `# Review\n\nVerdict: PASS (run ${run})\n`;
 let seq = 0;
 
 function makeRepo(): string {
@@ -77,6 +79,13 @@ function stubRuns(projects: Map<string, string>) {
           model: null,
           source: "cursor",
         });
+      }
+      const review = /line of (docs\/factory\/\S+\.md) must be exactly "Verdict: PASS \(run ([0-9a-f]+)\)"/.exec(opts.prompt);
+      const report = review ? reviewReport(review[2]!) : null;
+      if (review && report !== null) {
+        const file = join(projects.get(projectId)!, review[1]!);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, report);
       }
       const tab = getWorkspace(projectId).tabs.find((t) => t.id === opts.chatId);
       tab?.messages.push({ id: `a-${++seq}`, role: "assistant", text: "Did the step.", at: Date.now() });
@@ -145,6 +154,7 @@ beforeEach(() => {
   prompts = [];
   runError = "";
   tokensPerJob = 0;
+  reviewReport = (run) => `# Review\n\nVerdict: PASS (run ${run})\n`;
   usageAt(5);
 });
 
@@ -274,4 +284,62 @@ describe("factory driver", () => {
     upsertProjectFromInput({ path: botRepo, id: "hb-bot-drvtest", name: "Bot" });
     expect(() => setFloorWorkspace(floor.id, "hb-bot-drvtest", dan)).toThrow("bot's own workspace");
   });
+});
+
+describe("factory driver: review verdicts", () => {
+  /** A Floor parked at a review stage, as if every earlier step were done. */
+  function atStage(stage: "qa" | "ui_judge") {
+    const { floor, project } = setup();
+    _replaceFloorRecord({ ...getFloor(floor.id)!, stage });
+    return { floor, project };
+  }
+
+  async function settle(id: string) {
+    await until(() => stateOfFloor(id) !== "running");
+    await Bun.sleep(300);
+  }
+
+  const cases: Array<[string, (run: string) => string | null, RegExp]> = [
+    ["a failed verdict", (run) => `Verdict: FAIL (run ${run}): login is broken\n`, /failed: login is broken/],
+    ["a missing report", () => null, /no readable report/],
+    ["a report with no verdict line", () => "All good, I think.\n", /no clear verdict/],
+    ["a hedged pass", (run) => `Verdict: PASS (run ${run}): except login\n`, /no clear verdict/],
+    ["a pass that is not the last line", (run) => `Verdict: PASS (run ${run})\n\nLogin fails.\n`, /no clear verdict/],
+    ["a pass left over from an earlier run", () => "Verdict: PASS (run 00000000)\n", /earlier run/],
+  ];
+
+  for (const stage of ["qa", "ui_judge"] as const) {
+    for (const [name, report, why] of cases) {
+      test(`${stage}: ${name} stops the Floor until Retry passes`, async () => {
+        const { floor } = atStage(stage);
+        reviewReport = report;
+        await startFloorStep(floor.id, dan);
+        await settle(floor.id);
+
+        expect(stageOfFloor(floor.id)).toBe(stage);
+        expect(stateOfFloor(floor.id)).toBe("failed");
+        expect(floorWork(getFloor(floor.id)!).error).toMatch(why);
+        // Neither the driver nor a manual advance gets past it.
+        await driveFloor(floor.id, "approve", dan);
+        await driveFloor(floor.id, "resume", dan);
+        expect(advanceFactoryFloor({ floorId: floor.id, actor: dan }).status).toBe("refused");
+        expect(stageOfFloor(floor.id)).toBe(stage);
+        expect(prompts).toHaveLength(1);
+
+        // Retry reruns the review, and a clear pass moves the Floor on.
+        reviewReport = (run) => `Verdict: PASS (run ${run})\n`;
+        await startFloorStep(floor.id, dan);
+        // The chain then runs to the final sign-off; wait so nothing leaks into the next test.
+        await until(() => stageOfFloor(floor.id) === "diamond2" && stateOfFloor(floor.id) === "waiting_you");
+        expect(prompts[1]).toContain(`(${stage})`);
+      }, 30_000);
+    }
+
+    test(`${stage}: cannot be left before the review has run`, () => {
+      const { floor } = atStage(stage);
+      const res = advanceFactoryFloor({ floorId: floor.id, actor: dan });
+      expect(res.status).toBe("refused");
+      expect(stageOfFloor(floor.id)).toBe(stage);
+    });
+  }
 });

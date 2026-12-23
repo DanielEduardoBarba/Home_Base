@@ -25,6 +25,7 @@ import {
 import { appendEntry, readEntries } from "./ledger";
 import { advanceFactoryFloor, danGateForStage, startFactoryFloor } from "./lifecycle";
 import { STAGE_ORDER } from "./progress";
+import { latestStageRun, reviewProblem } from "./review_verdict";
 import { exceededTokenCap } from "./settings";
 import { evaluateStageGate } from "./signoffs";
 
@@ -67,20 +68,6 @@ const DRIVER_ACTOR: Actor = { type: "system", id: "factory" };
 const startErrors = new Map<string, { stage: string; error: string }>();
 /** One drive per Floor at a time, so two clicks cannot start two jobs. */
 const driveTail = new Map<string, Promise<unknown>>();
-
-type StageRun = { jobId: string; byDan: boolean; actor: Actor };
-
-function latestStageRun(floor: Floor): StageRun | null {
-  const entries = readEntries(floor.id);
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]!;
-    const data = entry.data as { action?: string; jobId?: string; source?: string } | undefined;
-    if (entry.stage === floor.stage && data?.action === "start" && data.jobId) {
-      return { jobId: String(data.jobId), byDan: data.source === "dan", actor: entry.actor };
-    }
-  }
-  return null;
-}
 
 function hasEverStarted(floorId: string): boolean {
   return readEntries(floorId).some((e) => {
@@ -145,6 +132,8 @@ export function floorWork(floor: Floor): FloorWork {
         : `The job ended as ${job.status}.`);
     return { ...base, state: "failed", error: why.slice(0, 300) };
   }
+  const problem = reviewProblem(floor);
+  if (problem) return { ...base, state: "failed", error: problem };
   if (waitingOnHuman(floor)) return { ...base, state: "waiting_you" };
   if (isLastStage(floor)) return { ...base, state: "done" };
   const note = overTokenCap(floor, run.jobId);
@@ -173,7 +162,8 @@ async function drive(floorId: string, trigger: DriveTrigger, actor: Actor): Prom
   if (work.state === "failed" && trigger !== "start") return;
 
   const run = latestStageRun(floor);
-  const finished = run ? getCursorJob(run.jobId)?.status === "done" : false;
+  // A review without a clear pass is not finished: Retry runs it again.
+  const finished = run ? getCursorJob(run.jobId)?.status === "done" && !reviewProblem(floor) : false;
   if (!finished) {
     await startStage(floor, actor);
     return;
@@ -256,7 +246,7 @@ export function driveFloor(
 export async function startFloorStep(floorId: string, actor: Actor) {
   const floor = getFloor(floorId);
   const run = floor && floor.status === "active" && !floor.paused ? latestStageRun(floor) : null;
-  if (floor && run && getCursorJob(run.jobId)?.status === "done") {
+  if (floor && run && getCursorJob(run.jobId)?.status === "done" && !reviewProblem(floor)) {
     await driveFloor(floor.id, "start", actor);
     const now = getFloor(floor.id)!;
     return { status: "continued" as const, floor: now, work: floorWork(now) };
