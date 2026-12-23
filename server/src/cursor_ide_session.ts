@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { detectSeatUser, wrapArgvForUser, type SeatUser } from "./shell_env";
+import { appendTrace } from "./trace";
 
 const SAFE_PREFIX = "cursor-safe-storage:v1:";
 const SALT = Buffer.from("saltysalt");
@@ -137,6 +138,51 @@ function readRawAccessToken(seat: SeatUser): string | null {
   return readItemTableValue(seat, "cursorAuth/accessToken");
 }
 
+/** Why the keyring gave no usable password. */
+export type KeyringProblem = "no_tool" | "no_entry" | "locked" | "no_answer" | "failed" | "wrong_key";
+
+type KeyringResult = { password: string } | { problem: KeyringProblem; detail?: string };
+
+/** What the KEYRING_LOOKUP_SCRIPT run means. `detail` is error text only, never the password. */
+export function classifyKeyringLookup(r: {
+  status: number | null;
+  stdout?: string | null;
+  stderr?: string | null;
+  error?: Error;
+}): KeyringResult {
+  const password = (r.stdout || "").replace(/\n$/, "");
+  if (r.status === 0 && password) return { password };
+  if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") return { problem: "no_answer" };
+  if (r.status === 2) return { problem: "no_tool" };
+  if (r.status === 3) return { problem: "no_entry" };
+  if (r.status === 4) return { problem: "locked" };
+  const detail = (r.stderr || r.error?.message || `exit ${r.status}`).trim().split("\n")[0]!.slice(0, 200);
+  return { problem: /is ?locked|locked (object|collection)|prompt.*dismiss/i.test(detail) ? "locked" : "failed", detail };
+}
+
+const REFRESH = "then refresh Usage.";
+
+/** What Usage tells the operator for each problem. */
+export function keyringProblemMessage(problem: KeyringProblem): string {
+  switch (problem) {
+    case "locked":
+      return `The login keyring is locked, so Home Base can't read the Cursor login. Unlock it on this laptop (opening Cursor does), ${REFRESH}`;
+    case "no_answer":
+      return `The login keyring didn't answer. If it is asking for a password on the laptop screen, enter it there, ${REFRESH}`;
+    case "no_entry":
+      return `The login keyring has no Cursor key. Open Cursor on this laptop, sign in again if it asks, ${REFRESH}`;
+    case "no_tool":
+      return `Home Base can't read the login keyring because a system package is missing. Install python3-gi and gir1.2-secret-1, ${REFRESH}`;
+    case "wrong_key":
+      return `The key in the login keyring doesn't open the saved Cursor login. Sign out of Cursor and back in, ${REFRESH}`;
+    case "failed":
+      return `Home Base couldn't read the login keyring. Check that you are signed in to the laptop's desktop, ${REFRESH} The reason is in the Home Base trace log.`;
+  }
+}
+
+/** When the two app names fail differently, report the one that explains most. */
+const PROBLEM_RANK: KeyringProblem[] = ["no_entry", "no_tool", "failed", "no_answer", "locked"];
+
 /**
  * PyGObject lookup for the OSCrypt password. It must not ask for
  * LOAD_COLLECTIONS: that reads every item in the keyring, and one entry that is
@@ -151,7 +197,7 @@ export const KEYRING_LOOKUP_SCRIPT = [
   "  gi.require_version('Secret', '1')",
   "  from gi.repository import Secret",
   "except Exception:",
-  "  raise SystemExit(0)",
+  "  raise SystemExit(2)",
   "try:",
   "  service = Secret.Service.get_sync(",
   "    Secret.ServiceFlags.OPEN_SESSION)",
@@ -163,20 +209,22 @@ export const KEYRING_LOOKUP_SCRIPT = [
   "    {'application': app},",
   "    Secret.SearchFlags.UNLOCK | Secret.SearchFlags.LOAD_SECRETS,",
   "  )",
-  "  if not items: raise SystemExit(0)",
+  "  if not items: raise SystemExit(3)",
   "  secret = items[0].get_secret()",
-  "  if secret is None: raise SystemExit(0)",
+  "  if secret is None: raise SystemExit(4)",
   "  text = secret.get_text()",
-  "  if text: sys.stdout.write(text)",
-  "except Exception:",
-  "  raise SystemExit(0)",
+  "  if not text: raise SystemExit(3)",
+  "  sys.stdout.write(text)",
+  "except Exception as e:",
+  "  sys.stderr.write(f'{type(e).__name__}: {e}')",
+  "  raise SystemExit(5)",
 ].join("\n");
 
 /**
  * Read Cursor's OSCrypt master password from the seat user's Secret Service.
  * Prefer secret-tool; fall back to PyGObject (gi.repository.Secret).
  */
-function readLinuxOsCryptPassword(seat: SeatUser): string | null {
+function readLinuxOsCryptPassword(seat: SeatUser): KeyringResult {
   const runtime = `/run/user/${seat.uid}`;
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
@@ -207,14 +255,15 @@ function readLinuxOsCryptPassword(seat: SeatUser): string | null {
         timeout: 5_000,
       });
       const pw = (r.stdout || "").replace(/\n$/, "");
-      if (r.status === 0 && pw) return pw;
+      if (r.status === 0 && pw) return { password: pw };
     }
   }
 
   // PyGObject is commonly present on GNOME seats even when secret-tool is not.
   const python = Bun.which("python3") || Bun.which("python");
-  if (!python) return null;
+  if (!python) return { problem: "no_tool" };
 
+  let worst: { problem: KeyringProblem; detail?: string } = { problem: "no_entry" };
   for (const application of apps) {
     const argv = wrapArgvForUser(seat, [python, "-c", KEYRING_LOOKUP_SCRIPT]);
     const r = spawnSync(argv[0]!, argv.slice(1), {
@@ -226,40 +275,50 @@ function readLinuxOsCryptPassword(seat: SeatUser): string | null {
       },
       timeout: 8_000,
     });
-    const pw = (r.stdout || "").replace(/\n$/, "");
-    if (r.status === 0 && pw) return pw;
+    const result = classifyKeyringLookup(r);
+    if ("password" in result) return result;
+    if (PROBLEM_RANK.indexOf(result.problem) > PROBLEM_RANK.indexOf(worst.problem)) worst = result;
   }
-  return null;
+  return worst;
 }
 
-function unlockOsCryptBlob(blob: Buffer, seat: SeatUser): string | null {
+type Unlocked = { plain: string; problem?: undefined } | { plain: null; problem?: KeyringProblem };
+
+function unlockOsCryptBlob(blob: Buffer, seat: SeatUser): Unlocked {
   const version = blob.subarray(0, 3).toString("latin1");
-  const keyringPw = process.platform === "linux" ? readLinuxOsCryptPassword(seat) : null;
-  if (keyringPw) {
-    const plain = decryptOsCryptAes(blob, keyringPw);
-    if (plain) return plain;
+  const keyring = process.platform === "linux" ? readLinuxOsCryptPassword(seat) : null;
+  if (keyring && "password" in keyring) {
+    const plain = decryptOsCryptAes(blob, keyring.password);
+    if (plain) return { plain };
   }
   if (version === "v10") {
     const plain = decryptOsCryptAes(blob, LINUX_BASIC_PASSWORD);
-    if (plain) return plain;
+    if (plain) return { plain };
   }
-  return null;
+  if (!keyring) return { plain: null };
+  if ("password" in keyring) return { plain: null, problem: "wrong_key" };
+  appendTrace("warn", `Cursor login: keyring ${keyring.problem}${keyring.detail ? `: ${keyring.detail}` : ""}`, "usage");
+  return { plain: null, problem: keyring.problem };
 }
 
-function unlockSafeStorageToken(raw: string, seat: SeatUser): string | null {
-  const blob = parseSafeStorageEnvelope(raw);
-  if (!blob) return null;
-  const plain = unlockOsCryptBlob(blob, seat);
-  return plain && isJwtAccessToken(plain) ? plain : null;
-}
-
-function unlockStoredSecret(raw: string, seat: SeatUser): string | null {
+function unlockStoredSecret(raw: string, seat: SeatUser): Unlocked {
   const envelope = parseSafeStorageEnvelope(raw);
   if (envelope) return unlockOsCryptBlob(envelope, seat);
   const electronBuf = parseElectronBufferJson(raw);
   if (electronBuf) return unlockOsCryptBlob(electronBuf, seat);
   // Plaintext fallback (older builds / already-decrypted test fixtures).
-  return raw.trim() || null;
+  const plain = raw.trim();
+  return plain ? { plain } : { plain: null };
+}
+
+function encryptedFailure(problem: KeyringProblem | undefined): CursorIdeSessionStatus {
+  return {
+    ok: false,
+    reason: problem === "locked" || problem === "no_answer" || !problem ? "encrypted_locked" : "unreadable",
+    message: problem
+      ? keyringProblemMessage(problem)
+      : "Cursor login is encrypted on this laptop and Home Base can't decrypt it here.",
+  };
 }
 
 type DpopKey = {
@@ -360,17 +419,17 @@ function decryptAccessToken(raw: string, seat: SeatUser): CursorIdeSessionStatus
   }
 
   if (raw.startsWith(SAFE_PREFIX)) {
-    const token = unlockSafeStorageToken(raw, seat);
-    if (token) {
+    const blob = parseSafeStorageEnvelope(raw);
+    const unlocked: Unlocked = blob ? unlockOsCryptBlob(blob, seat) : { plain: null };
+    const token = unlocked.plain;
+    if (token && isJwtAccessToken(token)) {
       tokenCache = { fingerprint, token, at: Date.now() };
       return { ok: true, token };
     }
-    return {
-      ok: false,
-      reason: "encrypted_locked",
-      message:
-        "Cursor login is encrypted on this laptop. Open Cursor once (unlock the login keyring), then refresh Usage.",
-    };
+    if (token || !blob) {
+      return { ok: false, reason: "unreadable", message: "Cursor login on this laptop could not be read." };
+    }
+    return encryptedFailure(unlocked.problem);
   }
 
   return {
@@ -395,16 +454,11 @@ async function refreshAccessTokenWithDpop(
     };
   }
 
-  const refreshToken = unlockStoredSecret(refreshRaw, seat);
-  const dpopPlain = unlockStoredSecret(dpopRaw, seat);
-  if (!refreshToken || !dpopPlain) {
-    return {
-      ok: false,
-      reason: "encrypted_locked",
-      message:
-        "Cursor login is encrypted on this laptop. Open Cursor once (unlock the login keyring), then refresh Usage.",
-    };
-  }
+  const refresh = unlockStoredSecret(refreshRaw, seat);
+  const dpop = unlockStoredSecret(dpopRaw, seat);
+  const refreshToken = refresh.plain;
+  const dpopPlain = dpop.plain;
+  if (!refreshToken || !dpopPlain) return encryptedFailure(refresh.problem ?? dpop.problem);
 
   if (!isSessionRefreshToken(refreshToken)) {
     return {
