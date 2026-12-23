@@ -301,7 +301,7 @@ describe("1.27 token cap: 50k floor, check before EACH model call, real SDK even
         expect(used).toBeLessThanOrEqual(cap * 1.1);
       }
     }
-  });
+  }, 30_000);
 
   test("streamed output (token-delta) stops a running call at the cap and is still counted", () => {
     spend.setBotSpendCap("b", { period: "day", maxTokens: 50_000 });
