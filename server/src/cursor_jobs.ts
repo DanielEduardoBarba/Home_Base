@@ -1268,10 +1268,8 @@ function noteCodeQuality(job: CursorJob, text: string, id = `cq-${job.id}`): voi
 function flagTokenCap(job: CursorJob, floorId: string): void {
   if (!floorId) return;
   const { getFloor } = require("./factory/floors") as typeof import("./factory/floors");
-  const cap = (getFloor(floorId)?.settings as { maxTokensPerJob?: number } | undefined)
-    ?.maxTokensPerJob;
-  const total = job.usage?.totalTokens;
-  if (typeof cap === "number" && typeof total === "number" && total > cap) {
+  const { exceededTokenCap } = require("./factory/settings") as typeof import("./factory/settings");
+  if (exceededTokenCap(getFloor(floorId)?.settings, job.usage?.totalTokens) !== null) {
     job.overTokenCap = true;
   }
 }

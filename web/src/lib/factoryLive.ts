@@ -198,7 +198,13 @@ export function idleReason(
   if (detail.floor.status === 'archived') {
     return { text: 'Archived: nothing runs here', action: 'restore', button: 'Restore' }
   }
-  if (detail.paused) return { text: 'Paused: nothing runs until you resume', action: 'resume', button: 'Resume' }
+  if (detail.paused) {
+    const text =
+      detail.work?.state === 'running'
+        ? 'Paused: the running step is still finishing'
+        : 'Paused: nothing runs until you resume'
+    return { text, action: 'resume', button: 'Resume' }
+  }
   const work = detail.work
   if (work?.state === 'no_workspace') {
     return {

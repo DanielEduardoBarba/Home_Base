@@ -15,6 +15,7 @@ import { loadProjects } from "../config";
 import { appendTrace } from "../trace";
 import {
   _replaceFloorRecord,
+  assertNotBotWorkspace,
   getFloor,
   isHomeBaseTarget,
   listFloors,
@@ -24,6 +25,7 @@ import {
 import { appendEntry, readEntries } from "./ledger";
 import { advanceFactoryFloor, danGateForStage, startFactoryFloor } from "./lifecycle";
 import { STAGE_ORDER } from "./progress";
+import { exceededTokenCap } from "./settings";
 import { evaluateStageGate } from "./signoffs";
 
 export type DriveTrigger =
@@ -107,10 +109,10 @@ function waitingOnHuman(floor: Floor): boolean {
 
 /** Set when the job used more than the Floor's "max tokens per job". */
 function overTokenCap(floor: Floor, jobId: string): string {
-  const cap = (floor.settings as { maxTokensPerJob?: number } | undefined)?.maxTokensPerJob;
   const used = getCursorJob(jobId)?.usage?.totalTokens;
-  if (typeof cap !== "number" || typeof used !== "number" || used <= cap) return "";
-  return `It used ${used.toLocaleString("en-US")} tokens, over your cap of ${cap.toLocaleString("en-US")} per job.`;
+  const cap = exceededTokenCap(floor.settings, used);
+  if (cap === null) return "";
+  return `It used ${used!.toLocaleString("en-US")} tokens, over your cap of ${cap.toLocaleString("en-US")} per job.`;
 }
 
 const isLastStage = (floor: Floor) => STAGE_ORDER.indexOf(floor.stage) >= STAGE_ORDER.length - 1;
@@ -199,6 +201,7 @@ export function setFloorWorkspace(idOrSlug: string, projectId: string, actor: Ac
   if (isHomeBaseTarget({ projectId: id, path: project.path, name: project.name })) {
     throw new HttpError(400, "a Floor may not target Home Base itself");
   }
+  assertNotBotWorkspace(id);
   if (listFloors().some((f) => f.id !== floor.id && f.workspaceProjectId === id)) {
     throw new HttpError(409, "another Floor already builds in that project");
   }

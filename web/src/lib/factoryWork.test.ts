@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import type { FactoryFloorDetail, FactoryWork } from './factoryApi'
 import { idleReason } from './factoryLive'
 import { floorStatus, needsYouItems } from './factorySimple'
+import { filterFactoryTargets } from './factoryView'
+import { pausedDetail } from '@/components/factory/FloorView'
 
 function detail(work: FactoryWork['state'], stage = 'spec1'): FactoryFloorDetail {
   return {
@@ -50,5 +52,17 @@ describe('a Floor says what is really happening', () => {
     d.work = { state: 'ready', stage: 'build', jobId: 'j', note: 'It used 5,000 tokens.' }
     expect(look(d).idle.button).toBe('Continue')
     expect(look(d).idle.text).toContain('5,000 tokens')
+  })
+
+  test('Pause does not claim a running step has stopped', () => {
+    const d = { ...detail('running', 'build'), paused: true }
+    expect(look(d).idle.text).toContain('still finishing')
+    expect(pausedDetail(true)).toContain('still uses usage')
+    expect(pausedDetail(false)).toContain('Nothing runs')
+  })
+
+  test('bot workspaces are not offered as a project folder', () => {
+    const rows = filterFactoryTargets([{ id: 'hb-bot-manny', name: 'Manny' }, { id: 'app', name: 'App' }])
+    expect(rows.map((r) => r.id)).toEqual(['app'])
   })
 })

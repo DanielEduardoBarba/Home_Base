@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { HttpError } from "../auth";
+import { isBotProjectId } from "../bot_chat_wire";
 import {
   BUNDLE_ROOT,
   ROOT,
@@ -374,6 +375,13 @@ export function _replaceFloorRecord(floor: Floor): Floor {
   return scrubFloor(cleaned);
 }
 
+/** A bot's own workspace holds its memory and files; a Floor never builds there. */
+export function assertNotBotWorkspace(projectId: string | undefined): void {
+  if (isBotProjectId(projectId || "")) {
+    throw new HttpError(400, "a Floor may not build in a bot's own workspace");
+  }
+}
+
 /**
  * True when the target is the running Home Base project, or a checkout
  * named / remoted as Home_Base — create/retarget must refuse it (F1-AC30).
@@ -515,6 +523,8 @@ export function createFloor(input: CreateFloorInput): Floor {
   ) {
     throw new HttpError(400, "a Floor may not target Home Base itself");
   }
+
+  assertNotBotWorkspace(input.workspaceProjectId);
 
   const store = readStore();
   const taken = new Set(store.floors.map((f) => f.slug));

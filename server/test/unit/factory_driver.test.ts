@@ -269,5 +269,9 @@ describe("factory driver", () => {
     setFloorWorkspace(floor.id, project.id, dan);
     expect(stateOfFloor(floor.id)).toBe("ready");
     expect(() => setFloorWorkspace(floor.id, "nope", dan)).toThrow("project not found");
+
+    const botRepo = makeRepo();
+    upsertProjectFromInput({ path: botRepo, id: "hb-bot-drvtest", name: "Bot" });
+    expect(() => setFloorWorkspace(floor.id, "hb-bot-drvtest", dan)).toThrow("bot's own workspace");
   });
 });

@@ -120,7 +120,7 @@ export function WorkingNow({
   idleBusy?: boolean
   onIdleAction: () => void
   /** The stage job running in the Floor's project, if any. */
-  step?: { label: string; since?: number }
+  step?: { label: string; since?: number; paused?: boolean }
 }) {
   const now = live.now || Date.now()
   const cards = workingCards(team, live.activity, live.since, now)
@@ -136,7 +136,9 @@ export function WorkingNow({
                 <span className="min-w-0">
                   <strong className="block">{step.label}</strong>
                   <span className="block text-sm">
-                    A bot is on this step now. The next one starts when it finishes.
+                    {step.paused
+                      ? 'Paused: this step is still finishing. Nothing new starts until you resume.'
+                      : 'A bot is on this step now. When it finishes, the Floor carries on or asks you.'}
                   </span>
                   {step.since ? (
                     <span className="block text-xs text-mute">for {elapsedText(now - step.since)}</span>

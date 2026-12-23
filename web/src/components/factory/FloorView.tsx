@@ -19,7 +19,7 @@ import {
   type FactoryFloorDetail,
   type FactoryLedgerEntry,
 } from '../../lib/factoryApi'
-import { etaLabel, stageCountLabel, stageTitle } from '../../lib/factoryView'
+import { etaLabel, filterFactoryTargets, stageCountLabel, stageTitle } from '../../lib/factoryView'
 import { phase5Visible } from '../../lib/factoryPhase5'
 import { formatStoredPercent, settingsSurface, spendCapDisplay } from '../../lib/factoryProgress'
 import {
@@ -47,6 +47,13 @@ const USAGE_SOURCES_WITHOUT_PRODUCER = ['grok', 'other'] as const
 const NO_DATA_SOURCE_YET = 'no data source yet'
 
 export const PAUSED_NOTICE = 'This Floor is paused. Resume to continue.'
+
+/** Pause stops new work; a step already running finishes and still uses usage. */
+export function pausedDetail(stepRunning: boolean): string {
+  return stepRunning
+    ? 'The step already running will finish and still uses usage. Nothing new starts.'
+    : 'Nothing runs on this Floor while it is paused, including messages to its bots.'
+}
 
 export function formatFloorSourceToken(
   source: 'cursor' | 'grok' | 'other' | 'unknown',
@@ -156,7 +163,7 @@ export function FloorView({
     setFolder('')
     void run(async () => {
       const res = await api.projects()
-      setFolders(res.projects.map((p) => ({ id: p.id, name: p.name })))
+      setFolders(filterFactoryTargets(res.projects).map((p) => ({ id: p.id, name: p.name })))
     })
   }
   const idle = idleReason(detail, needs)
@@ -384,8 +391,7 @@ export function FloorView({
         {paused && (
           <div className="hb-floor-warning hb-floor-paused" role="status" data-testid="floor-paused-notice">
             <span>
-              {PAUSED_NOTICE} Nothing runs on this Floor while it is paused, including messages to its
-              bots.
+              {PAUSED_NOTICE} {pausedDetail(running)}
             </span>
             {pauseButton}
           </div>
@@ -402,8 +408,8 @@ export function FloorView({
           idleBusy={actionBusy || usageBusy}
           onIdleAction={onIdleAction}
           step={
-            running && !paused
-              ? { label: stagePlain(floor.stage), since: detail.work?.startedAt }
+            running
+              ? { label: stagePlain(floor.stage), since: detail.work?.startedAt, paused }
               : undefined
           }
         />

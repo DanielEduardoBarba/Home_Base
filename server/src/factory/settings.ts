@@ -265,6 +265,15 @@ export function resolveCreateIsDevcon1(inputFlag: boolean | undefined): boolean 
   return inputFlag !== false;
 }
 
+/** The per-job token cap a job went over, or null when it is within it (or unknown). */
+export function exceededTokenCap(
+  settings: { maxTokensPerJob?: number } | undefined,
+  totalTokens: number | null | undefined,
+): number | null {
+  const cap = settings?.maxTokensPerJob;
+  return typeof cap === "number" && typeof totalTokens === "number" && totalTokens > cap ? cap : null;
+}
+
 export function validateSettings(settings: FloorSettings): void {
   if (typeof settings.defaultModel !== "string" || !settings.defaultModel.trim()) {
     throw new HttpError(400, "defaultModel must be a non-empty string");
