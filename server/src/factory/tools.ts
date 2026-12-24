@@ -11,6 +11,7 @@ import {
   advanceFactoryFloor,
   createFactoryFloor,
   danGateForStage,
+  hasDanSignoff,
   MCP_ACTOR,
   startFactoryFloor,
 } from "./lifecycle";
@@ -153,11 +154,7 @@ function refuseBotCarryOn(floorId: string, actor: Actor | undefined) {
 function danGateWaiting(floor: NonNullable<ReturnType<typeof getFloor>>): boolean {
   const gate = danGateForStage(floor.stage);
   if (!gate) return false;
-  return !readEntries(floor.id).some((e) => {
-    if (e.kind !== "signoff") return false;
-    const role = String((e.data as { role?: string } | undefined)?.role || "");
-    return role === gate && e.actor?.type === "human";
-  });
+  return !hasDanSignoff(floor.id, gate);
 }
 
 function stageHasFinishedRun(floorId: string): boolean {
