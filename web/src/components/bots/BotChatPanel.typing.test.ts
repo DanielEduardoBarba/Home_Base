@@ -82,8 +82,13 @@ describe('typing in a long Bots chat', () => {
       act(() => props.onChange({ target: { value, selectionStart: value.length } }))
     }
     expect(box.value).toBe('hello')
-    expect(localStorage.getItem('hb-chat-draft:p1:c1') ?? JSON.stringify(localStorage)).toContain('hello')
+    expect(localStorage.getItem('hb-chat-draft:p1:c1')).toBeNull()
     expect(clock).not.toHaveBeenCalled()
+    const props = (box as unknown as Record<string, { onBlur?: () => void }>)[
+      Object.keys(box).find((k) => k.startsWith('__reactProps'))!
+    ]!
+    act(() => props.onBlur?.())
+    expect(localStorage.getItem('hb-chat-draft:p1:c1')).toBe('hello')
     clock.mockRestore()
     session.mockRestore()
   })

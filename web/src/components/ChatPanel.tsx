@@ -36,6 +36,7 @@ import { formatFsAccessError } from '../lib/fsAccessError'
 import { AccessibleDialog } from './AccessibleDialog'
 import { BrowserDock } from './BrowserDock'
 import { ChatMarkdown, copyText } from './ChatMarkdown'
+import { ChatComposerField, type ChatComposerHandle } from './ChatComposerField'
 import { ConsoleIcon } from './ConsoleIcon'
 import { clearLocalChats, loadLocalChatsForImport } from '../lib/chatTabs'
 import type {
@@ -1117,6 +1118,8 @@ export function ChatPanel({
   const [atMention, setAtMention] = useState<{ start: number; query: string } | null>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const composerRef = useRef<ChatComposerHandle>(null)
+  const [composerHasText, setComposerHasText] = useState(false)
   const MAX_DRAFT_IMAGES = 4
   const MAX_DRAFT_IMAGE_BYTES = 4 * 1024 * 1024
   const [error, setError] = useState('')
@@ -1405,16 +1408,29 @@ export function ChatPanel({
 
   function persistComposer(text: string) {
     inputRef.current = text
-    const pid = draftChatRef.current.projectId || project?.id || ''
     const cid = draftChatRef.current.chatId || ''
     if (!cid) typedWhileUnbound.current = true
+  }
+
+  function flushComposerDraft() {
+    const pid = draftChatRef.current.projectId || project?.id || ''
+    const cid = draftChatRef.current.chatId || ''
+    const text = inputRef.current
     if (pid && cid) writeChatDraft(pid, cid, text)
     else if (pid) writeChatDraftScratch(pid, text)
+  }
+
+  function noteComposerText(text: string) {
+    persistComposer(text)
+    const has = !!text.trim()
+    setComposerHasText((prev) => (prev === has ? prev : has))
   }
 
   function setComposerText(text: string) {
     persistComposer(text)
     setInput(text)
+    setComposerHasText(!!text.trim())
+    composerRef.current?.setText(text)
   }
 
   function reportAgentIssue(message: string, level: 'error' | 'warn' = 'error') {
@@ -1502,6 +1518,7 @@ export function ChatPanel({
     if (scratch) writeChatDraftScratch(pid, '')
     inputRef.current = next
     setInput(next)
+    setComposerHasText(!!next.trim())
   }, [project?.id, activeId])
 
   useEffect(() => {
@@ -2480,6 +2497,7 @@ export function ChatPanel({
           } else if (msg.type === 'shell-delta') {
             const chunk = String(msg.text || '')
             if (msg.sudoPrompt || /\[sudo\]\s+password/i.test(chunk)) {
+              setInput(composerRef.current?.getText() ?? inputRef.current)
               setSudoOpen(true)
               const cleaned = chunk.replace(/\r/g, '')
               const forMatch = cleaned.match(/\[sudo\]\s+password for:\s*(.+)/i)
@@ -2497,6 +2515,7 @@ export function ChatPanel({
               pushRunLog(`shell · ${chunk.trim().slice(0, 80)}`)
             }
           } else if (msg.type === 'sudo-request') {
+            setInput(composerRef.current?.getText() ?? inputRef.current)
             setSudoOpen(true)
             setSudoId(String(msg.id || ''))
             setSudoCommand(String(msg.command || msg.detail || '').trim())
@@ -3080,7 +3099,12 @@ export function ChatPanel({
   }
 
   function syncAtMention(value: string, caret: number) {
-    setAtMention(detectAtMention(value, caret))
+    const next = detectAtMention(value, caret)
+    setAtMention((prev) => {
+      if (!prev && !next) return prev
+      if (prev && next && prev.start === next.start && prev.query === next.query) return prev
+      return next
+    })
   }
 
   function addContextPath(pick: AtPick) {
@@ -3093,13 +3117,14 @@ export function ChatPanel({
       return [...prev, pick.path]
     })
     if (atMention) {
-      const before = input.slice(0, atMention.start)
-      const after = input.slice(atMention.start + 1 + atMention.query.length)
+      const current = composerRef.current?.getText() ?? inputRef.current
+      const before = current.slice(0, atMention.start)
+      const after = current.slice(atMention.start + 1 + atMention.query.length)
       const next = `${before}${after.replace(/^\s/, '')}`
       setComposerText(next)
       const caret = before.length
       requestAnimationFrame(() => {
-        const ta = textareaRef.current
+        const ta = composerRef.current?.textarea() ?? textareaRef.current
         if (ta) {
           ta.focus()
           ta.setSelectionRange(caret, caret)
@@ -3114,10 +3139,11 @@ export function ChatPanel({
   }
 
   function insertAtMention() {
-    const ta = textareaRef.current
-    const start = ta?.selectionStart ?? input.length
+    const ta = composerRef.current?.textarea() ?? textareaRef.current
+    const current = composerRef.current?.getText() ?? inputRef.current
+    const start = ta?.selectionStart ?? current.length
     const end = ta?.selectionEnd ?? start
-    const next = `${input.slice(0, start)}@${input.slice(end)}`
+    const next = `${current.slice(0, start)}@${current.slice(end)}`
     setComposerText(next)
     const caret = start + 1
     setAtMention({ start, query: '' })
@@ -3134,7 +3160,7 @@ export function ChatPanel({
     e?.preventDefault()
     // When sudo is open, the composer is a secure password field — never send as LLM text.
     if (sudoOpen && !opts?.replaceLastUser) {
-      const pw = (opts?.prompt ?? input).trim()
+      const pw = (opts?.prompt ?? composerRef.current?.getText() ?? inputRef.current).trim()
       if (!pw) return
       setSudoPassword(pw)
       setComposerText('')
@@ -3170,7 +3196,7 @@ export function ChatPanel({
     }
     const images = draftImages
     const contextPaths = draftContext
-    let prompt = (opts?.prompt ?? input).trim()
+    let prompt = (opts?.prompt ?? composerRef.current?.getText() ?? inputRef.current).trim()
     if (!prompt && images.length) {
       prompt =
         images.length === 1
@@ -4637,7 +4663,10 @@ export function ChatPanel({
             type="button"
             className="hb-chat-status-action"
             title="Enter sudo password for agent shell"
-            onClick={() => setSudoOpen(true)}
+            onClick={() => {
+              setInput(composerRef.current?.getText() ?? inputRef.current)
+              setSudoOpen(true)
+            }}
           >
             Sudo…
           </button>
@@ -5136,47 +5165,17 @@ export function ChatPanel({
               onClose={() => setAtMention(null)}
             />
           )}
-          {sudoOpen ? (
-            <input
-              type="password"
-              value={input}
-              onChange={(e) => setComposerText(e.target.value)}
-              placeholder={
-                sudoHasVault ? 'Or enter a different sudo password…' : 'sudo password — Send uses it once'
-              }
-              className="hb-chat-textarea w-full outline-none focus:border-accent border-amber/50"
-              enterKeyHint="send"
-              autoComplete="current-password"
-              autoFocus
-              onFocus={() => {
-                window.scrollTo(0, 0)
-                requestAnimationFrame(() => window.scrollTo(0, 0))
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  send(e)
-                }
-              }}
-            />
-          ) : (
-            <textarea
-              ref={textareaRef}
-              aria-label="Message"
-              value={input}
-              onChange={(e) => {
-                const v = e.target.value
-                setComposerText(v)
-                if (editingLast && !v.trim()) setEditingLast(false)
-                syncAtMention(v, e.target.selectionStart ?? v.length)
-              }}
-              onSelect={(e) => {
-                const t = e.currentTarget
-                syncAtMention(t.value, t.selectionStart ?? t.value.length)
-              }}
-              rows={1}
-              placeholder={
-                listening || (isAgent && voiceMode)
+          <ChatComposerField
+            ref={composerRef}
+            seed={input}
+            seedKey={`${project?.id || ''}:${activeId || ''}:${sudoOpen ? 'sudo' : 'msg'}`}
+            sudo={sudoOpen}
+            placeholder={
+              sudoOpen
+                ? sudoHasVault
+                  ? 'Or enter a different sudo password…'
+                  : 'sudo password — Send uses it once'
+                : listening || (isAgent && voiceMode)
                   ? 'Listening…'
                   : streaming
                     ? 'Follow-up…'
@@ -5185,50 +5184,36 @@ export function ChatPanel({
                       : draftImages.length || draftContext.length
                         ? 'Add a note…'
                         : 'Message…'
-              }
-              className={`hb-chat-textarea w-full resize-none outline-none focus:border-accent ${
-                listening || (isAgent && voiceMode) ? 'border-accent/60' : 'border-line'
-              }`}
-              enterKeyHint="send"
-              autoComplete="off"
-              onFocus={() => {
-                window.scrollTo(0, 0)
-                requestAnimationFrame(() => window.scrollTo(0, 0))
-              }}
-              onPaste={(e) => {
-                const files = [...e.clipboardData.items]
-                  .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
-                  .map((it) => it.getAsFile())
-                  .filter((f): f is File => !!f)
-                if (files.length) {
-                  e.preventDefault()
-                  void addDraftFiles(files)
-                }
-              }}
-              onKeyDown={(e) => {
-                if (
-                  atMention &&
-                  (e.key === 'Enter' || e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown')
-                ) {
-                  // AtMentionPicker handles these in capture phase.
-                  return
-                }
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  if (listening) stopListening()
-                  send(e)
-                }
-              }}
-            />
-          )}
+            }
+            className={
+              sudoOpen
+                ? 'hb-chat-textarea w-full outline-none focus:border-accent border-amber/50'
+                : `hb-chat-textarea w-full resize-none outline-none focus:border-accent ${
+                    listening || (isAgent && voiceMode) ? 'border-accent/60' : 'border-line'
+                  }`
+            }
+            onText={noteComposerText}
+            onPersist={flushComposerDraft}
+            onMention={syncAtMention}
+            onEditingCleared={() => setEditingLast(false)}
+            editingLast={editingLast}
+            mentionOpen={!!atMention}
+            onEnter={() => {
+              if (listening) stopListening()
+              send()
+            }}
+            onPasteImages={(files) => {
+              void addDraftFiles(files)
+            }}
+          />
         </div>
         <div className="hb-chat-compose-actions">
           <button
             type="submit"
             disabled={
               sudoOpen
-                ? sudoBusy || !input.trim()
-                : !connected || (!input.trim() && !draftImages.length && !draftContext.length)
+                ? sudoBusy || !composerHasText
+                : !connected || (!composerHasText && !draftImages.length && !draftContext.length)
             }
             className={`hb-chat-send-btn disabled:opacity-40 border-0 ${
               isAgent && voiceMode && !sudoOpen
