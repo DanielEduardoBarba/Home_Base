@@ -4766,6 +4766,13 @@ export function buildHomebaseTools(
   // Claims repair is the one MCP-only write: it quarantines a damaged tail and does not delete those bytes.
   const factoryBot = surface === "cursor" && isSeatmateProjectId(projectId);
   const factoryWrite = surface === "mcp" || (factoryBot && !readonly);
+  const factoryActor = async () => {
+    if (!factoryBot) return undefined;
+    const { findBotByProjectId } = await import("./bots");
+    const bot = findBotByProjectId(projectId);
+    if (!bot) throw new Error("bot not found");
+    return { type: "bot" as const, id: bot.id, label: bot.name };
+  };
   if (surface === "mcp" || factoryBot) {
     tools.homebase_factory_floor_list = {
       description:
@@ -4794,84 +4801,81 @@ export function buildHomebaseTools(
         return json(factoryFloorGetPayload(String(args.floorId || args.id || "")));
       },
     };
-    const factoryActor = async () => {
-      if (!factoryBot) return undefined;
-      const { findBotByProjectId } = await import("./bots");
-      const bot = findBotByProjectId(projectId);
-      if (!bot) throw new Error("bot not found");
-      return { type: "bot" as const, id: bot.id, label: bot.name };
-    };
     if (factoryWrite) {
-    tools.homebase_factory_floor_create = {
-      description:
-        "Create a Factory Floor for a registered project (projectId, title, brief). " +
-        "Same create path as the Floor UI. Refuses unknown projects and duplicates. " +
-        "Dan gates stay open — this does not approve brief/spec/plan.",
-      parameters: {
-        type: "object",
-        properties: {
-          projectId: { type: "string" },
-          title: { type: "string" },
-          brief: { type: "string" },
+      tools.homebase_factory_floor_create = {
+        description:
+          "Create a Factory Floor for a registered project (projectId, title, brief). " +
+          "Same create path as the Floor UI. Refuses unknown projects and duplicates. " +
+          "Dan gates stay open — this does not approve brief/spec/plan.",
+        parameters: {
+          type: "object",
+          properties: {
+            projectId: { type: "string" },
+            title: { type: "string" },
+            brief: { type: "string" },
+          },
+          required: ["projectId", "title", "brief"],
         },
-        required: ["projectId", "title", "brief"],
-      },
-      execute: async (args) => {
-        const { factoryFloorCreatePayload } = await import("./factory/tools");
-        return json(
-          factoryFloorCreatePayload({
-            projectId: String(args.projectId || ""),
-            title: String(args.title || ""),
-            brief: String(args.brief || ""),
-            actor: await factoryActor(),
-          }),
-        );
-      },
-    };
-    tools.homebase_factory_floor_start = {
-      description:
-        "Start a Factory Floor: launches a Cursor job with git writes off and a pinned feature branch. " +
-        "Refuses when usage is UNKNOWN or at/above Dan's usage pause line (Settings default 40%) — returns waiting_on_dan " +
-        "unless Dan set a per-Floor usage override in the web UI. " +
-        "Same start path as the Floor UI. Does not approve Dan gates or set usage overrides.",
-      parameters: {
-        type: "object",
-        properties: { floorId: { type: "string" } },
-        required: ["floorId"],
-      },
-      execute: async (args) => {
-        // Intentionally ignore any override / approve / bypass args — UI only.
-        const toolsMod = await import("./factory/tools");
-        const actor = await factoryActor();
-        if (actor) return json(await toolsMod.factoryFloorRunPayload(String(args.floorId || ""), actor));
-        return json(await toolsMod.factoryFloorStartPayload(String(args.floorId || "")));
-      },
-    };
-    tools.homebase_factory_floor_advance = {
-      description:
-        "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +
-        "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +
-        "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI.",
-      parameters: {
-        type: "object",
-        properties: {
-          floorId: { type: "string" },
-          toStage: { type: "string" },
+        execute: async (args) => {
+          const { factoryFloorCreatePayload } = await import("./factory/tools");
+          return json(
+            factoryFloorCreatePayload({
+              projectId: String(args.projectId || ""),
+              title: String(args.title || ""),
+              brief: String(args.brief || ""),
+              actor: await factoryActor(),
+            }),
+          );
         },
-        required: ["floorId"],
-      },
-      execute: async (args) => {
-        const { factoryFloorAdvancePayload } = await import("./factory/tools");
-        const advanceActor = await factoryActor();
-        // Intentionally no approve / bypass / autoApprove params.
-        return json(
-          factoryFloorAdvancePayload(String(args.floorId || ""), {
-            ...(args.toStage != null ? { toStage: String(args.toStage) } : {}),
-            ...(advanceActor ? { actor: advanceActor } : {}),
-          }),
-        );
-      },
-    };
+      };
+      tools.homebase_factory_floor_start = {
+        description: factoryBot
+          ? "Press Start or Retry on a Factory Floor, like the Floor page button. " +
+            "A step a bot starts runs once and stops. When that step has finished, this refuses: " +
+            "only Dan continues the Floor. It never approves a brief, spec or plan, records a sign-off, " +
+            "or raises the usage limit. Each step uses Cursor usage."
+          : "Start a Factory Floor: launches a Cursor job with git writes off and a pinned feature branch. " +
+            "Refuses when usage is UNKNOWN or at/above Dan's usage pause line (Settings default 40%) — returns waiting_on_dan " +
+            "unless Dan set a per-Floor usage override in the web UI. " +
+            "Same start path as the Floor UI. Does not approve Dan gates or set usage overrides.",
+        parameters: {
+          type: "object",
+          properties: { floorId: { type: "string" } },
+          required: ["floorId"],
+        },
+        execute: async (args) => {
+          // Intentionally ignore any override / approve / bypass args — UI only.
+          const toolsMod = await import("./factory/tools");
+          const actor = await factoryActor();
+          if (actor) return json(await toolsMod.factoryFloorRunPayload(String(args.floorId || ""), actor));
+          return json(await toolsMod.factoryFloorStartPayload(String(args.floorId || "")));
+        },
+      };
+      tools.homebase_factory_floor_advance = {
+        description:
+          "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +
+          "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +
+          "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI.",
+        parameters: {
+          type: "object",
+          properties: {
+            floorId: { type: "string" },
+            toStage: { type: "string" },
+          },
+          required: ["floorId"],
+        },
+        execute: async (args) => {
+          const { factoryFloorAdvancePayload } = await import("./factory/tools");
+          const advanceActor = await factoryActor();
+          // Intentionally no approve / bypass / autoApprove params.
+          return json(
+            factoryFloorAdvancePayload(String(args.floorId || ""), {
+              ...(args.toStage != null ? { toStage: String(args.toStage) } : {}),
+              ...(advanceActor ? { actor: advanceActor } : {}),
+            }),
+          );
+        },
+      };
     }
     tools.homebase_factory_ledger_read = {
       description:
@@ -4927,38 +4931,34 @@ export function buildHomebaseTools(
         );
       },
     };
-    if (surface === "mcp") tools.homebase_factory_claims_repair = {
-      description:
-        "Repair a damaged Factory claims ledger. Keeps the longest valid prefix of rows, moves the bad tail into a side file next to the ledger, and checks the chain again. Does not delete those bytes. Admin only, same operator gate as the other Factory tools.",
-      parameters: {
-        type: "object",
-        properties: { floorId: { type: "string" } },
-        required: ["floorId"],
-      },
-      execute: async (args) => {
-        const { repairFloorClaimsLedger } = await import("./factory_proving");
-        const { getMcpRequestContext } = await import("./mcp_context");
-        const ctx = getMcpRequestContext();
-        const id = String(ctx?.actorId || "").trim() || "mcp-admin";
-        return json(
-          repairFloorClaimsLedger({
-            floorId: String(args.floorId || ""),
-            actor: { type: "human", id },
-          }),
-        );
-      },
-    };
+    if (surface === "mcp") {
+      tools.homebase_factory_claims_repair = {
+        description:
+          "Repair a damaged Factory claims ledger. Keeps the longest valid prefix of rows, moves the bad tail into a side file next to the ledger, and checks the chain again. Does not delete those bytes. Admin only, same operator gate as the other Factory tools.",
+        parameters: {
+          type: "object",
+          properties: { floorId: { type: "string" } },
+          required: ["floorId"],
+        },
+        execute: async (args) => {
+          const { repairFloorClaimsLedger } = await import("./factory_proving");
+          const { getMcpRequestContext } = await import("./mcp_context");
+          const ctx = getMcpRequestContext();
+          const id = String(ctx?.actorId || "").trim() || "mcp-admin";
+          return json(
+            repairFloorClaimsLedger({
+              floorId: String(args.floorId || ""),
+              actor: { type: "human", id },
+            }),
+          );
+        },
+      };
+    }
   }
 
   // Home Base bots: the rest of the Floor page actions, recorded as that bot.
   // Approving a gate, sign-offs, the usage override, settings and archive stay human-only.
   if (surface === "cursor" && isSeatmateProjectId(projectId)) {
-    const botActor = async () => {
-      const { findBotByProjectId } = await import("./bots");
-      const bot = findBotByProjectId(projectId);
-      if (!bot) throw new Error("bot not found");
-      return { type: "bot" as const, id: bot.id, label: bot.name };
-    };
     const floorArg = {
       type: "object",
       properties: { floorId: { type: "string" } },
@@ -4988,7 +4988,7 @@ export function buildHomebaseTools(
             await factoryFloorWorkspacePayload(
               String(args.floorId || ""),
               String(args.projectId || ""),
-              await botActor(),
+              (await factoryActor())!,
             ),
           );
         },
@@ -4999,7 +4999,7 @@ export function buildHomebaseTools(
         parameters: floorArg,
         execute: async (args) => {
           const { factoryFloorPausePayload } = await import("./factory/tools");
-          return json(await factoryFloorPausePayload(String(args.floorId || ""), await botActor()));
+          return json(await factoryFloorPausePayload(String(args.floorId || ""), (await factoryActor())!));
         },
       };
       tools.homebase_factory_floor_resume = {
@@ -5007,7 +5007,7 @@ export function buildHomebaseTools(
         parameters: floorArg,
         execute: async (args) => {
           const { factoryFloorResumePayload } = await import("./factory/tools");
-          return json(await factoryFloorResumePayload(String(args.floorId || ""), await botActor()));
+          return json(await factoryFloorResumePayload(String(args.floorId || ""), (await factoryActor())!));
         },
       };
     }

@@ -13,9 +13,11 @@ import {
   MCP_ACTOR,
   startFactoryFloor,
 } from "./lifecycle";
+import { getCursorJob } from "../cursor_jobs";
 import { driveFloor, floorWork, setFloorWorkspace, startFloorStep } from "./driver";
 import { pauseFloor, resumeFloor, type Actor } from "./floors";
 import { getProgress } from "./progress";
+import { latestStageRun, reviewProblem } from "./review_verdict";
 
 export function factoryFloorListPayload(opts?: { includeArchived?: boolean }) {
   const floors = listFloors({ includeArchived: opts?.includeArchived === true }).map((floor) => {
@@ -143,9 +145,27 @@ function requireActiveFloor(floorId: string) {
   return floor;
 }
 
-/** Start, Retry or Continue, whichever the Floor page would offer. */
+/**
+ * Start or Retry, whichever the Floor page would offer. A bot does not get
+ * Continue: once its step has finished, only Dan carries the Floor on.
+ */
 export async function factoryFloorRunPayload(floorId: string, actor: Actor) {
-  const result = await startFloorStep(String(floorId || ""), actor);
+  const id = String(floorId || "");
+  const before = getFloor(id);
+  const run = before && before.status === "active" && !before.paused ? latestStageRun(before) : null;
+  if (
+    actor.type !== "human" &&
+    run &&
+    getCursorJob(run.jobId)?.status === "done" &&
+    before &&
+    !reviewProblem(before)
+  ) {
+    throw new HttpError(
+      409,
+      "This step is finished. A bot does not carry the Floor on; Dan continues it.",
+    );
+  }
+  const result = await startFloorStep(id, actor);
   const floor = requireActiveFloor(floorId);
   return { ...result, paused: Boolean(floor.paused), needsYou: (await factoryFloorViewPayload(floor.id)).needsYou };
 }

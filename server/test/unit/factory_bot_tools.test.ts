@@ -177,6 +177,11 @@ describe("Factory tools for Home Base bots", () => {
     expect(view.pendingGates).toBeDefined();
     await Bun.sleep(200);
     expect(listCursorJobs(50).length).toBe(1);
+    const stageAfter = getFloor(floorId)!.stage;
+    // A second bot Start must not carry the finished step on to the next stage.
+    await expect(call("homebase_factory_floor_start", { floorId })).rejects.toThrow(/does not carry the Floor on/);
+    expect(getFloor(floorId)!.stage).toBe(stageAfter);
+    expect(listCursorJobs(50).length).toBe(1);
     const advanced = await call("homebase_factory_floor_advance", { floorId, toStage: "spec1" });
     expect(["refused", "waiting_on_dan"]).toContain(String(advanced.status));
     expect(getFloor(floorId)!.stage).not.toBe("spec1");
