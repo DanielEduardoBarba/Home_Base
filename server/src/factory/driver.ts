@@ -207,7 +207,7 @@ export function setFloorWorkspace(idOrSlug: string, projectId: string, actor: Ac
     evidenceNote: `Builds in project ${id}`,
     stage: floor.stage,
     data: { action: "workspace", projectId: id },
-    source: "human",
+    source: actor.type === "bot" ? "bot" : "human",
   });
   return _replaceFloorRecord({
     ...floor,

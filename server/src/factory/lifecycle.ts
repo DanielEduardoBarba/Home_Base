@@ -102,7 +102,7 @@ function featureBranchFor(floor: Floor): string {
   return branch;
 }
 
-function hasDanSignoff(floorId: string, gate: DanGate): boolean {
+export function hasDanSignoff(floorId: string, gate: DanGate): boolean {
   for (const e of readEntries(floorId)) {
     if (e.kind !== "signoff") continue;
     const role = String((e.data as { role?: string } | undefined)?.role || "");

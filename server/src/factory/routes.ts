@@ -191,7 +191,7 @@ function floorTeam(floorId: string) {
   }));
 }
 
-async function floorView(floor: Floor) {
+export async function floorView(floor: Floor) {
   const progress = getProgress(floor.id);
   const ledgerIntegrity = verifyChain(floor.id);
   const openEscalation = readEntries(floor.id).some((e) => e.kind === "escalation");

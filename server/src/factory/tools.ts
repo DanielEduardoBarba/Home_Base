@@ -10,10 +10,16 @@ import { readEntries, verifyChain } from "./ledger";
 import {
   advanceFactoryFloor,
   createFactoryFloor,
+  danGateForStage,
+  hasDanSignoff,
   MCP_ACTOR,
   startFactoryFloor,
 } from "./lifecycle";
+import { getCursorJob } from "../cursor_jobs";
+import { driveFloor, floorWork, setFloorWorkspace, startFloorStep } from "./driver";
+import { pauseFloor, resumeFloor, type Actor } from "./floors";
 import { getProgress } from "./progress";
+import { latestStageRun, reviewProblem } from "./review_verdict";
 
 export function factoryFloorListPayload(opts?: { includeArchived?: boolean }) {
   const floors = listFloors({ includeArchived: opts?.includeArchived === true }).map((floor) => {
@@ -95,30 +101,139 @@ export function factoryFloorCreatePayload(input: {
   projectId: string;
   title: string;
   brief: string;
+  actor?: Actor;
 }) {
   const floor = createFactoryFloor({
     projectId: String(input.projectId || ""),
     title: String(input.title || ""),
     brief: String(input.brief || ""),
-    actor: MCP_ACTOR,
+    actor: input.actor ?? MCP_ACTOR,
   });
   return {
     floor,
+    work: floorWork(floor),
     manager: listFloorBots(floor.id).find((b) => b.factoryRole === "floor_manager") ?? null,
   };
+}
+
+/** What the Floor page shows: state, work, what is waiting on a human, and spend. */
+export async function factoryFloorViewPayload(floorId: string) {
+  const floor = getFloor(String(floorId || ""));
+  if (!floor) throw new HttpError(404, "floor not found");
+  const { floorView } = await import("./routes");
+  return floorView(floor);
 }
 
 export async function factoryFloorStartPayload(floorId: string) {
   return startFactoryFloor({ floorId: String(floorId || ""), actor: MCP_ACTOR });
 }
 
+const BOT_CARRY_ON =
+  "This step is finished. A bot does not carry the Floor on; Dan continues it.";
+const BOT_SKIP =
+  "This step has not finished. A bot does not skip it; start the step first.";
+
+/**
+ * A finished step with no gate or sign-off waiting is ready to leave. A bot
+ * Start is already refused then; Advance and Resume must not carry it on either.
+ */
+function finishedStepReadyToLeave(floorId: string): boolean {
+  const floor = getFloor(String(floorId || ""));
+  if (!floor || floor.status !== "active") return false;
+  const run = latestStageRun(floor);
+  if (!run || getCursorJob(run.jobId)?.status !== "done" || reviewProblem(floor)) return false;
+  return floorWork(floor).state === "ready";
+}
+
+function refuseBotCarryOn(floorId: string, actor: Actor | undefined) {
+  if (!actor || actor.type === "human") return;
+  if (finishedStepReadyToLeave(floorId)) throw new HttpError(409, BOT_CARRY_ON);
+}
+
+/** A Dan gate still waiting is not a skip: Advance stays waiting_on_dan. */
+function danGateWaiting(floor: NonNullable<ReturnType<typeof getFloor>>): boolean {
+  const gate = danGateForStage(floor.stage);
+  if (!gate) return false;
+  return !hasDanSignoff(floor.id, gate);
+}
+
+function stageHasFinishedRun(floorId: string): boolean {
+  const floor = getFloor(String(floorId || ""));
+  if (!floor) return false;
+  const run = latestStageRun(floor);
+  return Boolean(run && getCursorJob(run.jobId)?.status === "done");
+}
+
+function refuseBotSkip(floorId: string, actor: Actor | undefined) {
+  if (!actor || actor.type === "human") return;
+  const floor = getFloor(String(floorId || ""));
+  if (!floor || floor.status !== "active" || floor.paused) return;
+  if (danGateWaiting(floor)) return;
+  if (!stageHasFinishedRun(floorId)) throw new HttpError(409, BOT_SKIP);
+}
+
 export function factoryFloorAdvancePayload(
   floorId: string,
-  opts?: { toStage?: string },
+  opts?: { toStage?: string; actor?: Actor },
 ) {
+  const floor = getFloor(String(floorId || ""));
+  // Paused Floors still refuse advance as paused, same as the Floor page.
+  if (floor && !floor.paused) {
+    refuseBotCarryOn(floorId, opts?.actor);
+    refuseBotSkip(floorId, opts?.actor);
+  }
   return advanceFactoryFloor({
     floorId: String(floorId || ""),
-    actor: MCP_ACTOR,
+    actor: opts?.actor ?? MCP_ACTOR,
     ...(opts?.toStage ? { toStage: opts.toStage as never } : {}),
   });
+}
+
+// Same functions as the Floor page buttons, for Home Base bots.
+
+function requireActiveFloor(floorId: string) {
+  const floor = getFloor(String(floorId || ""));
+  if (!floor) throw new HttpError(404, "floor not found");
+  return floor;
+}
+
+/**
+ * Start or Retry, whichever the Floor page would offer. A bot does not get
+ * Continue: once its step has finished, only Dan carries the Floor on.
+ */
+export async function factoryFloorRunPayload(floorId: string, actor: Actor) {
+  const id = String(floorId || "");
+  const before = getFloor(id);
+  const run = before && before.status === "active" && !before.paused ? latestStageRun(before) : null;
+  if (
+    actor.type !== "human" &&
+    run &&
+    getCursorJob(run.jobId)?.status === "done" &&
+    before &&
+    !reviewProblem(before)
+  ) {
+    throw new HttpError(409, BOT_CARRY_ON);
+  }
+  const result = await startFloorStep(id, actor);
+  const floor = requireActiveFloor(floorId);
+  return { ...result, paused: Boolean(floor.paused), needsYou: (await factoryFloorViewPayload(floor.id)).needsYou };
+}
+
+export async function factoryFloorWorkspacePayload(floorId: string, projectId: string, actor: Actor) {
+  const floor = setFloorWorkspace(String(floorId || ""), String(projectId || ""), actor);
+  return { floor, work: floorWork(floor) };
+}
+
+export async function factoryFloorPausePayload(floorId: string, actor: Actor) {
+  const floor = pauseFloor(String(floorId || ""), actor);
+  return { floor, paused: true, work: floorWork(floor) };
+}
+
+export async function factoryFloorResumePayload(floorId: string, actor: Actor) {
+  // Refuse before unpausing, so a finished step stays where Pause left it.
+  refuseBotCarryOn(floorId, actor);
+  const floor = resumeFloor(String(floorId || ""), actor);
+  await driveFloor(floor.id, "resume", actor);
+  const now = requireActiveFloor(floor.id);
+  return { floor: now, paused: false, work: floorWork(now) };
 }
