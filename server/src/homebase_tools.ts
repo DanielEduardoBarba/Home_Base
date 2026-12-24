@@ -4764,7 +4764,10 @@ export function buildHomebaseTools(
 
   // Operator MCP, and Home Base bots (seatmates). Reads call the Factory store.
   // Claims repair is the one MCP-only write: it quarantines a damaged tail and does not delete those bytes.
-  const factoryBot = surface === "cursor" && isSeatmateProjectId(projectId);
+  // Regular Home Base bots run Floors. A Floor's own bots (manager, auditor, or
+  // any bot tied to a Floor) do not get these tools at all.
+  const factoryBot =
+    surface === "cursor" && isSeatmateProjectId(projectId) && !isFloorTiedBot(projectId);
   const factoryWrite = surface === "mcp" || (factoryBot && !readonly);
   const factoryActor = async () => {
     if (!factoryBot) return undefined;
@@ -4830,10 +4833,11 @@ export function buildHomebaseTools(
       };
       tools.homebase_factory_floor_start = {
         description: factoryBot
-          ? "Press Start or Retry on a Factory Floor, like the Floor page button. " +
-            "A step a bot starts runs once and stops. When that step has finished, this refuses: " +
-            "only Dan continues the Floor. It never approves a brief, spec or plan, records a sign-off, " +
-            "or raises the usage limit. Each step uses Cursor usage."
+          ? "Press Start, Retry or Continue on a Factory Floor, like the Floor page button. " +
+            "A step a bot starts runs once and stops. Start and Retry run the current step. " +
+            "Continue does not: when that step has finished, this refuses, and only Dan carries the Floor on. " +
+            "It never approves a brief, spec or plan, records a sign-off, or raises the usage limit. " +
+            "Each step uses Cursor usage."
           : "Start a Factory Floor: launches a Cursor job with git writes off and a pinned feature branch. " +
             "Refuses when usage is UNKNOWN or at/above Dan's usage pause line (Settings default 40%) — returns waiting_on_dan " +
             "unless Dan set a per-Floor usage override in the web UI. " +
@@ -4958,7 +4962,7 @@ export function buildHomebaseTools(
 
   // Home Base bots: the rest of the Floor page actions, recorded as that bot.
   // Approving a gate, sign-offs, the usage override, settings and archive stay human-only.
-  if (surface === "cursor" && isSeatmateProjectId(projectId)) {
+  if (factoryBot) {
     const floorArg = {
       type: "object",
       properties: { floorId: { type: "string" } },
@@ -5019,6 +5023,18 @@ export function buildHomebaseTools(
 /** Avoid importing bots.ts here (circular with cursor); hb-bot-* ids are authoritative. */
 function isSeatmateProjectId(projectId: string): boolean {
   return String(projectId || "").trim().startsWith("hb-bot-");
+}
+
+/** A Floor manager, auditor, or any bot created for a Floor. */
+function isFloorTiedBot(projectId: string): boolean {
+  try {
+    const { findBotByProjectId } = require("./bots") as typeof import("./bots");
+    const bot = findBotByProjectId(projectId);
+    if (!bot) return false;
+    return Boolean(String(bot.factoryFloorId || "").trim()) || Boolean(String(bot.factoryRole || "").trim());
+  } catch {
+    return false;
+  }
 }
 
 export function listHomebaseToolNames(

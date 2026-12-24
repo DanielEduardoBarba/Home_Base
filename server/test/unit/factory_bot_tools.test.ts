@@ -15,7 +15,9 @@ import { _resetCursorJobsForTests, _setCursorJobDepsForTests, listCursorJobs } f
 import * as cursorSpending from "../../src/cursor_spending";
 import { mapCursorSpending } from "../../src/cursor_spending";
 import { _resetFactoryDriverForTests, floorWork } from "../../src/factory/driver";
+import { getFloorAuditor, listFloorBots } from "../../src/factory/bots";
 import { _resetFloorsForTests, getFloor } from "../../src/factory/floors";
+import { createFactoryFloor } from "../../src/factory/lifecycle";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { _resetLedgerForTests, readEntries } from "../../src/factory/ledger";
 import { _resetProgressForTests } from "../../src/factory/progress";
@@ -137,6 +139,24 @@ describe("Factory tools for Home Base bots", () => {
 
     const project = buildHomebaseTools("some-project", false, {}, "cursor");
     expect(Object.keys(project).some((n) => n.startsWith("homebase_factory_"))).toBe(false);
+  });
+
+  test("a Floor's own bots get no Factory write tools", async () => {
+    const project = makeProject();
+    const floor = createFactoryFloor({
+      projectId: project.id,
+      title: `Floor bots ${++seq}`,
+      brief: "A tiny app",
+      actor: { type: "human", id: "dan" },
+    });
+    const auditor = getFloorAuditor(floor.id);
+    const floorBots = [...listFloorBots(floor.id), ...(auditor ? [auditor] : [])];
+    expect(floorBots.some((b) => b.factoryRole === "floor_manager")).toBe(true);
+    expect(auditor).toBeTruthy();
+    for (const bot of floorBots) {
+      const tools = buildHomebaseTools(bot.projectId, false, {}, "cursor");
+      for (const name of WRITES) expect(tools[name], `${bot.factoryRole} ${name}`).toBeUndefined();
+    }
   });
 
   test("MCP keeps its own Factory tools and gains none of the bot ones", () => {
