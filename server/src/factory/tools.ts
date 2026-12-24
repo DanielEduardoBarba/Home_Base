@@ -126,10 +126,33 @@ export async function factoryFloorStartPayload(floorId: string) {
   return startFactoryFloor({ floorId: String(floorId || ""), actor: MCP_ACTOR });
 }
 
+const BOT_CARRY_ON =
+  "This step is finished. A bot does not carry the Floor on; Dan continues it.";
+
+/**
+ * A finished step with no gate or sign-off waiting is ready to leave. A bot
+ * Start is already refused then; Advance and Resume must not carry it on either.
+ */
+function finishedStepReadyToLeave(floorId: string): boolean {
+  const floor = getFloor(String(floorId || ""));
+  if (!floor || floor.status !== "active") return false;
+  const run = latestStageRun(floor);
+  if (!run || getCursorJob(run.jobId)?.status !== "done" || reviewProblem(floor)) return false;
+  return floorWork(floor).state === "ready";
+}
+
+function refuseBotCarryOn(floorId: string, actor: Actor | undefined) {
+  if (!actor || actor.type === "human") return;
+  if (finishedStepReadyToLeave(floorId)) throw new HttpError(409, BOT_CARRY_ON);
+}
+
 export function factoryFloorAdvancePayload(
   floorId: string,
   opts?: { toStage?: string; actor?: Actor },
 ) {
+  const floor = getFloor(String(floorId || ""));
+  // Paused Floors still refuse advance as paused, same as the Floor page.
+  if (floor && !floor.paused) refuseBotCarryOn(floorId, opts?.actor);
   return advanceFactoryFloor({
     floorId: String(floorId || ""),
     actor: opts?.actor ?? MCP_ACTOR,
@@ -160,10 +183,7 @@ export async function factoryFloorRunPayload(floorId: string, actor: Actor) {
     before &&
     !reviewProblem(before)
   ) {
-    throw new HttpError(
-      409,
-      "This step is finished. A bot does not carry the Floor on; Dan continues it.",
-    );
+    throw new HttpError(409, BOT_CARRY_ON);
   }
   const result = await startFloorStep(id, actor);
   const floor = requireActiveFloor(floorId);
@@ -181,6 +201,8 @@ export async function factoryFloorPausePayload(floorId: string, actor: Actor) {
 }
 
 export async function factoryFloorResumePayload(floorId: string, actor: Actor) {
+  // Refuse before unpausing, so a finished step stays where Pause left it.
+  refuseBotCarryOn(floorId, actor);
   const floor = resumeFloor(String(floorId || ""), actor);
   await driveFloor(floor.id, "resume", actor);
   const now = requireActiveFloor(floor.id);

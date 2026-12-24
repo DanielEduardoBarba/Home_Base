@@ -4856,10 +4856,15 @@ export function buildHomebaseTools(
         },
       };
       tools.homebase_factory_floor_advance = {
-        description:
-          "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +
-          "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +
-          "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI.",
+        description: factoryBot
+          ? "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +
+            "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +
+            "When the current step has finished and nothing is waiting on Dan, this refuses: " +
+            "a bot does not carry the Floor on; Dan continues it. " +
+            "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI."
+          : "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +
+            "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +
+            "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI.",
         parameters: {
           type: "object",
           properties: {
@@ -5007,7 +5012,9 @@ export function buildHomebaseTools(
         },
       };
       tools.homebase_factory_floor_resume = {
-        description: "Resume a paused Factory Floor. It carries on from where it stopped.",
+        description:
+          "Resume a paused Factory Floor. If the current step already finished and Resume would start the next stage, " +
+          "this refuses: a bot does not carry the Floor on; Dan continues it. Otherwise it carries on from where it stopped.",
         parameters: floorArg,
         execute: async (args) => {
           const { factoryFloorResumePayload } = await import("./factory/tools");

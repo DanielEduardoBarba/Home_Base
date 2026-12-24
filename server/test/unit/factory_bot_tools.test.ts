@@ -17,7 +17,7 @@ import { mapCursorSpending } from "../../src/cursor_spending";
 import { _resetFactoryDriverForTests, floorWork } from "../../src/factory/driver";
 import { getFloorAuditor, listFloorBots } from "../../src/factory/bots";
 import { _resetFloorsForTests, getFloor } from "../../src/factory/floors";
-import { createFactoryFloor } from "../../src/factory/lifecycle";
+import { advanceFactoryFloor, approveDanGate, createFactoryFloor } from "../../src/factory/lifecycle";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { _resetLedgerForTests, readEntries } from "../../src/factory/ledger";
 import { _resetProgressForTests } from "../../src/factory/progress";
@@ -27,6 +27,7 @@ import * as usageStats from "../../src/usage_stats";
 const dirs: string[] = [];
 const spies: Array<{ mockRestore: () => void }> = [];
 let prompts: string[] = [];
+let runError = "";
 let seq = 0;
 
 function makeProject() {
@@ -56,7 +57,7 @@ function stubRuns(projects: Map<string, string>) {
       opts.onStarted?.();
     },
     validateModel: async () => {},
-    lastRunError: () => undefined,
+    lastRunError: () => runError || undefined,
     modelIds: async () => ["composer-2.5"],
   });
 }
@@ -114,6 +115,7 @@ beforeEach(() => {
   _resetFactoryDriverForTests();
   _setFactoryInstanceForTests(false);
   prompts = [];
+  runError = "";
   usageAt(5);
 });
 
@@ -218,6 +220,109 @@ describe("Factory tools for Home Base bots", () => {
       ["pause", "bot", bot.id],
       ["resume", "bot", bot.id],
     ]);
+  }, 30_000);
+
+  test("after a bot-started step finishes with no gate, a bot Advance is refused", async () => {
+    const bot = await createBot({ name: "Advance Bot" });
+    const project = makeProject();
+    stubRuns(new Map([[project.id, project.dir]]));
+    const tools = buildHomebaseTools(bot.projectId, false, {}, "cursor");
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(await tools[name]!.execute(args)) as Record<string, any>;
+
+    const created = await call("homebase_factory_floor_create", {
+      projectId: project.id,
+      title: `Advance floor ${++seq}`,
+      brief: "A tiny app",
+    });
+    const floorId = created.floor.id as string;
+    const dan = { type: "human" as const, id: "dan" };
+    approveDanGate({ floorId, gate: "brief", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    approveDanGate({ floorId, gate: "spec", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+
+    await call("homebase_factory_floor_start", { floorId });
+    await until(() => listCursorJobs(50).length === 1 && floorWork(getFloor(floorId)!).state === "ready");
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+    const jobsAfterStep = listCursorJobs(50).length;
+    expect(jobsAfterStep).toBe(1);
+
+    await expect(call("homebase_factory_floor_advance", { floorId })).rejects.toThrow(/does not carry the Floor on/);
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+    expect(listCursorJobs(50).length).toBe(jobsAfterStep);
+    await Bun.sleep(200);
+    expect(listCursorJobs(50).length).toBe(jobsAfterStep);
+
+    // Dan can still Advance the same finished step.
+    const human = advanceFactoryFloor({ floorId, actor: dan });
+    expect(human.status).toBe("advanced");
+    expect(getFloor(floorId)!.stage).toBe("diamond1");
+  }, 30_000);
+
+  test("after that same finished step, a bot Pause then Resume is refused", async () => {
+    const bot = await createBot({ name: "Resume Bot" });
+    const project = makeProject();
+    stubRuns(new Map([[project.id, project.dir]]));
+    const tools = buildHomebaseTools(bot.projectId, false, {}, "cursor");
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(await tools[name]!.execute(args)) as Record<string, any>;
+
+    const created = await call("homebase_factory_floor_create", {
+      projectId: project.id,
+      title: `Resume floor ${++seq}`,
+      brief: "A tiny app",
+    });
+    const floorId = created.floor.id as string;
+    const dan = { type: "human" as const, id: "dan" };
+    approveDanGate({ floorId, gate: "brief", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    approveDanGate({ floorId, gate: "spec", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+
+    await call("homebase_factory_floor_start", { floorId });
+    await until(() => listCursorJobs(50).length === 1 && floorWork(getFloor(floorId)!).state === "ready");
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+    const jobsAfterStep = listCursorJobs(50).length;
+    expect(jobsAfterStep).toBe(1);
+
+    const paused = await call("homebase_factory_floor_pause", { floorId });
+    expect(paused.paused).toBe(true);
+    await expect(call("homebase_factory_floor_resume", { floorId })).rejects.toThrow(/does not carry the Floor on/);
+    expect(getFloor(floorId)!.paused).toBeTruthy();
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+    expect(listCursorJobs(50).length).toBe(jobsAfterStep);
+    await Bun.sleep(200);
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+    expect(listCursorJobs(50).length).toBe(jobsAfterStep);
+  }, 30_000);
+
+  test("a bot can still Retry a failed current step", async () => {
+    const bot = await createBot({ name: "Retry Bot" });
+    const project = makeProject();
+    stubRuns(new Map([[project.id, project.dir]]));
+    const tools = buildHomebaseTools(bot.projectId, false, {}, "cursor");
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(await tools[name]!.execute(args)) as Record<string, any>;
+
+    const created = await call("homebase_factory_floor_create", {
+      projectId: project.id,
+      title: `Retry floor ${++seq}`,
+      brief: "A tiny app",
+    });
+    const floorId = created.floor.id as string;
+    runError = "model exploded";
+    await call("homebase_factory_floor_start", { floorId });
+    await until(() => floorWork(getFloor(floorId)!).state === "failed");
+    expect(getFloor(floorId)!.stage).toBe("feasibility");
+
+    runError = "";
+    const retried = await call("homebase_factory_floor_start", { floorId });
+    expect(retried.status).toBe("started");
+    await until(() => listCursorJobs(50).length === 2 && floorWork(getFloor(floorId)!).state !== "running");
+    expect(getFloor(floorId)!.stage).toBe("feasibility");
   }, 30_000);
 
   test("a bot picks the project folder with the Floor page's checks", async () => {
