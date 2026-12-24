@@ -3,15 +3,14 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
-  type KeyboardEvent,
 } from 'react'
 import { useBotChat } from '../../hooks/useBotChat'
+import { BotChatComposer, type BotChatComposerHandle } from './BotChatComposer'
 import { useBotVoice } from '../../hooks/useBotVoice'
 import { appendTranscript } from '../../lib/botVoice'
 import type { SharedBrowser } from '../../hooks/useSharedBrowser'
@@ -23,7 +22,6 @@ import type {
   BotStep,
 } from '../../lib/botChatTypes'
 import { botHistoryLoadState } from '../../lib/botChatHistoryFlow'
-import { applyMention, mentionOptions, mentionQueryAt } from '../../lib/botMentions'
 import { fileToCompressedChatImage, formatMb } from '../../lib/chatImageCompress'
 import { renderableImages } from '../../lib/chatMerge'
 import { approvalActionsLocked } from '../../lib/approvalResolved'
@@ -319,6 +317,8 @@ export function BotChatPanel({
     pendingApprovals,
     draft,
     setDraft,
+    noteDraft,
+    flushDraft,
     send,
     retrySend,
     discardSend,
@@ -352,14 +352,13 @@ export function BotChatPanel({
   })
   const listRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const inputRef = useRef<BotChatComposerHandle>(null)
+  const [mentionsHost, setMentionsHost] = useState<HTMLElement | null>(null)
+  const [composerHasText, setComposerHasText] = useState(false)
   const [draftImages, setDraftImages] = useState<ChatImage[]>([])
   const [draftFiles, setDraftFiles] = useState<DraftFile[]>([])
   const [attachBusy, setAttachBusy] = useState(false)
   const [replyTo, setReplyTo] = useState<{ id: string; who: string; text: string } | null>(null)
-  const [caret, setCaret] = useState(0)
-  const [mentionIndex, setMentionIndex] = useState(0)
-  const [mentionDismissed, setMentionDismissed] = useState('')
   const [atBottom, setAtBottom] = useState(true)
   const [secretValue, setSecretValue] = useState('')
   const [emailEdit, setEmailEdit] = useState({ to: '', subject: '', body: '' })
@@ -463,95 +462,26 @@ export function BotChatPanel({
   }
 
   // ---- composer ----
-  const mention = useMemo(() => {
-    if (!group || participants.length < 2) return null
-    const q = mentionQueryAt(draft, caret)
-    if (!q) return null
-    const options = mentionOptions(q.query, participants, { everyone: true })
-    if (!options.length) return null
-    return { ...q, options }
-  }, [group, participants, draft, caret])
-  const mentionOpen = !!mention && mentionDismissed !== `${mention.start}:${mention.query}`
-  const mentionsId = useId()
-  const activeMention = mentionOpen ? `${mentionsId}-${mentionIndex}` : undefined
-
+  // The box keeps its own text. A keystroke must not re-render this panel or
+  // write the draft to browser storage.
   useEffect(() => {
-    setMentionIndex(0)
-  }, [mention?.query, mention?.start])
-
-  useLayoutEffect(() => {
-    if (activeMention) document.getElementById(activeMention)?.scrollIntoView({ block: 'nearest' })
-  }, [activeMention])
-
-  const pickMention = (insert: string) => {
-    if (!mention) return
-    const next = applyMention(draft, caret, mention.start, insert)
-    setDraft(next.text)
-    setCaret(next.caret)
-    window.requestAnimationFrame(() => {
-      const el = inputRef.current
-      if (!el) return
-      el.focus()
-      el.setSelectionRange(next.caret, next.caret)
-    })
-  }
+    setComposerHasText(!!draft.trim())
+  }, [draft, chatId])
 
   const doSend = () => {
     if (attachBusy) return
-    if (!draft.trim() && !draftImages.length && !draftFiles.length) return
-    if (send(undefined, draftImages, replyTo?.id, draftFiles)) {
+    const text = inputRef.current?.getText() ?? ''
+    if (!text.trim() && !draftImages.length && !draftFiles.length) return
+    if (send(text, draftImages, replyTo?.id, draftFiles)) {
+      inputRef.current?.setText('')
+      setComposerHasText(false)
       setDraftImages([])
       setDraftFiles([])
       setReplyTo(null)
-      setCaret(0)
       stickRef.current = true
       setAtBottom(true)
     }
   }
-
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentionOpen && mention) {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault()
-        const n = mention.options.length
-        setMentionIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
-        return
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault()
-        pickMention(mention.options[Math.min(mentionIndex, mention.options.length - 1)]!.insert)
-        return
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setMentionDismissed(`${mention.start}:${mention.query}`)
-        return
-      }
-    }
-    if (e.key === 'Escape' && replyTo) {
-      e.preventDefault()
-      setReplyTo(null)
-      return
-    }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault()
-      doSend()
-    }
-  }
-
-  // Grow the box with the message (up to a few lines). Empty state keeps CSS min-height (~2–3 lines).
-  // Collapsing to "auto" relays out the whole page, so only do it when text was removed.
-  const sizedLengthRef = useRef(0)
-  useLayoutEffect(() => {
-    const el = inputRef.current
-    if (!el) return
-    const shrank = draft.length <= sizedLengthRef.current
-    sizedLengthRef.current = draft.length
-    if (shrank) el.style.height = 'auto'
-    else if (el.scrollHeight <= el.clientHeight) return
-    const next = Math.min(Math.max(el.scrollHeight, 45), 168)
-    el.style.height = `${next}px`
-  }, [draft])
 
   const startReply = useCallback((u: BotChatUtterance) => {
     const id = u.replyTargetId || u.id
@@ -911,7 +841,7 @@ export function BotChatPanel({
   }
 
   const offline = connState !== 'live'
-  const canSend = !attachBusy && (!!draft.trim() || draftImages.length > 0 || draftFiles.length > 0)
+  const canSend = !attachBusy && (composerHasText || draftImages.length > 0 || draftFiles.length > 0)
 
   return (
     <div className={`hb-botchat${group ? ' is-group' : ''}`}>
@@ -1258,39 +1188,7 @@ export function BotChatPanel({
             <ConsoleIcon name="down" /> Latest
           </button>
         ) : null}
-        {mentionOpen && mention ? (
-          <ul id={mentionsId} className="hb-botchat-mentions" role="listbox" aria-label="Mention a bot">
-            {mention.options.map((o, i) => (
-              <li key={o.key} id={`${mentionsId}-${i}`} role="option" aria-selected={i === mentionIndex}>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  className={i === mentionIndex ? 'is-active' : undefined}
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    pickMention(o.insert)
-                  }}
-                >
-                  {o.botId ? (
-                    <BotPresenceBlob
-                      id={o.botId}
-                      color={o.color || '#64748b'}
-                      form={byId.get(o.botId)?.form}
-                      size={20}
-                    />
-                  ) : (
-                    <span className="hb-botchat-mentions-all" aria-hidden>
-                      @
-                    </span>
-                  )}
-                  <span>{o.label}</span>
-                  {o.hint ? <em>{o.hint}</em> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-
+        <div ref={setMentionsHost} />
         {replyTo ? (
           <div className="hb-botchat-replying">
             <span>
@@ -1351,32 +1249,27 @@ export function BotChatPanel({
               attach(files)
             }}
           />
-          <textarea
+          <BotChatComposer
             ref={inputRef}
-            className="hb-botchat-input"
-            rows={1}
-            value={draft}
-            aria-label={group ? 'Message the team' : `Message ${participants[0]?.name || 'bot'}`}
-            aria-autocomplete={group ? 'list' : undefined}
-            aria-controls={mentionOpen ? mentionsId : undefined}
-            aria-activedescendant={activeMention}
+            seed={draft}
+            seedKey={`${projectId}:${chatId}`}
+            group={!!group}
+            participants={participants}
+            byId={byId}
+            replyOpen={!!replyTo}
             placeholder={group ? 'Message…' : `Message ${participants[0]?.name || 'bot'}…`}
-            onChange={(e) => {
-              setDraft(e.target.value)
-              setCaret(e.target.selectionStart ?? e.target.value.length)
-              setMentionDismissed('')
+            ariaLabel={group ? 'Message the team' : `Message ${participants[0]?.name || 'bot'}`}
+            onDraft={(text) => {
+              noteDraft(text)
+              const has = !!text.trim()
+              setComposerHasText((prev) => (prev === has ? prev : has))
             }}
-            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-            onKeyDown={onKeyDown}
-            onPaste={(e) => {
-              const files = Array.from(e.clipboardData?.files || []).filter(
-                (f) => f.type.startsWith('image/') || (!group && isAllowedAttachment(f.name)),
-              )
-              if (files.length) {
-                e.preventDefault()
-                attach(files)
-              }
-            }}
+            onPersist={flushDraft}
+            onSend={doSend}
+            onCancelReply={() => setReplyTo(null)}
+            onPasteFiles={attach}
+            isAttachment={isAllowedAttachment}
+            mentionsHost={mentionsHost}
           />
           <button
             type="button"

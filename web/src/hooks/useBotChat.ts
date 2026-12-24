@@ -143,7 +143,8 @@ export function useBotChat(opts: UseBotChatOpts) {
   projectIdRef.current = projectId
   messagesRef.current = messages
   runningRef.current = running
-  draftRef.current = draft
+  // Typing updates draftRef directly. Copying React draft back on every render
+  // would wipe keys that have not been committed to state.
   queuedRef.current = queued
 
   const sendWs = useCallback((payload: Record<string, unknown>) => {
@@ -276,7 +277,9 @@ export function useBotChat(opts: UseBotChatOpts) {
     }
     setError('')
     setPendingApprovals([])
-    setDraft(projectId && chatId ? readChatDraft(projectId, chatId) : '')
+    const restored = projectId && chatId ? readChatDraft(projectId, chatId) : ''
+    draftRef.current = restored
+    setDraft(restored)
     setSudoPrompt(null)
     setSudoBusy(false)
     setSudoNote('')
@@ -295,12 +298,7 @@ export function useBotChat(opts: UseBotChatOpts) {
     [],
   )
 
-  // Keep localStorage in sync while typing (survives scene switches / remounts).
-  useEffect(() => {
-    if (!projectId || !chatId) return
-    writeChatDraft(projectId, chatId, draft)
-  }, [projectId, chatId, draft])
-
+  // Drafts are written on blur, chat switch, hide, and unmount — not on every key.
   useEffect(() => {
     const flush = () => {
       const { projectId: pid, chatId: cid } = draftChatRef.current
@@ -820,6 +818,7 @@ export function useBotChat(opts: UseBotChatOpts) {
         setError('Not connected — your message is still in the box. Try again in a moment.')
         return false
       }
+      draftRef.current = ''
       setDraft('')
       clearChatDraft(projectIdRef.current, chatIdRef.current)
       setError('')
@@ -1011,7 +1010,21 @@ export function useBotChat(opts: UseBotChatOpts) {
     connState,
     pendingApprovals,
     draft,
-    setDraft,
+    setDraft: (next: string | ((prev: string) => string)) => {
+      setDraft((prev) => {
+        const value = typeof next === 'function' ? next(prev) : next
+        draftRef.current = value
+        return value
+      })
+    },
+    noteDraft: (text: string) => {
+      draftRef.current = text
+    },
+    flushDraft: () => {
+      const pid = projectIdRef.current
+      const cid = chatIdRef.current
+      if (pid && cid) writeChatDraft(pid, cid, draftRef.current)
+    },
     send,
     retrySend,
     discardSend,
