@@ -299,6 +299,47 @@ describe("Factory tools for Home Base bots", () => {
     expect(listCursorJobs(50).length).toBe(jobsAfterStep);
   }, 30_000);
 
+  test("on spec2 with no job, a bot Advance stays on spec2", async () => {
+    const bot = await createBot({ name: "Skip Bot" });
+    const project = makeProject();
+    stubRuns(new Map([[project.id, project.dir]]));
+    const tools = buildHomebaseTools(bot.projectId, false, {}, "cursor");
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(await tools[name]!.execute(args)) as Record<string, any>;
+
+    const created = await call("homebase_factory_floor_create", {
+      projectId: project.id,
+      title: `Skip floor ${++seq}`,
+      brief: "A tiny app",
+    });
+    const floorId = created.floor.id as string;
+    const dan = { type: "human" as const, id: "dan" };
+    approveDanGate({ floorId, gate: "brief", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    approveDanGate({ floorId, gate: "spec", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+    expect(listCursorJobs(50).length).toBe(0);
+
+    await expect(call("homebase_factory_floor_advance", { floorId })).rejects.toThrow(/does not skip/);
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+    expect(listCursorJobs(50).length).toBe(0);
+
+    // A waiting gate still answers waiting_on_dan, and Dan can still Advance spec2.
+    const fresh = await call("homebase_factory_floor_create", {
+      projectId: makeProject().id,
+      title: `Gate floor ${++seq}`,
+      brief: "A tiny app",
+    });
+    const waiting = await call("homebase_factory_floor_advance", { floorId: fresh.floor.id });
+    expect(waiting.status).toBe("waiting_on_dan");
+    expect(getFloor(fresh.floor.id)!.stage).toBe("feasibility");
+
+    const human = advanceFactoryFloor({ floorId, actor: dan });
+    expect(human.status).toBe("advanced");
+    expect(getFloor(floorId)!.stage).toBe("diamond1");
+  });
+
   test("a bot can still Retry a failed current step", async () => {
     const bot = await createBot({ name: "Retry Bot" });
     const project = makeProject();

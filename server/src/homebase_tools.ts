@@ -4861,6 +4861,8 @@ export function buildHomebaseTools(
             "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +
             "When the current step has finished and nothing is waiting on Dan, this refuses: " +
             "a bot does not carry the Floor on; Dan continues it. " +
+            "When the current step has no finished run and no gate is waiting, this refuses too: " +
+            "a bot does not skip the step. " +
             "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI."
           : "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +
             "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +

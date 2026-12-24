@@ -10,6 +10,7 @@ import { readEntries, verifyChain } from "./ledger";
 import {
   advanceFactoryFloor,
   createFactoryFloor,
+  danGateForStage,
   MCP_ACTOR,
   startFactoryFloor,
 } from "./lifecycle";
@@ -128,6 +129,8 @@ export async function factoryFloorStartPayload(floorId: string) {
 
 const BOT_CARRY_ON =
   "This step is finished. A bot does not carry the Floor on; Dan continues it.";
+const BOT_SKIP =
+  "This step has not finished. A bot does not skip it; start the step first.";
 
 /**
  * A finished step with no gate or sign-off waiting is ready to leave. A bot
@@ -146,13 +149,42 @@ function refuseBotCarryOn(floorId: string, actor: Actor | undefined) {
   if (finishedStepReadyToLeave(floorId)) throw new HttpError(409, BOT_CARRY_ON);
 }
 
+/** A Dan gate still waiting is not a skip: Advance stays waiting_on_dan. */
+function danGateWaiting(floor: NonNullable<ReturnType<typeof getFloor>>): boolean {
+  const gate = danGateForStage(floor.stage);
+  if (!gate) return false;
+  return !readEntries(floor.id).some((e) => {
+    if (e.kind !== "signoff") return false;
+    const role = String((e.data as { role?: string } | undefined)?.role || "");
+    return role === gate && e.actor?.type === "human";
+  });
+}
+
+function stageHasFinishedRun(floorId: string): boolean {
+  const floor = getFloor(String(floorId || ""));
+  if (!floor) return false;
+  const run = latestStageRun(floor);
+  return Boolean(run && getCursorJob(run.jobId)?.status === "done");
+}
+
+function refuseBotSkip(floorId: string, actor: Actor | undefined) {
+  if (!actor || actor.type === "human") return;
+  const floor = getFloor(String(floorId || ""));
+  if (!floor || floor.status !== "active" || floor.paused) return;
+  if (danGateWaiting(floor)) return;
+  if (!stageHasFinishedRun(floorId)) throw new HttpError(409, BOT_SKIP);
+}
+
 export function factoryFloorAdvancePayload(
   floorId: string,
   opts?: { toStage?: string; actor?: Actor },
 ) {
   const floor = getFloor(String(floorId || ""));
   // Paused Floors still refuse advance as paused, same as the Floor page.
-  if (floor && !floor.paused) refuseBotCarryOn(floorId, opts?.actor);
+  if (floor && !floor.paused) {
+    refuseBotCarryOn(floorId, opts?.actor);
+    refuseBotSkip(floorId, opts?.actor);
+  }
   return advanceFactoryFloor({
     floorId: String(floorId || ""),
     actor: opts?.actor ?? MCP_ACTOR,
