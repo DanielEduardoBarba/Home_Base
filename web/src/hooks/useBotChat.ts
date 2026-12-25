@@ -58,6 +58,8 @@ export type UseBotChatOpts = {
   /** Resolved model for sends (bot.model || botsDefaultModel || auto). */
   model: string
   chatMode: BotChatMode
+  /** Floor page: open this Floor bot through the factory socket, not the Bots inbox. */
+  factoryFloor?: { floorId: string; botId: string }
 }
 
 /** A bot that is working right now in this chat. */
@@ -85,7 +87,7 @@ function newClientId(): string {
  * never get stuck thinking, double a reply, or lose a message silently.
  */
 export function useBotChat(opts: UseBotChatOpts) {
-  const { projectId, chatId, cwd, participants, group, model, chatMode } = opts
+  const { projectId, chatId, cwd, participants, group, model, chatMode, factoryFloor } = opts
 
   const [messages, setMessages] = useState<BotWireMsg[]>([])
   const [running, setRunning] = useState(false)
@@ -352,7 +354,12 @@ export function useBotChat(opts: UseBotChatOpts) {
   useEffect(() => {
     if (!projectId || !chatId) return
     const handle = connectWithReconnect({
-      url: () => wsUrl(`/ws/cursor?project=${encodeURIComponent(projectId)}`),
+      url: () =>
+        wsUrl(
+          factoryFloor
+            ? `/ws/factory-floor-chat?floor=${encodeURIComponent(factoryFloor.floorId)}&bot=${encodeURIComponent(factoryFloor.botId)}`
+            : `/ws/cursor?project=${encodeURIComponent(projectId)}`,
+        ),
       onState: (state) => {
         setConnState(state)
         if (state !== 'live' && historyBackfillRef.current.inFlight) {
@@ -686,7 +693,7 @@ export function useBotChat(opts: UseBotChatOpts) {
       handle.dispose()
       wsRef.current = null
     }
-  }, [projectId, chatId, applyTab, clearAckTimer, markIdleSoon, markRunning])
+  }, [projectId, chatId, factoryFloor?.floorId, factoryFloor?.botId, applyTab, clearAckTimer, markIdleSoon, markRunning])
 
   // A live run that goes quiet gets a resync instead of an endless spinner.
   useEffect(() => {
