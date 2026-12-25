@@ -39,6 +39,11 @@ import {
   shouldRunSdkAsOwner,
 } from "./cursor_sdk_host";
 import {
+  bindSdkWorkerToChat,
+  lookupSdkWorkerBind,
+  type SdkWorkerKillInfo,
+} from "./sdk_worker_cap";
+import {
   agentErrorEventFields,
   chatRetryDelayMs,
   chatRetryMax,
@@ -289,6 +294,8 @@ const runActivityAt = new Map<string, number>();
 const liveRuns = new Map<string, AgentRun>();
 /** Last terminal run failure per chat (in-memory; for MCP job settle). */
 const lastRunErrors = new Map<string, string>();
+/** Cap-watchdog stop reason for a live chat; settle path reports this, not a cancel. */
+const capStopReasons = new Map<string, string>();
 /** Active run recursive phase (cross_check) — stamps streaming bubbles for that turn. */
 const runRecursivePhase = new Map<string, "cross_check">();
 /** Debounced disk flushes so mid-run deploys keep assistant/tool history. */
@@ -659,6 +666,39 @@ function clearLastCursorRunError(key: string): void {
 /** Test-only: clear in-memory run errors between cases. */
 export function _resetCursorRunErrorsForTests(): void {
   lastRunErrors.clear();
+  capStopReasons.clear();
+}
+
+export function noteSdkWorkerCapStop(projectId: string, chatId: string, reason: string): void {
+  const key = sessionKey(projectId, chatId);
+  const text = String(reason || "").trim();
+  if (!text) return;
+  capStopReasons.set(key, text);
+  const ac = running.get(key);
+  if (ac && !ac.signal.aborted) ac.abort();
+}
+
+export function peekSdkWorkerCapStop(projectId: string, chatId: string): string | undefined {
+  return capStopReasons.get(sessionKey(projectId, chatId));
+}
+
+/** Watchdog kill: fail the live chat with a plain reason. Does not stop homebased. */
+export async function handleSdkWorkerCapKill(info: SdkWorkerKillInfo): Promise<void> {
+  let projectId = info.projectId;
+  let chatId = info.chatId;
+  if ((!projectId || !chatId) && info.cwd) {
+    const hit = lookupLiveRunForHook({ cwd: info.cwd });
+    if (hit) {
+      projectId = hit.projectId;
+      chatId = hit.chatId;
+    }
+  }
+  if (!projectId || !chatId) {
+    const bind = lookupSdkWorkerBind(info.pid);
+    projectId = bind?.projectId;
+    chatId = bind?.chatId;
+  }
+  if (projectId && chatId) noteSdkWorkerCapStop(projectId, chatId, info.reason);
 }
 
 export function formatUnknownModelError(
@@ -2569,7 +2609,7 @@ async function createAgentHandleInner(opts: {
 
   if (opts.runtimeSandbox || shouldRunSdkAsOwner(opts.cwd)) {
     const owner = resolveProjectOwner(opts.cwd);
-    const { agent, childUid } = await createOwnerSdkAgentHandle({
+    const { agent, childUid, childPid } = await createOwnerSdkAgentHandle({
       cwd: opts.cwd,
       apiKey,
       model: modelSel.id,
@@ -2585,9 +2625,14 @@ async function createAgentHandleInner(opts: {
       botRun,
       isolateRuntime: Boolean(opts.runtimeSandbox),
     });
+    bindSdkWorkerToChat(childPid, {
+      projectId: opts.projectId,
+      chatId: opts.chatId,
+      cwd: opts.cwd,
+    });
     appendTrace(
       "info",
-      `cursor SDK job child uid=${childUid} owner=${owner.name} (${owner.uid})`,
+      `cursor SDK job child uid=${childUid} pid=${childPid} owner=${owner.name} (${owner.uid})`,
       "cursor",
     );
     return { agent: agent as never };
@@ -4487,6 +4532,7 @@ async function startRun(
   const ac = new AbortController();
   running.set(key, ac);
   clearLastCursorRunError(key);
+  capStopReasons.delete(key);
   /** Correlation id shown with any error for this turn and written to the logs. */
   const runRef = newErrorRef();
   /** Stream updates seen so far (a retry is only safe before the first one). */
@@ -5152,7 +5198,7 @@ async function startRun(
       const retry = shouldRetryChatRun(failure, {
         retriesDone: attempts - 1,
         sawOutput: deltaCount > deltasBefore,
-        aborted: ac.signal.aborted || firstTokenTimedOut || stalled,
+        aborted: ac.signal.aborted || firstTokenTimedOut || stalled || capStopReasons.has(key),
         maxRetries,
       });
       if (!retry) {
@@ -5224,7 +5270,34 @@ async function startRun(
     finalizeInterruptedTools(tab, "cancelled");
 
     const runStatus = String(result?.status || "").toLowerCase();
-    if (firstTokenTimedOut) {
+    const capStop = capStopReasons.get(key);
+    if (capStop) {
+      capStopReasons.delete(key);
+      const info = classifyAgentError(
+        { hbSource: "homebase", hbReason: capStop },
+        { ref: runRef },
+      );
+      const detail = formatAgentError(info);
+      outcome = "error";
+      outcomeError = detail;
+      setLastCursorRunError(key, detail);
+      appendChatErrorNote(projectId, opts.chatId, detail);
+      broadcast(projectId, {
+        type: "error",
+        error: detail,
+        chatId: opts.chatId,
+        recoverable: true,
+        ...agentErrorEventFields(info),
+      });
+      if (!opts.quiet) {
+        pushNotification("Cursor worker stopped", detail.slice(0, 160), {
+          level: "error",
+          category: "cursor",
+          meta: { projectId, chatId: opts.chatId },
+        });
+      }
+      jobRunFailure = new Error(detail);
+    } else if (firstTokenTimedOut) {
       const info = firstTokenTimeoutInfo(firstTokenMs, runRef);
       const detail = formatAgentError(info);
       outcome = "error";
@@ -5333,7 +5406,11 @@ async function startRun(
     await noteCliUsage(null);
     const err = e instanceof Error ? e.message : String(e);
     const busy = isAgentBusyError(e);
-    const info = firstTokenTimedOut
+    const capStop = capStopReasons.get(key);
+    if (capStop) capStopReasons.delete(key);
+    const info = capStop
+      ? classifyAgentError({ hbSource: "homebase", hbReason: capStop }, { ref: runRef })
+      : firstTokenTimedOut
       ? firstTokenTimeoutInfo(firstTokenMs, runRef)
       : busy
         ? classifyAgentError(

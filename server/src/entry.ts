@@ -309,6 +309,24 @@ try {
 }
 
 try {
+  const { startSdkWorkerCapWatchdog, setSdkWorkerCapKillHandler, loadSdkWorkerCapSettings } =
+    await import("./sdk_worker_cap");
+  const { handleSdkWorkerCapKill } = await import("./cursor");
+  setSdkWorkerCapKillHandler((info) => handleSdkWorkerCapKill(info));
+  startSdkWorkerCapWatchdog();
+  const cap = loadSdkWorkerCapSettings();
+  logInfo(
+    `sdk worker cap enabled=${cap.enabled} ram=${cap.ramMb}MB cpu=${cap.cpuPercent}% hold=${Math.round(cap.cpuHoldMs / 60000)}min leftover=${Math.round(cap.leftoverHoldMs / 60000)}min`,
+    "boot",
+  );
+} catch (e) {
+  logWarn(
+    `sdk worker cap failed: ${e instanceof Error ? e.message : String(e)}`,
+    "boot",
+  );
+}
+
+try {
   const { reconcileWireguardPeers } = await import("./wireguard");
   const wg = reconcileWireguardPeers();
   if (wg.configured && !wg.ok) {

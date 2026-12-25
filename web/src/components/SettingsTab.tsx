@@ -103,6 +103,119 @@ function SettingsRow({
   )
 }
 
+function ResourceCapPanel() {
+  const [enabled, setEnabled] = useState(true)
+  const [ramMb, setRamMb] = useState(2048)
+  const [cpuPercent, setCpuPercent] = useState(90)
+  const [cpuHoldMin, setCpuHoldMin] = useState(60)
+  const [leftoverHoldMin, setLeftoverHoldMin] = useState(5)
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    void api
+      .sdkWorkerCap()
+      .then((s) => {
+        setEnabled(s.enabled)
+        setRamMb(s.ramMb)
+        setCpuPercent(s.cpuPercent)
+        setCpuHoldMin(Math.max(1, Math.round(s.cpuHoldMs / 60_000)))
+        setLeftoverHoldMin(Math.max(1, Math.round(s.leftoverHoldMs / 60_000)))
+      })
+      .catch((e) => setMsg(e instanceof Error ? e.message : String(e)))
+  }, [])
+
+  return (
+    <section className="hb-surface p-3.5 space-y-3">
+      <label className="flex items-center justify-between gap-3 text-sm">
+        <span>Stop runaway workers</span>
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => setEnabled(e.target.checked)}
+        />
+      </label>
+      <label className="block space-y-1.5">
+        <span className="text-mute text-xs">RAM cap per worker (MB)</span>
+        <input
+          className="hb-input w-full"
+          type="number"
+          min={256}
+          max={16384}
+          value={ramMb}
+          onChange={(e) => setRamMb(Number(e.target.value) || 0)}
+        />
+      </label>
+      <label className="block space-y-1.5">
+        <span className="text-mute text-xs">CPU cap (% of one core)</span>
+        <input
+          className="hb-input w-full"
+          type="number"
+          min={50}
+          max={1600}
+          value={cpuPercent}
+          onChange={(e) => setCpuPercent(Number(e.target.value) || 0)}
+        />
+      </label>
+      <label className="block space-y-1.5">
+        <span className="text-mute text-xs">Minutes over the CPU cap before a live job is stopped</span>
+        <input
+          className="hb-input w-full"
+          type="number"
+          min={1}
+          max={1440}
+          value={cpuHoldMin}
+          onChange={(e) => setCpuHoldMin(Number(e.target.value) || 0)}
+        />
+      </label>
+      <label className="block space-y-1.5">
+        <span className="text-mute text-xs">Minutes before a leftover worker over the CPU cap is stopped</span>
+        <input
+          className="hb-input w-full"
+          type="number"
+          min={1}
+          max={1440}
+          value={leftoverHoldMin}
+          onChange={(e) => setLeftoverHoldMin(Number(e.target.value) || 0)}
+        />
+      </label>
+      <p className="text-xs text-mute">
+        Defaults: 2048 MB, 90% CPU, 60 min for a live job, 5 min for a leftover worker. This does not cap Home Base itself.
+      </p>
+      <button
+        type="button"
+        className="hb-btn hb-btn-primary text-sm !min-h-10"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true)
+          setMsg('')
+          void api
+            .setSdkWorkerCap({
+              enabled,
+              ramMb,
+              cpuPercent,
+              cpuHoldMs: Math.max(1, cpuHoldMin) * 60_000,
+              leftoverHoldMs: Math.max(1, leftoverHoldMin) * 60_000,
+            })
+            .then((s) => {
+              setEnabled(s.enabled)
+              setRamMb(s.ramMb)
+              setCpuPercent(s.cpuPercent)
+              setCpuHoldMin(Math.max(1, Math.round(s.cpuHoldMs / 60_000)))
+              setLeftoverHoldMin(Math.max(1, Math.round(s.leftoverHoldMs / 60_000)))
+              setMsg('Saved')
+            })
+            .catch((e) => setMsg(e instanceof Error ? e.message : String(e)))
+            .finally(() => setBusy(false))
+        }}
+      >
+        Save
+      </button>
+      {msg ? <p className="text-xs text-sky">{msg}</p> : null}
+    </section>
+  )
+}
+
 function SceneShell({
   title,
   hint,
@@ -489,6 +602,12 @@ export function SettingsTab({
             keywords: 'theme night day display safe top show home access',
           },
           { id: 'server', title: 'Server name', hint: identity.displayName },
+          {
+            id: 'resourceCap',
+            title: 'Job resource cap',
+            hint: 'Stop a runaway Cursor worker before it pins this laptop',
+            keywords: 'ram cpu memory cap worker runaway',
+          },
           { id: 'setup', title: 'Setup', hint: 'Replay first-run wizard' },
           { id: 'session', title: 'Session', hint: sessionHint || 'Sign out', keywords: 'sign out' },
           { id: 'about', title: 'About & legal', hint: 'MIT · Terms · Privacy' },
@@ -994,6 +1113,21 @@ export function SettingsTab({
             </div>
             {nameMsg && <p className="text-xs text-sky">{nameMsg}</p>}
           </section>
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
+  if (scene === 'resourceCap') {
+    return (
+      <>
+        <SceneShell
+          title="Job resource cap"
+          hint="A Cursor worker that stays over these limits is stopped and the job is marked failed. Home Base and other apps keep running."
+          onBack={goHub}
+        >
+          <ResourceCapPanel />
         </SceneShell>
         {modals}
       </>

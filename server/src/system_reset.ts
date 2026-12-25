@@ -35,6 +35,7 @@ const KEEP_SOFT = new Set([
   "auth.json",
   "jwt_secret",
   "app_pin.json",
+  "sdk_worker_cap.json",
   "cursor_api_key.enc",
   "callback_auth.enc",
   "callback_auth.hint",

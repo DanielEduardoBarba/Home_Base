@@ -233,6 +233,33 @@ export const api = {
       ownerGuess: string
       customized: boolean
     }>('/api/server/identity'),
+  sdkWorkerCap: () =>
+    request<{
+      ok: boolean
+      enabled: boolean
+      ramMb: number
+      cpuPercent: number
+      cpuHoldMs: number
+      leftoverHoldMs: number
+    }>('/api/sdk-worker-cap'),
+  setSdkWorkerCap: (body: {
+    enabled?: boolean
+    ramMb?: number
+    cpuPercent?: number
+    cpuHoldMs?: number
+    leftoverHoldMs?: number
+  }) =>
+    request<{
+      ok: boolean
+      enabled: boolean
+      ramMb: number
+      cpuPercent: number
+      cpuHoldMs: number
+      leftoverHoldMs: number
+    }>('/api/sdk-worker-cap', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   setServerIdentity: (displayName: string) =>
     request<{
       ok: boolean
