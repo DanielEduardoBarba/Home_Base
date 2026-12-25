@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -10,14 +11,18 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  CHAT_PAGE_SIZE,
+  chatHasOlder,
+  historyFromLoaded,
+  shouldLoadOlderOnScroll,
+} from '../lib/chatHistoryPage'
+import {
   HISTORY_PAGE_TIMEOUT_MS,
-  agentHistoryStep,
   agentHistoryView,
 } from '../lib/agentHistoryBackfill'
 import {
   createHistoryBackfillState,
   historyBackfillBegin,
-  historyBackfillChannelLost,
   historyBackfillPageArrived,
   historyBackfillRetryRequested,
   historyBackfillTimedOut,
@@ -488,7 +493,7 @@ function todoStatusIcon(status: string): string {
   return '○'
 }
 
-function MessageCard({
+const MessageCard = memo(function MessageCard({
   m,
   onPresent,
   onResolveCopy,
@@ -1004,7 +1009,80 @@ function MessageCard({
       )}
     </div>
   )
+})
+
+type TranscriptActions = {
+  present?: (req: PresentRequest) => void
+  resolveCopy: (msg: ChatMsg, fallback: string) => string | Promise<string>
+  edit: (text: string) => void
+  regenerate: () => void
+  planAction: (messageId: string, action: 'build' | 'cancel') => void
+  applyFix: (messageId: string, text: string) => void
 }
+
+const ChatTranscript = memo(function ChatTranscript({
+  messages,
+  streaming,
+  projectId,
+  actions,
+}: {
+  messages: ChatMsg[]
+  streaming: boolean
+  projectId: string
+  actions: TranscriptActions
+}) {
+  const arr = chronologicalMessages(messages)
+  const lastUserIdx = (() => {
+    for (let j = arr.length - 1; j >= 0; j--) if (arr[j]!.role === 'user') return j
+    return -1
+  })()
+  const lastAssistantIdx = (() => {
+    for (let j = arr.length - 1; j >= 0; j--) {
+      const r = arr[j]!.role
+      if (r === 'assistant' || r === 'ask' || r === 'debug' || r === 'plan') return j
+    }
+    return -1
+  })()
+  const lastThinkingIdx = (() => {
+    for (let j = arr.length - 1; j >= 0; j--) if (arr[j]!.role === 'thinking') return j
+    return -1
+  })()
+  return (
+    <>
+      {groupChatMessages(arr).map((item) => {
+        if (item.kind === 'tool_group') {
+          return (
+            <ToolActivityGroup
+              key={`tg-${item.messages.map((m) => m.id).join('-')}`}
+              messages={item.messages}
+              onPresent={actions.present}
+            />
+          )
+        }
+        const m = item.message
+        const i = item.index
+        const preferThinkingOpen =
+          m.role === 'thinking' && i === lastThinkingIdx && lastUserIdx >= 0 && i > lastUserIdx
+        return (
+          <MessageCard
+            key={m.id}
+            m={m}
+            onPresent={actions.present}
+            onResolveCopy={actions.resolveCopy}
+            onEdit={actions.edit}
+            onRegenerate={actions.regenerate}
+            onPlanAction={actions.planAction}
+            onApplyFix={actions.applyFix}
+            canEdit={!streaming && i === lastUserIdx}
+            canRegenerate={!streaming && i === lastAssistantIdx && lastUserIdx >= 0}
+            preferThinkingOpen={preferThinkingOpen}
+            projectId={projectId}
+          />
+        )
+      })}
+    </>
+  )
+})
 
 function isHistoryStub(id: string): boolean {
   return id === 'hb-wire-trim' || id === 'hb-history-trim' || /-r\d+$/.test(id)
@@ -1085,6 +1163,8 @@ export function ChatPanel({
   const historyFlight = useRef('')
   // 1.26: retries + error/Retry for dropped history pages (mirrors Bots).
   const [historyState, setHistoryState] = useState<BotHistoryBackfillState>(createHistoryBackfillState)
+  const historyStateRef = useRef(historyState)
+  historyStateRef.current = historyState
   const historyChatRef = useRef('')
   const historyTimers = useRef<number[]>([])
   const clearHistoryTimers = () => {
@@ -1420,9 +1500,7 @@ export function ChatPanel({
     else if (pid) writeChatDraftScratch(pid, text)
   }
 
-  function noteComposerText(text: string) {
-    persistComposer(text)
-    const has = !!text.trim()
+  function noteComposerHasText(has: boolean) {
     setComposerHasText((prev) => (prev === has ? prev : has))
   }
 
@@ -1874,10 +1952,15 @@ export function ChatPanel({
                           }
                         : m,
                     )
+              const historyTotal = tab.historyTotal ?? prev?.historyTotal
               return {
                 ...tab,
                 messages: cleaned,
-                historyTotal: tab.historyTotal ?? prev?.historyTotal,
+                historyTotal,
+                historyFrom:
+                  typeof historyTotal === 'number'
+                    ? historyFromLoaded(countableMessages(cleaned).length, historyTotal)
+                    : (tab.historyFrom ?? prev?.historyFrom),
               }
             })
             setTabs(nextTabs)
@@ -2029,10 +2112,16 @@ export function ChatPanel({
             const tab = msg.tab as ChatTab
             setTabs((prev) => {
               const idx = prev.findIndex((t) => t.id === tab.id)
+              const mergedMessages = mergeChatMessages(prev[idx]?.messages, tab.messages || [])
+              const historyTotal = tab.historyTotal ?? prev[idx]?.historyTotal
               const merged: ChatTab = {
                 ...tab,
-                messages: mergeChatMessages(prev[idx]?.messages, tab.messages || []),
-                historyTotal: tab.historyTotal ?? prev[idx]?.historyTotal,
+                messages: mergedMessages,
+                historyTotal,
+                historyFrom:
+                  typeof historyTotal === 'number'
+                    ? historyFromLoaded(countableMessages(mergedMessages).length, historyTotal)
+                    : (tab.historyFrom ?? prev[idx]?.historyFrom),
               }
               if (idx < 0) return [...prev, merged]
               const next = prev.slice()
@@ -3720,68 +3809,56 @@ export function ChatPanel({
     statusPhasePre === 'sudo'
   const statusNow = useNowTick(statusLivePre)
 
-  // Backfill older messages after the first window is on screen. A page that
-  // never comes back is retried twice (1s, 3s backoff), then the bar turns into
-  // "Couldn't load earlier messages" + Retry instead of sticking at N of M.
   useEffect(() => {
+    if (!active) return
+    if (historyChatRef.current === active.id) return
+    historyChatRef.current = active.id
+    historyFlight.current = ''
+    clearHistoryTimers()
+    setHistoryState(createHistoryBackfillState())
+  }, [active])
+
+  useEffect(() => () => clearHistoryTimers(), [])
+
+  const loadOlderHistory = () => {
     if (!workspaceReady || !active) return
-    if (historyChatRef.current !== active.id) {
-      historyChatRef.current = active.id
-      historyFlight.current = ''
-      clearHistoryTimers()
-      setHistoryState(createHistoryBackfillState())
-      return
-    }
+    if (historyFlight.current || historyStateRef.current.error || historyStateRef.current.inFlight) return
     const msgs = countableMessages(active.messages)
-    const ws = wsRef.current
-    const step = agentHistoryStep({
-      chatId: active.id,
-      total: active.historyTotal,
-      loaded: msgs.length,
-      oldestId: msgs[0]?.id,
-      flight: historyFlight.current,
-      socketOpen: !!ws && ws.readyState === WebSocket.OPEN,
-      state: historyState,
-    })
-    if (step.kind === 'channel-lost') {
-      historyFlight.current = ''
-      clearHistoryTimers()
-      setHistoryState(historyBackfillChannelLost)
+    if (
+      !chatHasOlder({
+        historyTotal: active.historyTotal,
+        loaded: msgs.length,
+        historyFrom: active.historyFrom,
+      })
+    ) {
       return
     }
-    if (step.kind !== 'request') return
-    const { key } = step
+    const oldestId = msgs[0]?.id
+    if (!oldestId) return
+    const sock = wsRef.current
+    if (!sock || sock.readyState !== WebSocket.OPEN) return
+    const key = `${active.id}:${oldestId}`
     historyFlight.current = key
     setHistoryState(historyBackfillBegin)
-    const chatId = active.id
-    const beforeId = msgs[0]!.id
+    sock.send(
+      JSON.stringify({ type: 'history', chatId: active.id, beforeId: oldestId, limit: CHAT_PAGE_SIZE }),
+    )
     historyTimers.current.push(
       window.setTimeout(() => {
         if (historyFlight.current !== key) return
-        const sock = wsRef.current
-        if (!sock || sock.readyState !== WebSocket.OPEN) {
-          historyFlight.current = ''
-          setHistoryState(historyBackfillChannelLost)
-          return
-        }
-        sock.send(JSON.stringify({ type: 'history', chatId, beforeId, limit: 40 }))
-        historyTimers.current.push(
-          window.setTimeout(() => {
-            if (historyFlight.current !== key) return
-            historyFlight.current = ''
-            setHistoryState(historyBackfillTimedOut)
-          }, HISTORY_PAGE_TIMEOUT_MS),
-        )
-      }, step.delayMs),
+        historyFlight.current = ''
+        setHistoryState(historyBackfillTimedOut)
+      }, HISTORY_PAGE_TIMEOUT_MS),
     )
-  }, [workspaceReady, active, connState, historyState])
-
-  useEffect(() => () => clearHistoryTimers(), [])
+  }
 
   const retryHistory = () => {
     historyFlight.current = ''
     clearHistoryTimers()
-    setHistoryState(historyBackfillRetryRequested())
+    const cleared = historyBackfillRetryRequested()
+    historyStateRef.current = cleared
+    setHistoryState(cleared)
+    loadOlderHistory()
   }
 
   // Home Agent: keep the locked chat selected once the workspace arrives.
@@ -3803,6 +3880,35 @@ export function ChatPanel({
     lastSelectSent.current = activeId
     wsRef.current?.send(JSON.stringify({ type: 'select', chatId: activeId }))
   }, [activeId, connState])
+
+  const transcriptActionsRef = useRef<TranscriptActions>({
+    resolveCopy: async (_msg, fallback) => fallback,
+    edit: () => undefined,
+    regenerate: () => undefined,
+    planAction: () => undefined,
+    applyFix: () => undefined,
+  })
+  transcriptActionsRef.current = {
+    present: onPresent ? presentFromChat : undefined,
+    resolveCopy: resolveCopyText,
+    edit: (text) => editLastUser(text),
+    regenerate,
+    planAction,
+    applyFix: applyFixFromDebug,
+  }
+  const transcriptActions = useMemo<TranscriptActions>(
+    () => ({
+      get present() {
+        return transcriptActionsRef.current.present
+      },
+      resolveCopy: (msg, fallback) => transcriptActionsRef.current.resolveCopy(msg, fallback),
+      edit: (text) => transcriptActionsRef.current.edit(text),
+      regenerate: () => transcriptActionsRef.current.regenerate(),
+      planAction: (messageId, action) => transcriptActionsRef.current.planAction(messageId, action),
+      applyFix: (messageId, text) => transcriptActionsRef.current.applyFix(messageId, text),
+    }),
+    [],
+  )
 
   if (!project) {
     // Work already applies .hb-with-nav — don't double-pad when embedded.
@@ -4223,26 +4329,28 @@ export function ChatPanel({
     loaded: historyLoaded,
     from: historyFromLeft,
     error: historyState.error,
+    loadingOlder: historyState.inFlight,
   })
   const showChatLoad = openingWorkspace || historyView.showBar
-  const shownLoaded =
-    typeof historyTotal === 'number' ? Math.min(historyLoaded, historyTotal) : historyLoaded
+  const hasOlder = chatHasOlder({
+    historyTotal,
+    loaded: historyLoaded,
+    historyFrom: historyFromLeft,
+  })
   const chatLoadPct = openingWorkspace
     ? connState === 'live'
       ? 22
       : connState === 'reconnecting'
         ? 14
         : 8
-    : !historyTotal
-      ? 100
-      : Math.max(4, Math.min(100, Math.round((shownLoaded / historyTotal) * 100)))
+    : 40
   const chatLoadLabel = openingWorkspace
     ? connState === 'live'
       ? 'Opening workspace'
       : connState === 'reconnecting'
         ? 'Reconnecting'
         : 'Connecting'
-    : `Earlier messages · ${shownLoaded} of ${historyTotal}`
+    : 'Loading earlier messages'
 
   const messages = (
     <div
@@ -4255,6 +4363,16 @@ export function ChatPanel({
         const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < threshold
         stickBottom.current = nearBottom
         setShowJump(!nearBottom && el.scrollHeight > el.clientHeight + 120)
+        if (
+          shouldLoadOlderOnScroll({
+            scrollTop: el.scrollTop,
+            hasMore: hasOlder,
+            inFlight: historyState.inFlight,
+            opening: nearBottom,
+          })
+        ) {
+          loadOlderHistory()
+        }
       }}
     >
       {historyView.showError && (
@@ -4280,6 +4398,11 @@ export function ChatPanel({
           <span className="hb-chat-load-label">{chatLoadLabel}</span>
         </div>
       )}
+      {hasOlder && !historyState.inFlight && !historyView.showError ? (
+        <button type="button" className="hb-chat-load-retry" onClick={loadOlderHistory}>
+          Load earlier messages
+        </button>
+      ) : null}
       {!active?.messages.length && (
         <div className="hb-chat-welcome">
           <ConsoleIcon name="agent" />
@@ -4294,59 +4417,14 @@ export function ChatPanel({
           <span className="hb-tag">{cwdLabel}</span>
         </div>
       )}
-      {active &&
-        (() => {
-          const arr = chronologicalMessages(active.messages)
-          const lastUserIdx = (() => {
-            for (let j = arr.length - 1; j >= 0; j--) if (arr[j]!.role === 'user') return j
-            return -1
-          })()
-          const lastAssistantIdx = (() => {
-            for (let j = arr.length - 1; j >= 0; j--) {
-              const r = arr[j]!.role
-              if (r === 'assistant' || r === 'ask' || r === 'debug' || r === 'plan') return j
-            }
-            return -1
-          })()
-          const lastThinkingIdx = (() => {
-            for (let j = arr.length - 1; j >= 0; j--) if (arr[j]!.role === 'thinking') return j
-            return -1
-          })()
-          return groupChatMessages(arr).map((item) => {
-            if (item.kind === 'tool_group') {
-              return (
-                <ToolActivityGroup
-                  key={`tg-${item.messages.map((m) => m.id).join('-')}`}
-                  messages={item.messages}
-                  onPresent={onPresent ? presentFromChat : undefined}
-                />
-              )
-            }
-            const m = item.message
-            const i = item.index
-            // Keep the latest turn's logic open so phone view still shows progress/reasoning.
-            const preferThinkingOpen =
-              m.role === 'thinking' && i === lastThinkingIdx && lastUserIdx >= 0 && i > lastUserIdx
-            return (
-              <MessageCard
-                key={m.id}
-                m={m}
-                onPresent={onPresent ? presentFromChat : undefined}
-                onResolveCopy={resolveCopyText}
-                onEdit={(text) => {
-                  editLastUser(text)
-                }}
-                onRegenerate={regenerate}
-                onPlanAction={planAction}
-                onApplyFix={applyFixFromDebug}
-                canEdit={!streaming && i === lastUserIdx}
-                canRegenerate={!streaming && i === lastAssistantIdx && lastUserIdx >= 0}
-                preferThinkingOpen={preferThinkingOpen}
-                projectId={project?.id || ''}
-              />
-            )
-          })
-        })()}
+      {active && (
+        <ChatTranscript
+          messages={active.messages}
+          streaming={streaming}
+          projectId={project?.id || ''}
+          actions={transcriptActions}
+        />
+      )}
       {showJump && (
         <div className="hb-chat-jump">
           <button type="button" onClick={jumpToBottom}>
@@ -5192,7 +5270,8 @@ export function ChatPanel({
                     listening || (isAgent && voiceMode) ? 'border-accent/60' : 'border-line'
                   }`
             }
-            onText={noteComposerText}
+            onDraft={persistComposer}
+            onHasText={noteComposerHasText}
             onPersist={flushComposerDraft}
             onMention={syncAtMention}
             onEditingCleared={() => setEditingLast(false)}

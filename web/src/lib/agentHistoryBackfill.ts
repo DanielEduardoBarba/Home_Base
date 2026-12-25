@@ -37,7 +37,7 @@ export function agentHistoryStep(opts: {
   return { kind: 'request', key, delayMs: historyBackoffMs(opts.state.tries) }
 }
 
-/** The progress bar shows only while backfilling and not in the error state. */
+/** The progress bar shows only while a requested older page is in flight. */
 export function agentHistoryView(opts: {
   workspaceReady: boolean
   hasActive: boolean
@@ -45,12 +45,8 @@ export function agentHistoryView(opts: {
   loaded: number
   from: number
   error: string | null
+  loadingOlder?: boolean
 }): { showBar: boolean; showError: boolean } {
-  const backfilling =
-    opts.workspaceReady &&
-    opts.hasActive &&
-    typeof opts.total === 'number' &&
-    opts.total > opts.loaded &&
-    opts.from > 0
-  return { showBar: backfilling && !opts.error, showError: backfilling && !!opts.error }
+  const loading = opts.workspaceReady && opts.hasActive && !!opts.loadingOlder
+  return { showBar: loading && !opts.error, showError: !!opts.error && opts.workspaceReady && opts.hasActive }
 }

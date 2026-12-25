@@ -233,6 +233,37 @@ describe("bot_chat_wire", () => {
     expect((tab!.messages as unknown[]).length).toBeLessThanOrEqual(60);
   });
 
+  test("opening a long bot chat ships at most 50 conversational messages", () => {
+    const [tab] = slimBotTabsForClient([
+      {
+        id: "c",
+        messages: Array.from({ length: 80 }, (_, i) => ({
+          id: `u${i}`,
+          role: i % 2 === 0 ? "user" : "assistant",
+          text: `m${i}`,
+        })),
+      },
+    ]);
+    const convo = (tab!.messages as Array<{ role: string }>).filter(
+      (m) => m.role === "user" || m.role === "assistant",
+    );
+    expect(tab!.historyTotal).toBe(80);
+    expect(convo).toHaveLength(50);
+    expect(tab!.historyFrom).toBe(30);
+    expect((tab!.messages as Array<{ id: string }>)[0]!.id).toBe("u30");
+    const page = historySliceForBots(
+      Array.from({ length: 80 }, (_, i) => ({
+        id: `u${i}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `m${i}`,
+      })),
+      "u30",
+      50,
+    );
+    expect(page.messages.filter((m) => m.role === "user" || m.role === "assistant")).toHaveLength(30);
+    expect(page.done).toBe(true);
+  });
+
   test("leading hb-history-trim stub is excluded from the total and paging", () => {
     const convo = Array.from({ length: 82 }, (_, i) => ({
       id: `c${i}`,

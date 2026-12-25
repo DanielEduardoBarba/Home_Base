@@ -63,9 +63,9 @@ describe("chat workspace size", () => {
       { id: "t", title: "t", cwd: "", messages },
     ]);
     expect(tab!.historyTotal).toBe(100);
-    expect(tab!.messages).toHaveLength(80);
-    expect(tab!.historyFrom).toBe(20);
-    expect(tab!.messages[0]!.id).toBe("m20");
+    expect(tab!.messages).toHaveLength(50);
+    expect(tab!.historyFrom).toBe(50);
+    expect(tab!.messages[0]!.id).toBe("m50");
   });
 
   test("history page walks backward and stops at the start", () => {
@@ -82,6 +82,16 @@ describe("chat workspace size", () => {
     expect(start.messages.map((m) => m.id)).toEqual(["a"]);
     expect(start.done).toBe(true);
     expect(historySlice(messages, "missing", 2).done).toBe(true);
+    const long = Array.from({ length: 120 }, (_, i) => ({
+      id: `p${i}`,
+      role: "user",
+      text: `p${i}`,
+    }));
+    const older = historySlice(long, "p70", 50);
+    expect(older.messages).toHaveLength(50);
+    expect(older.messages[0]!.id).toBe("p20");
+    expect(older.messages.at(-1)!.id).toBe("p69");
+    expect(older.done).toBe(false);
   });
 
   test("wire window keeps recent user/assistant behind a tool storm", () => {
@@ -117,7 +127,7 @@ describe("chat workspace size", () => {
       { id: "t", title: "t", cwd: "", messages },
     ]);
     expect(tab!.historyTotal).toBe(40);
-    const page = historySlice(messages, "m20", 80);
+    const page = historySlice(messages, "m20", 50);
     expect(page.total).toBe(40);
     expect(page.done).toBe(true);
   });

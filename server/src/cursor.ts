@@ -1951,7 +1951,7 @@ const MAX_STORED_MESSAGES = 200;
 const MAX_STORED_TEXT = 200_000;
 const MAX_STORED_TOOL = 12_000;
 const MAX_WIRE_BYTES = 1_200_000;
-const MAX_WIRE_MESSAGES = 80;
+const MAX_WIRE_MESSAGES = 50;
 const MAX_WIRE_TEXT = 48_000;
 /** Under hard payload pressure, still keep readable chat text (not a 4k stub). */
 const MAX_WIRE_TEXT_HARD = 24_000;
@@ -2089,8 +2089,9 @@ function isWireConvo(m: ChatMsg): boolean {
 }
 
 /**
- * Contiguous suffix for the wire, extended backward so recent user/assistant
- * cards are not dropped behind a wall of tool/thinking noise (Bots chat).
+ * Newest `maxCount` rows for the wire. If that suffix is all tool noise,
+ * older user/assistant cards are spliced in and extra tools are dropped so
+ * the window never grows past `maxCount`.
  */
 export function selectWireWindow(messages: ChatMsg[], maxCount: number): {
   messages: ChatMsg[];
@@ -2102,38 +2103,29 @@ export function selectWireWindow(messages: ChatMsg[], maxCount: number): {
   if (all.length <= cap) return { messages: all.map(slimMsgForWire), from: 0 };
 
   const totalConvo = all.reduce((n, m) => n + (isWireConvo(m) ? 1 : 0), 0);
-  // Ask for up to 12 conversational msgs, but never more than exist.
   const targetConvo = Math.min(12, cap, totalConvo);
-  let start = Math.max(0, all.length - cap);
-  const convoIn = (from: number) => {
-    let n = 0;
-    for (let i = from; i < all.length; i++) if (isWireConvo(all[i]!)) n += 1;
-    return n;
-  };
-  while (start > 0 && convoIn(start) < targetConvo) {
-    start -= 1;
-    // Bound growth so a tool-storm cannot pull the entire transcript on-wire.
-    if (all.length - start > Math.max(cap * 4, cap + 40)) break;
-  }
-  // If the bounded window still missed every convo, splice the newest ones in.
-  let slice = all.slice(start);
-  if (targetConvo > 0 && convoIn(start) === 0) {
-    const newest: ChatMsg[] = [];
-    for (let i = all.length - 1; i >= 0 && newest.length < targetConvo; i--) {
-      if (isWireConvo(all[i]!)) newest.push(all[i]!);
+  let slice = all.slice(all.length - cap);
+  const convoCount = (rows: ChatMsg[]) => rows.reduce((n, m) => n + (isWireConvo(m) ? 1 : 0), 0);
+  if (targetConvo > 0 && convoCount(slice) < targetConvo) {
+    const have = new Set(slice.map((m) => m.id));
+    const missing: ChatMsg[] = [];
+    for (let i = all.length - cap - 1; i >= 0 && convoCount(slice) + missing.length < targetConvo; i--) {
+      const row = all[i]!;
+      if (isWireConvo(row) && !have.has(row.id)) missing.push(row);
     }
-    newest.reverse();
-    const ids = new Set(slice.map((m) => m.id));
-    const missing = newest.filter((m) => !ids.has(m.id));
-    if (missing.length) {
-      slice = [...missing, ...slice];
-      start = Math.min(start, all.findIndex((m) => m.id === missing[0]!.id));
-      if (start < 0) start = 0;
+    missing.reverse();
+    slice = [...missing, ...slice];
+    while (slice.length > cap) {
+      const drop = slice.findIndex((m) => !isWireConvo(m));
+      if (drop >= 0) slice = [...slice.slice(0, drop), ...slice.slice(drop + 1)];
+      else slice = slice.slice(slice.length - cap);
     }
   }
+  const firstId = slice[0]?.id;
+  const from = firstId ? Math.max(0, all.findIndex((m) => m.id === firstId)) : Math.max(0, all.length - slice.length);
   return {
     messages: slice.map(slimMsgForWire),
-    from: start,
+    from,
   };
 }
 
@@ -2242,7 +2234,7 @@ export function historySlice(
 ): { messages: ChatMsg[]; total: number; done: boolean } {
   const all = Array.isArray(messages) ? messages : [];
   const total = all.filter((m) => m.id && !isBotHistoryStub(m.id)).length;
-  const size = Math.min(80, Math.max(1, Math.floor(limit) || 40));
+  const size = Math.min(50, Math.max(1, Math.floor(limit) || 50));
   let end = all.length;
   if (beforeId) {
     const idx = all.findIndex((m) => m.id === beforeId);
@@ -3438,7 +3430,7 @@ export async function handleCursorMessage(
       return;
     }
     const beforeId = String(msg.beforeId || "");
-    const limit = Number(msg.limit) || 40;
+    const limit = Number(msg.limit) || 50;
     const page = isBotProjectId(projectId)
       ? historySliceForBots(tab.messages || [], beforeId, limit)
       : historySlice(tab.messages || [], beforeId, limit);

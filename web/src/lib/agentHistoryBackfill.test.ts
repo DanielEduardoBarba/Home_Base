@@ -56,7 +56,23 @@ describe('Agent chat history backfill (1.26)', () => {
       showBar: false,
       showError: false,
     })
-    expect(agentHistoryView({ workspaceReady: true, hasActive: true, total: 162, loaded: 80, from: 82, error: null }).showBar).toBe(true)
+    expect(agentHistoryView({ workspaceReady: true, hasActive: true, total: 162, loaded: 80, from: 82, error: null }).showBar).toBe(false)
+    expect(agentHistoryView({ workspaceReady: true, hasActive: true, total: 162, loaded: 80, from: 82, error: null, loadingOlder: true }).showBar).toBe(true)
+  })
+
+  test('opening a chat does not request older pages by itself', () => {
+    const state = createHistoryBackfillState()
+    expect(agentHistoryStep({ ...base, loaded: 50, oldestId: 'm50', state }).kind).toBe('request')
+    expect(
+      agentHistoryView({
+        workspaceReady: true,
+        hasActive: true,
+        total: 162,
+        loaded: 50,
+        from: 112,
+        error: null,
+      }).showBar,
+    ).toBe(false)
   })
 
   test('socket drop mid-request frees the slot without spending a try', () => {

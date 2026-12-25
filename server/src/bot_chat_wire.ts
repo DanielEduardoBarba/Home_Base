@@ -61,7 +61,7 @@ export const BOT_WIRE_CONVO_ROLES = new Set([
   "system",
 ]);
 
-const MAX_BOT_WIRE_MESSAGES = 60;
+const MAX_BOT_WIRE_MESSAGES = 50;
 const MAX_BOT_WIRE_BYTES = 800_000;
 const MAX_BOT_WIRE_TEXT = 24_000;
 const MAX_STEP_LABEL = 160;
@@ -460,7 +460,7 @@ export function historySliceForBots(
   const all = Array.isArray(messages) ? messages : [];
   const idx = botConvoIndex(all);
   const total = idx.length;
-  const size = Math.min(60, Math.max(1, Math.floor(limit) || 40));
+  const size = Math.min(50, Math.max(1, Math.floor(limit) || 50));
   let end = total;
   if (beforeId) {
     const beforePos = idx.findIndex((i) => all[i!]?.id === beforeId);

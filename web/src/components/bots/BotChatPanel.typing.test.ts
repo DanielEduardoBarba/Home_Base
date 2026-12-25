@@ -19,7 +19,10 @@ class FakeSocket {
   constructor() {
     sockets.push(this)
   }
-  send() {}
+  sent: string[] = []
+  send(data: string) {
+    this.sent.push(String(data))
+  }
   close() {
     this.readyState = 3
   }
@@ -56,20 +59,25 @@ describe('typing in a long Bots chat', () => {
     )
     await waitFor(() => expect(sockets.length).toBeGreaterThan(0))
     const socket = sockets[sockets.length - 1]!
-    const messages = Array.from({ length: 40 }, (_, i) => ({
-      id: `m${i}`,
+    const messages = Array.from({ length: 50 }, (_, i) => ({
+      id: `m${i + 70}`,
       role: 'user',
-      text: `message ${i}`,
+      text: `message ${i + 70}`,
       at: 1_700_000_000_000 + i,
     }))
     await act(async () => {
       socket.readyState = FakeSocket.OPEN
       socket.onopen?.({})
       socket.onmessage?.({
-        data: JSON.stringify({ type: 'workspace', tabs: [{ id: 'c1', messages }] }),
+        data: JSON.stringify({
+          type: 'workspace',
+          tabs: [{ id: 'c1', messages, historyTotal: 120, historyFrom: 70 }],
+        }),
       })
     })
-    await waitFor(() => expect(view.getByText('message 39')).toBeTruthy())
+    await waitFor(() => expect(view.getByText('message 119')).toBeTruthy())
+    expect(view.queryByText('message 0')).toBeNull()
+    expect(socket.sent.some((raw) => raw.includes('"type":"history"'))).toBe(false)
 
     // Every rendered message row formats its time, so this counts rows rebuilt.
     const clock = spyOn(Date.prototype, 'toLocaleTimeString')
@@ -90,6 +98,48 @@ describe('typing in a long Bots chat', () => {
     act(() => props.onBlur?.())
     expect(localStorage.getItem('hb-chat-draft:p1:c1')).toBe('hello')
     clock.mockRestore()
+    session.mockRestore()
+    cleanup()
+  })
+
+  test('older bot messages load only when asked, 50 at a time', async () => {
+    const auth = await import('../../lib/auth')
+    const session = spyOn(auth, 'hasSession').mockReturnValue(true)
+    const { BotChatPanel } = await import('./BotChatPanel')
+    const view = render(
+      createElement(BotChatPanel, {
+        projectId: 'p1',
+        chatId: 'c1',
+        participants: [{ id: 'b1', name: 'Manny', color: '#123456' }],
+        group: false,
+      }),
+    )
+    await waitFor(() => expect(sockets.length).toBeGreaterThan(0))
+    const socket = sockets[sockets.length - 1]!
+    const messages = Array.from({ length: 50 }, (_, i) => ({
+      id: `m${i + 70}`,
+      role: 'user',
+      text: `message ${i + 70}`,
+      at: 1_700_000_000_000 + i,
+    }))
+    await act(async () => {
+      socket.readyState = FakeSocket.OPEN
+      socket.onopen?.({})
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: 'workspace',
+          tabs: [{ id: 'c1', messages, historyTotal: 120, historyFrom: 70 }],
+        }),
+      })
+    })
+    await waitFor(() => expect(view.getByText('Load earlier messages')).toBeTruthy())
+    expect(socket.sent.some((raw) => raw.includes('"type":"history"'))).toBe(false)
+    await act(async () => {
+      view.getByText('Load earlier messages').click()
+    })
+    const historySend = socket.sent.find((raw) => raw.includes('"type":"history"'))
+    expect(historySend).toBeTruthy()
+    expect(JSON.parse(historySend!).limit).toBe(50)
     session.mockRestore()
   })
 })
