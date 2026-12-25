@@ -37,6 +37,8 @@ type WsData = {
   projectId?: string;
   sub?: { send: (payload: string | Buffer) => void };
   unsubCursor?: () => void;
+  factoryFloorChat?: boolean;
+  factoryFloorId?: string;
 };
 
 // Worker entries exit before root runtime bootstrap (sudo-askpass under
@@ -573,6 +575,38 @@ const websocketHandlers = {
         return;
       }
 
+      if (data.url.pathname === "/ws/factory-floor-chat") {
+        const floorId = data.url.searchParams.get("floor") || "";
+        const botId = data.url.searchParams.get("bot") || "";
+        const { getFloor } = await import("./factory/floors");
+        const { findFactoryBot } = await import("./bots");
+        const floor = floorId ? getFloor(floorId) : null;
+        const bot = botId ? findFactoryBot(botId) : null;
+        if (!floor || !bot || bot.factoryFloorId !== floor.id || !bot.projectId) {
+          logWarn("websocket factory floor chat refused", {
+            source: "ws",
+            fields: wsFields(data),
+          });
+          ws.close(4404, "floor chat not found");
+          return;
+        }
+        data.kind = "cursor";
+        data.projectId = bot.projectId;
+        data.factoryFloorChat = true;
+        data.factoryFloorId = floor.id;
+        data.unsubCursor = subscribeCursor(bot.projectId, (msg) =>
+          ws.send(JSON.stringify(msg)),
+        );
+        handleCursorMessage(
+          bot.projectId,
+          { type: "workspace" },
+          (msg) => ws.send(JSON.stringify(msg)),
+          { fromFactoryFloor: true },
+        );
+        logInfo("websocket open", { source: "ws", fields: wsFields(data) });
+        return;
+      }
+
       logWarn("websocket unknown path", {
         source: "ws",
         fields: wsFields(data),
@@ -669,8 +703,29 @@ const websocketHandlers = {
             }),
           });
         }
-        handleCursorMessage(data.projectId, msg, (out) =>
-          ws.send(JSON.stringify(out)),
+        if (data.factoryFloorChat && data.factoryFloorId) {
+          const tSend = String(msg.type || "");
+          if (tSend === "send" || tSend === "prompt") {
+            const { getFloor } = await import("./factory/floors");
+            const floor = getFloor(data.factoryFloorId);
+            if (floor?.paused) {
+              ws.send(
+                JSON.stringify({
+                  type: "error",
+                  error: "This Floor is paused. Resume to continue.",
+                  chatId: String(msg.chatId || ""),
+                  recoverable: true,
+                }),
+              );
+              return;
+            }
+          }
+        }
+        handleCursorMessage(
+          data.projectId,
+          msg,
+          (out) => ws.send(JSON.stringify(out)),
+          data.factoryFloorChat ? { fromFactoryFloor: true } : undefined,
         );
       }
     },

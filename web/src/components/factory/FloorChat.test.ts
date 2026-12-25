@@ -28,6 +28,7 @@ const html = (
 ) =>
   renderToStaticMarkup(
     createElement(FloorChat, {
+      floorId: 'fl_test',
       team: over.team ?? [],
       paused: over.paused ?? false,
       work: over.work,
@@ -146,6 +147,7 @@ describe('FloorChat quiet job warning', () => {
 
     const { getByTestId } = render(
       createElement(FloorChat, {
+        floorId: 'fl_test',
         team,
         paused: false,
         work: runningWork,
@@ -195,6 +197,7 @@ describe('FloorChat quiet job warning', () => {
 
     const { getByTestId } = render(
       createElement(FloorChat, {
+        floorId: 'fl_test',
         team,
         paused: false,
         work: runningWork,
@@ -207,6 +210,38 @@ describe('FloorChat quiet job warning', () => {
       expect(getByTestId('floor-chat-job-quiet').textContent).toContain(
         'last activity time is unknown',
       )
+    })
+  })
+
+  test('switches to Current step when a job appears after the Floor Manager tab', async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ projects: [] }), { status: 200 })) as typeof fetch
+
+    const view = render(
+      createElement(FloorChat, {
+        floorId: 'fl_test',
+        team,
+        paused: false,
+        work: { state: 'ready', stage: 'feasibility' },
+        workspaceProjectId: 'mono',
+        stage: 'feasibility',
+      }),
+    )
+    expect(view.getByTestId('floor-chat-bot-b_fm').getAttribute('aria-selected')).toBe('true')
+
+    view.rerender(
+      createElement(FloorChat, {
+        floorId: 'fl_test',
+        team,
+        paused: false,
+        work: runningWork,
+        workspaceProjectId: 'mono',
+        stage: 'feasibility',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(view.getByTestId('floor-chat-job').getAttribute('aria-selected')).toBe('true')
     })
   })
 })

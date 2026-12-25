@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ComponentType } from 'react'
+import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { api } from '../../lib/api'
 import type { FactoryTeamBot, FactoryWork } from '../../lib/factoryApi'
 import {
@@ -33,12 +33,14 @@ type ChatPanelProps = {
 }
 
 export function FloorChat({
+  floorId,
   team,
   paused,
   work,
   workspaceProjectId,
   stage,
 }: {
+  floorId: string
   team: FactoryTeamBot[]
   paused: boolean
   work?: FactoryWork
@@ -46,6 +48,7 @@ export function FloorChat({
   stage: string
 }) {
   const [tab, setTab] = useState(() => defaultFloorChatTab(work, team))
+  const hadJob = useRef(Boolean(String(work?.jobId || '').trim()))
   const [jobChatId, setJobChatId] = useState(work?.chatId || '')
   const [jobStatus, setJobStatus] = useState('')
   const [jobError, setJobError] = useState('')
@@ -67,8 +70,12 @@ export function FloorChat({
   )
 
   useEffect(() => {
+    const hasJob = Boolean(String(work?.jobId || '').trim())
+    const jobJustAppeared = hasJob && !hadJob.current
+    hadJob.current = hasJob
     const next = defaultFloorChatTab(work, team)
     setTab((prev) => {
+      if (jobJustAppeared) return FLOOR_JOB_TAB
       if (prev === FLOOR_JOB_TAB) return prev
       if (team.some((b) => b.id === prev)) return prev
       return next
@@ -290,6 +297,7 @@ export function FloorChat({
             key={`${selectedBot.projectId}:${selectedBot.primaryChatId}`}
             projectId={selectedBot.projectId}
             chatId={selectedBot.primaryChatId}
+            factoryFloor={floorId ? { floorId, botId: selectedBot.id } : undefined}
             participants={[
               {
                 id: selectedBot.id,

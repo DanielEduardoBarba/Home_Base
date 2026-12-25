@@ -179,8 +179,11 @@ function floorCodeQuality(floorId: string): { status: "pass" | "needs_you"; reas
 }
 
 /** Floor bots with the face the Bots list draws for them (avatar chip, color, form). */
-function floorTeam(floorId: string) {
-  return listFloorBots(floorId).map((b) => ({
+function floorTeamRow(
+  b: ReturnType<typeof listFloorBots>[number],
+  chat: boolean,
+) {
+  return {
     id: b.id,
     name: b.name,
     role: b.factoryRole || "",
@@ -188,24 +191,24 @@ function floorTeam(floorId: string) {
     avatar: b.avatar,
     color: b.color,
     ...(b.form ? { form: b.form } : {}),
-  }));
+    ...(chat
+      ? {
+          projectId: b.projectId,
+          primaryChatId: b.primaryChatId,
+          model: resolveBotModel(b),
+          chatMode: resolveBotChatMode(b),
+        }
+      : {}),
+  };
+}
+
+function floorTeam(floorId: string) {
+  return listFloorBots(floorId).map((b) => floorTeamRow(b, false));
 }
 
 /** Human Floor page: same team, plus the chat ids BotChatPanel needs. */
 function floorTeamChat(floorId: string) {
-  return listFloorBots(floorId).map((b) => ({
-    id: b.id,
-    name: b.name,
-    role: b.factoryRole || "",
-    hidden: b.hidden === true,
-    avatar: b.avatar,
-    color: b.color,
-    ...(b.form ? { form: b.form } : {}),
-    projectId: b.projectId,
-    primaryChatId: b.primaryChatId,
-    model: resolveBotModel(b),
-    chatMode: resolveBotChatMode(b),
-  }));
+  return listFloorBots(floorId).map((b) => floorTeamRow(b, true));
 }
 
 export async function floorView(floor: Floor) {
@@ -594,6 +597,24 @@ export function registerFactoryRoutes(app: Hono): void {
     if (!bot || bot.factoryFloorId !== floor.id) throw new HttpError(404, "bot not found");
     return c.json({
       bot: { id: bot.id, name: bot.name, role: bot.factoryRole || "", hidden: bot.hidden === true },
+    });
+  });
+
+  app.get("/api/factory/floors/:id/bots/:botId/chat", async (c) => {
+    await humanActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const bot = findFactoryBot(c.req.param("botId"));
+    if (!bot || bot.factoryFloorId !== floor.id) throw new HttpError(404, "bot not found");
+    const { getWorkspace } = await import("../cursor");
+    const chatId = bot.primaryChatId;
+    const tab = getWorkspace(bot.projectId).tabs.find((t) => t.id === chatId);
+    const messages = (tab?.messages || []).slice(-50);
+    return c.json({
+      botId: bot.id,
+      projectId: bot.projectId,
+      chatId,
+      messages,
+      running: Boolean(tab?.running),
     });
   });
 

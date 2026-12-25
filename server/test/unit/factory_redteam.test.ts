@@ -182,6 +182,17 @@ describe("Floor Manager stays off generic paths", () => {
     expect(wire.toLowerCase()).toMatch(/floor/);
     expect(wire).not.toContain("run");
 
+    const floorPage: unknown[] = [];
+    await handleCursorMessage(
+      mgr.projectId,
+      { type: "workspace" },
+      (data) => floorPage.push(data),
+      { fromFactoryFloor: true },
+    );
+    const floorWire = JSON.stringify(floorPage);
+    expect(floorWire).not.toMatch(/open it from its Floor/i);
+    expect(floorWire).toContain("workspace");
+
     await expect(
       startCursorJob({ projectId: mgr.projectId, prompt: "take over the manager" }),
     ).rejects.toThrow(/Floor/);

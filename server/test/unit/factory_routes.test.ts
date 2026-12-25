@@ -457,6 +457,19 @@ describe("factory routes mutations", () => {
     expect(manager?.projectId).toBeTruthy();
     expect(manager?.primaryChatId).toBeTruthy();
 
+    const floorChat = await req(
+      "GET",
+      `/api/factory/floors/${floorId}/bots/${mgr}/chat`,
+      session.token,
+    );
+    expect(floorChat.status).toBe(200);
+    const chatBody = (await floorChat.json()) as { chatId?: string; projectId?: string };
+    expect(chatBody.chatId).toBe(manager?.primaryChatId);
+    expect(chatBody.projectId).toBe(manager?.projectId);
+
+    const inbox = await req("GET", `/api/cursor/${manager?.projectId}`, session.token);
+    expect(inbox.status).toBe(404);
+
     const patch = await req("PATCH", `/api/factory/floors/${floorId}/settings`, session.token, {
       settings: { defaultModel: "composer" },
       spend: 999,

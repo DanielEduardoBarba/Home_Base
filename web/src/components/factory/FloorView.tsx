@@ -423,6 +423,7 @@ export function FloorView({
         </div>
         <ActivityFeed team={team} live={live} />
         <FloorChat
+          floorId={floor.id}
           team={team}
           paused={paused}
           work={detail.work}

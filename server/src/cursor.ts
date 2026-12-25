@@ -3397,9 +3397,12 @@ export async function handleCursorMessage(
   projectId: string,
   msg: Record<string, unknown>,
   send: SendFn,
+  opts?: { fromFactoryFloor?: boolean },
 ): Promise<void> {
   const { isFloorManagerTarget } = await import("./bots");
-  if (isFloorManagerTarget(projectId)) {
+  // Inbox and ordinary Cursor sockets stay closed. The Floor page opens the
+  // same chat through the factory Floor socket after it checks floor membership.
+  if (!opts?.fromFactoryFloor && isFloorManagerTarget(projectId)) {
     send({
       type: "error",
       error: "open it from its Floor",

@@ -67,6 +67,8 @@ export type BotChatPanelProps = {
   /** Toggle the details side panel. */
   onToggleDetails?: () => void
   detailsOpen?: boolean
+  /** Floor page: talk to this Floor bot through the factory chat path. */
+  factoryFloor?: { floorId: string; botId: string }
 }
 
 const STEP_GLYPH: Record<BotStep['kind'], string> = {
@@ -305,6 +307,7 @@ export function BotChatPanel({
   onBrowserOpenChange,
   onToggleDetails,
   detailsOpen,
+  factoryFloor,
 }: BotChatPanelProps) {
   const {
     utterances,
@@ -344,7 +347,7 @@ export function BotChatPanel({
     historyDone,
     historyError,
     retryHistory,
-  } = useBotChat({ projectId, chatId, cwd, participants, group, model, chatMode })
+  } = useBotChat({ projectId, chatId, cwd, participants, group, model, chatMode, factoryFloor })
 
   const voice = useBotVoice({
     utterances,
