@@ -1,6 +1,7 @@
 'use client'
 
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,6 +9,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from 'react'
 import { useBotChat } from '../../hooks/useBotChat'
 import { BotChatComposer, type BotChatComposerHandle } from './BotChatComposer'
@@ -22,6 +24,7 @@ import type {
   BotStep,
 } from '../../lib/botChatTypes'
 import { botHistoryLoadState } from '../../lib/botChatHistoryFlow'
+import { chatHasOlder, shouldLoadOlderOnScroll } from '../../lib/chatHistoryPage'
 import { fileToCompressedChatImage, formatMb } from '../../lib/chatImageCompress'
 import { renderableImages } from '../../lib/chatMerge'
 import { approvalActionsLocked } from '../../lib/approvalResolved'
@@ -191,6 +194,10 @@ function BotShareCards({
   )
 }
 
+const BotTranscript = memo(function BotTranscript({ transcript }: { transcript: ReactNode }) {
+  return <>{transcript}</>
+})
+
 function clock(at?: number): string {
   if (!at) return ''
   try {
@@ -344,6 +351,9 @@ export function BotChatPanel({
     historyDone,
     historyError,
     retryHistory,
+    loadOlderHistory,
+    historyLoading,
+    historyFrom,
   } = useBotChat({ projectId, chatId, cwd, participants, group, model, chatMode })
 
   const voice = useBotVoice({
@@ -385,9 +395,17 @@ export function BotChatPanel({
         historyLoaded,
         historyDone,
         historyError,
+        loadingOlder: historyLoading,
       }),
-    [workspaceReady, connState, historyTotal, historyLoaded, historyDone, historyError],
+    [workspaceReady, connState, historyTotal, historyLoaded, historyDone, historyError, historyLoading],
   )
+
+  const hasOlder = chatHasOlder({
+    historyTotal,
+    loaded: historyLoaded,
+    historyFrom,
+    historyDone,
+  })
 
   // ---- scrolling: follow the conversation only while the reader is at the bottom ----
   const scrollToBottomNow = useCallback(() => {
@@ -410,7 +428,17 @@ export function BotChatPanel({
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 140
     stickRef.current = near
     setAtBottom(near)
-  }, [])
+    if (
+      shouldLoadOlderOnScroll({
+        scrollTop: el.scrollTop,
+        hasMore: hasOlder,
+        inFlight: historyLoading,
+        opening: stickRef.current,
+      })
+    ) {
+      loadOlderHistory()
+    }
+  }, [hasOlder, historyLoading, loadOlderHistory])
 
   const firstId = utterances[0]?.id || ''
   const lastUtterance = utterances[utterances.length - 1]
@@ -978,7 +1006,13 @@ export function BotChatPanel({
           </div>
         ) : null}
 
-        {transcript}
+        {hasOlder && !historyLoading && !historyLoad.error ? (
+          <button type="button" className="hb-chat-load-retry" onClick={loadOlderHistory}>
+            Load earlier messages
+          </button>
+        ) : null}
+
+        <BotTranscript transcript={transcript} />
 
         {assist ? (
           <div className="hb-botchat-card hb-botchat-card--assist" role="dialog" aria-label="A bot needs you">
@@ -1259,11 +1293,8 @@ export function BotChatPanel({
             replyOpen={!!replyTo}
             placeholder={group ? 'Message…' : `Message ${participants[0]?.name || 'bot'}…`}
             ariaLabel={group ? 'Message the team' : `Message ${participants[0]?.name || 'bot'}`}
-            onDraft={(text) => {
-              noteDraft(text)
-              const has = !!text.trim()
-              setComposerHasText((prev) => (prev === has ? prev : has))
-            }}
+            onDraft={noteDraft}
+            onHasText={(has) => setComposerHasText((prev) => (prev === has ? prev : has))}
             onPersist={flushDraft}
             onSend={doSend}
             onCancelReply={() => setReplyTo(null)}

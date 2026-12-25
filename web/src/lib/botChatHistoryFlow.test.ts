@@ -15,16 +15,28 @@ describe('botHistoryLoadState', () => {
     expect(s.backfilling).toBe(false)
   })
 
-  test('shows earlier messages while behind', () => {
+  test('does not treat remaining history as an automatic backfill', () => {
     const s = botHistoryLoadState({
       workspaceReady: true,
       connState: 'live',
       historyTotal: 33,
       historyLoaded: 32,
     })
+    expect(s.show).toBe(false)
+    expect(s.backfilling).toBe(false)
+  })
+
+  test('shows a bar only while a requested older page is loading', () => {
+    const s = botHistoryLoadState({
+      workspaceReady: true,
+      connState: 'live',
+      historyTotal: 33,
+      historyLoaded: 32,
+      loadingOlder: true,
+    })
     expect(s.show).toBe(true)
     expect(s.backfilling).toBe(true)
-    expect(s.label).toContain('32 of 33')
+    expect(s.label).toBe('Loading earlier messages')
   })
 
   test('historyDone hides the bar even when loaded < total (filtered stub rows)', () => {
@@ -57,7 +69,7 @@ describe('botHistoryLoadState', () => {
       historyLoaded: 12,
     })
     expect(s.show).toBe(false)
-    expect(s.label).toContain('10 of 10')
+    expect(s.backfilling).toBe(false)
   })
 
   test('historyError hides the bar and reports an error state', () => {
