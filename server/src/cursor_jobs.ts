@@ -1700,7 +1700,8 @@ export async function startCursorJob(opts: {
   );
 
   if (waitMs <= 0) {
-    // Fire-and-forget: watch until the agent exits (no artificial timeout).
+    // Fire-and-forget: watch until the agent exits. The run itself stops a
+    // silent job (job inactivity timer); the watcher has no separate deadline.
     // Detached so /mcp close cannot cancel it. Callback fires on real exit.
     detach(() => {
       void watchUntilIdle(job);
