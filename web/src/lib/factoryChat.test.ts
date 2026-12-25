@@ -10,6 +10,11 @@ import {
   floorJobChat,
   floorJobEmptyText,
   floorJobLookup,
+  floorJobMarkedRunning,
+  floorJobQuietNotice,
+  floorJobQuietText,
+  lastChatActivityAt,
+  FLOOR_JOB_QUIET_MS,
 } from './factoryChat'
 
 const team: FactoryTeamBot[] = [
@@ -82,5 +87,74 @@ describe('floorJobEmptyText', () => {
     expect(floorJobEmptyText({ state: 'failed', stage: 'feasibility', error: 'model exploded' })).toBe(
       'model exploded',
     )
+  })
+})
+
+describe('lastChatActivityAt', () => {
+  test('uses the newest message at, then chat updatedAt, and never invents a time', () => {
+    expect(lastChatActivityAt([{ at: 10 }, { at: 40 }, { at: 25 }])).toBe(40)
+    expect(lastChatActivityAt([{}], 90)).toBe(90)
+    expect(lastChatActivityAt([], 0)).toBeNull()
+    expect(lastChatActivityAt(undefined)).toBeNull()
+  })
+})
+
+describe('floorJobQuietNotice', () => {
+  const now = 1_000_000
+
+  test('warns only after a running job transcript has been quiet', () => {
+    expect(floorJobMarkedRunning('running')).toBe(true)
+    expect(floorJobMarkedRunning('', 'running')).toBe(true)
+    expect(floorJobMarkedRunning('done', 'running')).toBe(false)
+    expect(
+      floorJobQuietNotice({
+        running: true,
+        activityLoaded: false,
+        lastActivityAt: now - FLOOR_JOB_QUIET_MS,
+        now,
+      }),
+    ).toBeNull()
+    expect(
+      floorJobQuietNotice({
+        running: true,
+        activityLoaded: true,
+        lastActivityAt: now - 60_000,
+        now,
+      }),
+    ).toBeNull()
+    expect(
+      floorJobQuietNotice({
+        running: false,
+        activityLoaded: true,
+        lastActivityAt: now - FLOOR_JOB_QUIET_MS,
+        now,
+      }),
+    ).toBeNull()
+    expect(
+      floorJobQuietNotice({
+        running: true,
+        activityLoaded: true,
+        lastActivityAt: now - FLOOR_JOB_QUIET_MS,
+        now,
+      }),
+    ).toEqual({ kind: 'quiet', lastActivityAt: now - FLOOR_JOB_QUIET_MS })
+    expect(
+      floorJobQuietNotice({
+        running: true,
+        activityLoaded: true,
+        lastActivityAt: null,
+        now,
+      }),
+    ).toEqual({ kind: 'unknown' })
+  })
+
+  test('quiet text names the last activity time, or says it is unknown', () => {
+    const at = Date.parse('2026-12-25T08:00:00.000Z')
+    const quiet = floorJobQuietText({ kind: 'quiet', lastActivityAt: at }, at + 12 * 60_000)
+    expect(quiet).toContain('marked running')
+    expect(quiet).toContain('gone quiet')
+    expect(quiet).toContain(new Date(at).toLocaleString())
+    expect(quiet).toContain('12 min ago')
+    expect(floorJobQuietText({ kind: 'unknown' })).toContain('last activity time is unknown')
   })
 })

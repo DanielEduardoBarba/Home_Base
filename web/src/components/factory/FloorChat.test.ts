@@ -1,8 +1,11 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { FloorChat } from './FloorChat'
 import type { FactoryTeamBot, FactoryWork } from '../../lib/factoryApi'
+import { FLOOR_JOB_QUIET_MS } from '../../lib/factoryChat'
 
 const team: FactoryTeamBot[] = [
   {
@@ -71,5 +74,139 @@ describe('FloorChat', () => {
     const out = html({ team, paused: true })
     expect(out).toContain('data-testid="floor-chat-paused"')
     expect(out).toContain('Messages to Floor bots wait')
+  })
+})
+
+describe('FloorChat quiet job warning', () => {
+  const realFetch = globalThis.fetch
+
+  beforeAll(() => {
+    GlobalRegistrator.register()
+  })
+
+  afterEach(async () => {
+    globalThis.fetch = realFetch
+    cleanup()
+    await new Promise((r) => setTimeout(r, 0))
+  })
+
+  afterAll(async () => {
+    cleanup()
+    await new Promise((r) => setTimeout(r, 0))
+    GlobalRegistrator.unregister()
+  })
+
+  const runningWork: FactoryWork = {
+    state: 'running',
+    stage: 'feasibility',
+    jobId: 'job_live',
+    projectId: 'mono',
+    chatId: 'chat_live',
+  }
+
+  test('shows the last transcript time when a running job has gone quiet', async () => {
+    const lastAt = Date.now() - FLOOR_JOB_QUIET_MS - 60_000
+    globalThis.fetch = (async (url: string | URL) => {
+      const href = String(url)
+      if (href.includes('/cursor-jobs/job_live')) {
+        return new Response(
+          JSON.stringify({
+            job: { id: 'job_live', chatId: 'chat_live', status: 'running', startedAt: lastAt - 1000 },
+          }),
+          { status: 200 },
+        )
+      }
+      if (href.includes('/api/cursor/mono') && !href.includes('/chats')) {
+        return new Response(
+          JSON.stringify({
+            configured: true,
+            workspace: {
+              tabs: [
+                {
+                  id: 'chat_live',
+                  title: 'Step',
+                  cwd: '',
+                  updatedAt: lastAt - 5000,
+                  messages: [{ role: 'assistant', at: lastAt }],
+                },
+              ],
+              activeId: 'chat_live',
+            },
+          }),
+          { status: 200 },
+        )
+      }
+      if (href.includes('/api/projects')) {
+        return new Response(JSON.stringify({ projects: [{ id: 'mono', name: 'MonoFone' }] }), {
+          status: 200,
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof fetch
+
+    const { getByTestId } = render(
+      createElement(FloorChat, {
+        team,
+        paused: false,
+        work: runningWork,
+        workspaceProjectId: 'mono',
+        stage: 'feasibility',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(getByTestId('floor-chat-job-quiet').textContent).toContain('gone quiet')
+    })
+    const text = getByTestId('floor-chat-job-quiet').textContent || ''
+    expect(text).toContain(new Date(lastAt).toLocaleString())
+    expect(text).not.toContain('unknown')
+  })
+
+  test('says last activity is unknown when a running job has no chat timestamp', async () => {
+    globalThis.fetch = (async (url: string | URL) => {
+      const href = String(url)
+      if (href.includes('/cursor-jobs/job_live')) {
+        return new Response(
+          JSON.stringify({
+            job: { id: 'job_live', chatId: 'chat_live', status: 'running', startedAt: Date.now() },
+          }),
+          { status: 200 },
+        )
+      }
+      if (href.includes('/api/cursor/mono') && !href.includes('/chats')) {
+        return new Response(
+          JSON.stringify({
+            configured: true,
+            workspace: {
+              tabs: [{ id: 'chat_live', title: 'Step', cwd: '', messages: [{ role: 'user' }] }],
+              activeId: 'chat_live',
+            },
+          }),
+          { status: 200 },
+        )
+      }
+      if (href.includes('/api/projects')) {
+        return new Response(JSON.stringify({ projects: [{ id: 'mono', name: 'MonoFone' }] }), {
+          status: 200,
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof fetch
+
+    const { getByTestId } = render(
+      createElement(FloorChat, {
+        team,
+        paused: false,
+        work: runningWork,
+        workspaceProjectId: 'mono',
+        stage: 'feasibility',
+      }),
+    )
+
+    await waitFor(() => {
+      expect(getByTestId('floor-chat-job-quiet').textContent).toContain(
+        'last activity time is unknown',
+      )
+    })
   })
 })

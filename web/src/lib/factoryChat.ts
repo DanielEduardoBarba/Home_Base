@@ -3,6 +3,7 @@
  */
 import type { FactoryTeamBot, FactoryWork } from './factoryApi'
 import { normalizeBotChatMode, type BotChatMode } from './botChatTypes'
+import { relativeTime } from './factoryLive'
 
 export const FLOOR_MANAGER_ROLE = 'floor_manager'
 export const FLOOR_JOB_TAB = 'job'
@@ -76,4 +77,60 @@ export function floorJobEmptyText(work: FactoryWork | undefined): string {
   }
   if (work.error) return work.error
   return "This step's job chat is not available."
+}
+
+/** How long a running step job may go without a transcript timestamp before the Floor warns. */
+export const FLOOR_JOB_QUIET_MS = 5 * 60_000
+
+export type FloorJobQuietNotice =
+  | { kind: 'quiet'; lastActivityAt: number }
+  | { kind: 'unknown' }
+
+/** Newest message `at`, else chat `updatedAt`. Null when the chat API gave no real time. */
+export function lastChatActivityAt(
+  messages: Array<{ at?: number }> | undefined,
+  updatedAt?: number,
+): number | null {
+  let latest = 0
+  for (const message of messages || []) {
+    const at = Number(message.at)
+    if (Number.isFinite(at) && at > latest) latest = at
+  }
+  if (latest > 0) return latest
+  const updated = Number(updatedAt)
+  if (Number.isFinite(updated) && updated > 0) return updated
+  return null
+}
+
+/** True when the current-step job is marked running. */
+export function floorJobMarkedRunning(jobStatus: string, workState?: string): boolean {
+  if (jobStatus === 'running') return true
+  return !jobStatus && workState === 'running'
+}
+
+/**
+ * Quiet warning for a running step job. Null until the chat activity lookup
+ * finishes, and null while the transcript is still moving.
+ */
+export function floorJobQuietNotice(opts: {
+  running: boolean
+  activityLoaded: boolean
+  lastActivityAt: number | null
+  now: number
+  quietMs?: number
+}): FloorJobQuietNotice | null {
+  if (!opts.running || !opts.activityLoaded) return null
+  const at = opts.lastActivityAt
+  if (at == null || !Number.isFinite(at) || at <= 0) return { kind: 'unknown' }
+  const quietMs = opts.quietMs ?? FLOOR_JOB_QUIET_MS
+  if (opts.now - at >= quietMs) return { kind: 'quiet', lastActivityAt: at }
+  return null
+}
+
+export function floorJobQuietText(notice: FloorJobQuietNotice, now = Date.now()): string {
+  if (notice.kind === 'unknown') {
+    return 'This job is marked running. The last activity time is unknown.'
+  }
+  const when = new Date(notice.lastActivityAt).toLocaleString()
+  return `This job is marked running, but the transcript has gone quiet. Last activity: ${when} (${relativeTime(notice.lastActivityAt, now)}).`
 }

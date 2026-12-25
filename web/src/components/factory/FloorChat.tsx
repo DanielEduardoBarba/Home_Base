@@ -12,6 +12,10 @@ import {
   floorJobChat,
   floorJobEmptyText,
   floorJobLookup,
+  floorJobMarkedRunning,
+  floorJobQuietNotice,
+  floorJobQuietText,
+  lastChatActivityAt,
 } from '../../lib/factoryChat'
 import { stagePlain } from '../../lib/factorySimple'
 import { roleLabel } from '../../lib/factoryView'
@@ -45,6 +49,9 @@ export function FloorChat({
   const [jobChatId, setJobChatId] = useState(work?.chatId || '')
   const [jobStatus, setJobStatus] = useState('')
   const [jobError, setJobError] = useState('')
+  const [lastActivityAt, setLastActivityAt] = useState<number | null>(null)
+  const [activityLoaded, setActivityLoaded] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
   const [projects, setProjects] = useState<Project[]>([])
   const [ChatPanel, setChatPanel] = useState<ComponentType<ChatPanelProps> | null>(null)
   const [BotChatPanel, setBotChatPanel] = useState<ComponentType<BotChatPanelProps> | null>(null)
@@ -76,21 +83,50 @@ export function FloorChat({
     if (!lookup) {
       setJobStatus('')
       setJobError('')
+      setLastActivityAt(null)
+      setActivityLoaded(false)
       return
     }
     let cancelled = false
+    const loadActivity = async (chatId: string) => {
+      try {
+        const ws = await api.cursorWorkspace(lookup.projectId)
+        if (cancelled) return
+        const tab = (ws.workspace.tabs || []).find((t) => t.id === chatId)
+        setLastActivityAt(tab ? lastChatActivityAt(tab.messages, tab.updatedAt) : null)
+      } catch {
+        if (cancelled) return
+        setLastActivityAt(null)
+      }
+      if (cancelled) return
+      setActivityLoaded(true)
+      setNow(Date.now())
+    }
     const pull = () => {
       if (document.visibilityState === 'hidden') return
       void api
         .cursorJob(lookup.projectId, lookup.jobId)
-        .then((res) => {
+        .then(async (res) => {
           if (cancelled) return
+          const status = res.job.status || ''
+          const chatId = res.job.chatId || work?.chatId || ''
           setJobChatId(res.job.chatId || '')
-          setJobStatus(res.job.status || '')
+          setJobStatus(status)
           setJobError(res.job.error || '')
+          if (!floorJobMarkedRunning(status, work?.state) || !chatId) {
+            setLastActivityAt(null)
+            setActivityLoaded(false)
+            setNow(Date.now())
+            return
+          }
+          await loadActivity(chatId)
         })
-        .catch((err: unknown) => {
-          if (!cancelled) setJobError(err instanceof Error ? err.message : 'Could not load the step job')
+        .catch(async (err: unknown) => {
+          if (cancelled) return
+          setJobError(err instanceof Error ? err.message : 'Could not load the step job')
+          const chatId = work?.chatId || jobChatId
+          if (!floorJobMarkedRunning('', work?.state) || !chatId) return
+          await loadActivity(chatId)
         })
     }
     pull()
@@ -100,7 +136,7 @@ export function FloorChat({
       cancelled = true
       window.clearInterval(t)
     }
-  }, [lookup?.jobId, lookup?.projectId, work?.state])
+  }, [lookup?.jobId, lookup?.projectId, work?.state, work?.chatId, jobChatId])
 
   useEffect(() => {
     if (tab !== FLOOR_JOB_TAB || !named) return
@@ -140,6 +176,12 @@ export function FloorChat({
   }, [tab, named?.chatId, selectedBot, ChatPanel, BotChatPanel])
 
   const project = named ? projects.find((p) => p.id === named.projectId) : undefined
+  const quiet = floorJobQuietNotice({
+    running: floorJobMarkedRunning(jobStatus, work?.state),
+    activityLoaded,
+    lastActivityAt,
+    now,
+  })
 
   return (
     <section
@@ -199,6 +241,11 @@ export function FloorChat({
               Job {lookup.jobId}
               {jobStatus ? ` · ${jobStatus}` : work?.state ? ` · ${work.state}` : ''}
               {jobError ? ` · ${jobError}` : ''}
+            </p>
+          )}
+          {quiet && (
+            <p className="hb-floor-warning" role="status" data-testid="floor-chat-job-quiet">
+              {floorJobQuietText(quiet, now)}
             </p>
           )}
           {!named ? (
