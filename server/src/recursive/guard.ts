@@ -982,6 +982,24 @@ export function buildIsolatedCommandArgv(opts: {
   });
 }
 
+/** True when this executable is the Bun runtime, not the compiled Home Base binary. */
+export function isBunExecPath(execPath: string): boolean {
+  const base = execPath.split(/[/\\]/).pop()?.toLowerCase() || "";
+  return base === "bun" || base === "bun.exe" || base.startsWith("bun-");
+}
+
+/**
+ * Argv that starts the in-sandbox egress relay.
+ * `bun run egress_relay.ts` works under the Bun runtime. The deployed
+ * Home Base binary is not Bun: `homebase run …` is ignored, and because
+ * `--cursor-sdk-worker` still appears later in argv the compiled binary
+ * starts the SDK worker as root. The compiled binary uses `--egress-relay`.
+ */
+export function egressRelayLaunchArgv(execPath: string, relayPath: string): string[] {
+  if (isBunExecPath(execPath)) return [execPath, "run", relayPath];
+  return [execPath, "--egress-relay"];
+}
+
 /**
  * SDK worker argv. bwrap is the outer process. On uid 0, setpriv is inside
  * bwrap. The network namespace is unshared. The only way out is the egress
@@ -996,10 +1014,13 @@ export function buildWorkerHostArgv(opts: {
   scratch: string;
   hiddenPaths?: string[];
   egressDir?: string;
+  /** Test seam: pretend the parent executable is this path. */
+  execPath?: string;
 }): string[] {
   const relay = join(import.meta.dir, "..", "egress_relay.ts");
+  const execPath = opts.execPath || process.execPath;
   const wrapped = opts.egressDir
-    ? [process.execPath, "run", relay, "--", ...(opts.setpriv?.length ? [...opts.setpriv, ...opts.inner] : opts.inner)]
+    ? [...egressRelayLaunchArgv(execPath, relay), "--", ...(opts.setpriv?.length ? [...opts.setpriv, ...opts.inner] : opts.inner)]
     : opts.setpriv?.length
       ? [...opts.setpriv, ...opts.inner]
       : opts.inner;

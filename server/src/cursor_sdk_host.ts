@@ -6,6 +6,7 @@ import type { InlineMcpServer } from "./bot_connectors";
 import type { BotHookConfig } from "./bot_hooks";
 import type { McpAuthDecisionLike, McpAuthRequestLike } from "./bot_connector_auth";
 import { spawn, type Subprocess } from "bun";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { argvWithVaultHide, vaultHidingArgv } from "./vault_hide";
@@ -214,6 +215,70 @@ function resolveSdkWorkerCmd(): string[] {
     return [exec, "run", worker];
   }
   return [exec, "--cursor-sdk-worker"];
+}
+
+export type SdkWorkerScope = { jobId?: string; chatKey?: string };
+
+const sdkWorkerAls = new AsyncLocalStorage<SdkWorkerScope>();
+
+/** Bind later SDK worker spawns in this async chain to a job and/or chat. */
+export function enterSdkWorkerScope(scope: SdkWorkerScope): void {
+  sdkWorkerAls.enterWith({ ...sdkWorkerAls.getStore(), ...scope });
+}
+
+type LiveSdkWorker = {
+  pid: number;
+  cwd: string;
+  jobId?: string;
+  chatKey?: string;
+  kill: () => Promise<void>;
+};
+
+const liveSdkWorkers = new Set<LiveSdkWorker>();
+
+/** Track a live SDK worker so cancel can stop it. Returns an untrack function. */
+export function trackSdkWorker(entry: LiveSdkWorker): () => void {
+  liveSdkWorkers.add(entry);
+  return () => {
+    liveSdkWorkers.delete(entry);
+  };
+}
+
+/**
+ * Stop SDK workers that belong to a cancelled job or chat.
+ * At least one of jobId, chatKey, or cwd is required so a cancel cannot
+ * wipe every worker on the laptop.
+ */
+export async function killSdkWorkers(match: {
+  jobId?: string;
+  chatKey?: string;
+  cwd?: string;
+}): Promise<number> {
+  if (!match.jobId && !match.chatKey && !match.cwd) return 0;
+  const hits = [...liveSdkWorkers].filter((w) => {
+    if (match.jobId && w.jobId !== match.jobId) return false;
+    if (match.chatKey && w.chatKey !== match.chatKey) return false;
+    if (match.cwd && w.cwd !== match.cwd) return false;
+    return true;
+  });
+  await Promise.all(
+    hits.map(async (w) => {
+      liveSdkWorkers.delete(w);
+      try {
+        await w.kill();
+      } catch {
+        /* already gone */
+      }
+    }),
+  );
+  return hits.length;
+}
+
+/** Refuse a worker whose uid is not the checkout owner (including uid 0). */
+export function assertSdkWorkerUid(got: number, expected: number): void {
+  if (got !== expected) {
+    throw new Error(`sdk-worker uid mismatch: got ${got}, expected ${expected}`);
+  }
 }
 
 /** True when homebased is root and the checkout owner is a real non-root user. */
@@ -608,11 +673,11 @@ export async function createOwnerSdkAgentHandle(opts: {
 
   const currentUid = typeof process.getuid === "function" ? process.getuid() : -1;
   const expectUid = opts.isolateRuntime && currentUid !== 0 ? currentUid : seat.uid;
-  if (session.ready.uid !== expectUid) {
+  try {
+    assertSdkWorkerUid(session.ready.uid, expectUid);
+  } catch (e) {
     await session.kill();
-    throw new Error(
-      `sdk-worker uid mismatch: got ${session.ready.uid}, expected ${expectUid}`,
-    );
+    throw e;
   }
 
   appendTrace(
@@ -834,6 +899,8 @@ export async function createOwnerSdkAgentHandle(opts: {
   const agentId =
     created.agentId != null ? String(created.agentId) : undefined;
 
+  const scope = sdkWorkerAls.getStore();
+  let untrack: () => void = () => undefined;
   const agent: AgentHandleLike & { [SDK_WORKER_HANDLE]: true } = {
     [SDK_WORKER_HANDLE]: true,
     agentId,
@@ -872,10 +939,24 @@ export async function createOwnerSdkAgentHandle(opts: {
     },
     close: async () => {
       closing = true;
+      untrack();
       await session.kill();
       await pump.catch(() => undefined);
     },
   };
+
+  untrack = trackSdkWorker({
+    pid: session.ready.pid,
+    cwd: opts.cwd,
+    jobId: scope?.jobId,
+    chatKey: scope?.chatKey,
+    kill: async () => {
+      closing = true;
+      untrack();
+      await session.kill();
+      await pump.catch(() => undefined);
+    },
+  });
 
   return {
     agent,

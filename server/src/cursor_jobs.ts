@@ -92,6 +92,7 @@ import { syncUpstream } from "./recursive/scope";
 import type { EngineRoles } from "./recursive/engine";
 import { toPublic, type RecursivePublic } from "./recursive/public";
 import { makeRealChecklistWriter, realReviewerAgent } from "./recursive/roles_real";
+import { enterSdkWorkerScope, killSdkWorkers } from "./cursor_sdk_host";
 import {
   appendProfileCheck,
   loadRecursiveSettings,
@@ -2789,6 +2790,10 @@ function launchRecursiveJob(a: {
   );
 
   rs.done = (async () => {
+    enterSdkWorkerScope({
+      jobId: job.id,
+      ...(job.chatId ? { chatKey: `${job.projectId}::${job.chatId}` } : {}),
+    });
     try {
       const report = await runRecursive({
         prompt: job.prompt,
@@ -3130,6 +3135,10 @@ export function recheckRecursiveJob(jobId: string, projectId?: string): { ok: bo
   job.error = undefined;
   logRecursiveAction(rs, "recheck", "Re-run check started by you: reviewer only, same locked checklist, same scope baseline; no new worker run.");
   rs.done = (async () => {
+    enterSdkWorkerScope({
+      jobId: job.id,
+      ...(job.chatId ? { chatKey: `${job.projectId}::${job.chatId}` } : {}),
+    });
     try {
       const report = await runRecursive({
         prompt: job.prompt,
@@ -3249,6 +3258,18 @@ async function cancelRecursiveEngine(job: CursorJob): Promise<void> {
   }
   rs.pendingApproval?.reject(new Error("cancelled"));
   rs.pendingApproval = undefined;
+  try {
+    await killSdkWorkers({ jobId: job.id });
+  } catch {
+    /* ignore */
+  }
+  if (job.chatId) {
+    try {
+      await killSdkWorkers({ chatKey: `${job.projectId}::${job.chatId}` });
+    } catch {
+      /* ignore */
+    }
+  }
   // Let the engine record its own cancelled outcome (bounded wait).
   await Promise.race([rs.done, Bun.sleep(8_000)]);
 }

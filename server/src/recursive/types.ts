@@ -208,6 +208,7 @@ export type ChecklistWriterInput = {
   prompt: string;
   profileChecks: string[];
   model: string;
+  signal?: AbortSignal;
 };
 export type ChecklistWriterOutput = {
   items: Array<{ id?: string; text: string; kind?: string; criterionId?: string }>;

@@ -35,7 +35,9 @@ import {
 } from "./project_owner";
 import {
   createOwnerSdkAgentHandle,
+  enterSdkWorkerScope,
   isSdkWorkerHandle,
+  killSdkWorkers,
   shouldRunSdkAsOwner,
 } from "./cursor_sdk_host";
 import {
@@ -4279,6 +4281,10 @@ async function startRun(
   },
 ): Promise<void> {
   if (await refuseBlockedBotRun(projectId, opts)) return;
+  enterSdkWorkerScope({
+    chatKey: sessionKey(projectId, opts.chatId),
+    ...(opts.jobId ? { jobId: opts.jobId } : {}),
+  });
   const images = opts.images || [];
   const contextPaths = opts.contextPaths || [];
   let prompt = opts.prompt.trim();
@@ -5461,6 +5467,12 @@ export async function cancelRun(
     } catch {
       /* ignore */
     }
+  }
+  try {
+    const n = await killSdkWorkers({ chatKey: key });
+    if (n > 0) ok = true;
+  } catch {
+    /* ignore */
   }
   const ws = loadWorkspace(projectId);
   const tab = ws.tabs.find((t) => t.id === chatId);

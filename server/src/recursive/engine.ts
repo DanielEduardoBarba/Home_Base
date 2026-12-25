@@ -329,7 +329,12 @@ export async function runRecursive(input: {
     if (capC) return capStop("checklist", capC);
     const t0 = now();
     try {
-      const out = await deps.roles.writeChecklist({ prompt, profileChecks: o.profileChecks, model: o.checklistModel });
+      const out = await deps.roles.writeChecklist({
+        prompt,
+        profileChecks: o.profileChecks,
+        model: o.checklistModel,
+        signal: deps.signal,
+      });
       checklist = buildChecklist(out, { profileChecks: o.profileChecks, writerModel: o.checklistModel, allowedPaths: o.allowedPaths });
     } catch (e) {
       budget.msUsed += now() - t0;
