@@ -230,7 +230,7 @@ describe("bot_chat_wire", () => {
       },
     ]);
     expect(tab!.historyTotal).toBe(30);
-    expect((tab!.messages as unknown[]).length).toBeLessThanOrEqual(60);
+    expect((tab!.messages as unknown[]).length).toBeLessThanOrEqual(50);
   });
 
   test("opening a long bot chat ships at most 50 conversational messages", () => {
@@ -338,8 +338,11 @@ describe("bot_chat_wire", () => {
       .filter((m) => m.role === "user" || m.role === "assistant")
       .map((m) => m.id);
     expect(convoIds).toHaveLength(320);
-    const win = selectBotWireWindow(messages, 60);
+    const win = selectBotWireWindow(messages, 50);
     expect(win.historyTotal).toBe(320);
+    expect(
+      win.messages.filter((m) => m.role === "user" || m.role === "assistant"),
+    ).toHaveLength(50);
     const seen = new Set(win.messages.filter((m) => m.role !== "step").map((m) => m.id));
     let beforeId = win.messages.find((m) => m.role === "user" || m.role === "assistant")!.id;
     let done = false;
