@@ -203,13 +203,16 @@ type AgentHandleLike = {
   close?: () => Promise<void> | void;
 };
 
+/** True when this executable is the Bun runtime, not the compiled Home Base binary. */
+export function isBunExecPath(execPath: string): boolean {
+  const base = basename(execPath).toLowerCase();
+  // pnpm/npm installs of bun expose execPath as ".../bun/bin/bun.exe" even on Linux.
+  return base === "bun" || base === "bun.exe" || base.startsWith("bun-");
+}
+
 function resolveSdkWorkerCmd(): string[] {
   const exec = process.execPath;
-  const base = basename(exec).toLowerCase();
-  // pnpm/npm installs of bun expose execPath as ".../bun/bin/bun.exe" even on Linux.
-  const isBun =
-    base === "bun" || base === "bun.exe" || base.startsWith("bun-");
-  if (isBun) {
+  if (isBunExecPath(exec)) {
     // Direct worker module — avoid loading entry.ts (ensureAskpass / app boot).
     const worker = join(import.meta.dir, "cursor_sdk_worker.ts");
     return [exec, "run", worker];
@@ -223,7 +226,14 @@ const sdkWorkerAls = new AsyncLocalStorage<SdkWorkerScope>();
 
 /** Bind later SDK worker spawns in this async chain to a job and/or chat. */
 export function enterSdkWorkerScope(scope: SdkWorkerScope): void {
-  sdkWorkerAls.enterWith({ ...sdkWorkerAls.getStore(), ...scope });
+  // Replace the previous store. Merging would keep a prior jobId after a later
+  // chat-only bind, so cancel of job A could match chat B's worker.
+  sdkWorkerAls.enterWith({ jobId: scope.jobId, chatKey: scope.chatKey });
+}
+
+/** Current SDK worker bind for this async chain. */
+export function getSdkWorkerScope(): SdkWorkerScope | undefined {
+  return sdkWorkerAls.getStore();
 }
 
 type LiveSdkWorker = {

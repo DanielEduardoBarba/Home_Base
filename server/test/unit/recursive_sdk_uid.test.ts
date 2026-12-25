@@ -10,6 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   assertSdkWorkerUid,
+  enterSdkWorkerScope,
+  getSdkWorkerScope,
+  isBunExecPath,
   killSdkWorkers,
   trackSdkWorker,
 } from "../../src/cursor_sdk_host";
@@ -25,6 +28,21 @@ describe("recursive SDK worker uid", () => {
       "sdk-worker uid mismatch: got 0, expected 1000",
     );
     expect(() => assertSdkWorkerUid(1000, 1000)).not.toThrow();
+  });
+
+  test("a later bind without jobId does not keep the earlier jobId", () => {
+    enterSdkWorkerScope({ jobId: "job-a", chatKey: "chat-a" });
+    expect(getSdkWorkerScope()).toEqual({ jobId: "job-a", chatKey: "chat-a" });
+    enterSdkWorkerScope({ chatKey: "chat-b" });
+    expect(getSdkWorkerScope()?.jobId).toBeUndefined();
+    expect(getSdkWorkerScope()?.chatKey).toBe("chat-b");
+  });
+
+  test("bun exec path check is shared by the SDK worker command and the egress relay", () => {
+    expect(isBunExecPath("/home/daniel/.bun/bin/bun")).toBe(true);
+    expect(isBunExecPath("/tmp/bun.exe")).toBe(true);
+    expect(isBunExecPath("/tmp/bun-linux-x64")).toBe(true);
+    expect(isBunExecPath("/usr/share/homebased/homebase")).toBe(false);
   });
 
   test("compiled Home Base binary starts the egress relay, not the SDK worker as root", () => {

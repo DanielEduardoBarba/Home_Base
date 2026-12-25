@@ -53,6 +53,7 @@ import { safeGitArgv, safeGitEnv } from "./safe_git";
 import { resolveProjectOwner } from "../project_owner";
 import { redactSecrets } from "../redact";
 import { holdoutStoreDir } from "./holdout";
+import { isBunExecPath } from "../cursor_sdk_host";
 import type { CommandLogEntry, SnapshotCompare } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -982,11 +983,7 @@ export function buildIsolatedCommandArgv(opts: {
   });
 }
 
-/** True when this executable is the Bun runtime, not the compiled Home Base binary. */
-export function isBunExecPath(execPath: string): boolean {
-  const base = execPath.split(/[/\\]/).pop()?.toLowerCase() || "";
-  return base === "bun" || base === "bun.exe" || base.startsWith("bun-");
-}
+export { isBunExecPath };
 
 /**
  * Argv that starts the in-sandbox egress relay.

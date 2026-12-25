@@ -4283,7 +4283,7 @@ async function startRun(
   if (await refuseBlockedBotRun(projectId, opts)) return;
   enterSdkWorkerScope({
     chatKey: sessionKey(projectId, opts.chatId),
-    ...(opts.jobId ? { jobId: opts.jobId } : {}),
+    jobId: opts.jobId,
   });
   const images = opts.images || [];
   const contextPaths = opts.contextPaths || [];
