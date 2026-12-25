@@ -80,9 +80,27 @@ describe('FloorChat', () => {
 
 describe('FloorChat quiet job warning', () => {
   const realFetch = globalThis.fetch
+  let realSocket: typeof WebSocket
+
+  class QuietSocket {
+    static CONNECTING = 0
+    static OPEN = 1
+    static CLOSED = 3
+    readyState = 0
+    onopen: ((ev: unknown) => void) | null = null
+    onmessage: ((ev: { data: string }) => void) | null = null
+    onclose: ((ev: unknown) => void) | null = null
+    onerror: ((ev: unknown) => void) | null = null
+    send() {}
+    close() {
+      this.readyState = 3
+    }
+  }
 
   beforeAll(() => {
     GlobalRegistrator.register()
+    realSocket = globalThis.WebSocket
+    globalThis.WebSocket = QuietSocket as unknown as typeof WebSocket
   })
 
   afterEach(async () => {
@@ -94,6 +112,7 @@ describe('FloorChat quiet job warning', () => {
   afterAll(async () => {
     cleanup()
     await new Promise((r) => setTimeout(r, 0))
+    globalThis.WebSocket = realSocket
     GlobalRegistrator.unregister()
   })
 
