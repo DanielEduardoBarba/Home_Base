@@ -451,6 +451,30 @@ function botStallMs(projectId: string): number {
 }
 
 /**
+ * How long a Cursor job (Factory step, MCP handoff) may go without stream
+ * activity before it is stopped. These runs sit on a normal project, so the
+ * bot watchdog does not apply, and the job watcher has no deadline. A wedged
+ * agent would otherwise stay "running" until Home Base restarts.
+ * `HOMEBASE_JOB_STALL_MS=0` disables it. Default 20 min.
+ */
+export function jobStallMs(jobId: string | undefined): number {
+  if (!String(jobId || "").trim()) return 0;
+  const raw = Number(process.env.HOMEBASE_JOB_STALL_MS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  return 20 * 60_000;
+}
+
+/**
+ * Stall limit for this run. Bot workspaces keep the bot limit, including when
+ * a bot run carries a job id. Any other project uses the job limit only when
+ * this run is a Cursor job.
+ */
+export function cursorRunStallMs(projectId: string, jobId?: string): number {
+  if (isBotProjectId(projectId)) return botStallMs(projectId);
+  return jobStallMs(jobId);
+}
+
+/**
  * How long a bot chat waits for the first stream token before it stops and
  * shows an error. Human Agent chats keep the long stall watchdog only.
  * `HOMEBASE_BOT_FIRST_TOKEN_MS=0` disables it. Default 60s.
@@ -4543,7 +4567,7 @@ async function startRun(
     }
   };
   runActivityAt.set(key, Date.now());
-  const stallMs = botStallMs(projectId);
+  const stallMs = cursorRunStallMs(projectId, opts.jobId);
   const toolStallMs = botToolStallMs();
   const toolsInFlight = new Set<string>();
   let stalledLimitMs = stallMs;
@@ -4571,7 +4595,7 @@ async function startRun(
             });
             appendTrace(
               "warn",
-              `bot run ${key} had no activity for ${Math.round(stalledLimitMs / 1000)}s ` +
+              `${isBotProjectId(projectId) ? "bot" : "job"} run ${key} had no activity for ${Math.round(stalledLimitMs / 1000)}s ` +
                 `(${toolsInFlight.size} tool call(s) running) — stopping`,
               "cursor",
             );
@@ -5252,7 +5276,7 @@ async function startRun(
       const info = classifyAgentError(
         {
           hbSource: "timeout",
-          hbTimer: "bot inactivity timer",
+          hbTimer: isBotProjectId(projectId) ? "bot inactivity timer" : "job inactivity timer",
           hbLimitMs: stalledLimitMs,
           hbReason:
             `Stopped after ${mins} min with no activity so this chat does not hang. ` +
@@ -5273,7 +5297,7 @@ async function startRun(
         ...agentErrorEventFields(info),
       });
       if (!opts.quiet) {
-        pushNotification("Bot stalled", detail.slice(0, 120), {
+        pushNotification(isBotProjectId(projectId) ? "Bot stalled" : "Job stalled", detail.slice(0, 120), {
           level: "error",
           category: "cursor",
           meta: { projectId, chatId: opts.chatId },
