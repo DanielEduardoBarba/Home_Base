@@ -188,6 +188,22 @@ describe("factory driver", () => {
     await until(() => stageOfFloor(floor.id) === "diamond1" && stateOfFloor(floor.id) === "waiting_you");
   }, 30_000);
 
+  test("floor work names the step job chat so the Floor page can open it", async () => {
+    const { floor, project } = setup();
+    expect(floorWork(getFloor(floor.id)!).projectId).toBe(project.id);
+    expect(floorWork(getFloor(floor.id)!).chatId).toBeUndefined();
+
+    approveDanGate({ floorId: floor.id, gate: "brief", actor: dan });
+    await startFloorStep(floor.id, dan);
+    await until(() => Boolean(floorWork(getFloor(floor.id)!).jobId));
+    const work = floorWork(getFloor(floor.id)!);
+    const job = listCursorJobs(50).find((j) => j.id === work.jobId);
+    expect(job).toBeTruthy();
+    expect(work.projectId).toBe(project.id);
+    expect(work.chatId).toBe(job!.chatId);
+    expect(work.jobId).toBe(job!.id);
+  }, 30_000);
+
   test("a failed step stays put until Dan retries", async () => {
     const { floor } = setup();
     approveDanGate({ floorId: floor.id, gate: "brief", actor: dan });

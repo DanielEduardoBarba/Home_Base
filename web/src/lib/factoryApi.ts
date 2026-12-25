@@ -24,6 +24,8 @@ export type FactoryFloor = {
   paused?: { at: number; by?: { type: string; id: string } } | null
   /** Floor bots, on the list response only. */
   team?: FactoryTeamBot[]
+  /** Registered project this Floor builds in. */
+  workspaceProjectId?: string
 }
 
 export type FactoryPresetName = 'careful' | 'balanced' | 'fast'
@@ -56,6 +58,11 @@ export type FactoryTeamBot = {
   avatar?: string
   color?: string
   form?: BotPresenceForm
+  /** Human Floor page: BotChatPanel wiring. Absent on the list and on MCP list. */
+  projectId?: string
+  primaryChatId?: string
+  model?: string
+  chatMode?: string
 }
 
 export type FactoryDrop = {
@@ -114,6 +121,10 @@ export type FactoryWork = {
   state: 'no_workspace' | 'ready' | 'running' | 'failed' | 'waiting_you' | 'done'
   stage: string
   jobId?: string
+  /** Workspace project the step job runs in. */
+  projectId?: string
+  /** Cursor chat the step job writes to. */
+  chatId?: string
   startedAt?: number
   finishedAt?: number
   error?: string

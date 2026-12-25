@@ -65,6 +65,8 @@ describe('FloorView simple mode (default)', () => {
     expect(out).toContain('data-testid="floor-working-now"')
     expect(out).toContain('aria-live="polite"')
     expect(out).toContain('data-testid="floor-feed"')
+    expect(out).toContain('data-testid="floor-chat"')
+    expect(out).toContain('data-testid="floor-chat-job"')
     expect(out).toContain('data-testid="floor-built"')
     expect(out).toContain('A list I can tick off')
     expect(out).toContain('data-testid="floor-pause"')
@@ -81,6 +83,7 @@ describe('FloorView simple mode (default)', () => {
     expect(out).toContain('data-testid="floor-eta"')
     expect(out).toContain('id="floor-activity"')
     expect(out).toContain('data-testid="floor-archive"')
+    expect(out).toContain('data-testid="floor-chat"')
     expect(out).toContain('The ledger is the Floor')
   })
 

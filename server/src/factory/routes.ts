@@ -4,7 +4,7 @@
  */
 import type { Context, Hono } from "hono";
 import { HttpError, bearerFromHeader } from "../auth";
-import { botChatSend, findFactoryBot } from "../bots";
+import { botChatSend, findFactoryBot, resolveBotChatMode, resolveBotModel } from "../bots";
 import { driveFloor, floorWork, setFloorWorkspace, startFloorStep } from "./driver";
 import { getBotSpend } from "../bot_spend";
 import { assertSameOrigin, requireAuth } from "../http";
@@ -191,6 +191,23 @@ function floorTeam(floorId: string) {
   }));
 }
 
+/** Human Floor page: same team, plus the chat ids BotChatPanel needs. */
+function floorTeamChat(floorId: string) {
+  return listFloorBots(floorId).map((b) => ({
+    id: b.id,
+    name: b.name,
+    role: b.factoryRole || "",
+    hidden: b.hidden === true,
+    avatar: b.avatar,
+    color: b.color,
+    ...(b.form ? { form: b.form } : {}),
+    projectId: b.projectId,
+    primaryChatId: b.primaryChatId,
+    model: resolveBotModel(b),
+    chatMode: resolveBotChatMode(b),
+  }));
+}
+
 export async function floorView(floor: Floor) {
   const progress = getProgress(floor.id);
   const ledgerIntegrity = verifyChain(floor.id);
@@ -198,7 +215,7 @@ export async function floorView(floor: Floor) {
   // Spend cap is display-only. Crossing it does not mark the Floor blocked.
   const blocked = !ledgerIntegrity.ok || openEscalation;
   const attention = claimsNeedsYou(floor.id);
-  const team = floorTeam(floor.id);
+  const team = floorTeamChat(floor.id);
   // Same gate as start (UNKNOWN / stale / at-or-over line); no forced refresh on GET.
   const usageStartGated = await isUsageStartGated({ force: false });
   const stageGate = evaluateStageGate(floor);
