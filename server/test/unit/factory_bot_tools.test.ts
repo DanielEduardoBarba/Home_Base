@@ -200,13 +200,17 @@ describe("Factory tools for Home Base bots", () => {
     await Bun.sleep(200);
     expect(listCursorJobs(50).length).toBe(1);
     const stageAfter = getFloor(floorId)!.stage;
-    // A second bot Start must not carry the finished step on to the next stage.
-    await expect(call("homebase_factory_floor_start", { floorId })).rejects.toThrow(/does not carry the Floor on/);
+    // Continue after the finished brief step must not approve the brief or leave feasibility.
+    const continued = await call("homebase_factory_floor_start", { floorId });
+    expect(continued.status).toBe("continued");
     expect(getFloor(floorId)!.stage).toBe(stageAfter);
+    expect(getFloor(floorId)!.stage).toBe("feasibility");
     expect(listCursorJobs(50).length).toBe(1);
+    expect(readEntries(floorId).some((e) => e.kind === "signoff")).toBe(false);
     const advanced = await call("homebase_factory_floor_advance", { floorId, toStage: "spec1" });
-    expect(["refused", "waiting_on_dan"]).toContain(String(advanced.status));
+    expect(advanced.status).toBe("waiting_on_dan");
     expect(getFloor(floorId)!.stage).not.toBe("spec1");
+    expect(readEntries(floorId).some((e) => e.kind === "signoff")).toBe(false);
     expect(prompts.length).toBe(1);
 
     const paused = await call("homebase_factory_floor_pause", { floorId });
@@ -222,7 +226,7 @@ describe("Factory tools for Home Base bots", () => {
     ]);
   }, 30_000);
 
-  test("after a bot-started step finishes with no gate, a bot Advance is refused", async () => {
+  test("after a bot-started step finishes with no gate, a bot Advance carries the Floor on", async () => {
     const bot = await createBot({ name: "Advance Bot" });
     const project = makeProject();
     stubRuns(new Map([[project.id, project.dir]]));
@@ -249,13 +253,71 @@ describe("Factory tools for Home Base bots", () => {
     const jobsAfterStep = listCursorJobs(50).length;
     expect(jobsAfterStep).toBe(1);
 
-    await expect(call("homebase_factory_floor_advance", { floorId })).rejects.toThrow(/does not carry the Floor on/);
-    expect(getFloor(floorId)!.stage).toBe("spec2");
+    const advanced = await call("homebase_factory_floor_advance", { floorId });
+    expect(advanced.status).toBe("advanced");
+    expect(getFloor(floorId)!.stage).toBe("diamond1");
     expect(listCursorJobs(50).length).toBe(jobsAfterStep);
-    await Bun.sleep(200);
-    expect(listCursorJobs(50).length).toBe(jobsAfterStep);
+    const note = readEntries(floorId).find((e) => e.data?.action === "advance" && e.data?.to === "diamond1");
+    expect(note?.actor).toMatchObject({ type: "bot", id: bot.id });
+  }, 30_000);
 
-    // Dan can still Advance the same finished step.
+  test("after a finished successful step with no gate, a bot Continue carries the Floor on", async () => {
+    const bot = await createBot({ name: "Continue Bot" });
+    const project = makeProject();
+    stubRuns(new Map([[project.id, project.dir]]));
+    const tools = buildHomebaseTools(bot.projectId, false, {}, "cursor");
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(await tools[name]!.execute(args)) as Record<string, any>;
+
+    const created = await call("homebase_factory_floor_create", {
+      projectId: project.id,
+      title: `Continue floor ${++seq}`,
+      brief: "A tiny app",
+    });
+    const floorId = created.floor.id as string;
+    const dan = { type: "human" as const, id: "dan" };
+    approveDanGate({ floorId, gate: "brief", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    approveDanGate({ floorId, gate: "spec", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+
+    await call("homebase_factory_floor_start", { floorId });
+    await until(() => listCursorJobs(50).length === 1 && floorWork(getFloor(floorId)!).state === "ready");
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+
+    const continued = await call("homebase_factory_floor_start", { floorId });
+    expect(continued.status).toBe("continued");
+    await until(() => getFloor(floorId)!.stage === "diamond1" && listCursorJobs(50).length === 2);
+    expect(getFloor(floorId)!.stage).toBe("diamond1");
+    expect(listCursorJobs(50).length).toBe(2);
+  }, 30_000);
+
+  test("human Dan Advance still works after a finished successful step", async () => {
+    const bot = await createBot({ name: "Dan Advance Bot" });
+    const project = makeProject();
+    stubRuns(new Map([[project.id, project.dir]]));
+    const tools = buildHomebaseTools(bot.projectId, false, {}, "cursor");
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(await tools[name]!.execute(args)) as Record<string, any>;
+
+    const created = await call("homebase_factory_floor_create", {
+      projectId: project.id,
+      title: `Dan advance floor ${++seq}`,
+      brief: "A tiny app",
+    });
+    const floorId = created.floor.id as string;
+    const dan = { type: "human" as const, id: "dan" };
+    approveDanGate({ floorId, gate: "brief", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    approveDanGate({ floorId, gate: "spec", actor: dan });
+    expect(advanceFactoryFloor({ floorId, actor: dan }).status).toBe("advanced");
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+
+    await call("homebase_factory_floor_start", { floorId });
+    await until(() => listCursorJobs(50).length === 1 && floorWork(getFloor(floorId)!).state === "ready");
+    expect(getFloor(floorId)!.stage).toBe("spec2");
+
     const human = advanceFactoryFloor({ floorId, actor: dan });
     expect(human.status).toBe("advanced");
     expect(getFloor(floorId)!.stage).toBe("diamond1");

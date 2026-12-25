@@ -4835,7 +4835,7 @@ export function buildHomebaseTools(
         description: factoryBot
           ? "Press Start, Retry or Continue on a Factory Floor, like the Floor page button. " +
             "A step a bot starts runs once and stops. Start and Retry run the current step. " +
-            "Continue does not: when that step has finished, this refuses, and only Dan carries the Floor on. " +
+            "After that step finishes successfully and nothing is waiting on Dan, Continue carries the Floor on. " +
             "It never approves a brief, spec or plan, records a sign-off, or raises the usage limit. " +
             "Each step uses Cursor usage."
           : "Start a Factory Floor: launches a Cursor job with git writes off and a pinned feature branch. " +
@@ -4859,9 +4859,8 @@ export function buildHomebaseTools(
         description: factoryBot
           ? "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +
             "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +
-            "When the current step has finished and nothing is waiting on Dan, this refuses: " +
-            "a bot does not carry the Floor on; Dan continues it. " +
-            "When the current step has no finished run and no gate is waiting, this refuses too: " +
+            "After the current step finishes successfully and nothing is waiting on Dan, this advances one stage. " +
+            "When the current step has no finished run and no gate is waiting, this refuses: " +
             "a bot does not skip the step. " +
             "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI."
           : "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +

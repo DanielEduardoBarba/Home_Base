@@ -134,8 +134,8 @@ const BOT_SKIP =
   "This step has not finished. A bot does not skip it; start the step first.";
 
 /**
- * A finished step with no gate or sign-off waiting is ready to leave. A bot
- * Start is already refused then; Advance and Resume must not carry it on either.
+ * A finished step with no gate or sign-off waiting is ready to leave.
+ * Resume must not carry it on: a bot Continue or Advance does that on purpose.
  */
 function finishedStepReadyToLeave(floorId: string): boolean {
   const floor = getFloor(String(floorId || ""));
@@ -179,7 +179,6 @@ export function factoryFloorAdvancePayload(
   const floor = getFloor(String(floorId || ""));
   // Paused Floors still refuse advance as paused, same as the Floor page.
   if (floor && !floor.paused) {
-    refuseBotCarryOn(floorId, opts?.actor);
     refuseBotSkip(floorId, opts?.actor);
   }
   return advanceFactoryFloor({
@@ -198,22 +197,12 @@ function requireActiveFloor(floorId: string) {
 }
 
 /**
- * Start or Retry, whichever the Floor page would offer. A bot does not get
- * Continue: once its step has finished, only Dan carries the Floor on.
+ * Start, Retry, or Continue, whichever the Floor page would offer. Continue
+ * after a finished successful step is the same click Dan uses. A Dan gate
+ * still stops the driver; this never records that approval.
  */
 export async function factoryFloorRunPayload(floorId: string, actor: Actor) {
   const id = String(floorId || "");
-  const before = getFloor(id);
-  const run = before && before.status === "active" && !before.paused ? latestStageRun(before) : null;
-  if (
-    actor.type !== "human" &&
-    run &&
-    getCursorJob(run.jobId)?.status === "done" &&
-    before &&
-    !reviewProblem(before)
-  ) {
-    throw new HttpError(409, BOT_CARRY_ON);
-  }
   const result = await startFloorStep(id, actor);
   const floor = requireActiveFloor(floorId);
   return { ...result, paused: Boolean(floor.paused), needsYou: (await factoryFloorViewPayload(floor.id)).needsYou };
