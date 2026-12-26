@@ -1942,7 +1942,7 @@ export const api = {
           id: string
           title: string
           cwd: string
-          messages: { role: string }[]
+          messages: { role: string; at?: number }[]
           updatedAt?: number
           running?: boolean
         }[]

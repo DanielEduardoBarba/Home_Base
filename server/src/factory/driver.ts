@@ -55,6 +55,10 @@ export type FloorWork = {
   state: FloorWorkState;
   stage: string;
   jobId?: string;
+  /** Workspace project the step job runs in, so the Floor page can open that job's chat. */
+  projectId?: string;
+  /** Cursor chat the step job writes to. Absent when the job record is gone. */
+  chatId?: string;
   startedAt?: number;
   finishedAt?: number;
   error?: string;
@@ -108,16 +112,22 @@ const isLastStage = (floor: Floor) => STAGE_ORDER.indexOf(floor.stage) >= STAGE_
 export function floorWork(floor: Floor): FloorWork {
   const stage = floor.stage;
   if (!hasWorkspace(floor)) return { state: "no_workspace", stage };
+  const projectId = String(floor.workspaceProjectId || "").trim();
   const run = latestStageRun(floor);
   const refused = startErrors.get(floor.id);
   const refusedError = refused && refused.stage === stage ? refused.error : "";
   if (!run) {
-    return refusedError ? { state: "failed", stage, error: refusedError } : { state: "ready", stage };
+    const ready = { stage, ...(projectId ? { projectId } : {}) };
+    return refusedError
+      ? { ...ready, state: "failed" as const, error: refusedError }
+      : { ...ready, state: "ready" as const };
   }
   const job = getCursorJob(run.jobId);
   const base = {
     stage,
     jobId: run.jobId,
+    ...(job?.projectId || projectId ? { projectId: job?.projectId || projectId } : {}),
+    ...(job?.chatId ? { chatId: job.chatId } : {}),
     ...(job?.startedAt ? { startedAt: job.startedAt } : {}),
     ...(job?.finishedAt ? { finishedAt: job.finishedAt } : {}),
   };

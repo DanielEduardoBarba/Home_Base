@@ -445,10 +445,30 @@ describe("factory routes mutations", () => {
     expect(getFloor(floorId)?.status).toBe("active");
 
     const view = await req("GET", `/api/factory/floors/${floorId}`, session.token);
-    const detail = (await view.json()) as { blocked: boolean; spendCap: { value: number } | null; team: Array<{ id: string }> };
+    const detail = (await view.json()) as {
+      blocked: boolean;
+      spendCap: { value: number } | null;
+      team: Array<{ id: string; projectId?: string; primaryChatId?: string }>;
+    };
     expect(detail.blocked).toBe(false);
     expect(detail.spendCap?.value).toBe(1);
     expect(detail.team.some((b) => b.id === mgr)).toBe(true);
+    const manager = detail.team.find((b) => b.id === mgr);
+    expect(manager?.projectId).toBeTruthy();
+    expect(manager?.primaryChatId).toBeTruthy();
+
+    const floorChat = await req(
+      "GET",
+      `/api/factory/floors/${floorId}/bots/${mgr}/chat`,
+      session.token,
+    );
+    expect(floorChat.status).toBe(200);
+    const chatBody = (await floorChat.json()) as { chatId?: string; projectId?: string };
+    expect(chatBody.chatId).toBe(manager?.primaryChatId);
+    expect(chatBody.projectId).toBe(manager?.projectId);
+
+    const inbox = await req("GET", `/api/cursor/${manager?.projectId}`, session.token);
+    expect(inbox.status).toBe(404);
 
     const patch = await req("PATCH", `/api/factory/floors/${floorId}/settings`, session.token, {
       settings: { defaultModel: "composer" },

@@ -230,7 +230,38 @@ describe("bot_chat_wire", () => {
       },
     ]);
     expect(tab!.historyTotal).toBe(30);
-    expect((tab!.messages as unknown[]).length).toBeLessThanOrEqual(60);
+    expect((tab!.messages as unknown[]).length).toBeLessThanOrEqual(50);
+  });
+
+  test("opening a long bot chat ships at most 50 conversational messages", () => {
+    const [tab] = slimBotTabsForClient([
+      {
+        id: "c",
+        messages: Array.from({ length: 80 }, (_, i) => ({
+          id: `u${i}`,
+          role: i % 2 === 0 ? "user" : "assistant",
+          text: `m${i}`,
+        })),
+      },
+    ]);
+    const convo = (tab!.messages as Array<{ role: string }>).filter(
+      (m) => m.role === "user" || m.role === "assistant",
+    );
+    expect(tab!.historyTotal).toBe(80);
+    expect(convo).toHaveLength(50);
+    expect(tab!.historyFrom).toBe(30);
+    expect((tab!.messages as Array<{ id: string }>)[0]!.id).toBe("u30");
+    const page = historySliceForBots(
+      Array.from({ length: 80 }, (_, i) => ({
+        id: `u${i}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `m${i}`,
+      })),
+      "u30",
+      50,
+    );
+    expect(page.messages.filter((m) => m.role === "user" || m.role === "assistant")).toHaveLength(30);
+    expect(page.done).toBe(true);
   });
 
   test("leading hb-history-trim stub is excluded from the total and paging", () => {
@@ -307,8 +338,11 @@ describe("bot_chat_wire", () => {
       .filter((m) => m.role === "user" || m.role === "assistant")
       .map((m) => m.id);
     expect(convoIds).toHaveLength(320);
-    const win = selectBotWireWindow(messages, 60);
+    const win = selectBotWireWindow(messages, 50);
     expect(win.historyTotal).toBe(320);
+    expect(
+      win.messages.filter((m) => m.role === "user" || m.role === "assistant"),
+    ).toHaveLength(50);
     const seen = new Set(win.messages.filter((m) => m.role !== "step").map((m) => m.id));
     let beforeId = win.messages.find((m) => m.role === "user" || m.role === "assistant")!.id;
     let done = false;

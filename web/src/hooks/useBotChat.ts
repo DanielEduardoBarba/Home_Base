@@ -40,15 +40,14 @@ import {
   HISTORY_LOAD_ERROR,
   HISTORY_PAGE_TIMEOUT_MS,
   createHistoryBackfillState,
-  historyBackoffMs,
   historyBackfillBegin,
   historyBackfillChannelLost,
   historyBackfillPageArrived,
   historyBackfillRetryRequested,
-  historyBackfillShouldRequest,
   historyBackfillTimedOut,
   resolveBotHistoryProgress,
 } from '../lib/botHistoryBackfill'
+import { CHAT_PAGE_SIZE, chatHasOlder } from '../lib/chatHistoryPage'
 
 export type UseBotChatOpts = {
   projectId: string
@@ -59,6 +58,8 @@ export type UseBotChatOpts = {
   /** Resolved model for sends (bot.model || botsDefaultModel || auto). */
   model: string
   chatMode: BotChatMode
+  /** Floor page: open this Floor bot through the factory socket, not the Bots inbox. */
+  factoryFloor?: { floorId: string; botId: string }
 }
 
 /** A bot that is working right now in this chat. */
@@ -86,7 +87,7 @@ function newClientId(): string {
  * never get stuck thinking, double a reply, or lose a message silently.
  */
 export function useBotChat(opts: UseBotChatOpts) {
-  const { projectId, chatId, cwd, participants, group, model, chatMode } = opts
+  const { projectId, chatId, cwd, participants, group, model, chatMode, factoryFloor } = opts
 
   const [messages, setMessages] = useState<BotWireMsg[]>([])
   const [running, setRunning] = useState(false)
@@ -113,7 +114,7 @@ export function useBotChat(opts: UseBotChatOpts) {
   const [historyTotal, setHistoryTotal] = useState<number | null>(null)
   const [historyDone, setHistoryDone] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
-  const [historyTries, setHistoryTries] = useState(0)
+  const [historyLoading, setHistoryLoading] = useState(false)
   const [workspaceReady, setWorkspaceReady] = useState(false)
 
   const wsRef = useRef<WebSocket | null>(null)
@@ -131,12 +132,19 @@ export function useBotChat(opts: UseBotChatOpts) {
   const historyFlightRef = useRef(false)
   const historyKeyRef = useRef('')
   const historyBackfillRef = useRef(createHistoryBackfillState())
+  const historyTimerRef = useRef<number | null>(null)
+  const clearHistoryTimer = () => {
+    if (historyTimerRef.current != null) {
+      window.clearTimeout(historyTimerRef.current)
+      historyTimerRef.current = null
+    }
+  }
   const queuedRef = useRef(0)
 
   const applyBackfillState = (next: ReturnType<typeof createHistoryBackfillState>) => {
     historyBackfillRef.current = next
     setHistoryError(next.error)
-    setHistoryTries(next.tries)
+    setHistoryLoading(next.inFlight)
   }
 
   chatIdRef.current = chatId
@@ -264,12 +272,13 @@ export function useBotChat(opts: UseBotChatOpts) {
     setQueued(0)
     historyFlightRef.current = false
     historyKeyRef.current = ''
+    clearHistoryTimer()
     historyBackfillRef.current = createHistoryBackfillState()
+    setHistoryLoading(false)
     setHistoryFrom(0)
     setHistoryTotal(null)
     setHistoryDone(false)
     setHistoryError(null)
-    setHistoryTries(0)
     setWorkspaceReady(false)
     if (expiryNoticeTimer.current.id != null) {
       window.clearTimeout(expiryNoticeTimer.current.id)
@@ -345,7 +354,12 @@ export function useBotChat(opts: UseBotChatOpts) {
   useEffect(() => {
     if (!projectId || !chatId) return
     const handle = connectWithReconnect({
-      url: () => wsUrl(`/ws/cursor?project=${encodeURIComponent(projectId)}`),
+      url: () =>
+        wsUrl(
+          factoryFloor
+            ? `/ws/factory-floor-chat?floor=${encodeURIComponent(factoryFloor.floorId)}&bot=${encodeURIComponent(factoryFloor.botId)}`
+            : `/ws/cursor?project=${encodeURIComponent(projectId)}`,
+        ),
       onState: (state) => {
         setConnState(state)
         if (state !== 'live' && historyBackfillRef.current.inFlight) {
@@ -400,6 +414,7 @@ export function useBotChat(opts: UseBotChatOpts) {
         if (type === 'history' && forUs) {
           historyFlightRef.current = false
           historyKeyRef.current = ''
+          clearHistoryTimer()
           applyBackfillState(historyBackfillPageArrived(historyBackfillRef.current))
           const batch = (Array.isArray(msg.messages) ? msg.messages : []) as BotWireMsg[]
           const total = Number(msg.total)
@@ -678,7 +693,7 @@ export function useBotChat(opts: UseBotChatOpts) {
       handle.dispose()
       wsRef.current = null
     }
-  }, [projectId, chatId, applyTab, clearAckTimer, markIdleSoon, markRunning])
+  }, [projectId, chatId, factoryFloor?.floorId, factoryFloor?.botId, applyTab, clearAckTimer, markIdleSoon, markRunning])
 
   // A live run that goes quiet gets a resync instead of an endless spinner.
   useEffect(() => {
@@ -700,33 +715,16 @@ export function useBotChat(opts: UseBotChatOpts) {
     [messages, participants, group, running],
   )
 
-  // Progressive backfill of older history. Timeouts retry (with backoff) twice,
-  // then surface historyError; a dropped socket retries on reconnect.
-  useEffect(() => {
-    const loadedNow = () => countBotConvo(messagesRef.current)
-    if (workspaceReady && (historyDone || historyFrom <= 0)) {
-      if (!historyDone && historyFrom <= 0) {
-        setHistoryDone(true)
-        const loaded = loadedNow()
-        if (typeof historyTotal === 'number' && loaded < historyTotal) setHistoryTotal(loaded)
-      }
-      return
-    }
+  const loadOlderHistory = useCallback(() => {
+    if (!workspaceReady || connState !== 'live') return
+    if (historyBackfillRef.current.error || historyBackfillRef.current.inFlight) return
+    const loaded = countBotConvo(messagesRef.current)
     if (
-      workspaceReady &&
-      typeof historyTotal === 'number' &&
-      loadedNow() >= historyTotal
-    ) {
-      setHistoryFrom(0)
-      setHistoryDone(true)
-      setHistoryTotal(loadedNow())
-      return
-    }
-    if (
-      !historyBackfillShouldRequest(historyBackfillRef.current, {
-        ready: workspaceReady,
-        live: connState === 'live',
-        done: historyDone,
+      !chatHasOlder({
+        historyTotal,
+        loaded,
+        historyFrom,
+        historyDone,
       })
     ) {
       return
@@ -738,46 +736,29 @@ export function useBotChat(opts: UseBotChatOpts) {
       return
     }
     const key = `${chatIdRef.current}:${oldest.id}`
-    const delay = historyBackoffMs(historyBackfillRef.current.tries)
-    let timeoutTimer: number | undefined
-    const startTimer = window.setTimeout(() => {
-      if (historyBackfillRef.current.error || historyBackfillRef.current.inFlight) return
-      historyKeyRef.current = key
-      applyBackfillState(historyBackfillBegin(historyBackfillRef.current))
-      historyFlightRef.current = true
-      const ok = sendWs({
-        type: 'history',
-        chatId: chatIdRef.current,
-        beforeId: oldest.id,
-        limit: 40,
-      })
-      if (!ok) {
-        applyBackfillState(historyBackfillChannelLost(historyBackfillRef.current))
-        historyFlightRef.current = false
-        historyKeyRef.current = ''
-        return
-      }
-      timeoutTimer = window.setTimeout(() => {
-        if (historyKeyRef.current !== key) return
-        historyFlightRef.current = false
-        historyKeyRef.current = ''
-        applyBackfillState(historyBackfillTimedOut(historyBackfillRef.current))
-      }, HISTORY_PAGE_TIMEOUT_MS)
-    }, delay)
-    return () => {
-      window.clearTimeout(startTimer)
-      if (timeoutTimer != null) window.clearTimeout(timeoutTimer)
+    historyKeyRef.current = key
+    applyBackfillState(historyBackfillBegin(historyBackfillRef.current))
+    historyFlightRef.current = true
+    const ok = sendWs({
+      type: 'history',
+      chatId: chatIdRef.current,
+      beforeId: oldest.id,
+      limit: CHAT_PAGE_SIZE,
+    })
+    if (!ok) {
+      applyBackfillState(historyBackfillChannelLost(historyBackfillRef.current))
+      historyFlightRef.current = false
+      historyKeyRef.current = ''
+      return
     }
-  }, [
-    workspaceReady,
-    connState,
-    historyFrom,
-    historyTotal,
-    historyDone,
-    historyError,
-    historyTries,
-    sendWs,
-  ])
+    clearHistoryTimer()
+    historyTimerRef.current = window.setTimeout(() => {
+      if (historyKeyRef.current !== key) return
+      historyFlightRef.current = false
+      historyKeyRef.current = ''
+      applyBackfillState(historyBackfillTimedOut(historyBackfillRef.current))
+    }, HISTORY_PAGE_TIMEOUT_MS)
+  }, [connState, historyDone, historyFrom, historyTotal, sendWs, workspaceReady])
 
   const transmit = useCallback(
     (row: { clientId: string; text: string; images?: ChatImage[]; replyTo?: string; files?: DraftFile[] }) => {
@@ -992,7 +973,8 @@ export function useBotChat(opts: UseBotChatOpts) {
     setHistoryDone(false)
     historyFlightRef.current = false
     historyKeyRef.current = ''
-  }, [])
+    loadOlderHistory()
+  }, [loadOlderHistory])
 
   const historyLoaded = countBotConvo(messages)
 
@@ -1051,5 +1033,7 @@ export function useBotChat(opts: UseBotChatOpts) {
     historyDone,
     historyError,
     retryHistory,
+    loadOlderHistory,
+    historyLoading,
   }
 }

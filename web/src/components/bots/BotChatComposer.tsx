@@ -2,6 +2,7 @@
 
 import {
   forwardRef,
+  memo,
   useEffect,
   useId,
   useImperativeHandle,
@@ -33,6 +34,7 @@ type Props = {
   placeholder: string
   ariaLabel: string
   onDraft: (text: string) => void
+  onHasText: (has: boolean) => void
   onPersist: () => void
   onSend: () => void
   onCancelReply: () => void
@@ -41,7 +43,8 @@ type Props = {
   mentionsHost: HTMLElement | null
 }
 
-export const BotChatComposer = forwardRef<BotChatComposerHandle, Props>(function BotChatComposer(
+export const BotChatComposer = memo(
+  forwardRef<BotChatComposerHandle, Props>(function BotChatComposer(
   {
     seed,
     seedKey,
@@ -52,6 +55,7 @@ export const BotChatComposer = forwardRef<BotChatComposerHandle, Props>(function
     placeholder,
     ariaLabel,
     onDraft,
+    onHasText,
     onPersist,
     onSend,
     onCancelReply,
@@ -69,7 +73,16 @@ export const BotChatComposer = forwardRef<BotChatComposerHandle, Props>(function
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const sizedLengthRef = useRef(0)
   const seenSeed = useRef(`${seedKey}\0${seed}`)
+  const hadText = useRef(!!seed.trim())
   textRef.current = text
+
+  const noteText = (next: string) => {
+    onDraft(next)
+    const has = !!next.trim()
+    if (hadText.current === has) return
+    hadText.current = has
+    onHasText(has)
+  }
 
   useEffect(() => {
     const key = `${seedKey}\0${seed}`
@@ -79,6 +92,7 @@ export const BotChatComposer = forwardRef<BotChatComposerHandle, Props>(function
     setText(seed)
     setCaret(seed.length)
     setMentionDismissed('')
+    hadText.current = !!seed.trim()
   }, [seed, seedKey])
 
   useImperativeHandle(ref, () => ({
@@ -86,7 +100,7 @@ export const BotChatComposer = forwardRef<BotChatComposerHandle, Props>(function
     setText: (next: string) => {
       textRef.current = next
       setText(next)
-      onDraft(next)
+      noteText(next)
     },
     focus: () => inputRef.current?.focus(),
   }))
@@ -128,7 +142,7 @@ export const BotChatComposer = forwardRef<BotChatComposerHandle, Props>(function
     textRef.current = next.text
     setText(next.text)
     setCaret(next.caret)
-    onDraft(next.text)
+    noteText(next.text)
     window.requestAnimationFrame(() => {
       const el = inputRef.current
       if (!el) return
@@ -220,7 +234,7 @@ export const BotChatComposer = forwardRef<BotChatComposerHandle, Props>(function
           setText(next)
           setCaret(e.target.selectionStart ?? next.length)
           setMentionDismissed('')
-          onDraft(next)
+          noteText(next)
         }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
         onKeyDown={onKeyDown}
@@ -237,4 +251,5 @@ export const BotChatComposer = forwardRef<BotChatComposerHandle, Props>(function
       />
     </>
   )
-})
+  }),
+)

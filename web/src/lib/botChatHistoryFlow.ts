@@ -10,6 +10,8 @@ export function botHistoryLoadState(opts: {
   historyLoaded: number
   historyDone?: boolean
   historyError?: string | null
+  /** True only while a user-requested older page is in flight. */
+  loadingOlder?: boolean
 }): {
   show: boolean
   pct: number
@@ -17,8 +19,14 @@ export function botHistoryLoadState(opts: {
   backfilling: boolean
   error: boolean
 } {
-  const { workspaceReady, connState, historyTotal, historyLoaded, historyDone, historyError } =
-    opts
+  const {
+    workspaceReady,
+    connState,
+    historyTotal,
+    historyLoaded,
+    historyError,
+    loadingOlder,
+  } = opts
   const opening = !workspaceReady
   const err = Boolean(historyError && workspaceReady && !opening)
   const total =
@@ -27,14 +35,9 @@ export function botHistoryLoadState(opts: {
       : null
   const loaded = Math.max(0, historyLoaded)
   const shownLoaded = total == null ? loaded : Math.min(loaded, total)
-  // Treat loaded >= total, or an explicit done flag, as complete.
-  const backfilling =
-    workspaceReady &&
-    !historyDone &&
-    !err &&
-    total != null &&
-    total > 0 &&
-    loaded < total
+  // Older pages stay off-screen until the reader scrolls up. The bar is only
+  // for that in-flight page, never an automatic backfill of the whole chat.
+  const backfilling = workspaceReady && !err && !!loadingOlder
   const show = opening || backfilling
   const pct = opening
     ? connState === 'live'
@@ -53,6 +56,6 @@ export function botHistoryLoadState(opts: {
         : connState === 'reconnecting'
           ? 'Reconnecting'
           : 'Connecting'
-      : `Earlier messages · ${shownLoaded} of ${total}`
+      : 'Loading earlier messages'
   return { show, pct, label, backfilling, error: err }
 }

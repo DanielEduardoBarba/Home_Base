@@ -33,6 +33,7 @@ import {
 } from '../../lib/factorySimple'
 import { idleReason } from '../../lib/factoryLive'
 import { ActivityFeed, StageTrack, WorkingNow, useFloorLive } from './FloorLive'
+import { FloorChat } from './FloorChat'
 import { FloorSettingsMenu } from './FloorSettingsMenu'
 import { FloorSimpleSettings } from './FloorSimpleSettings'
 import { FloorTeam } from './FloorTeam'
@@ -168,6 +169,7 @@ export function FloorView({
   }
   const idle = idleReason(detail, needs)
   const sections = [
+    { id: 'floor-chat', name: 'Chat & activity' },
     { id: 'floor-progress', name: 'Progress' },
     { id: 'floor-criteria', name: 'Criteria & sign-off' },
     { id: 'floor-team', name: `Team (${team.length})` },
@@ -420,6 +422,14 @@ export function FloorView({
           <StageTrack stage={floor.stage} progress={progress} now={live.now || undefined} />
         </div>
         <ActivityFeed team={team} live={live} />
+        <FloorChat
+          floorId={floor.id}
+          team={team}
+          paused={paused}
+          work={detail.work}
+          workspaceProjectId={floor.workspaceProjectId}
+          stage={floor.stage}
+        />
         {usageOverride && (
           <span className="hb-floor-warning" data-testid="floor-usage-override">
             Usage pause override on

@@ -572,6 +572,29 @@
   animation: hb-fade-up 240ms var(--hb-ease) both;
 }
 .hb-floor-feed-who { width: 1.875rem; height: 1.875rem; border-radius: 50%; font-size: 0.75rem; }
+.hb-floor-chat { padding: 0.875rem 1rem; display: grid; gap: 0.625rem; }
+.hb-floor-chat-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.hb-floor-chat-tab {
+  display: flex; align-items: center; gap: 0.5rem; min-width: 0; max-width: 14rem;
+  padding: 0.375rem 0.625rem; border: 1px solid var(--hb-line); border-radius: var(--radius-control);
+  background: var(--hb-panel); text-align: left; cursor: pointer;
+}
+.hb-floor-chat-tab[aria-selected='true'] {
+  border-color: var(--hb-accent-line); background: var(--hb-accent-soft);
+}
+.hb-floor-chat-job-meta { font-family: var(--font-mono); }
+.hb-floor-chat-panel {
+  height: min(70vh, 36rem); min-height: 22rem; display: flex; flex-direction: column;
+  min-width: 0; border: 1px solid var(--hb-line-soft); border-radius: var(--radius-control);
+  overflow: hidden; background: var(--hb-panel);
+}
+.hb-floor-chat-panel > * { flex: 1; min-height: 0; height: 100%; }
+.hb-floor-chat-panel .hb-botchat,
+.hb-floor-chat-panel .hb-chat-page {
+  height: 100%;
+  min-height: 0;
+}
+.hb-floor-chat-job .hb-agent-bar > .hb-btn:first-child { display: none; }
 .hb-floor-row-faces { display: flex; align-items: center; margin-top: 0.375rem; }
 .hb-floor-row-faces > .hb-floor-face + .hb-floor-face { margin-left: -0.375rem; }
 .hb-floor-row-faces > span:last-child:not(.hb-floor-face) { margin-left: 0.375rem; font-size: 0.75rem; color: var(--hb-mute); }
