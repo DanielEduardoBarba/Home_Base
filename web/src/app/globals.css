@@ -3035,6 +3035,10 @@ html[data-hb-keyboard] .hb-vv-overlay-panel {
   -webkit-touch-callout: none;
 }
 
+.hb-term-host[data-selecting='true'] {
+  touch-action: none;
+}
+
 .hb-term-host .xterm,
 .hb-term-host .xterm-screen,
 .hb-term-host .xterm-screen canvas {

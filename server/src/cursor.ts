@@ -1141,6 +1141,8 @@ export type ChatSummary = {
   updatedAt: number;
   running: boolean;
   messageCount: number;
+  model?: string;
+  mode?: string;
   recent: Array<{
     role: string;
     streaming?: boolean;
@@ -1211,6 +1213,8 @@ export function listChatSummaries(projectId: string): {
       updatedAt: tab.updatedAt || 0,
       running: chatBusy(sessionKey(projectId, tab.id)),
       messageCount: tab.messages?.length || 0,
+      ...(tab.model ? { model: tab.model } : {}),
+      ...(tab.mode ? { mode: tab.mode } : {}),
       recent: slimRecentMessages(tab.messages),
     })),
   };

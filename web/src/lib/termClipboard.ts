@@ -8,7 +8,7 @@ export const TERM_LONG_PRESS_MOVE_PX = 8
 
 /**
  * Pure long-press state machine for the terminal host.
- * Fire opens the Copy/Paste menu (does not copy immediately — selection may still be forming).
+ * Fire selects the word under the finger and opens the Copy/Paste menu.
  */
 export function termLongPressStep(
   state: { armed: boolean; startX: number; startY: number } | null,

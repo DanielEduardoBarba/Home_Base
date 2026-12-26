@@ -21,6 +21,12 @@ import {
   toCtrlSequence,
 } from '../lib/termKeys'
 import {
+  termCellFromPoint,
+  termExtendWordSelection,
+  termWordAt,
+  type TermCell,
+} from '../lib/termTouchSelect'
+import {
   connStateLabel,
   connectWithReconnect,
   type WsConnState,
@@ -298,6 +304,52 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
     let lpState: { armed: boolean; startX: number; startY: number } | null = null
     let lpTimer: ReturnType<typeof setTimeout> | undefined
     let lpOpened = false
+    let lastPointerType = ''
+    let suppressClick = false
+    let touchSelecting = false
+    let wordStart: TermCell | null = null
+    let wordEnd: TermCell | null = null
+    const cellAt = (clientX: number, clientY: number): TermCell | null => {
+      const screen = host.querySelector('.xterm-screen') as HTMLElement | null
+      const box = (screen || host).getBoundingClientRect()
+      return termCellFromPoint({
+        clientX,
+        clientY,
+        screen: { left: box.left, top: box.top, width: box.width, height: box.height },
+        cols: term.cols,
+        rows: term.rows,
+        viewportY: term.buffer.active.viewportY,
+      })
+    }
+    const applyRange = (column: number, row: number, length: number) => {
+      if (length <= 0) {
+        term.clearSelection()
+        return
+      }
+      term.select(column, row, length)
+    }
+    const beginTouchSelect = (clientX: number, clientY: number) => {
+      const cell = cellAt(clientX, clientY)
+      if (!cell) return
+      const line = term.buffer.active.getLine(cell.row)?.translateToString(false) || ''
+      const word = termWordAt(line, cell.col)
+      if (word) {
+        applyRange(word.col, cell.row, word.length)
+        wordStart = { col: word.col, row: cell.row }
+        wordEnd = { col: word.col + word.length - 1, row: cell.row }
+      } else {
+        term.clearSelection()
+        wordStart = cell
+        wordEnd = cell
+      }
+    }
+    const extendTouchSelect = (clientX: number, clientY: number) => {
+      if (!wordStart || !wordEnd) return
+      const cell = cellAt(clientX, clientY)
+      if (!cell) return
+      const range = termExtendWordSelection(wordStart, wordEnd, cell, term.cols)
+      applyRange(range.column, range.row, range.length)
+    }
     const clearLongPress = () => {
       if (lpTimer) {
         clearTimeout(lpTimer)
@@ -305,7 +357,15 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
       }
       lpState = null
     }
+    const endTouchSelect = () => {
+      touchSelecting = false
+      wordStart = null
+      wordEnd = null
+      delete host.dataset.selecting
+    }
     const onMouseDown = (ev: MouseEvent) => {
+      // iPhone synthesizes mouse events after touch; those would clear the hold selection.
+      if (lastPointerType === 'touch' || lastPointerType === 'pen') return
       // Stop middle-click autoscroll so it can paste instead.
       if (ev.button === 1) {
         ev.preventDefault()
@@ -314,6 +374,7 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
       if (ev.button === 0) dragStart = { x: ev.clientX, y: ev.clientY }
     }
     const onMouseUp = (ev: MouseEvent) => {
+      if (lastPointerType === 'touch' || lastPointerType === 'pen') return
       const dragged =
         !!dragStart &&
         (Math.abs(ev.clientX - dragStart.x) > 3 || Math.abs(ev.clientY - dragStart.y) > 3)
@@ -342,6 +403,14 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
       if (!disposed) setCtxMenu({ x: ev.clientX, y: ev.clientY })
     }
     const onPointerDown = (ev: PointerEvent) => {
+      lastPointerType = ev.pointerType || ''
+      if (ev.pointerType === 'touch' || ev.pointerType === 'pen') {
+        try {
+          host.setPointerCapture(ev.pointerId)
+        } catch {
+          /* ignore */
+        }
+      }
       const step = termLongPressStep(lpState, {
         type: 'down',
         x: ev.clientX,
@@ -357,7 +426,11 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
           lpState = null
           if (disposed) return
           lpOpened = true
-          setCtxMenu(at)
+          suppressClick = true
+          touchSelecting = true
+          host.dataset.selecting = 'true'
+          beginTouchSelect(at.x, at.y)
+          // Keep the menu closed until the finger lifts so a drag can extend the selection.
           // Haptic hint when available (mobile).
           try {
             navigator.vibrate?.(12)
@@ -368,6 +441,12 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
       }
     }
     const onPointerMove = (ev: PointerEvent) => {
+      if (touchSelecting) {
+        ev.preventDefault()
+        setCtxMenu(null)
+        extendTouchSelect(ev.clientX, ev.clientY)
+        return
+      }
       const step = termLongPressStep(lpState, {
         type: 'move',
         x: ev.clientX,
@@ -378,6 +457,14 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
       if (step.clearTimer) clearLongPress()
     }
     const onPointerEnd = (ev: PointerEvent) => {
+      if (touchSelecting) {
+        const at = { x: ev.clientX, y: ev.clientY }
+        endTouchSelect()
+        suppressClick = true
+        if (!disposed) setCtxMenu(at)
+        clearLongPress()
+        return
+      }
       const step = termLongPressStep(lpState, {
         type: ev.type === 'pointercancel' ? 'cancel' : 'up',
         x: ev.clientX,
@@ -386,6 +473,14 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
       })
       lpState = step.state
       if (step.clearTimer) clearLongPress()
+    }
+    const onHostClick = () => {
+      if (suppressClick) {
+        suppressClick = false
+        return
+      }
+      if (ctxMenuOpenRef.current) setCtxMenu(null)
+      else term.focus()
     }
     const onCopyEvent = (ev: ClipboardEvent) => {
       const text = term.getSelection()
@@ -403,9 +498,10 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
     host.addEventListener('mousedown', onMouseDown)
     host.addEventListener('mouseup', onMouseUp)
     host.addEventListener('pointerdown', onPointerDown)
-    host.addEventListener('pointermove', onPointerMove)
+    host.addEventListener('pointermove', onPointerMove, { passive: false })
     host.addEventListener('pointerup', onPointerEnd)
     host.addEventListener('pointercancel', onPointerEnd)
+    host.addEventListener('click', onHostClick)
     host.addEventListener('contextmenu', onContextMenu)
     host.addEventListener('copy', onCopyEvent)
     host.addEventListener('paste', onPasteEvent)
@@ -431,12 +527,14 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
       if (roTimer) clearTimeout(roTimer)
       if (clipFlashTimer.current) clearTimeout(clipFlashTimer.current)
       clearLongPress()
+      endTouchSelect()
       host.removeEventListener('mousedown', onMouseDown)
       host.removeEventListener('mouseup', onMouseUp)
       host.removeEventListener('pointerdown', onPointerDown)
       host.removeEventListener('pointermove', onPointerMove)
       host.removeEventListener('pointerup', onPointerEnd)
       host.removeEventListener('pointercancel', onPointerEnd)
+      host.removeEventListener('click', onHostClick)
       host.removeEventListener('contextmenu', onContextMenu)
       host.removeEventListener('copy', onCopyEvent)
       host.removeEventListener('paste', onPasteEvent)
@@ -757,10 +855,6 @@ export function TerminalView({ path, sessionId, onSession, onEnded, className }:
         ref={hostRef}
         className="flex-1 min-h-0 p-2 hb-term-host"
         data-hb-no-ptr="1"
-        onClick={() => {
-          if (ctxMenu) closeCtxMenu()
-          else termRef.current?.focus()
-        }}
       />
 
       {ctxMenu ? (

@@ -31,6 +31,7 @@ import {
   isApprovalExpiryNotice,
 } from '../lib/approvalResolved'
 import { chatErrorTitle, queuedPhaseLabel, RECONNECTING_PHASE_LABEL } from '../lib/chatErrors'
+import { chatPrefsRestoreState, lastChatModel } from '../lib/chatModelRestore'
 import { api, wsUrl } from '../lib/api'
 import { formatFsAccessError } from '../lib/fsAccessError'
 import { AccessibleDialog } from './AccessibleDialog'
@@ -1260,6 +1261,8 @@ export function ChatPanel({
   /** Follow new messages only while the user is near the bottom. */
   const stickBottom = useRef(true)
   const activeIdRef = useRef(activeId)
+  /** `${chatId}:partial` after a hydrate without model; `${chatId}:full` once restored. */
+  const chatPrefsRestoredFor = useRef('')
   const importTried = useRef('')
   /** After this browser creates a chat, follow the server's new selection once. */
   const followServerActive = useRef(false)
@@ -1376,6 +1379,7 @@ export function ChatPanel({
     if (!project) return
     setTabs([])
     setActiveId(agentChatIdRef.current || '')
+    chatPrefsRestoredFor.current = ''
     workspaceReadyRef.current = false
     setWorkspaceReady(false)
     pendingPromptRef.current = null
@@ -1665,6 +1669,8 @@ export function ChatPanel({
       setDefaultModel(def)
       setModel((prev) => {
         const ids = new Set((data.models || []).map((m) => m.id))
+        // Catalog still loading / empty — keep the last pick instead of flashing Auto.
+        if (prev && !ids.size) return prev
         // Keep an explicit user pick; otherwise fall through to server default (Auto).
         if (prev && !LEGACY_DEFAULT_MODELS.has(prev) && ids.has(prev)) return prev
         const owner = prev ? (data.models || []).find((m) => m.aliases?.includes(prev)) : undefined
@@ -1756,6 +1762,8 @@ export function ChatPanel({
         cwd: c.cwd,
         updatedAt: c.updatedAt,
         running: c.running,
+        ...(c.model ? { model: c.model } : {}),
+        ...(c.mode ? { mode: normalizeUiMode(c.mode) } : {}),
         messages: (c.recent || []).map((r, i) => ({
           id: `${c.id}-r${i}`,
           role: r.role as ChatMsg['role'],
@@ -1763,10 +1771,13 @@ export function ChatPanel({
         })),
       }))
       setTabs(next)
+      const locked = agentChatIdRef.current
       const nextActive =
-        data.activeId && next.some((t) => t.id === data.activeId)
-          ? data.activeId
-          : next[0]?.id || ''
+        locked && next.some((t) => t.id === locked)
+          ? locked
+          : data.activeId && next.some((t) => t.id === data.activeId)
+            ? data.activeId
+            : next[0]?.id || ''
       setActiveId(nextActive)
       workspaceReadyRef.current = true
       setWorkspaceReady(true)
@@ -2834,6 +2845,11 @@ export function ChatPanel({
     } catch {
       /* ignore */
     }
+    const chatId = activeIdRef.current
+    if (chatId) {
+      chatPrefsRestoredFor.current = `${chatId}:full`
+      setTabs((prev) => prev.map((t) => (t.id === chatId ? { ...t, model: id } : t)))
+    }
     // Ensure the new model has seeded params if the catalog has a default variant.
     setModelParamsById((prev) => {
       if (prev[id]?.length) return prev
@@ -3333,10 +3349,15 @@ export function ChatPanel({
       )
     }
     const params = modelParamsPayload()
+    const sendModel = model || defaultModel
+    chatPrefsRestoredFor.current = `${active.id}:full`
+    setTabs((prev) =>
+      prev.map((t) => (t.id === active.id ? { ...t, model: sendModel, mode } : t)),
+    )
     sendWs({
       type: 'send',
       prompt,
-      model: model || defaultModel,
+      model: sendModel,
       ...(params?.length ? { modelParams: params } : {}),
       mode,
       approvalPolicy,
@@ -3526,18 +3547,33 @@ export function ChatPanel({
     }
   }, [])
 
-  // Restore mode/model when switching chats (per-tab when server has them).
+  // Restore mode/model when the active chat is known. Home Agent mounts with
+  // activeId already set, so this must also run when tabs arrive (not only on id change).
   useEffect(() => {
     const tab = tabs.find((t) => t.id === activeId)
     if (!tab) return
+    const remembered = lastChatModel(tab)
+    const decision = chatPrefsRestoreState(chatPrefsRestoredFor.current, activeId, remembered)
+    if (decision.skip) {
+      setAgentId(tab.agentId || null)
+      return
+    }
+    chatPrefsRestoredFor.current = decision.nextKey
     if (tab.mode) {
       const ui = normalizeUiMode(tab.mode)
       setMode(ui)
       if (String(tab.mode).toLowerCase() === 'recursive') setRecursiveOn(true)
     }
-    if (tab.model) setModel(tab.model)
+    if (remembered) {
+      setModel(remembered)
+      try {
+        localStorage.setItem(MODEL_STORAGE_KEY, remembered)
+      } catch {
+        /* ignore */
+      }
+    }
     setAgentId(tab.agentId || null)
-  }, [activeId])
+  }, [activeId, tabs])
 
   function jumpToBottom() {
     stickBottom.current = true

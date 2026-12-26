@@ -1961,6 +1961,8 @@ export const api = {
         updatedAt: number
         running: boolean
         messageCount: number
+        model?: string
+        mode?: string
         recent: {
           role: string
           streaming?: boolean
