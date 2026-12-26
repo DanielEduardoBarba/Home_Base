@@ -895,12 +895,13 @@ export function runGitAction(
     }
 
     case "push": {
-      // MCP bots stay hard-blocked on protected names. Web GUI humans get a
-      // warning + confirm gate (confirmProtected) so they can still push.
+      // MCP may push development_grok. development, main, and master stay
+      // refused on MCP. Web GUI humans get a warning + confirm gate.
       const confirmed =
         surface === "gui" && action.confirmProtected === true;
       const plan = explicitPushPlan(action.branch || "", {
         confirmProtected: confirmed,
+        allowMcpDevelopmentGrok: surface === "mcp",
       });
       if ("error" in plan) {
         const protectedHit = /^refusing to push protected branch\b/i.test(

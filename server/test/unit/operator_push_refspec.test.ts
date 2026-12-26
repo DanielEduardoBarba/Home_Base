@@ -198,3 +198,168 @@ test("confirmProtected plan allows protected destinations", () => {
     expect(ok.refspec).toBe("refs/heads/main:refs/heads/main");
   }
 });
+
+test("MCP push of development_grok is allowed and updates only that remote ref", () => {
+  const fx = setup();
+  git(fx.repo, ["branch", "development_grok", "feature"]);
+  git(fx.repo, ["push", "origin", "refs/heads/development_grok:refs/heads/development_grok"]);
+  git(fx.repo, ["checkout", "development_grok"]);
+  writeFileSync(join(fx.repo, "README"), "grok-ahead\n");
+  git(fx.repo, ["add", "README"]);
+  git(fx.repo, ["commit", "-m", "grok-ahead"]);
+  const ahead = sha(fx.repo, "HEAD");
+  const result = runGitAction(
+    fx.project,
+    { action: "push", branch: "development_grok" },
+    { surface: "mcp", mcpWriteAllowed: true },
+  );
+  expect(result.ok).toBe(true);
+  expect(sha(fx.remote, "refs/heads/development_grok")).toBe(ahead);
+  expect(sha(fx.remote, "refs/heads/main")).toBe(fx.main);
+});
+
+test("MCP still refuses development and main, and confirmProtected cannot bypass them", () => {
+  const fx = setup();
+  git(fx.repo, ["branch", "development", "main"]);
+  git(fx.repo, ["push", "origin", "refs/heads/development:refs/heads/development"]);
+  const devBefore = sha(fx.remote, "refs/heads/development");
+  for (const branch of ["development", "main", "master"]) {
+    const refused = runGitAction(
+      fx.project,
+      { action: "push", branch, confirmProtected: true },
+      { surface: "mcp", mcpWriteAllowed: true },
+    );
+    expect(refused.ok).toBe(false);
+    expect(refused.error || "").toContain(`refusing to push protected branch ${branch}`);
+  }
+  expect(sha(fx.remote, "refs/heads/development")).toBe(devBefore);
+  expect(sha(fx.remote, "refs/heads/main")).toBe(fx.main);
+  const planDev = explicitPushPlan("development", { allowMcpDevelopmentGrok: true });
+  const planMain = explicitPushPlan("main", { allowMcpDevelopmentGrok: true });
+  expect("error" in planDev).toBe(true);
+  expect("error" in planMain).toBe(true);
+  const planGrok = explicitPushPlan("development_grok", { allowMcpDevelopmentGrok: true });
+  expect("error" in planGrok).toBe(false);
+});
+
+test("GUI push of development_grok still asks for confirm", () => {
+  const fx = setup();
+  git(fx.repo, ["branch", "development_grok", "feature"]);
+  git(fx.repo, ["push", "origin", "refs/heads/development_grok:refs/heads/development_grok"]);
+  const before = sha(fx.remote, "refs/heads/development_grok");
+  const result = runGitAction(
+    fx.project,
+    { action: "push", branch: "development_grok" },
+    { surface: "gui" },
+  );
+  expect(result.ok).toBe(false);
+  expect(result.data?.needsConfirm).toBe(true);
+  expect(sha(fx.remote, "refs/heads/development_grok")).toBe(before);
+});
+
+function mcpPush(project: Project, branch: string) {
+  return runGitAction(
+    project,
+    { action: "push", branch },
+    { surface: "mcp", mcpWriteAllowed: true },
+  );
+}
+
+function seedBranch(fx: ReturnType<typeof setup>, name: string): string {
+  git(fx.repo, ["branch", name, "feature"]);
+  git(fx.repo, ["push", "origin", `refs/heads/${name}:refs/heads/${name}`]);
+  git(fx.repo, ["checkout", name]);
+  writeFileSync(join(fx.repo, "README"), `${name}-ahead\n`);
+  git(fx.repo, ["add", "README"]);
+  git(fx.repo, ["commit", "-m", `${name}-ahead`]);
+  return sha(fx.repo, "HEAD");
+}
+
+test("QA: MCP push moves refs/heads/development_grok and Development_Grok on the bare remote", () => {
+  for (const name of ["development_grok", "Development_Grok"]) {
+    const fx = setup();
+    const ahead = seedBranch(fx, name);
+    const beforeMain = sha(fx.remote, "refs/heads/main");
+    const result = mcpPush(fx.project, name);
+    expect(result.ok).toBe(true);
+    expect(sha(fx.remote, `refs/heads/${name}`)).toBe(ahead);
+    expect(sha(fx.remote, "refs/heads/main")).toBe(beforeMain);
+  }
+});
+
+test("QA: MCP refuses development, main, master, case variants, and refs/heads prefixes", () => {
+  const fx = setup();
+  git(fx.repo, ["branch", "development", "main"]);
+  git(fx.repo, ["push", "origin", "refs/heads/development:refs/heads/development"]);
+  git(fx.repo, ["branch", "master", "main"]);
+  git(fx.repo, ["push", "origin", "refs/heads/master:refs/heads/master"]);
+  const before = {
+    development: sha(fx.remote, "refs/heads/development"),
+    main: sha(fx.remote, "refs/heads/main"),
+    master: sha(fx.remote, "refs/heads/master"),
+  };
+  const cases: Array<[string, string]> = [
+    ["development", "development"],
+    ["Development", "Development"],
+    ["refs/heads/development", "development"],
+    ["main", "main"],
+    ["MAIN", "MAIN"],
+    ["refs/heads/main", "main"],
+    ["master", "master"],
+    ["Master", "Master"],
+    ["refs/heads/master", "master"],
+  ];
+  for (const [branch, dest] of cases) {
+    const refused = mcpPush(fx.project, branch);
+    expect(refused.ok).toBe(false);
+    expect(refused.error || "").toContain(`refusing to push protected branch ${dest}`);
+  }
+  expect(sha(fx.remote, "refs/heads/development")).toBe(before.development);
+  expect(sha(fx.remote, "refs/heads/main")).toBe(before.main);
+  expect(sha(fx.remote, "refs/heads/master")).toBe(before.master);
+});
+
+test("QA: force, HEAD, empty branch, and colon refspec stay refused", () => {
+  const fx = setup();
+  const before = sha(fx.remote, "refs/heads/main");
+  for (const branch of ["--force", "+development_grok", "HEAD", "", "feature:main", "refs/heads/feature:refs/heads/main"]) {
+    const refused = mcpPush(fx.project, branch);
+    expect(refused.ok).toBe(false);
+  }
+  expect(sha(fx.remote, "refs/heads/main")).toBe(before);
+  expect(sha(fx.remote, "refs/heads/feature")).toBe("");
+});
+
+test("QA: feature-branch MCP push still succeeds", () => {
+  const fx = setup();
+  const result = mcpPush(fx.project, "feature");
+  expect(result.ok).toBe(true);
+  expect(sha(fx.remote, "refs/heads/feature")).toBe(fx.feature);
+  expect(sha(fx.remote, "refs/heads/main")).toBe(fx.main);
+});
+
+test("QA: shared protected set still includes development_grok, development, main, and master", async () => {
+  const { protectedPushBranches } = await import("../../src/operator_push");
+  const set = protectedPushBranches();
+  for (const name of ["development_grok", "development", "main", "master"]) {
+    expect(set.has(name)).toBe(true);
+  }
+});
+
+test("QA: GUI confirm for development and main is unchanged", () => {
+  const fx = setup();
+  git(fx.repo, ["branch", "development", "main"]);
+  git(fx.repo, ["push", "origin", "refs/heads/development:refs/heads/development"]);
+  const devBefore = sha(fx.remote, "refs/heads/development");
+  for (const branch of ["development", "main"]) {
+    const result = runGitAction(
+      fx.project,
+      { action: "push", branch },
+      { surface: "gui" },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.data?.needsConfirm).toBe(true);
+  }
+  expect(sha(fx.remote, "refs/heads/development")).toBe(devBefore);
+  expect(sha(fx.remote, "refs/heads/main")).toBe(fx.main);
+});

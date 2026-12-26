@@ -190,4 +190,35 @@ describe("cursor job git policy", () => {
     expect(tools.homebase_git_stash).toBeUndefined();
     expect(tools.homebase_git_status).toBeTruthy();
   });
+
+  test("allowGitWrites job refuses commit and push on development", async () => {
+    const repo = initRepo();
+    execFileSync("git", ["branch", "-M", "main"], { cwd: repo });
+    execFileSync("git", ["checkout", "-b", "feature/dev-guard"], { cwd: repo });
+    const h = harness();
+    const job = await startCursorJob({
+      projectId: "demo",
+      prompt: "write on feature only",
+      cwd: repo,
+      waitMs: 0,
+      source: "mcp",
+      allowGitWrites: true,
+      branch: "feature/dev-guard",
+    });
+    expect(job.status).toBe("running");
+    const p = project(repo);
+    execFileSync("git", ["checkout", "-b", "development"], { cwd: repo });
+    const pushDev = runGitAction(p, { action: "push", branch: "development" }, { surface: "mcp", mcpWriteAllowed: true });
+    expect(pushDev.ok).toBe(false);
+    expect(pushDev.error || "").toMatch(/refusing git writes on protected branch development/i);
+    writeFileSync(join(repo, "dev-blocked.txt"), "nope\n");
+    const commitDev = runGitAction(
+      p,
+      { action: "commit", message: "blocked on development", stageAll: true },
+      { surface: "mcp", mcpWriteAllowed: true },
+    );
+    expect(commitDev.ok).toBe(false);
+    expect(commitDev.error || "").toMatch(/refusing git writes on protected branch development/i);
+    h.release(job.chatId);
+  });
 });

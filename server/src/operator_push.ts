@@ -40,6 +40,11 @@ export function explicitPushPlan(
     allowProtected?: boolean;
     /** Web GUI human confirmed the warning — skip the protected-branch refuse. */
     confirmProtected?: boolean;
+    /**
+     * MCP may push development_grok. Never development, main, or master.
+     * GUI callers do not set this.
+     */
+    allowMcpDevelopmentGrok?: boolean;
     remote?: string;
   } = {},
 ): { args: string[]; dest: string; refspec: string } | { error: string } {
@@ -71,7 +76,10 @@ export function explicitPushPlan(
   if (protectedPushBranches().has(destKey) && !opts.confirmProtected) {
     // main and master stay refused even when the caller passes allowProtected.
     // confirmProtected is GUI-only (human already saw the warning).
-    if (!(opts.allowProtected && FRESH_PUBLISH_BRANCHES.has(destKey))) {
+    // MCP may push development_grok only. development, main, and master stay refused.
+    const mcpGrok =
+      opts.allowMcpDevelopmentGrok === true && destKey === "development_grok";
+    if (!mcpGrok && !(opts.allowProtected && FRESH_PUBLISH_BRANCHES.has(destKey))) {
       return { error: `refusing to push protected branch ${dest}` };
     }
   }
