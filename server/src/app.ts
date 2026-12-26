@@ -476,6 +476,29 @@ app.get("/api/system/status", async (c) => {
   return c.json(systemStatus());
 });
 
+app.get("/api/sdk-worker-cap", async (c) => {
+  await requireAuth(c);
+  const { publicSdkWorkerCapSettings } = await import("./sdk_worker_cap");
+  return c.json({ ok: true, ...publicSdkWorkerCapSettings() });
+});
+
+app.post("/api/sdk-worker-cap", async (c) => {
+  assertSameOrigin(c);
+  await requireAuth(c);
+  const body = z
+    .object({
+      enabled: z.boolean().optional(),
+      ramMb: z.number().optional(),
+      cpuPercent: z.number().optional(),
+      cpuHoldMs: z.number().optional(),
+      leftoverHoldMs: z.number().optional(),
+    })
+    .parse(await readJson(c));
+  const { saveSdkWorkerCapSettings, publicSdkWorkerCapSettings } = await import("./sdk_worker_cap");
+  saveSdkWorkerCapSettings(body);
+  return c.json({ ok: true, ...publicSdkWorkerCapSettings() });
+});
+
 app.post("/api/system/restart/homebased", async (c) => {
   await requireAuth(c);
   return c.json(restartHomebased());

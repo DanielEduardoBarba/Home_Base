@@ -22,6 +22,7 @@ import { sdkExactMergeEnv, sdkRootDriftProblems, stripGitDiscoveryVars } from ".
 import { BotHookError } from "./bot_hooks";
 import { ensureTrustedGit, gitResolutionProblems, withTrustedFirst } from "./trusted_git";
 import { appendTrace } from "./trace";
+import { registerSdkWorker, unregisterSdkWorker } from "./sdk_worker_cap";
 import {
   FramedWriter,
   IpcFrameError,
@@ -600,6 +601,9 @@ async function spawnSdkWorkerSession(
     pid: Number(readyMsg.pid) || (proc.pid ?? -1),
     ...(typeof readyMsg.bun === "string" ? { bun: readyMsg.bun } : {}),
   };
+  const workerCwd = opts.cwd || opts.guardCwd;
+  registerSdkWorker(ready.pid, { cwd: workerCwd });
+  if (proc.pid && proc.pid !== ready.pid) registerSdkWorker(proc.pid, { cwd: workerCwd });
 
   const stdin = proc.stdin as {
     write: (b: Uint8Array) => number | boolean | Promise<number | void> | void;
@@ -621,6 +625,8 @@ async function spawnSdkWorkerSession(
     // Ask the worker to close its agent and exit; only signal it if it does not.
     kill: () =>
       (killed ??= (async () => {
+        unregisterSdkWorker(ready.pid);
+        if (proc.pid) unregisterSdkWorker(proc.pid);
         if (proc.exitCode !== null || proc.signalCode !== null) return;
         await within(framed.send({ type: "close" }).catch(() => undefined), 1000, undefined);
         try {
@@ -668,7 +674,7 @@ export async function createOwnerSdkAgentHandle(opts: {
   botRun?: boolean;
   /** Recursive worker: hide HOMEBASE runtime (and the holdout store) from shell and tools. */
   isolateRuntime?: boolean;
-}): Promise<{ agent: AgentHandleLike; childUid: number; childGid: number }> {
+}): Promise<{ agent: AgentHandleLike; childUid: number; childGid: number; childPid: number }> {
   const seat =
     opts.owner && opts.owner.uid > 0
       ? opts.owner
@@ -972,6 +978,7 @@ export async function createOwnerSdkAgentHandle(opts: {
     agent,
     childUid: session.ready.uid,
     childGid: session.ready.gid,
+    childPid: session.ready.pid,
   };
 }
 

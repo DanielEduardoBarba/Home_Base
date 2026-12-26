@@ -2,6 +2,7 @@ const SETTINGS_SCENES = [
   'hub',
   'appearance',
   'server',
+  'resourceCap',
   'pin',
   'sudo',
   'cursor',
