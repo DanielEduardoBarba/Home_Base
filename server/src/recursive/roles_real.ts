@@ -45,6 +45,7 @@ export async function runOneShotAgent(opts: {
       mode: opts.mode,
       tools: tools as never,
       owner,
+      isolateRuntime: true,
     });
     agent = h.agent;
   } else {
@@ -73,8 +74,14 @@ export async function runOneShotAgent(opts: {
       } catch {
         /* ignore */
       }
+      try {
+        void agent?.close?.();
+      } catch {
+        /* ignore */
+      }
     };
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    if (opts.signal?.aborted) onAbort();
+    else opts.signal?.addEventListener("abort", onAbort, { once: true });
     const res = await run.wait();
     opts.signal?.removeEventListener("abort", onAbort);
     const status = String(res?.status || "").toLowerCase();
@@ -142,6 +149,7 @@ export function makeRealChecklistWriter(cwd: string) {
       model: input.model,
       mode: "plan",
       prompt: buildChecklistWriterPrompt({ prompt: input.prompt, profileChecks: input.profileChecks }),
+      signal: input.signal,
     });
     const parsed = parseChecklistWriterText(out.text);
     if (parsed) return parsed;

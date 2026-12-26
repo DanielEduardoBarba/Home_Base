@@ -43,6 +43,14 @@ type WsData = {
 
 // Worker entries exit before root runtime bootstrap (sudo-askpass under
 // /var/lib/homebased). SDK worker also gets a seat-writable HOMEBASE_RUNTIME.
+// --egress-relay must be checked first: its argv still contains
+// --cursor-sdk-worker after `--`, and matching that flag first would start
+// the SDK worker as the sandbox's initial uid (root when homebased is root).
+if (process.argv.includes("--egress-relay")) {
+  await import("./egress_relay");
+  process.exit(0);
+}
+
 if (process.argv.includes("--cursor-sdk-worker")) {
   const { runCursorSdkWorker } = await import("./cursor_sdk_worker");
   process.exit(await runCursorSdkWorker());
