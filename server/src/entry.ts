@@ -319,14 +319,25 @@ try {
 }
 
 try {
-  const { startSdkWorkerCapWatchdog, setSdkWorkerCapKillHandler, loadSdkWorkerCapSettings } =
-    await import("./sdk_worker_cap");
-  const { handleSdkWorkerCapKill } = await import("./cursor");
+  const {
+    startSdkWorkerCapWatchdog,
+    setSdkWorkerCapKillHandler,
+    setSdkWorkerCapReliefHandler,
+    loadSdkWorkerCapSettings,
+    dropOlderScreenshotData,
+  } = await import("./sdk_worker_cap");
+  const { handleSdkWorkerCapKill, dropLoadedChatScreenshotData } = await import("./cursor");
   setSdkWorkerCapKillHandler((info) => handleSdkWorkerCapKill(info));
+  setSdkWorkerCapReliefHandler(async () => {
+    dropOlderScreenshotData();
+    dropLoadedChatScreenshotData();
+    const { dropBrowserScreenshotCache } = await import("./browser_session");
+    dropBrowserScreenshotCache();
+  });
   startSdkWorkerCapWatchdog();
   const cap = loadSdkWorkerCapSettings();
   logInfo(
-    `sdk worker cap enabled=${cap.enabled} ram=${cap.ramMb}MB cpu=${cap.cpuPercent}% hold=${Math.round(cap.cpuHoldMs / 60000)}min leftover=${Math.round(cap.leftoverHoldMs / 60000)}min`,
+    `sdk worker cap enabled=${cap.enabled} ram=${cap.ramMb}MB tools=${cap.toolsRamMb}MB chrome=${cap.chromeRamMb}MB hostReserve=${cap.hostReserveMb}MB cpu=${cap.cpuPercent}% hold=${Math.round(cap.cpuHoldMs / 60000)}min leftover=${Math.round(cap.leftoverHoldMs / 60000)}min`,
     "boot",
   );
 } catch (e) {

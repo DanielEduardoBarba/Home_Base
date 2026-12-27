@@ -238,6 +238,9 @@ export const api = {
       ok: boolean
       enabled: boolean
       ramMb: number
+      toolsRamMb: number
+      chromeRamMb: number
+      hostReserveMb: number
       cpuPercent: number
       cpuHoldMs: number
       leftoverHoldMs: number
@@ -245,6 +248,9 @@ export const api = {
   setSdkWorkerCap: (body: {
     enabled?: boolean
     ramMb?: number
+    toolsRamMb?: number
+    chromeRamMb?: number
+    hostReserveMb?: number
     cpuPercent?: number
     cpuHoldMs?: number
     leftoverHoldMs?: number
@@ -253,6 +259,9 @@ export const api = {
       ok: boolean
       enabled: boolean
       ramMb: number
+      toolsRamMb: number
+      chromeRamMb: number
+      hostReserveMb: number
       cpuPercent: number
       cpuHoldMs: number
       leftoverHoldMs: number

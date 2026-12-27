@@ -2123,6 +2123,38 @@ export function compactWorkspace(ws: Workspace): boolean {
   return changed;
 }
 
+/** Memory relief: drop older in-memory chat screenshots, keep the latest image. */
+export function dropLoadedChatScreenshotData(): number {
+  let dropped = 0;
+  for (const [projectId, ws] of workspaces) {
+    if (!Array.isArray(ws.tabs)) continue;
+    let changed = false;
+    for (const tab of ws.tabs) {
+      if (!Array.isArray(tab.messages)) continue;
+      const imageIdx: number[] = [];
+      tab.messages.forEach((m, i) => {
+        if (m.images?.some((img) => img.data && img.data.length > 0)) imageIdx.push(i);
+      });
+      const keep = new Set(imageIdx.slice(-1));
+      for (let i = 0; i < tab.messages.length; i++) {
+        const msg = tab.messages[i]!;
+        if (!msg.images?.length || keep.has(i)) continue;
+        delete msg.images;
+        changed = true;
+        dropped += 1;
+      }
+    }
+    if (changed) {
+      try {
+        saveWorkspaceNow(projectId, ws);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return dropped;
+}
+
 function slimMsgForWire(msg: ChatMsg): ChatMsg {
   const copy: ChatMsg = { ...msg };
   const text = clipField(copy.text, MAX_WIRE_TEXT);

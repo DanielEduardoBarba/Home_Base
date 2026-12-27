@@ -1288,6 +1288,32 @@ export function browserStatus(): Record<string, unknown> {
   return statusPayload();
 }
 
+export function liveChromePid(): number | null {
+  const pid = session?.proc.pid;
+  return typeof pid === "number" && pid > 1 ? pid : null;
+}
+
+/** Drop the in-memory screencast frame and older shot files. */
+export function dropBrowserScreenshotCache(): void {
+  lastFrameJpeg = null;
+  lastFrameAt = 0;
+  try {
+    const files = readdirSync(SHOTS_DIR)
+      .filter((f) => f.startsWith("shot-") && f.endsWith(".jpg"))
+      .sort()
+      .reverse();
+    for (const name of files.slice(1)) {
+      try {
+        unlinkSync(join(SHOTS_DIR, name));
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 export function browserViewerCount(): number {
   return browserClients.size;
 }

@@ -489,6 +489,9 @@ app.post("/api/sdk-worker-cap", async (c) => {
     .object({
       enabled: z.boolean().optional(),
       ramMb: z.number().optional(),
+      toolsRamMb: z.number().optional(),
+      chromeRamMb: z.number().optional(),
+      hostReserveMb: z.number().optional(),
       cpuPercent: z.number().optional(),
       cpuHoldMs: z.number().optional(),
       leftoverHoldMs: z.number().optional(),

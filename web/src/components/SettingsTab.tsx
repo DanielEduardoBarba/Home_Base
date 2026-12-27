@@ -106,6 +106,9 @@ function SettingsRow({
 function ResourceCapPanel() {
   const [enabled, setEnabled] = useState(true)
   const [ramMb, setRamMb] = useState(2048)
+  const [toolsRamMb, setToolsRamMb] = useState(2048)
+  const [chromeRamMb, setChromeRamMb] = useState(2048)
+  const [hostReserveMb, setHostReserveMb] = useState(512)
   const [cpuPercent, setCpuPercent] = useState(90)
   const [cpuHoldMin, setCpuHoldMin] = useState(60)
   const [leftoverHoldMin, setLeftoverHoldMin] = useState(5)
@@ -118,6 +121,9 @@ function ResourceCapPanel() {
       .then((s) => {
         setEnabled(s.enabled)
         setRamMb(s.ramMb)
+        setToolsRamMb(s.toolsRamMb)
+        setChromeRamMb(s.chromeRamMb)
+        setHostReserveMb(s.hostReserveMb)
         setCpuPercent(s.cpuPercent)
         setCpuHoldMin(Math.max(1, Math.round(s.cpuHoldMs / 60_000)))
         setLeftoverHoldMin(Math.max(1, Math.round(s.leftoverHoldMs / 60_000)))
@@ -136,7 +142,7 @@ function ResourceCapPanel() {
         />
       </label>
       <label className="block space-y-1.5">
-        <span className="text-mute text-xs">RAM cap per worker (MB)</span>
+        <span className="text-mute text-xs">RAM cap per Cursor worker (MB, proportional)</span>
         <input
           className="hb-input w-full"
           type="number"
@@ -144,6 +150,39 @@ function ResourceCapPanel() {
           max={16384}
           value={ramMb}
           onChange={(e) => setRamMb(Number(e.target.value) || 0)}
+        />
+      </label>
+      <label className="block space-y-1.5">
+        <span className="text-mute text-xs">RAM cap for tools a worker starts (MB)</span>
+        <input
+          className="hb-input w-full"
+          type="number"
+          min={256}
+          max={16384}
+          value={toolsRamMb}
+          onChange={(e) => setToolsRamMb(Number(e.target.value) || 0)}
+        />
+      </label>
+      <label className="block space-y-1.5">
+        <span className="text-mute text-xs">RAM cap for shared Live Chrome (MB)</span>
+        <input
+          className="hb-input w-full"
+          type="number"
+          min={256}
+          max={16384}
+          value={chromeRamMb}
+          onChange={(e) => setChromeRamMb(Number(e.target.value) || 0)}
+        />
+      </label>
+      <label className="block space-y-1.5">
+        <span className="text-mute text-xs">Host memory to keep free for Home Base (MB)</span>
+        <input
+          className="hb-input w-full"
+          type="number"
+          min={128}
+          max={16384}
+          value={hostReserveMb}
+          onChange={(e) => setHostReserveMb(Number(e.target.value) || 0)}
         />
       </label>
       <label className="block space-y-1.5">
@@ -180,7 +219,7 @@ function ResourceCapPanel() {
         />
       </label>
       <p className="text-xs text-mute">
-        Defaults: 2048 MB, 90% CPU, 60 min for a live job, 5 min for a leftover worker. This does not cap Home Base itself.
+        Memory is counted as proportional share, so shared pages are not added twice. Crossing a RAM budget drops older screenshots and stops extra child processes. A worker is stopped for RAM only when this laptop is short on memory. Defaults: 2048 MB worker, 2048 MB tools, 2048 MB Live Chrome, 512 MB host reserve, 90% CPU, 60 min for a live job, 5 min for a leftover worker. This does not cap Home Base itself.
       </p>
       <button
         type="button"
@@ -193,6 +232,9 @@ function ResourceCapPanel() {
             .setSdkWorkerCap({
               enabled,
               ramMb,
+              toolsRamMb,
+              chromeRamMb,
+              hostReserveMb,
               cpuPercent,
               cpuHoldMs: Math.max(1, cpuHoldMin) * 60_000,
               leftoverHoldMs: Math.max(1, leftoverHoldMin) * 60_000,
@@ -200,6 +242,9 @@ function ResourceCapPanel() {
             .then((s) => {
               setEnabled(s.enabled)
               setRamMb(s.ramMb)
+              setToolsRamMb(s.toolsRamMb)
+              setChromeRamMb(s.chromeRamMb)
+              setHostReserveMb(s.hostReserveMb)
               setCpuPercent(s.cpuPercent)
               setCpuHoldMin(Math.max(1, Math.round(s.cpuHoldMs / 60_000)))
               setLeftoverHoldMin(Math.max(1, Math.round(s.leftoverHoldMs / 60_000)))
@@ -1124,7 +1169,7 @@ export function SettingsTab({
       <>
         <SceneShell
           title="Job resource cap"
-          hint="A Cursor worker that stays over these limits is stopped and the job is marked failed. Home Base and other apps keep running."
+          hint="A Cursor worker that stays over CPU is stopped. RAM is measured without double-counting shared pages. Home Base and other apps keep running."
           onBack={goHub}
         >
           <ResourceCapPanel />
