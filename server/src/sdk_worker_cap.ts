@@ -100,7 +100,10 @@ type SampleState = {
   at: number;
   cpuOverSince: number | null;
   firstSeenAt: number;
-  relieved: boolean;
+  relievedWorker: boolean;
+  relievedTools: boolean;
+  relievedChrome: boolean;
+  relievedHost: boolean;
 };
 
 type CapKillHandler = (info: SdkWorkerKillInfo) => void | Promise<void>;
@@ -372,9 +375,27 @@ export function isSdkWorkerCmdline(cmd: string): boolean {
   return text.includes("--cursor-sdk-worker") || text.includes("cursor_sdk_worker.ts");
 }
 
+function chromeBinaryName(cmd: string): string {
+  const first = String(cmd || "")
+    .trim()
+    .split(/\s+/)[0] || "";
+  const base = first.split("/").pop() || first;
+  return base.toLowerCase();
+}
+
 export function isLiveChromeCmdline(cmd: string): boolean {
+  if (isSdkWorkerCmdline(cmd)) return false;
   const text = String(cmd || "").toLowerCase();
-  if (!text.includes("chrome") && !text.includes("chromium")) return false;
+  const base = chromeBinaryName(cmd);
+  const isChromeBin =
+    base === "chrome" ||
+    base === "chromium" ||
+    base === "chromium-browser" ||
+    base === "google-chrome" ||
+    base === "google-chrome-stable" ||
+    base.startsWith("chrome") ||
+    base.startsWith("chromium");
+  if (!isChromeBin) return false;
   return (
     text.includes("browser/profile") ||
     text.includes("browser/profiles") ||
@@ -813,7 +834,16 @@ export async function checkSdkWorkerCapsOnce(
     let state = samples.get(pid);
     const registered = isRegisteredLive(pid);
     if (!state) {
-      state = { ticks, at: now, cpuOverSince: null, firstSeenAt: now, relieved: false };
+      state = {
+        ticks,
+        at: now,
+        cpuOverSince: null,
+        firstSeenAt: now,
+        relievedWorker: false,
+        relievedTools: false,
+        relievedChrome: false,
+        relievedHost: false,
+      };
       samples.set(pid, state);
       if (!jobRamOver && !over.chrome && !hostShort) continue;
     }
@@ -842,28 +872,45 @@ export async function checkSdkWorkerCapsOnce(
     let kind: SdkWorkerKillInfo["kind"] | null = null;
     let ramLimit = settings.ramMb;
 
-    if (jobRamOver || over.chrome || (hostShort && rssMb > 0 && hostShortNeedsRelief(host, settings))) {
-      if (!state.relieved) {
-        await runRelief();
-        if (jobRamOver || over.tools) {
-          await stopExtraChildProcesses(pid, rootPid);
-        }
-        state.relieved = true;
-        appendTrace(
-          "warn",
-          `sdk-worker cap pid=${pid} ram relief worker=${mem.workerPssMb.toFixed(0)}MB tools=${mem.toolsPssMb.toFixed(0)}MB chrome=${mem.chromePssMb.toFixed(0)}MB hostAvail=${host.availableMb.toFixed(0)}MB`,
-          "cursor",
-        );
-        if (!cpuHeld) continue;
+    if (!over.worker) state.relievedWorker = false;
+    if (!over.tools) state.relievedTools = false;
+    if (!over.chrome) state.relievedChrome = false;
+    if (!hostShort) state.relievedHost = false;
+
+    const needWorkerRelief = over.worker && !state.relievedWorker;
+    const needToolsRelief = over.tools && !state.relievedTools;
+    const needChromeRelief = over.chrome && !state.relievedChrome;
+    const needHostRelief =
+      hostShort && rssMb > 0 && hostShortNeedsRelief(host, settings) && !state.relievedHost;
+    if (needWorkerRelief || needToolsRelief || needChromeRelief || needHostRelief) {
+      await runRelief();
+      // Tools are their own budget: stop extras when that budget is over.
+      // A worker-only overage also drops extras as relief before any hard stop.
+      // Chrome overage is handled by dropping screenshot data, not by charging
+      // Chrome to the worker or stopping the worker's tools.
+      if (needWorkerRelief || needToolsRelief) {
+        await stopExtraChildProcesses(pid, rootPid);
       }
+      if (needWorkerRelief) state.relievedWorker = true;
+      if (needToolsRelief) state.relievedTools = true;
+      if (needChromeRelief) state.relievedChrome = true;
+      if (needHostRelief) state.relievedHost = true;
+      appendTrace(
+        "warn",
+        `sdk-worker cap pid=${pid} ram relief worker=${mem.workerPssMb.toFixed(0)}MB/${settings.ramMb} tools=${mem.toolsPssMb.toFixed(0)}MB/${settings.toolsRamMb} chrome=${mem.chromePssMb.toFixed(0)}MB/${settings.chromeRamMb} hostAvail=${host.availableMb.toFixed(0)}MB`,
+        "cursor",
+      );
+      if (!cpuHeld) continue;
     }
 
-    const after = state.relieved ? measureSdkWorkerMemory(pid, childrenMap()) : mem;
+    const after = measureSdkWorkerMemory(pid, childrenMap());
     const afterOver = ramBudgetsOver(after, settings);
     const stillJobRamOver = afterOver.worker || afterOver.tools;
+    const jobReliefDone =
+      (!afterOver.worker || state.relievedWorker) && (!afterOver.tools || state.relievedTools);
 
     if (cpuHeld) kind = registered ? "cpu" : "leftover-cpu";
-    else if (hostShort && stillJobRamOver) {
+    else if (hostShort && stillJobRamOver && jobReliefDone) {
       kind = registered ? "ram" : "leftover-ram";
       ramLimit = afterOver.worker ? settings.ramMb : settings.toolsRamMb;
     }
