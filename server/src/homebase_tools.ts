@@ -1,10 +1,12 @@
 import {
   listPresets,
+  loadPreset,
   loadProjects,
   readVersion,
   upsertProjectFromInput,
 } from "./config";
-import { resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import { requestApproval } from "./approvals";
 import {
   deleteAccessWidget,
@@ -1186,12 +1188,31 @@ export function buildHomebaseTools(
       execute: async (args) => {
         try {
           if (surface === "mcp" || surface === "cursor") {
-            const wantId = String(args.id || "").trim();
             const wantPath = String(args.path || "").trim();
+            const preset = args.preset ? String(args.preset).trim() : "";
+            let presetId = "";
+            if (preset) {
+              try {
+                presetId = String(loadPreset(preset).id || "").trim();
+              } catch {
+                presetId = "";
+              }
+            }
+            const effectiveId = String(
+              args.id || presetId || (wantPath ? basename(resolve(wantPath)) : ""),
+            ).trim();
             const existing = loadProjects().get("homebase");
+            const real = (p: string): string => {
+              try {
+                return realpathSync(p);
+              } catch {
+                return resolve(p);
+              }
+            };
             const hitsHomebase =
-              wantId === "homebase" ||
-              Boolean(existing && wantPath && resolve(wantPath) === resolve(existing.path));
+              effectiveId === "homebase" ||
+              preset === "homebase" ||
+              Boolean(existing && wantPath && real(wantPath) === real(existing.path));
             if (hitsHomebase) {
               return json({
                 ok: false,

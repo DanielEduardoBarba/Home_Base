@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -16,6 +17,7 @@ import { AUTH_PATH, JWT_SECRET_PATH, type Project } from "./config";
 import {
   assertSelfDeployPathAllowed,
   isSelfDeploySecretPath,
+  selfDeployDir,
   selfDeployHelperPath,
 } from "./self_deploy";
 
@@ -32,7 +34,9 @@ function protectedFsPaths(): string[] {
     JWT_SECRET_PATH,
     AUTH_PATH,
     selfDeployHelperPath(),
+    selfDeployDir(),
     "/etc/sudoers.d/homebase-self-deploy",
+    "/etc/sudoers.d",
     "/var/lib/homebased-self-deploy",
   ];
   const out = new Set<string>();
@@ -43,34 +47,69 @@ function protectedFsPaths(): string[] {
   return [...out];
 }
 
+/**
+ * Resolve a path even when the final component is a dangling symlink.
+ * Relative targets are resolved against the link's directory. Chains are followed.
+ */
+export function resolveFsTarget(absPath: string): string {
+  let current = resolve(absPath);
+  const seen = new Set<string>();
+  for (let i = 0; i < 40; i++) {
+    if (seen.has(current)) throw new Error("Permission denied — symlink loop");
+    seen.add(current);
+    let st;
+    try {
+      st = lstatSync(current);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return current;
+      return join(resolveFsTarget(parent), basename(current));
+    }
+    if (!st.isSymbolicLink()) {
+      const parent = dirname(current);
+      if (parent === current) return current;
+      return join(resolveFsTarget(parent), basename(current));
+    }
+    const link = readlinkSync(current);
+    current = resolve(dirname(current), link);
+  }
+  throw new Error("Permission denied — symlink chain too long");
+}
+
+function finalComponentIsSymlink(absPath: string): boolean {
+  try {
+    return lstatSync(resolve(absPath)).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function candidateIsProtected(candidate: string): boolean {
+  const resolved = resolve(candidate);
+  if (isSelfDeploySecretPath(resolved)) return true;
+  for (const prot of protectedFsPaths()) {
+    if (resolved === prot || resolved.startsWith(prot + "/")) return true;
+  }
+  return false;
+}
+
 /** Refuse lexical paths and symlink targets that land on self-deploy or session secrets. */
 export function assertFsSecretSafe(absPath: string): void {
   const lexical = resolve(absPath);
-  assertSelfDeployPathAllowed(lexical);
-  const candidates = new Set<string>([lexical, realOrResolve(lexical)]);
-  try {
-    const parentReal = realpathSync(dirname(lexical));
-    candidates.add(join(parentReal, basename(lexical)));
-  } catch {
-    /* parent may not exist yet */
-  }
-  try {
-    if (existsSync(lexical) || lstatSync(lexical).isSymbolicLink()) {
-      candidates.add(realpathSync(lexical));
-    }
-  } catch {
-    /* missing is fine */
-  }
-  for (const candidate of candidates) {
+  const resolved = resolveFsTarget(lexical);
+  for (const candidate of [lexical, resolved]) {
     assertSelfDeployPathAllowed(candidate);
-    for (const prot of protectedFsPaths()) {
-      if (candidate === prot || candidate.startsWith(prot + "/")) {
-        throw new Error("Permission denied — protected Home Base secret path");
-      }
+    if (candidateIsProtected(candidate)) {
+      throw new Error("Permission denied — protected Home Base secret path");
     }
   }
-  if (isSelfDeploySecretPath(realOrResolve(lexical))) {
-    throw new Error("Permission denied — self-deploy secrets are Settings-only");
+}
+
+/** Writes must not follow a symlink, including a dangling one. */
+export function assertFsWriteSafe(absPath: string): void {
+  assertFsSecretSafe(absPath);
+  if (finalComponentIsSymlink(absPath)) {
+    throw new Error("Permission denied — refusing to follow a symlink");
   }
 }
 
@@ -252,7 +291,7 @@ export function writeFile(
     throw new Error("Content too large");
   }
   const path = resolvePath(project, rel);
-  assertFsSecretSafe(path);
+  assertFsWriteSafe(path);
   const existed = existsSync(path);
   if (existed && statSync(path).isDirectory()) throw new Error("is_dir");
   mkdirSync(dirname(path), { recursive: true });
@@ -323,7 +362,7 @@ export function createEntry(
   kind: "file" | "dir",
 ): { path: string; type: "file" | "dir"; ok: boolean } {
   const abs = resolvePath(project, rel);
-  assertFsSecretSafe(abs);
+  assertFsWriteSafe(abs);
   validEntryName(basename(abs));
   if (existsSync(abs)) throw new Error("exists");
   if (!existsSync(dirname(abs)) || !statSync(dirname(abs)).isDirectory()) {
@@ -343,7 +382,7 @@ export function renameEntry(
   const from = resolvePath(project, fromRel);
   const to = resolvePath(project, toRel);
   assertFsSecretSafe(from);
-  assertFsSecretSafe(to);
+  assertFsWriteSafe(to);
   validEntryName(basename(to));
   if (!entryExists(from)) throw new Error("not_found");
   assertMutable(project, from);
@@ -394,7 +433,7 @@ export function uploadFile(
   const dir = resolvePath(project, dirRel);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error("not_found");
   const abs = join(dir, validEntryName(name));
-  assertFsSecretSafe(abs);
+  assertFsWriteSafe(abs);
   const existed = existsSync(abs);
   if (existed) {
     if (statSync(abs).isDirectory()) throw new Error("is_dir");

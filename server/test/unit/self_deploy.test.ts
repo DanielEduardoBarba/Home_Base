@@ -1,5 +1,6 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const root = mkdtempSync(join(tmpdir(), "hb-self-deploy-"));
@@ -21,7 +22,7 @@ process.env.HOMEBASE_SELF_DEPLOY_TEST = "1";
 process.env.HOMEBASE_SELF_DEPLOY_DIR = join(process.env.HOMEBASE_RUNTIME, "self-deploy");
 delete process.env.HOMEBASE_TRUSTED_PROXIES;
 
-const { AUTH_PATH, JWT_SECRET_PATH, LOCKOUT_PATH, LOCAL_LOCKOUT_PATH, RUNTIME_DIR } =
+const { AUTH_PATH, JWT_SECRET_PATH, LOCKOUT_PATH, LOCAL_LOCKOUT_PATH, RUNTIME_DIR, loadProjects } =
   await import("../../src/config");
 mkdirSync(RUNTIME_DIR, { recursive: true });
 const sd = await import("../../src/self_deploy");
@@ -180,6 +181,76 @@ describe("self-deploy gate", () => {
     expect(() => files.writeFile(project, link, "1\n")).toThrow(/Permission denied|self-deploy|protected/);
   });
 
+  test("Files API refuses dangling and chained symlinks into the gate", () => {
+    const project = homebaseProject();
+    sd._installSelfDeployFixtureForTests();
+    const missing = join(sd.selfDeployDir(), "created-by-dangling");
+    const dangling = join(project.path, "dangling-gate");
+    symlinkSync(missing, dangling);
+    expect(() => files.writeFile(project, dangling, "pwned\n")).toThrow(
+      /Permission denied|self-deploy|protected|symlink/,
+    );
+    expect(existsSync(missing)).toBe(false);
+
+    const relMissing = join(sd.selfDeployDir(), "created-by-relative");
+    const relLink = join(project.path, "rel-dangling");
+    symlinkSync(relative(project.path, relMissing), relLink);
+    expect(files.resolveFsTarget(relLink)).toBe(relMissing);
+    expect(() => files.writeFile(project, relLink, "pwned\n")).toThrow(
+      /Permission denied|self-deploy|protected|symlink/,
+    );
+    expect(existsSync(relMissing)).toBe(false);
+
+    const chainTarget = join(sd.selfDeployDir(), "created-by-chain");
+    const mid = join(project.path, "chain-mid");
+    const chain = join(project.path, "chain-head");
+    symlinkSync(chainTarget, mid);
+    symlinkSync(mid, chain);
+    expect(() => files.writeFile(project, chain, "pwned\n")).toThrow(
+      /Permission denied|self-deploy|protected|symlink/,
+    );
+    expect(existsSync(chainTarget)).toBe(false);
+
+    expect(() =>
+      files.uploadFile(project, project.path, "dangling-gate", new TextEncoder().encode("pwned\n"), {
+        overwrite: true,
+      }),
+    ).toThrow(/Permission denied|self-deploy|protected|symlink/);
+    expect(existsSync(missing)).toBe(false);
+
+    expect(() => files.createEntry(project, join(project.path, "dangling-gate"), "file")).toThrow(
+      /Permission denied|self-deploy|protected|symlink|exists/,
+    );
+    expect(existsSync(missing)).toBe(false);
+
+    expect(() => files.writeFile(project, join(sd.selfDeployDir(), "not-yet-created"), "x\n")).toThrow(
+      /Permission denied|self-deploy|protected/,
+    );
+    expect(() => files.writeFile(project, "/etc/sudoers.d/homebase-self-deploy-new", "x\n")).toThrow(
+      /Permission denied|self-deploy|protected/,
+    );
+    expect(() => files.writeFile(project, "/usr/share/homebased/homebase-self-deploy", "x\n")).toThrow(
+      /Permission denied|self-deploy|protected/,
+    );
+  });
+
+  test("MCP and Cursor cannot repoint homebase via preset expansion", async () => {
+    const project = homebaseProject();
+    const other = join(root, "other-homebase-path");
+    mkdirSync(other, { recursive: true });
+    for (const surface of ["mcp", "cursor"] as const) {
+      const bag = tools.buildHomebaseTools("", false, {}, surface);
+      const raw = await bag.homebase_project_upsert!.execute({
+        preset: "homebase",
+        path: other,
+      });
+      const body = JSON.parse(raw) as { ok?: boolean; error?: string };
+      expect(body.ok).toBe(false);
+      expect(String(body.error || "")).toMatch(/homebase/i);
+      expect(loadProjects().get("homebase")?.path).toBe(project.path);
+    }
+  });
+
   test("gate directory is owner-only", () => {
     homebaseProject();
     sd._installSelfDeployFixtureForTests();
@@ -264,10 +335,20 @@ describe("self-deploy gate", () => {
       mode: 0o755,
     });
     writeFileSync(join(sd.selfDeployDir(), "enabled"), "0\n");
-    const ran = spawnSync("/bin/bash", [helper], { encoding: "utf8" });
+    const ran = spawnSync("/bin/bash", [helper], {
+      encoding: "utf8",
+      env: { ...process.env, HOMEBASE_SELF_DEPLOY_HELPER_DRY: "1" },
+    });
     expect(ran.status).not.toBe(0);
-    expect(String(ran.stderr || "") + String(ran.stdout || "")).toMatch(/refused|root|switch/i);
+    expect(String(ran.stderr || "") + String(ran.stdout || "")).toMatch(/self-deploy switch is off/);
     expect(String(ran.stdout || "")).not.toContain(DUMMY_SUDO);
+    writeFileSync(join(sd.selfDeployDir(), "enabled"), "1\n");
+    const open = spawnSync("/bin/bash", [helper], {
+      encoding: "utf8",
+      env: { ...process.env, HOMEBASE_SELF_DEPLOY_HELPER_DRY: "1" },
+    });
+    expect(open.status).not.toBe(0);
+    expect(String(open.stderr || "")).toMatch(/dry run stops before clone/);
   });
 
   test("MCP homebase_self_deploy refuses when off", async () => {
@@ -432,6 +513,27 @@ describe("self-deploy GUI vs MCP HTTP", () => {
     );
     expect(bad.status).toBe(401);
     expect(sd.selfDeployEnabled()).toBe(false);
+  });
+
+  test("GET status and seal leave the runtime ACL mask intact", () => {
+    mkdirSync(RUNTIME_DIR, { recursive: true });
+    chmodSync(RUNTIME_DIR, 0o710);
+    const user = process.env.USER || "ubuntu";
+    spawnSync("setfacl", ["-m", `u:${user}:--x`, RUNTIME_DIR], { encoding: "utf8" });
+    spawnSync("setfacl", ["-m", "m::x", RUNTIME_DIR], { encoding: "utf8" });
+    const beforeMode = statSync(RUNTIME_DIR).mode & 0o777;
+    const beforeAcl = String(spawnSync("getfacl", ["-pn", RUNTIME_DIR], { encoding: "utf8" }).stdout || "");
+    expect(beforeAcl).toMatch(/mask::/);
+    expect(beforeAcl).not.toMatch(/mask::---/);
+    sd.selfDeployStatus();
+    sd.sealGuiSessionSecrets();
+    sd.preserveRuntimeDirAccess();
+    const afterMode = statSync(RUNTIME_DIR).mode & 0o777;
+    expect(afterMode).toBe(beforeMode);
+    expect(afterMode).not.toBe(0o700);
+    const afterAcl = String(spawnSync("getfacl", ["-pn", RUNTIME_DIR], { encoding: "utf8" }).stdout || "");
+    expect(afterAcl).not.toMatch(/mask::---/);
+    expect(afterAcl).toMatch(/mask::/);
   });
 
   test("jwt secret stays owner-only when this process can seal it", () => {

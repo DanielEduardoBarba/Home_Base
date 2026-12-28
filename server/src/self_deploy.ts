@@ -31,6 +31,7 @@ import {
   JWT_SECRET_PATH,
   RUNTIME_DIR,
   ensureRuntimeDirs,
+  grantSeatBrowserRuntimeAccess,
 } from "./config";
 import { recordActivity } from "./activity_audit";
 import { appendTrace } from "./trace";
@@ -151,16 +152,6 @@ export function purgeLegacySelfDeployPassword(): void {
  */
 export function sealGuiSessionSecrets(): void {
   if (!isRoot()) return;
-  try {
-    if (existsSync(RUNTIME_DIR)) {
-      chownSync(RUNTIME_DIR, 0, 0);
-      chmodSync(RUNTIME_DIR, 0o700);
-    }
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    appendTrace("error", `self-deploy runtime seal failed: ${detail}`, "self-deploy");
-    throw err instanceof Error ? err : new Error(detail);
-  }
   for (const p of [JWT_SECRET_PATH, AUTH_PATH]) {
     try {
       if (!existsSync(p)) continue;
@@ -171,6 +162,25 @@ export function sealGuiSessionSecrets(): void {
       appendTrace("error", `self-deploy secret seal failed for ${basename(p)}: ${detail}`, "self-deploy");
       throw err instanceof Error ? err : new Error(detail);
     }
+  }
+  preserveRuntimeDirAccess();
+}
+
+/**
+ * Keep Isolated Chrome's seat traverse ACL. chmod 0700 only when other bits
+ * are open — 0710 is the ACL mask, and chmod 0700 would clear mask::---.
+ */
+export function preserveRuntimeDirAccess(): void {
+  try {
+    if (!existsSync(RUNTIME_DIR)) return;
+    const mode = statSync(RUNTIME_DIR).mode & 0o777;
+    const otherOpen = (mode & 0o007) !== 0;
+    if (otherOpen) chmodSync(RUNTIME_DIR, 0o700);
+    grantSeatBrowserRuntimeAccess();
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    appendTrace("error", `self-deploy runtime ACL restore failed: ${detail}`, "self-deploy");
+    throw err instanceof Error ? err : new Error(detail);
   }
 }
 
@@ -253,8 +263,6 @@ export function selfDeployStatus(): {
   privilegeInstalled: boolean;
     attempts: SelfDeployAttempt[];
   } {
-    purgeLegacySelfDeployPassword();
-    sealGuiSessionSecrets();
     const privilegeInstalled = selfDeployPrivilegeInstalled();
     return {
       enabled: selfDeployEnabled() && privilegeInstalled,
@@ -309,6 +317,13 @@ export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_SYSTEM=/dev/null
 refuse() { echo "refused: $*" >&2; exit 1; }
 if [[ "$#" -ne 0 ]]; then refuse "helper takes no arguments"; fi
+# Dry-run is for tests only. Production sudoers uses env_reset, so this cannot
+# be passed through sudo. It still refuses before any clone.
+if [[ "\${HOMEBASE_SELF_DEPLOY_HELPER_DRY:-}" == "1" ]]; then
+  if [[ ! -f ${JSON.stringify(gate)} ]]; then refuse "self-deploy switch is off"; fi
+  [[ "$(/usr/bin/tr -d '[:space:]' < ${JSON.stringify(gate)})" == "1" ]] || refuse "self-deploy switch is off"
+  refuse "dry run stops before clone"
+fi
 if [[ "$(/usr/bin/id -u)" -ne 0 ]]; then refuse "helper must run as root"; fi
 
 need_root_mode() {
@@ -517,6 +532,8 @@ export function isSelfDeploySecretPath(absPath: string): boolean {
     return true;
   }
   if (abs === resolve(selfDeployHelperPath()) || abs === resolve(sudoersPath())) return true;
+  if (abs === "/etc/sudoers.d" || abs.startsWith("/etc/sudoers.d/")) return true;
+  if (abs === "/usr/share/homebased/homebase-self-deploy") return true;
   if (abs === "/var/lib/homebased-self-deploy" || abs.startsWith("/var/lib/homebased-self-deploy/")) {
     return true;
   }
