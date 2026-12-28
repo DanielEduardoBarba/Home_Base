@@ -2284,7 +2284,6 @@ export const api = {
     request<{
       enabled: boolean
       privilegeInstalled: boolean
-      passwordSaved: boolean
       attempts: {
         at: number
         who: string
@@ -2300,7 +2299,6 @@ export const api = {
     request<{
       enabled: boolean
       privilegeInstalled: boolean
-      passwordSaved: boolean
       attempts: {
         at: number
         who: string
@@ -2316,7 +2314,6 @@ export const api = {
     request<{
       enabled: boolean
       privilegeInstalled: boolean
-      passwordSaved: boolean
       attempts: {
         at: number
         who: string

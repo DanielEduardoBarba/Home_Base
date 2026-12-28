@@ -4,6 +4,7 @@ import {
   readVersion,
   upsertProjectFromInput,
 } from "./config";
+import { resolve } from "node:path";
 import { requestApproval } from "./approvals";
 import {
   deleteAccessWidget,
@@ -1184,6 +1185,20 @@ export function buildHomebaseTools(
       },
       execute: async (args) => {
         try {
+          if (surface === "mcp" || surface === "cursor") {
+            const wantId = String(args.id || "").trim();
+            const wantPath = String(args.path || "").trim();
+            const existing = loadProjects().get("homebase");
+            const hitsHomebase =
+              wantId === "homebase" ||
+              Boolean(existing && wantPath && resolve(wantPath) === resolve(existing.path));
+            if (hitsHomebase) {
+              return json({
+                ok: false,
+                error: "MCP cannot repoint or rewrite the homebase project",
+              });
+            }
+          }
           const refresh =
             args.refreshUnityScripts === true ||
             args.refresh_unity_scripts === true;

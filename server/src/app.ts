@@ -3192,7 +3192,6 @@ app.post("/api/self-deploy", async (c) => {
   const body = z
     .object({
       enabled: z.boolean().optional(),
-      password: z.string().optional(),
       ownerPassword: z.string().optional(),
     })
     .parse(await readJson(c));
@@ -3220,11 +3219,6 @@ app.delete("/api/self-deploy/privilege", async (c) => {
   return c.json(removeSelfDeployPrivilege());
 });
 
-app.delete("/api/self-deploy/password", async (c) => {
-  await requireAuth(c);
-  const { removeSelfDeployPrivilege } = await import("./self_deploy");
-  return c.json(removeSelfDeployPrivilege());
-});
 
 app.get("/api/view/status", async (c) => {
   await requireAuth(c);

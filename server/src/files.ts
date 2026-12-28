@@ -5,14 +5,74 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import type { Project } from "./config";
-import { assertSelfDeployPathAllowed, isSelfDeploySecretPath } from "./self_deploy";
+import { AUTH_PATH, JWT_SECRET_PATH, type Project } from "./config";
+import {
+  assertSelfDeployPathAllowed,
+  isSelfDeploySecretPath,
+  selfDeployHelperPath,
+} from "./self_deploy";
+
+function realOrResolve(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function protectedFsPaths(): string[] {
+  const raw = [
+    JWT_SECRET_PATH,
+    AUTH_PATH,
+    selfDeployHelperPath(),
+    "/etc/sudoers.d/homebase-self-deploy",
+    "/var/lib/homebased-self-deploy",
+  ];
+  const out = new Set<string>();
+  for (const p of raw) {
+    out.add(resolve(p));
+    out.add(realOrResolve(p));
+  }
+  return [...out];
+}
+
+/** Refuse lexical paths and symlink targets that land on self-deploy or session secrets. */
+export function assertFsSecretSafe(absPath: string): void {
+  const lexical = resolve(absPath);
+  assertSelfDeployPathAllowed(lexical);
+  const candidates = new Set<string>([lexical, realOrResolve(lexical)]);
+  try {
+    const parentReal = realpathSync(dirname(lexical));
+    candidates.add(join(parentReal, basename(lexical)));
+  } catch {
+    /* parent may not exist yet */
+  }
+  try {
+    if (existsSync(lexical) || lstatSync(lexical).isSymbolicLink()) {
+      candidates.add(realpathSync(lexical));
+    }
+  } catch {
+    /* missing is fine */
+  }
+  for (const candidate of candidates) {
+    assertSelfDeployPathAllowed(candidate);
+    for (const prot of protectedFsPaths()) {
+      if (candidate === prot || candidate.startsWith(prot + "/")) {
+        throw new Error("Permission denied — protected Home Base secret path");
+      }
+    }
+  }
+  if (isSelfDeploySecretPath(realOrResolve(lexical))) {
+    throw new Error("Permission denied — self-deploy secrets are Settings-only");
+  }
+}
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -85,7 +145,7 @@ export function listDir(
   includeIgnored = false,
 ): { path: string; entries: unknown[]; includeIgnored: boolean } {
   const target = resolvePath(project, rel);
-  assertSelfDeployPathAllowed(target);
+  assertFsSecretSafe(target);
   if (!existsSync(target)) throw new Error("not_found");
   try {
     const st = statSync(target);
@@ -114,7 +174,12 @@ export function listDir(
   const items = [];
   for (const child of children) {
     const name = basename(child);
-    if (isSelfDeploySecretPath(child)) continue;
+    if (isSelfDeploySecretPath(child) || isSelfDeploySecretPath(realOrResolve(child))) continue;
+    try {
+      assertFsSecretSafe(child);
+    } catch {
+      continue;
+    }
     if (!includeIgnored && SKIP_DIRS.has(name)) continue;
     let size = 0;
     let isDir = false;
@@ -162,7 +227,7 @@ export function readFile(
   rel: string,
 ): { path: string; content: string; size: number; language: string } {
   const path = resolvePath(project, rel);
-  assertSelfDeployPathAllowed(path);
+  assertFsSecretSafe(path);
   if (!existsSync(path) || !statSync(path).isFile()) throw new Error("not_found");
   const size = statSync(path).size;
   if (size > MAX_READ_BYTES) throw new Error(`File too large to edit in browser (${size} bytes)`);
@@ -187,7 +252,7 @@ export function writeFile(
     throw new Error("Content too large");
   }
   const path = resolvePath(project, rel);
-  assertSelfDeployPathAllowed(path);
+  assertFsSecretSafe(path);
   const existed = existsSync(path);
   if (existed && statSync(path).isDirectory()) throw new Error("is_dir");
   mkdirSync(dirname(path), { recursive: true });
@@ -258,7 +323,7 @@ export function createEntry(
   kind: "file" | "dir",
 ): { path: string; type: "file" | "dir"; ok: boolean } {
   const abs = resolvePath(project, rel);
-  assertSelfDeployPathAllowed(abs);
+  assertFsSecretSafe(abs);
   validEntryName(basename(abs));
   if (existsSync(abs)) throw new Error("exists");
   if (!existsSync(dirname(abs)) || !statSync(dirname(abs)).isDirectory()) {
@@ -277,8 +342,8 @@ export function renameEntry(
 ): { from: string; path: string; ok: boolean } {
   const from = resolvePath(project, fromRel);
   const to = resolvePath(project, toRel);
-  assertSelfDeployPathAllowed(from);
-  assertSelfDeployPathAllowed(to);
+  assertFsSecretSafe(from);
+  assertFsSecretSafe(to);
   validEntryName(basename(to));
   if (!entryExists(from)) throw new Error("not_found");
   assertMutable(project, from);
@@ -302,7 +367,7 @@ export function deleteEntry(
   opts: { recursive?: boolean } = {},
 ): { path: string; type: "file" | "dir"; ok: boolean } {
   const abs = resolvePath(project, rel);
-  assertSelfDeployPathAllowed(abs);
+  assertFsSecretSafe(abs);
   let st;
   try {
     st = lstatSync(abs);
@@ -329,7 +394,7 @@ export function uploadFile(
   const dir = resolvePath(project, dirRel);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error("not_found");
   const abs = join(dir, validEntryName(name));
-  assertSelfDeployPathAllowed(abs);
+  assertFsSecretSafe(abs);
   const existed = existsSync(abs);
   if (existed) {
     if (statSync(abs).isDirectory()) throw new Error("is_dir");
@@ -351,7 +416,7 @@ export function resolveDownload(
   rel: string,
 ): { abs: string; name: string; type: "file" | "dir"; size: number } {
   const abs = resolvePath(project, rel);
-  assertSelfDeployPathAllowed(abs);
+  assertFsSecretSafe(abs);
   let st;
   try {
     st = statSync(abs);

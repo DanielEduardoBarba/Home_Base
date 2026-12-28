@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -119,7 +120,7 @@ describe("self-deploy gate", () => {
     const status = sd.selfDeployStatus();
     expect(status.enabled).toBe(false);
     expect(status.privilegeInstalled).toBe(false);
-    expect(status.passwordSaved).toBe(false);
+    expect("passwordSaved" in status).toBe(false);
     expect(sd.canAutoSelfDeploy()).toBe(false);
     expect(existsSync(join(RUNTIME_DIR, "self_deploy.key"))).toBe(false);
     expect(existsSync(join(RUNTIME_DIR, "self_deploy.pass.enc"))).toBe(false);
@@ -151,8 +152,32 @@ describe("self-deploy gate", () => {
     expect(script).toContain("git -c core.hooksPath=/dev/null clone --branch");
     expect(script).not.toContain(join(root, "homebase-proj"));
     expect(script).toMatch(/only development_grok may be deployed/);
-    expect(() => sd.assertGithubOriginUrl("https://example.com/not-github.git")).toThrow(/GitHub/);
-    expect(() => sd.renderSelfDeployHelper("/tmp/local-checkout")).toThrow(/GitHub/);
+    expect(() => sd.assertGithubOriginUrl("https://example.com/not-github.git")).toThrow(/Home_Base/);
+    expect(() => sd.renderSelfDeployHelper("/tmp/local-checkout")).toThrow(/Home_Base/);
+    expect(() =>
+      sd.assertGithubOriginUrl("https://github.com/someone-else/Other_Repo.git"),
+    ).toThrow(/Home_Base/);
+    expect(sd.assertGithubOriginUrl("https://github.com/DanielEduardoBarba/Home_Base.git")).toBe(
+      sd.HOMEBASE_DEPLOY_ORIGIN,
+    );
+    expect(script).toContain(sd.HOMEBASE_DEPLOY_ORIGIN);
+    expect(script).toContain("GIT_CONFIG_GLOBAL=/dev/null");
+    expect(script).toContain("/usr/bin/git");
+  });
+
+  test("switch-off gate check refuses before any clone", () => {
+    sd._installSelfDeployFixtureForTests();
+    writeFileSync(join(sd.selfDeployDir(), "enabled"), "0\n");
+    expect(() => sd.assertSelfDeployGateOpen()).toThrow(/switch is off/);
+  });
+
+  test("Files API refuses a symlink into the gate", () => {
+    const project = homebaseProject();
+    sd._installSelfDeployFixtureForTests();
+    const link = join(project.path, "gate-link");
+    symlinkSync(join(sd.selfDeployDir(), "enabled"), link);
+    expect(() => files.readFile(project, link)).toThrow(/Permission denied|self-deploy|protected/);
+    expect(() => files.writeFile(project, link, "1\n")).toThrow(/Permission denied|self-deploy|protected/);
   });
 
   test("gate directory is owner-only", () => {
@@ -410,9 +435,15 @@ describe("self-deploy GUI vs MCP HTTP", () => {
   });
 
   test("jwt secret stays owner-only when this process can seal it", () => {
+    if (!existsSync(JWT_SECRET_PATH)) {
+      writeFileSync(JWT_SECRET_PATH, "test-jwt-secret-not-real\n", { mode: 0o600 });
+    }
+    expect(existsSync(JWT_SECRET_PATH)).toBe(true);
     sd.sealGuiSessionSecrets();
-    if (!existsSync(JWT_SECRET_PATH)) return;
     const st = statSync(JWT_SECRET_PATH);
-    expect(st.mode & 0o077).toBe(0);
+    expect(st.mode & 0o777).toBe(0o600);
+    if (typeof process.getuid === "function" && process.getuid() === 0) {
+      expect(st.uid).toBe(0);
+    }
   });
 });

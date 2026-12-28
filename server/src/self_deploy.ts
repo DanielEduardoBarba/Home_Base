@@ -19,6 +19,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -30,7 +31,6 @@ import {
   JWT_SECRET_PATH,
   RUNTIME_DIR,
   ensureRuntimeDirs,
-  loadProjects,
 } from "./config";
 import { recordActivity } from "./activity_audit";
 import { appendTrace } from "./trace";
@@ -63,6 +63,8 @@ function isRoot(): boolean {
 }
 
 const DEPLOY_REF = "development_grok";
+/** Only repo the root helper may clone. Never read from the seat checkout. */
+export const HOMEBASE_DEPLOY_ORIGIN = "https://github.com/DanielEduardoBarba/Home_Base.git";
 
 /** Root-only directory for the gate. Seat users must not be able to read or replace it. */
 export function selfDeployDir(): string {
@@ -84,9 +86,6 @@ function gatePath(): string {
 function auditPath(): string {
   return join(selfDeployDir(), "audit.jsonl");
 }
-function targetPath(): string {
-  return join(selfDeployDir(), "target.json");
-}
 
 export function selfDeployHelperPath(): string {
   const override = (process.env.HOMEBASE_SELF_DEPLOY_HELPER || "").trim();
@@ -105,8 +104,10 @@ function sudoersPath(): string {
 function chmodMode(path: string, mode: number): void {
   try {
     chmodSync(path, mode);
-  } catch {
-    /* ignore */
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    appendTrace("warn", `self-deploy chmod failed for ${basename(path)}: ${detail}`, "self-deploy");
+    throw err instanceof Error ? err : new Error(detail);
   }
 }
 
@@ -136,8 +137,9 @@ export function purgeLegacySelfDeployPassword(): void {
     try {
       const p = join(RUNTIME_DIR, name);
       if (existsSync(p)) unlinkSync(p);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      appendTrace("warn", `self-deploy legacy purge failed for ${name}: ${detail}`, "self-deploy");
     }
   }
 }
@@ -145,26 +147,29 @@ export function purgeLegacySelfDeployPassword(): void {
 /**
  * When homebased is root, keep session-minting secrets unreadable by the seat
  * user. A stolen jwt_secret would let a job forge a GUI session and flip the
- * switch.
+ * switch. Always force root:root 0600.
  */
 export function sealGuiSessionSecrets(): void {
   if (!isRoot()) return;
   try {
     if (existsSync(RUNTIME_DIR)) {
       chownSync(RUNTIME_DIR, 0, 0);
-      const mode = statSync(RUNTIME_DIR).mode & 0o777;
-      if ((mode & 0o077) !== 0 && (mode & 0o070) !== 0o010) chmodSync(RUNTIME_DIR, 0o700);
+      chmodSync(RUNTIME_DIR, 0o700);
     }
-  } catch {
-    /* verified later when the switch is enabled */
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    appendTrace("error", `self-deploy runtime seal failed: ${detail}`, "self-deploy");
+    throw err instanceof Error ? err : new Error(detail);
   }
   for (const p of [JWT_SECRET_PATH, AUTH_PATH]) {
     try {
       if (!existsSync(p)) continue;
       chownSync(p, 0, 0);
       chmodSync(p, 0o600);
-    } catch {
-      /* verified later when the switch is enabled */
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      appendTrace("error", `self-deploy secret seal failed for ${basename(p)}: ${detail}`, "self-deploy");
+      throw err instanceof Error ? err : new Error(detail);
     }
   }
 }
@@ -246,20 +251,17 @@ export function selfDeployPrivilegeInstalled(): boolean {
 export function selfDeployStatus(): {
   enabled: boolean;
   privilegeInstalled: boolean;
-  passwordSaved: boolean;
-  attempts: SelfDeployAttempt[];
-} {
-  purgeLegacySelfDeployPassword();
-  sealGuiSessionSecrets();
-  const privilegeInstalled = selfDeployPrivilegeInstalled();
-  return {
-    enabled: selfDeployEnabled() && privilegeInstalled,
-    privilegeInstalled,
-    // Kept so older GUI builds see "not saved" rather than a secret.
-    passwordSaved: false,
-    attempts: listSelfDeployAttempts(20),
-  };
-}
+    attempts: SelfDeployAttempt[];
+  } {
+    purgeLegacySelfDeployPassword();
+    sealGuiSessionSecrets();
+    const privilegeInstalled = selfDeployPrivilegeInstalled();
+    return {
+      enabled: selfDeployEnabled() && privilegeInstalled,
+      privilegeInstalled,
+      attempts: listSelfDeployAttempts(20),
+    };
+  }
 
 function writeGate(on: boolean): void {
   ensureGateDir();
@@ -268,41 +270,21 @@ function writeGate(on: boolean): void {
   if (isRoot()) chownRoot(gatePath());
 }
 
-function homebaseProjectPath(): string {
-  const p = loadProjects().get("homebase");
-  return String(p?.path || "").trim();
-}
-
-function writeTarget(originUrl: string): void {
-  ensureGateDir();
-  writeFileSync(
-    targetPath(),
-    JSON.stringify({ originUrl, ref: DEPLOY_REF }) + "\n",
-    { mode: 0o600 },
-  );
-  chmodMode(targetPath(), 0o600);
-  if (isRoot()) chownRoot(targetPath());
-}
-
 export function assertGithubOriginUrl(url: string): string {
-  const u = String(url || "").trim();
-  const ok =
-    /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(?:\.git)?$/.test(u) ||
-    /^git@github\.com:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(?:\.git)?$/.test(u);
-  if (!ok) {
-    throw new Error("Self-deploy origin must be a GitHub repository URL");
+  const u = String(url || "").trim().replace(/\/$/, "");
+  const pinned = HOMEBASE_DEPLOY_ORIGIN.replace(/\.git$/, "");
+  const normalized = u.replace(/\.git$/, "");
+  if (normalized !== pinned) {
+    throw new Error("Self-deploy origin must be https://github.com/DanielEduardoBarba/Home_Base.git");
   }
-  return u;
+  return HOMEBASE_DEPLOY_ORIGIN;
 }
 
-export function readHomebaseGithubOrigin(projectPath: string): string {
-  const r = spawnSync("git", ["-C", projectPath, "remote", "get-url", "origin"], {
-    encoding: "utf8",
-  });
-  if (r.status !== 0) {
-    throw new Error("Could not read the Home Base origin URL");
+/** Gate check used by tests and mirrored by the helper. */
+export function assertSelfDeployGateOpen(): void {
+  if (!existsSync(gatePath()) || readFileSync(gatePath(), "utf8").trim() !== "1") {
+    throw new Error("self-deploy switch is off");
   }
-  return assertGithubOriginUrl(String(r.stdout || "").trim());
 }
 
 /** Helper text. Deploy runs only from a root-owned export of origin/development_grok. */
@@ -320,16 +302,21 @@ export function renderSelfDeployHelper(originUrl: string): string {
 # Home Base self-deploy helper. Root-owned. No arguments. No password.
 # Deploys only a verified origin/${DEPLOY_REF} export. Never the writable checkout.
 set -euo pipefail
+PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_SYSTEM=/dev/null
 refuse() { echo "refused: $*" >&2; exit 1; }
 if [[ "$#" -ne 0 ]]; then refuse "helper takes no arguments"; fi
-if [[ "$(id -u)" -ne 0 ]]; then refuse "helper must run as root"; fi
+if [[ "$(/usr/bin/id -u)" -ne 0 ]]; then refuse "helper must run as root"; fi
 
 need_root_mode() {
   local path="$1" mode="$2" label="$3"
   [[ -e "$path" ]] || refuse "$label is missing"
   local uid perm
-  uid="$(stat -c '%u' "$path")"
-  perm="$(stat -c '%a' "$path")"
+  uid="$(/usr/bin/stat -c '%u' "$path")"
+  perm="$(/usr/bin/stat -c '%a' "$path")"
   [[ "$uid" == "0" ]] || refuse "$label is not root-owned"
   [[ "$perm" == "$mode" ]] || refuse "$label mode is $perm, expected $mode"
 }
@@ -338,15 +325,15 @@ need_root_mode ${JSON.stringify(gateDir)} 700 "gate directory"
 need_root_mode ${JSON.stringify(gate)} 600 "gate"
 need_root_mode ${JSON.stringify(helper)} 755 "helper"
 need_root_mode ${JSON.stringify(sudoers)} 440 "sudoers"
-[[ "$(tr -d '[:space:]' < ${JSON.stringify(gate)})" == "1" ]] || refuse "self-deploy switch is off"
-visudo -cf ${JSON.stringify(sudoers)} >/dev/null || refuse "sudoers failed visudo -c"
+[[ "$(/usr/bin/tr -d '[:space:]' < ${JSON.stringify(gate)})" == "1" ]] || refuse "self-deploy switch is off"
+/usr/sbin/visudo -cf ${JSON.stringify(sudoers)} >/dev/null || refuse "sudoers failed visudo -c"
 if [[ -e ${JSON.stringify(runtime)} ]]; then
-  [[ "$(stat -c '%u' ${JSON.stringify(runtime)})" == "0" ]] || refuse "runtime directory is not root-owned"
+  [[ "$(/usr/bin/stat -c '%u' ${JSON.stringify(runtime)})" == "0" ]] || refuse "runtime directory is not root-owned"
 fi
 for secret in ${JSON.stringify(jwt)} ${JSON.stringify(auth)}; do
   [[ -e "$secret" ]] || continue
-  [[ "$(stat -c '%u' "$secret")" == "0" ]] || refuse "$secret is not root-owned"
-  perm="$(stat -c '%a' "$secret")"
+  [[ "$(/usr/bin/stat -c '%u' "$secret")" == "0" ]] || refuse "$secret is not root-owned"
+  perm="$(/usr/bin/stat -c '%a' "$secret")"
   [[ "$perm" == "600" ]] || refuse "$secret is not mode 600"
 done
 
@@ -358,25 +345,25 @@ case "$REF" in
   *) refuse "only development_grok may be deployed" ;;
 esac
 
-rm -rf "$SRC"
-mkdir -p "$SRC"
-chown root:root "$SRC"
-chmod 700 "$SRC"
-# Ignore hooks. Fetch only the pinned GitHub ref, never the writable working tree.
-git -c core.hooksPath=/dev/null clone --branch "$REF" --single-branch "$ORIGIN" "$SRC/repo"
-got="$(git -c core.hooksPath=/dev/null -C "$SRC/repo" rev-parse HEAD)"
-remote="$(git -c core.hooksPath=/dev/null ls-remote "$ORIGIN" "refs/heads/$REF" | awk '{print $1}')"
+/bin/rm -rf "$SRC"
+/bin/mkdir -p "$SRC"
+/bin/chown root:root "$SRC"
+/bin/chmod 700 "$SRC"
+# Ignore hooks and host git config. Clone only the pinned GitHub repo and ref.
+/usr/bin/git -c core.hooksPath=/dev/null clone --branch "$REF" --single-branch "$ORIGIN" "$SRC/repo"
+got="$(/usr/bin/git -c core.hooksPath=/dev/null -C "$SRC/repo" rev-parse HEAD)"
+remote="$(/usr/bin/git -c core.hooksPath=/dev/null ls-remote "$ORIGIN" "refs/heads/$REF" | /usr/bin/awk '{print $1}')"
 [[ -n "$got" && -n "$remote" && "$got" == "$remote" ]] || refuse "could not verify origin/$REF commit"
-branch="$(git -C "$SRC/repo" rev-parse --abbrev-ref HEAD)"
+branch="$(/usr/bin/git -C "$SRC/repo" rev-parse --abbrev-ref HEAD)"
 [[ "$branch" == "$REF" ]] || refuse "export is not $REF"
-chown -R root:root "$SRC"
-chmod -R go-w "$SRC"
-if find "$SRC" \\( ! -user root -o -perm /022 \\) -print -quit | grep -q .; then
+/bin/chown -R root:root "$SRC"
+/bin/chmod -R go-w "$SRC"
+if /usr/bin/find "$SRC" \\( ! -user root -o -perm /022 \\) -print -quit | /bin/grep -q .; then
   refuse "export is not root-owned and non-writable by the seat user"
 fi
 BUILD="$SRC/repo/build.sh"
 [[ -f "$BUILD" ]] || refuse "exported build.sh is missing"
-[[ "$(stat -c '%u' "$BUILD")" == "0" ]] || refuse "exported build.sh is not root-owned"
+[[ "$(/usr/bin/stat -c '%u' "$BUILD")" == "0" ]] || refuse "exported build.sh is not root-owned"
 cd "$SRC/repo"
 exec /bin/bash "$BUILD" --deploy
 `;
@@ -393,13 +380,9 @@ function safeSeatName(name: string): string {
 function installPrivilege(): void {
   requireRoot("Enabling self-deploy");
   sealGuiSessionSecrets();
-  const projectPath = homebaseProjectPath();
-  if (!projectPath || !projectPath.startsWith("/")) {
-    throw new Error("Home Base project path is not registered");
-  }
-  const originUrl = readHomebaseGithubOrigin(projectPath);
-  writeTarget(originUrl);
+  const originUrl = assertGithubOriginUrl(HOMEBASE_DEPLOY_ORIGIN);
   const helper = selfDeployHelperPath();
+  if (!helper.startsWith("/")) throw new Error("self-deploy helper path must be absolute");
   mkdirSync(resolve(helper, ".."), { recursive: true });
   writeFileSync(helper, renderSelfDeployHelper(originUrl), { mode: 0o755 });
   chmodMode(helper, 0o755);
@@ -408,38 +391,39 @@ function installPrivilege(): void {
   const seat = safeSeatName(detectSeatUser().name);
   const sudoers = sudoersPath();
   const body =
-    `# Home Base MCP/bot self-deploy. Exact helper only. No password.\n` +
+    `# Home Base MCP/bot self-deploy. Exact helper only. No password. No SETENV.\n` +
+    `Defaults!${helper} env_reset\n` +
+    `Defaults!${helper} secure_path="/usr/sbin:/usr/bin:/sbin:/bin"\n` +
     `${seat} ALL=(root) NOPASSWD: ${helper}\n`;
   mkdirSync(resolve(sudoers, ".."), { recursive: true });
   const tmp = `${sudoers}.tmp`;
   writeFileSync(tmp, body, { mode: 0o440 });
   chmodMode(tmp, 0o440);
   chownRoot(tmp);
-  const visudo = spawnSync("visudo", ["-cf", tmp], { encoding: "utf8" });
+  const visudoBin = existsSync("/usr/sbin/visudo") ? "/usr/sbin/visudo" : "visudo";
+  const visudo = spawnSync(visudoBin, ["-cf", tmp], { encoding: "utf8" });
   if (visudo.status !== 0) {
     try {
       unlinkSync(tmp);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      appendTrace("warn", `self-deploy sudoers temp cleanup failed: ${detail}`, "self-deploy");
     }
     throw new Error("sudoers check failed; self-deploy privilege was not installed");
   }
-  writeFileSync(sudoers, body, { mode: 0o440 });
+  renameSync(tmp, sudoers);
   chmodMode(sudoers, 0o440);
   chownRoot(sudoers);
-  try {
-    unlinkSync(tmp);
-  } catch {
-    /* ignore */
-  }
 }
 
 function removePrivilege(): void {
   for (const p of [sudoersPath(), selfDeployHelperPath()]) {
     try {
       if (existsSync(p)) unlinkSync(p);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      appendTrace("error", `self-deploy privilege removal failed for ${basename(p)}: ${detail}`, "self-deploy");
+      throw err instanceof Error ? err : new Error(detail);
     }
   }
 }
@@ -455,8 +439,9 @@ export function setSelfDeployEnabled(enabled: boolean): ReturnType<typeof selfDe
     } catch (err) {
       try {
         writeGate(false);
-      } catch {
-        /* ignore */
+      } catch (gateErr) {
+        const detail = gateErr instanceof Error ? gateErr.message : String(gateErr);
+        appendTrace("error", `self-deploy gate rollback failed: ${detail}`, "self-deploy");
       }
       removePrivilege();
       throw err instanceof Error ? err : new Error(String(err));
@@ -632,10 +617,11 @@ export function recordSelfDeployAttempt(opts: {
     ensureGateDir();
     appendFileSync(auditPath(), JSON.stringify(row) + "\n", { mode: 0o600 });
     chmodMode(auditPath(), 0o600);
-    chownRoot(auditPath());
+    if (isRoot()) chownRoot(auditPath());
     trimAudit();
-  } catch {
-    /* ignore */
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    appendTrace("error", `self-deploy audit write failed: ${detail}`, "self-deploy");
   }
   try {
     recordActivity({
@@ -662,9 +648,10 @@ function trimAudit(): void {
       mode: 0o600,
     });
     chmodMode(auditPath(), 0o600);
-    chownRoot(auditPath());
-  } catch {
-    /* ignore */
+    if (isRoot()) chownRoot(auditPath());
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    appendTrace("warn", `self-deploy audit trim failed: ${detail}`, "self-deploy");
   }
 }
 

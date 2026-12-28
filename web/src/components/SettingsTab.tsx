@@ -740,8 +740,8 @@ export function SettingsTab({
           {
             id: 'selfDeploy',
             title: 'Self-deploy',
-            hint: 'MCP / bot deploy switch · saved sudo password',
-            keywords: 'mcp deploy sudo password factory',
+            hint: 'MCP / bot deploy switch · helper installed or not',
+            keywords: 'mcp deploy helper factory',
           },
           {
             id: 'security',
