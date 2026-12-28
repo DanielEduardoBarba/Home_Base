@@ -135,9 +135,29 @@ describe("self-deploy gate", () => {
     expect(JSON.stringify(status)).not.toContain(DUMMY_SUDO);
   });
 
+  test("enabling refuses when Home Base is not root", () => {
+    homebaseProject();
+    if (typeof process.getuid === "function" && process.getuid() === 0) return;
+    expect(() => sd.setSelfDeployEnabled(true)).toThrow(/not running as root|root/i);
+    expect(sd.selfDeployEnabled()).toBe(false);
+    expect(() => sd.verifySelfDeployProtections()).toThrow(/not running as root|root/i);
+  });
+
+  test("helper deploys only verified origin/development_grok, never the writable checkout", () => {
+    const script = sd.renderSelfDeployHelper("https://github.com/DanielEduardoBarba/Home_Base.git");
+    expect(script).toContain("development_grok");
+    expect(script).toContain("ls-remote");
+    expect(script).toContain("core.hooksPath=/dev/null");
+    expect(script).toContain("git -c core.hooksPath=/dev/null clone --branch");
+    expect(script).not.toContain(join(root, "homebase-proj"));
+    expect(script).toMatch(/only development_grok may be deployed/);
+    expect(() => sd.assertGithubOriginUrl("https://example.com/not-github.git")).toThrow(/GitHub/);
+    expect(() => sd.renderSelfDeployHelper("/tmp/local-checkout")).toThrow(/GitHub/);
+  });
+
   test("gate directory is owner-only", () => {
     homebaseProject();
-    sd.setSelfDeployEnabled(true);
+    sd._installSelfDeployFixtureForTests();
     const boundary = sd.selfDeployPermissionBoundary();
     expect(boundary.ok).toBe(true);
     expect(boundary.mode & 0o077).toBe(0);
@@ -180,7 +200,7 @@ describe("self-deploy gate", () => {
 
   test("authorize allows when on, and the command is the helper not a password", () => {
     homebaseProject();
-    sd.setSelfDeployEnabled(true);
+    sd._installSelfDeployFixtureForTests();
     const project = {
       id: "homebase",
       name: "Home Base",
@@ -203,7 +223,7 @@ describe("self-deploy gate", () => {
 
   test("turning the switch off removes the privilege immediately", () => {
     homebaseProject();
-    sd.setSelfDeployEnabled(true);
+    sd._installSelfDeployFixtureForTests();
     expect(sd.canAutoSelfDeploy()).toBe(true);
     sd.setSelfDeployEnabled(false);
     expect(sd.canAutoSelfDeploy()).toBe(false);
@@ -213,11 +233,11 @@ describe("self-deploy gate", () => {
 
   test("helper refuses when the switch is off, and a seat shell cannot read the gate", () => {
     homebaseProject();
-    sd.setSelfDeployEnabled(true);
-    sd.setSelfDeployEnabled(false);
+    sd._installSelfDeployFixtureForTests();
     const helper = sd.selfDeployHelperPath();
-    // Switch off removes the helper. Recreate a copy only to prove the gate check.
-    sd.setSelfDeployEnabled(true);
+    writeFileSync(helper, sd.renderSelfDeployHelper("https://github.com/DanielEduardoBarba/Home_Base.git"), {
+      mode: 0o755,
+    });
     writeFileSync(join(sd.selfDeployDir(), "enabled"), "0\n");
     const ran = spawnSync("/bin/bash", [helper], { encoding: "utf8" });
     expect(ran.status).not.toBe(0);
@@ -237,7 +257,7 @@ describe("self-deploy gate", () => {
 
   test("MCP homebase_self_deploy can proceed when on, without exposing a password", async () => {
     homebaseProject();
-    sd.setSelfDeployEnabled(true);
+    sd._installSelfDeployFixtureForTests();
     const mcpTools = tools.buildMcpTools();
     const raw = await mcpTools.homebase_self_deploy!.execute({});
     expect(raw).not.toContain(DUMMY_SUDO);
@@ -250,7 +270,7 @@ describe("self-deploy gate", () => {
 
   test("Files API cannot read the gate directory", () => {
     homebaseProject();
-    sd.setSelfDeployEnabled(true);
+    sd._installSelfDeployFixtureForTests();
     const project = homebaseProject();
     expect(() => files.readFile(project, join(sd.selfDeployDir(), "enabled"))).toThrow(
       /Permission denied|self-deploy/,
@@ -262,7 +282,7 @@ describe("self-deploy gate", () => {
       event: "preToolUse",
       tool: "Read",
       command: "",
-      payload: { tool_name: "Read", path: "/var/lib/homebased/.runtime/self-deploy/enabled" },
+      payload: { tool_name: "Read", path: "/var/lib/homebased-self-deploy/enabled" },
       unattended: true,
     });
     expect(deny?.permission).toBe("deny");
@@ -280,8 +300,8 @@ describe("self-deploy gate", () => {
     const deny = sd.decideSelfDeployHook({
       event: "beforeShellExecution",
       tool: "Shell",
-      command: "echo 1 > /var/lib/homebased/.runtime/self-deploy/enabled",
-      payload: { command: "echo 1 > /var/lib/homebased/.runtime/self-deploy/enabled" },
+      command: "echo 1 > /var/lib/homebased-self-deploy/enabled",
+      payload: { command: "echo 1 > /var/lib/homebased-self-deploy/enabled" },
       unattended: true,
     });
     expect(deny?.permission).toBe("deny");
@@ -313,11 +333,19 @@ describe("self-deploy GUI vs MCP HTTP", () => {
         body: JSON.stringify({ enabled: true, ownerPassword: OWNER }),
       }),
     );
-    expect(on.status).toBe(200);
-    const saved = (await on.json()) as Record<string, unknown>;
-    expect(saved.enabled).toBe(true);
-    expect(saved.privilegeInstalled).toBe(true);
-    expect(JSON.stringify(saved)).not.toContain(DUMMY_SUDO);
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      expect(on.status).toBe(409);
+      const refused = (await on.json()) as { message?: string; detail?: { message?: string } };
+      const text = JSON.stringify(refused);
+      expect(text).toMatch(/root/i);
+      expect(sd.selfDeployEnabled()).toBe(false);
+    } else {
+      expect(on.status).toBe(200);
+      const saved = (await on.json()) as Record<string, unknown>;
+      expect(saved.enabled).toBe(true);
+      expect(saved.privilegeInstalled).toBe(true);
+      expect(JSON.stringify(saved)).not.toContain(DUMMY_SUDO);
+    }
 
     const minted = mcp.mintMcpToken("self-deploy-test");
     const mcpGet = await app.request(

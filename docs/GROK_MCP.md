@@ -85,7 +85,7 @@ For a cyclic Dev+QA loop on the laptop Cursor CLI (not Grok tokens), call **`hom
 
 ## Home Base self-deploy
 
-`homebase_self_deploy` (and `homebase_run_action` with `projectId: homebase`, `actionId: deploy`) can rebuild and restart Home Base **only** when Dan has turned on **Settings → Self-deploy**. Default is off. No sudo password is stored or returned. The deploy runs a root-owned helper that refuses unless that switch is on. If the switch is off, the call fails closed and Dan still deploys from the laptop. MCP cannot enable that Settings control.
+`homebase_self_deploy` (and `homebase_run_action` with `projectId: homebase`, `actionId: deploy`) can rebuild and restart Home Base **only** when Dan has turned on **Settings → Self-deploy**. Default is off. No sudo password is stored or returned. The deploy runs a root-owned helper that refuses unless that switch is on, then clones and verifies `origin/development_grok` into a root-owned directory. It does not run the writable checkout. Enabling the switch is refused unless Home Base is running as root and the gate, helper, sudoers, and session secrets verify. If the switch is off, the call fails closed and Dan still deploys from the laptop. MCP cannot enable that Settings control.
 
 
 ---

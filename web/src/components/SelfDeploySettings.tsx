@@ -59,16 +59,17 @@ export function SelfDeploySettings() {
           {status.enabled ? '✓' : '·'} MCP / bot self-deploy {status.enabled ? 'on' : 'off'}
         </li>
         <li className={status.privilegeInstalled ? 'text-ok' : undefined}>
-          {status.privilegeInstalled ? '✓' : '·'} Deploy privilege{' '}
+          {status.privilegeInstalled ? '✓' : '·'} Helper{' '}
           {status.privilegeInstalled ? 'installed' : 'not installed'}
         </li>
       </ul>
       <p className="text-xs text-mute leading-relaxed">
-        Default is off. No sudo password is stored. When you turn this on, Home Base installs a
-        root-owned helper that can run only the Home Base deploy. Agents and MCP cannot read that
-        helper&apos;s gate or turn this switch on. Turning it off removes the privilege immediately.
-        The first deploy of this change still needs your sudo password, because this switch does not
-        exist until then.
+        Default is off. No sudo password is stored. The switch is {status.enabled ? 'on' : 'off'}.
+        The helper is {status.privilegeInstalled ? 'installed' : 'not installed'}. Turning this on
+        works only while Home Base is running as root, and only after every protection is verified.
+        The helper deploys a verified GitHub commit of origin/development_grok, never the writable
+        checkout. Turning the switch off removes the helper immediately. The first deploy of this
+        change still needs your sudo password, because this switch does not exist until then.
       </p>
       <label className="block space-y-1.5">
         <span className="text-xs text-mute">Home Base password (required to turn on)</span>

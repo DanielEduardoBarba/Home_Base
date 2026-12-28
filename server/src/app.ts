@@ -3205,7 +3205,11 @@ app.post("/api/self-deploy", async (c) => {
   }
   const sd = await import("./self_deploy");
   if (typeof body.enabled === "boolean") {
-    sd.setSelfDeployEnabled(body.enabled);
+    try {
+      sd.setSelfDeployEnabled(body.enabled);
+    } catch (err) {
+      throw new HttpError(409, err instanceof Error ? err.message : String(err));
+    }
   }
   return c.json(sd.selfDeployStatus());
 });
