@@ -2280,6 +2280,49 @@ export const api = {
   clearSudo: () => request<{ ok: boolean }>('/api/sudo', { method: 'DELETE' }),
   clearPersistentSudo: () =>
     request<{ ok: boolean }>('/api/sudo/persistent', { method: 'DELETE' }),
+  selfDeployStatus: () =>
+    request<{
+      enabled: boolean
+      passwordSaved: boolean
+      attempts: {
+        at: number
+        who: string
+        source: string
+        result: string
+        reason: string
+      }[]
+    }>('/api/self-deploy'),
+  setSelfDeploy: (body: {
+    enabled?: boolean
+    password?: string
+    ownerPassword?: string
+  }) =>
+    request<{
+      enabled: boolean
+      passwordSaved: boolean
+      attempts: {
+        at: number
+        who: string
+        source: string
+        result: string
+        reason: string
+      }[]
+    }>('/api/self-deploy', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteSelfDeployPassword: () =>
+    request<{
+      enabled: boolean
+      passwordSaved: boolean
+      attempts: {
+        at: number
+        who: string
+        source: string
+        result: string
+        reason: string
+      }[]
+    }>('/api/self-deploy/password', { method: 'DELETE' }),
   browserStatus: () =>
     request<{
       ok: boolean

@@ -19,6 +19,7 @@ const QUIET_EXACT = new Set([
   "/api/ws-ticket",
   "/api/legal",
   "/api/sudo/status",
+  "/api/self-deploy",
   "/api/share/status",
   "/api/system/status",
   "/api/tls/status",

@@ -2523,7 +2523,20 @@ app.post("/api/internal/hook-approve", async (c) => {
   const invalid = guard.validateHookRequest(body.event, body.payload);
   if (invalid) return c.json(invalid);
   const payload = body.payload as Record<string, unknown>;
-  if (String(body.event) === "preToolUse") return c.json(guard.decidePreToolUse(payload));
+  if (String(body.event) === "preToolUse") {
+    const pre = guard.decidePreToolUse(payload);
+    if (pre.permission === "deny") return c.json(pre);
+    const { decideSelfDeployHook } = await import("./self_deploy");
+    const selfDeployPre = decideSelfDeployHook({
+      event: "preToolUse",
+      tool: String(payload.tool_name || payload.toolName || ""),
+      command: String(payload.command || ""),
+      payload,
+      unattended: true,
+    });
+    if (selfDeployPre) return c.json(selfDeployPre);
+    return c.json(pre);
+  }
   const wsRoots = Array.isArray(payload.workspace_roots) ? payload.workspace_roots : [];
   if (!payload.cwd && typeof wsRoots[0] === "string") payload.cwd = wsRoots[0];
   const event = String(body.event || "");
@@ -2564,6 +2577,15 @@ app.post("/api/internal/hook-approve", async (c) => {
   const { lookupLiveRunForHook, isUnattendedBotRun } = await import("./cursor");
   const run = lookupLiveRunForHook({ cwd: hookCwd, agentId });
   const unattended = isUnattendedBotRun(run) || (isBotWorkspacePath(hookCwd) && !(run && String(run.source || "") === "web"));
+  const { decideSelfDeployHook } = await import("./self_deploy");
+  const selfDeployDecision = decideSelfDeployHook({
+    event,
+    tool,
+    command,
+    payload,
+    unattended,
+  });
+  if (selfDeployDecision) return c.json(selfDeployDecision);
   return c.json(
     await requestApproval({
       kind: event.toLowerCase().includes("shell") ? "shell" : "tool",
@@ -3156,6 +3178,46 @@ app.delete("/api/sudo/persistent", async (c) => {
   await requireAuth(c);
   clearPersistentSudo();
   return c.json({ ok: true, ...sudoStatus() });
+});
+
+/** GUI-only owner gate for MCP/bot self-deploy. MCP tokens never reach /api. */
+app.get("/api/self-deploy", async (c) => {
+  await requireAuth(c);
+  const { selfDeployStatus } = await import("./self_deploy");
+  return c.json(selfDeployStatus());
+});
+
+app.post("/api/self-deploy", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      enabled: z.boolean().optional(),
+      password: z.string().optional(),
+      ownerPassword: z.string().optional(),
+    })
+    .parse(await readJson(c));
+  const { verifyPassword } = await import("./auth");
+  const needsOwner =
+    body.enabled === true || (body.password != null && String(body.password).length > 0);
+  if (needsOwner) {
+    if (!body.ownerPassword || !verifyPassword(body.ownerPassword)) {
+      throw new HttpError(401, "Home Base password required");
+    }
+  }
+  const sd = await import("./self_deploy");
+  if (body.password != null && String(body.password).length > 0) {
+    sd.saveSelfDeployPassword(String(body.password));
+  }
+  if (typeof body.enabled === "boolean") {
+    sd.setSelfDeployEnabled(body.enabled);
+  }
+  return c.json(sd.selfDeployStatus());
+});
+
+app.delete("/api/self-deploy/password", async (c) => {
+  await requireAuth(c);
+  const { deleteSelfDeployPassword } = await import("./self_deploy");
+  return c.json(deleteSelfDeployPassword());
 });
 
 app.get("/api/view/status", async (c) => {

@@ -466,6 +466,27 @@ export async function requestSudoPrompt(opts: {
     /* ignore */
   }
   try {
+    const { selfDeployArmed, tryAutoFeedSelfDeploySudo, recordSelfDeployAttempt } =
+      await import("./self_deploy");
+    if (selfDeployArmed()) {
+      const fed = await tryAutoFeedSelfDeploySudo();
+      if (fed) {
+        // Password went to askpass only. Do not open a Chat card or notify.
+        return req;
+      }
+      denySudoUse(req.id);
+      recordSelfDeployAttempt({
+        who: "ai",
+        source: "self-deploy",
+        result: "failed",
+        reason: "armed deploy could not inject sudo",
+      });
+      return req;
+    }
+  } catch {
+    /* fall through to the human Chat card */
+  }
+  try {
     const { broadcastAllCursor } = await import("./cursor");
     broadcastAllCursor({
       type: "sudo-request",

@@ -42,4 +42,10 @@ describe('settingsScene', () => {
     writeSettingsScene('hub')
     expect(readSettingsScene()).toBe('hub')
   })
+
+  test('self-deploy settings scene round-trips', () => {
+    useMemoryStorage()
+    writeSettingsScene('selfDeploy')
+    expect(readSettingsScene()).toBe('selfDeploy')
+  })
 })

@@ -55,6 +55,7 @@ import { ClearBotChatsPanel } from './ClearBotChatsPanel'
 import { ClearChatsPanel } from './ClearChatsPanel'
 import { FormaPanel } from './FormaPanel'
 import { CloudAgentsSettings } from './CloudAgentsTab'
+import { SelfDeploySettings } from './SelfDeploySettings'
 import { fetchFormaStatus, hubRowCopy, type FormaStatus } from '../lib/formaApi'
 import { WebhookHealthPanel } from './WebhookHealthPanel'
 import type { PresentRequest } from '../lib/chatTypes'
@@ -737,6 +738,12 @@ export function SettingsTab({
               : 'Empty',
           },
           {
+            id: 'selfDeploy',
+            title: 'Self-deploy',
+            hint: 'MCP / bot deploy switch · saved sudo password',
+            keywords: 'mcp deploy sudo password factory',
+          },
+          {
             id: 'security',
             title: 'Security',
             hint: 'Lockouts · devices · event log',
@@ -1316,6 +1323,21 @@ export function SettingsTab({
               </p>
             )}
           </section>
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
+  if (scene === 'selfDeploy') {
+    return (
+      <>
+        <SceneShell
+          title="Self-deploy"
+          hint="Owner-only. Lets MCP and bots deploy Home Base when you turn this on and save the sudo password. MCP cannot read, set, or delete this."
+          onBack={goHub}
+        >
+          <SelfDeploySettings />
         </SceneShell>
         {modals}
       </>

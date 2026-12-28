@@ -5,6 +5,7 @@ const SETTINGS_SCENES = [
   'resourceCap',
   'pin',
   'sudo',
+  'selfDeploy',
   'cursor',
   'callbackAuth',
   'webhooks',

@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import type { Project } from "./config";
+import { assertSelfDeployPathAllowed, isSelfDeploySecretPath } from "./self_deploy";
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -84,6 +85,7 @@ export function listDir(
   includeIgnored = false,
 ): { path: string; entries: unknown[]; includeIgnored: boolean } {
   const target = resolvePath(project, rel);
+  assertSelfDeployPathAllowed(target);
   if (!existsSync(target)) throw new Error("not_found");
   try {
     const st = statSync(target);
@@ -112,6 +114,7 @@ export function listDir(
   const items = [];
   for (const child of children) {
     const name = basename(child);
+    if (isSelfDeploySecretPath(child)) continue;
     if (!includeIgnored && SKIP_DIRS.has(name)) continue;
     let size = 0;
     let isDir = false;
@@ -159,6 +162,7 @@ export function readFile(
   rel: string,
 ): { path: string; content: string; size: number; language: string } {
   const path = resolvePath(project, rel);
+  assertSelfDeployPathAllowed(path);
   if (!existsSync(path) || !statSync(path).isFile()) throw new Error("not_found");
   const size = statSync(path).size;
   if (size > MAX_READ_BYTES) throw new Error(`File too large to edit in browser (${size} bytes)`);
@@ -183,6 +187,7 @@ export function writeFile(
     throw new Error("Content too large");
   }
   const path = resolvePath(project, rel);
+  assertSelfDeployPathAllowed(path);
   const existed = existsSync(path);
   if (existed && statSync(path).isDirectory()) throw new Error("is_dir");
   mkdirSync(dirname(path), { recursive: true });
@@ -253,6 +258,7 @@ export function createEntry(
   kind: "file" | "dir",
 ): { path: string; type: "file" | "dir"; ok: boolean } {
   const abs = resolvePath(project, rel);
+  assertSelfDeployPathAllowed(abs);
   validEntryName(basename(abs));
   if (existsSync(abs)) throw new Error("exists");
   if (!existsSync(dirname(abs)) || !statSync(dirname(abs)).isDirectory()) {
@@ -271,6 +277,8 @@ export function renameEntry(
 ): { from: string; path: string; ok: boolean } {
   const from = resolvePath(project, fromRel);
   const to = resolvePath(project, toRel);
+  assertSelfDeployPathAllowed(from);
+  assertSelfDeployPathAllowed(to);
   validEntryName(basename(to));
   if (!entryExists(from)) throw new Error("not_found");
   assertMutable(project, from);
@@ -294,6 +302,7 @@ export function deleteEntry(
   opts: { recursive?: boolean } = {},
 ): { path: string; type: "file" | "dir"; ok: boolean } {
   const abs = resolvePath(project, rel);
+  assertSelfDeployPathAllowed(abs);
   let st;
   try {
     st = lstatSync(abs);
@@ -320,6 +329,7 @@ export function uploadFile(
   const dir = resolvePath(project, dirRel);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error("not_found");
   const abs = join(dir, validEntryName(name));
+  assertSelfDeployPathAllowed(abs);
   const existed = existsSync(abs);
   if (existed) {
     if (statSync(abs).isDirectory()) throw new Error("is_dir");
@@ -341,6 +351,7 @@ export function resolveDownload(
   rel: string,
 ): { abs: string; name: string; type: "file" | "dir"; size: number } {
   const abs = resolvePath(project, rel);
+  assertSelfDeployPathAllowed(abs);
   let st;
   try {
     st = statSync(abs);

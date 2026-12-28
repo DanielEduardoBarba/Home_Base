@@ -127,6 +127,7 @@ export const HUMAN_ONLY_CAPABILITIES = [
   "Restart homebased",
   "Recursive mode: approve / edit a checklist, Re-run check, Force done, Edit checklist after exit",
   "Password, Share QR, App PIN, sudo vault, Cursor API key",
+  "Self-deploy switch and encrypted sudo password (Settings only)",
   "Email alerts (Resend / SMTP) — suspicious auth + AI-away only",
   "MCP Server enable / disable, feature toggles, and token mint / revoke",
   "Activity history audit (Web + MCP)",
@@ -248,6 +249,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_create_mcp_workspace: "projects",
   homebase_project_delete: "projects",
   homebase_run_action: "projects",
+  homebase_self_deploy: "projects",
   homebase_selfqa: "projects",
   homebase_stop_project: "projects",
   homebase_cursor_job: "projects",
@@ -1617,22 +1619,83 @@ export function buildHomebaseTools(
         if (!p) return json({ error: "project not found" });
         const actionId = String(args.actionId || "");
         try {
-          return json(
-            await runAction(p, actionId, {
-              callbackUrl:
-                args.callbackUrl != null ? String(args.callbackUrl) : undefined,
-              callbackAuth:
-                args.callbackAuth != null
-                  ? String(args.callbackAuth)
-                  : undefined,
-            }),
-          );
+          const extraArgs = Array.isArray(args.extraArgs)
+            ? (args.extraArgs as unknown[]).map((x) => String(x))
+            : [];
+          const {
+            authorizeAiSelfDeploy,
+            isHomeBaseSelfDeployAction,
+            armSelfDeploy,
+            bindSelfDeploySession,
+          } = await import("./self_deploy");
+          const actor =
+            surface === "mcp"
+              ? (await import("./mcp_context")).getMcpRequestContext()?.actorLabel ||
+                "mcp"
+              : "cursor";
+          const gate = authorizeAiSelfDeploy({
+            source: surface === "mcp" ? "mcp" : "cursor",
+            actor,
+            project: p,
+            actionId,
+            extraArgs,
+          });
+          if (!gate.ok) return json({ ok: false, error: gate.error });
+          const deploying = isHomeBaseSelfDeployAction(p, actionId, extraArgs);
+          if (deploying) {
+            armSelfDeploy({
+              source: surface === "mcp" ? "mcp" : "cursor",
+              actor,
+            });
+          }
+          const result = await runAction(p, actionId, {
+            extraArgs,
+            callbackUrl:
+              args.callbackUrl != null ? String(args.callbackUrl) : undefined,
+            callbackAuth:
+              args.callbackAuth != null
+                ? String(args.callbackAuth)
+                : undefined,
+          });
+          if (deploying && result.session?.id) bindSelfDeploySession(result.session.id);
+          return json(result);
         } catch (e) {
           return json({
             ok: false,
             error: e instanceof Error ? e.message : String(e),
           });
         }
+      },
+    };
+    tools.homebase_self_deploy = {
+      description:
+        "Self-deploy Home Base (./build.sh --deploy). Allowed only when the owner turned on " +
+        "Settings → Self-deploy and saved a sudo password there. Never returns the password. " +
+        "Fails closed when the switch is off or no password is saved. Prefer callbackUrl.",
+      parameters: {
+        type: "object",
+        properties: {
+          callbackUrl: {
+            type: "string",
+            description:
+              "Optional http(s) URL — Home Base POSTs JSON when the deploy session exits",
+          },
+          callbackAuth: {
+            type: "string",
+            description:
+              'Optional Authorization header value (e.g. "Bearer abc").',
+          },
+        },
+      },
+      execute: async (args) => {
+        const run = tools.homebase_run_action;
+        if (!run) return json({ ok: false, error: "run_action unavailable" });
+        return run.execute({
+          projectId: "homebase",
+          actionId: "deploy",
+          callbackUrl: args.callbackUrl,
+          callbackAuth: args.callbackAuth,
+        });
       },
     };
     tools.homebase_selfqa = {
