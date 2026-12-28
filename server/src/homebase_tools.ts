@@ -1625,8 +1625,8 @@ export function buildHomebaseTools(
           const {
             authorizeAiSelfDeploy,
             isHomeBaseSelfDeployAction,
-            armSelfDeploy,
-            bindSelfDeploySession,
+            selfDeployCommand,
+            recordSelfDeployAttempt,
           } = await import("./self_deploy");
           const actor =
             surface === "mcp"
@@ -1643,10 +1643,23 @@ export function buildHomebaseTools(
           if (!gate.ok) return json({ ok: false, error: gate.error });
           const deploying = isHomeBaseSelfDeployAction(p, actionId, extraArgs);
           if (deploying) {
-            armSelfDeploy({
-              source: surface === "mcp" ? "mcp" : "cursor",
-              actor,
+            // Do not run build.sh as the seat user: that path would need a
+            // reusable sudo password. The root helper is the only deploy entry.
+            const { spawnShell } = await import("./pty");
+            const session = spawnShell({
+              projectId: p.id,
+              cwd: p.path,
+              kind: "ship",
+              title: "Deploy self",
+              command: selfDeployCommand(),
             });
+            recordSelfDeployAttempt({
+              who: actor,
+              source: surface === "mcp" ? "mcp" : "cursor",
+              result: "started",
+              reason: "helper started",
+            });
+            return json({ type: "script", session });
           }
           const result = await runAction(p, actionId, {
             extraArgs,
@@ -1657,7 +1670,6 @@ export function buildHomebaseTools(
                 ? String(args.callbackAuth)
                 : undefined,
           });
-          if (deploying && result.session?.id) bindSelfDeploySession(result.session.id);
           return json(result);
         } catch (e) {
           return json({
@@ -1669,9 +1681,9 @@ export function buildHomebaseTools(
     };
     tools.homebase_self_deploy = {
       description:
-        "Self-deploy Home Base (./build.sh --deploy). Allowed only when the owner turned on " +
-        "Settings → Self-deploy and saved a sudo password there. Never returns the password. " +
-        "Fails closed when the switch is off or no password is saved. Prefer callbackUrl.",
+        "Self-deploy Home Base via the root helper. Allowed only when the owner turned on " +
+        "Settings → Self-deploy. No sudo password is stored or returned. " +
+        "Fails closed when the switch is off. Prefer callbackUrl.",
       parameters: {
         type: "object",
         properties: {

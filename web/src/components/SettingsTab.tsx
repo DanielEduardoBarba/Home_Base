@@ -1334,7 +1334,7 @@ export function SettingsTab({
       <>
         <SceneShell
           title="Self-deploy"
-          hint="Owner-only. Lets MCP and bots deploy Home Base when you turn this on and save the sudo password. MCP cannot read, set, or delete this."
+          hint="Owner-only. Lets MCP and bots deploy Home Base when you turn this on. No sudo password is stored. MCP cannot turn this on."
           onBack={goHub}
         >
           <SelfDeploySettings />

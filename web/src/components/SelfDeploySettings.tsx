@@ -13,19 +13,17 @@ type Attempt = {
 
 type Status = {
   enabled: boolean
-  passwordSaved: boolean
+  privilegeInstalled: boolean
   attempts: Attempt[]
 }
 
 export function SelfDeploySettings() {
   const [status, setStatus] = useState<Status>({
     enabled: false,
-    passwordSaved: false,
+    privilegeInstalled: false,
     attempts: [],
   })
   const [ownerPassword, setOwnerPassword] = useState('')
-  const [sudoPassword, setSudoPassword] = useState('')
-  const [sudoConfirm, setSudoConfirm] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -35,7 +33,7 @@ export function SelfDeploySettings() {
       .then((s) =>
         setStatus({
           enabled: !!s.enabled,
-          passwordSaved: !!s.passwordSaved,
+          privilegeInstalled: !!s.privilegeInstalled,
           attempts: Array.isArray(s.attempts) ? s.attempts : [],
         }),
       )
@@ -46,10 +44,10 @@ export function SelfDeploySettings() {
     refresh()
   }, [refresh])
 
-  const apply = (s: Status) => {
+  const apply = (s: { enabled?: boolean; privilegeInstalled?: boolean; attempts?: Attempt[] }) => {
     setStatus({
       enabled: !!s.enabled,
-      passwordSaved: !!s.passwordSaved,
+      privilegeInstalled: !!s.privilegeInstalled,
       attempts: Array.isArray(s.attempts) ? s.attempts : [],
     })
   }
@@ -60,17 +58,20 @@ export function SelfDeploySettings() {
         <li className={status.enabled ? 'text-ok' : undefined}>
           {status.enabled ? '✓' : '·'} MCP / bot self-deploy {status.enabled ? 'on' : 'off'}
         </li>
-        <li className={status.passwordSaved ? 'text-ok' : undefined}>
-          {status.passwordSaved ? '✓' : '·'} Sudo password {status.passwordSaved ? 'saved' : 'not saved'}
+        <li className={status.privilegeInstalled ? 'text-ok' : undefined}>
+          {status.privilegeInstalled ? '✓' : '·'} Deploy privilege{' '}
+          {status.privilegeInstalled ? 'installed' : 'not installed'}
         </li>
       </ul>
       <p className="text-xs text-mute leading-relaxed">
-        Default is off. When on, and a password is saved, MCP can deploy Home Base. The password is
-        encrypted on this machine and is never shown again. Turning the switch off, or deleting the
-        password, stops further automated deploys immediately.
+        Default is off. No sudo password is stored. When you turn this on, Home Base installs a
+        root-owned helper that can run only the Home Base deploy. Agents and MCP cannot read that
+        helper&apos;s gate or turn this switch on. Turning it off removes the privilege immediately.
+        The first deploy of this change still needs your sudo password, because this switch does not
+        exist until then.
       </p>
       <label className="block space-y-1.5">
-        <span className="text-xs text-mute">Home Base password (required to turn on or save)</span>
+        <span className="text-xs text-mute">Home Base password (required to turn on)</span>
         <input
           type="password"
           autoComplete="current-password"
@@ -103,75 +104,24 @@ export function SelfDeploySettings() {
       >
         {status.enabled ? 'Turn self-deploy off' : 'Turn self-deploy on'}
       </button>
-      <label className="block space-y-1.5">
-        <span className="text-xs text-mute">
-          {status.passwordSaved ? 'New sudo password' : 'Sudo password'}
-        </span>
-        <input
-          type="password"
-          autoComplete="new-password"
-          placeholder="Laptop password used for sudo deploy"
-          value={sudoPassword}
-          onChange={(e) => setSudoPassword(e.target.value)}
-          className="w-full rounded-lg bg-panel-2 border border-line px-3 py-2.5 text-sm !min-h-11 outline-none focus:border-accent"
-        />
-      </label>
-      <label className="block space-y-1.5">
-        <span className="text-xs text-mute">Confirm sudo password</span>
-        <input
-          type="password"
-          autoComplete="new-password"
-          value={sudoConfirm}
-          onChange={(e) => setSudoConfirm(e.target.value)}
-          className="w-full rounded-lg bg-panel-2 border border-line px-3 py-2.5 text-sm !min-h-11 outline-none focus:border-accent"
-        />
-      </label>
-      <button
-        type="button"
-        className="hb-btn hb-btn-primary text-sm !min-h-11 w-full"
-        disabled={
-          busy || !sudoPassword || sudoPassword !== sudoConfirm || !ownerPassword
-        }
-        onClick={() => {
-          if (sudoPassword !== sudoConfirm) {
-            setMsg('Passwords do not match')
-            return
-          }
-          setBusy(true)
-          setMsg('')
-          void api
-            .setSelfDeploy({ password: sudoPassword, ownerPassword })
-            .then((s) => {
-              apply(s)
-              setSudoPassword('')
-              setSudoConfirm('')
-              setOwnerPassword('')
-              setMsg('Sudo password saved (encrypted)')
-            })
-            .catch((e) => setMsg(e instanceof Error ? e.message : String(e)))
-            .finally(() => setBusy(false))
-        }}
-      >
-        {status.passwordSaved ? 'Update saved password' : 'Save sudo password'}
-      </button>
       <button
         type="button"
         className="hb-btn hb-btn-ghost text-sm !min-h-11 w-full"
-        disabled={busy || !status.passwordSaved}
+        disabled={busy || !status.privilegeInstalled}
         onClick={() => {
           setBusy(true)
           setMsg('')
           void api
-            .deleteSelfDeployPassword()
+            .removeSelfDeployPrivilege()
             .then((s) => {
               apply(s)
-              setMsg('Saved sudo password deleted')
+              setMsg('Deploy privilege removed')
             })
             .catch((e) => setMsg(e instanceof Error ? e.message : String(e)))
             .finally(() => setBusy(false))
         }}
       >
-        Delete saved password
+        Remove deploy privilege
       </button>
       {msg && (
         <p

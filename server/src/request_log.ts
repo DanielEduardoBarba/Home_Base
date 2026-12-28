@@ -20,6 +20,7 @@ const QUIET_EXACT = new Set([
   "/api/legal",
   "/api/sudo/status",
   "/api/self-deploy",
+  "/api/self-deploy/privilege",
   "/api/share/status",
   "/api/system/status",
   "/api/tls/status",

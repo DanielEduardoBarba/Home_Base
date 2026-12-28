@@ -1,38 +1,49 @@
 /**
  * Owner-only gate for MCP / bot self-deploy of Home Base.
  *
- * The switch and the sudo password live in GUI-only Settings. MCP tokens
- * cannot call /api. Bots and agents never receive the password, the key, or
- * a tool that can flip the switch. The password is AES-256-GCM at rest.
+ * A reusable sudo password cannot be kept from the seat user: agents, Cursor
+ * jobs, Chat PTYs, and MCP actions run as that user, and on some installs
+ * `.runtime` is owned by that same uid. This gate stores no password.
+ *
+ * Dan turns the switch on in the Web GUI. Homebased (root) then installs a
+ * root-owned helper and a sudoers rule that allows the seat user to run only
+ * that helper. The helper refuses unless a root-owned gate file says the
+ * switch is on, then runs Home Base deploy as root. Turning the switch off
+ * removes the rule immediately.
  */
-import {
-  createCipheriv,
-  createDecipheriv,
-  randomBytes,
-} from "node:crypto";
+import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  chownSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+import {
+  AUTH_PATH,
+  JWT_SECRET_PATH,
+  RUNTIME_DIR,
+  ensureRuntimeDirs,
+  loadProjects,
+} from "./config";
 import { recordActivity } from "./activity_audit";
 import { appendTrace } from "./trace";
 import { redactSecrets } from "./redact";
+import { detectSeatUser } from "./shell_env";
 
-const KEY_NAME = "self_deploy.key";
-const PASS_NAME = "self_deploy.pass.enc";
-const META_NAME = "self_deploy.json";
-const AUDIT_NAME = "self_deploy.audit.jsonl";
+const LEGACY_NAMES = [
+  "self_deploy.key",
+  "self_deploy.pass.enc",
+  "self_deploy.json",
+  "self_deploy.audit.jsonl",
+];
 
-const SECRET_NAMES = new Set([KEY_NAME, PASS_NAME, META_NAME, AUDIT_NAME]);
-
-const ARM_TTL_MS = 15 * 60 * 1000;
 const MAX_AUDIT_LINES = 200;
 
 export type SelfDeployAttempt = {
@@ -43,141 +54,274 @@ export type SelfDeployAttempt = {
   reason: string;
 };
 
-type Meta = { enabled: boolean };
-
-type ArmState = {
-  source: string;
-  actor: string;
-  sessionId: string;
-  until: number;
-  fedSessionSudo: boolean;
-};
-
-let arm: ArmState | null = null;
-let exitHooked = false;
-
-function keyPath(): string {
-  return join(RUNTIME_DIR, KEY_NAME);
+function testMode(): boolean {
+  return process.env.HOMEBASE_SELF_DEPLOY_TEST === "1";
 }
-function passPath(): string {
-  return join(RUNTIME_DIR, PASS_NAME);
+
+function isRoot(): boolean {
+  return typeof process.getuid === "function" && process.getuid() === 0;
 }
-function metaPath(): string {
-  return join(RUNTIME_DIR, META_NAME);
+
+/** Root-only directory for the gate. Seat users must not be able to read it. */
+export function selfDeployDir(): string {
+  const override = (process.env.HOMEBASE_SELF_DEPLOY_DIR || "").trim();
+  if (override) return resolve(override);
+  return join(RUNTIME_DIR, "self-deploy");
+}
+
+function gatePath(): string {
+  return join(selfDeployDir(), "enabled");
 }
 function auditPath(): string {
-  return join(RUNTIME_DIR, AUDIT_NAME);
+  return join(selfDeployDir(), "audit.jsonl");
+}
+function targetPath(): string {
+  return join(selfDeployDir(), "target.json");
 }
 
-function chmod600(path: string): void {
+export function selfDeployHelperPath(): string {
+  const override = (process.env.HOMEBASE_SELF_DEPLOY_HELPER || "").trim();
+  if (override) return resolve(override);
+  if (testMode()) return join(selfDeployDir(), "homebase-self-deploy");
+  return "/usr/share/homebased/homebase-self-deploy";
+}
+
+function sudoersPath(): string {
+  const override = (process.env.HOMEBASE_SELF_DEPLOY_SUDOERS || "").trim();
+  if (override) return resolve(override);
+  if (testMode()) return join(selfDeployDir(), "sudoers");
+  return "/etc/sudoers.d/homebase-self-deploy";
+}
+
+function chmodMode(path: string, mode: number): void {
   try {
-    chmodSync(path, 0o600);
+    chmodSync(path, mode);
   } catch {
     /* ignore */
   }
 }
 
-function vaultKey(): Buffer {
-  ensureRuntimeDirs();
-  mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
-  const path = keyPath();
-  if (existsSync(path)) {
-    const raw = readFileSync(path);
-    if (raw.length >= 32) return raw.subarray(0, 32);
-  }
-  const key = randomBytes(32);
-  writeFileSync(path, key, { mode: 0o600 });
-  chmod600(path);
-  return key;
-}
-
-function encryptSecret(plain: string): string {
-  const key = vaultKey();
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const ct = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  key.fill(0);
-  return JSON.stringify({
-    v: 1,
-    iv: iv.toString("base64"),
-    tag: tag.toString("base64"),
-    ct: ct.toString("base64"),
-  });
-}
-
-function decryptSecret(blob: string): string | null {
+function chownRoot(path: string): void {
+  if (!isRoot()) return;
   try {
-    const o = JSON.parse(blob) as {
-      v?: number;
-      iv?: string;
-      tag?: string;
-      ct?: string;
-    };
-    if (o.v !== 1 || !o.iv || !o.tag || !o.ct) return null;
-    const key = vaultKey();
-    const decipher = createDecipheriv(
-      "aes-256-gcm",
-      key,
-      Buffer.from(o.iv, "base64"),
-    );
-    decipher.setAuthTag(Buffer.from(o.tag, "base64"));
-    const pt = Buffer.concat([
-      decipher.update(Buffer.from(o.ct, "base64")),
-      decipher.final(),
-    ]);
-    key.fill(0);
-    const plain = pt.toString("utf8");
-    pt.fill(0);
-    return plain;
+    chownSync(path, 0, 0);
   } catch {
-    return null;
+    /* ignore */
   }
 }
 
-function loadMeta(): Meta {
-  if (!existsSync(metaPath())) return { enabled: false };
-  try {
-    const raw = JSON.parse(readFileSync(metaPath(), "utf8")) as { enabled?: unknown };
-    return { enabled: raw.enabled === true };
-  } catch {
-    return { enabled: false };
+/** Drop any leftover reusable-password files from 1.29.60. */
+export function purgeLegacySelfDeployPassword(): void {
+  for (const name of LEGACY_NAMES) {
+    try {
+      const p = join(RUNTIME_DIR, name);
+      if (existsSync(p)) unlinkSync(p);
+    } catch {
+      /* ignore */
+    }
   }
 }
 
-function saveMeta(meta: Meta): void {
+/**
+ * When homebased is root, keep session-minting secrets unreadable by the seat
+ * user. A stolen jwt_secret would let a job forge a GUI session and flip the
+ * switch.
+ */
+export function sealGuiSessionSecrets(): void {
+  if (!isRoot()) return;
+  for (const p of [JWT_SECRET_PATH, AUTH_PATH]) {
+    try {
+      if (!existsSync(p)) continue;
+      chownSync(p, 0, 0);
+      chmodSync(p, 0o600);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function ensureGateDir(): void {
   ensureRuntimeDirs();
-  mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(metaPath(), JSON.stringify({ enabled: meta.enabled === true }) + "\n", {
-    mode: 0o600,
-  });
-  chmod600(metaPath());
-}
-
-export function selfDeployPasswordSaved(): boolean {
-  return existsSync(passPath());
+  const dir = selfDeployDir();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodMode(dir, 0o700);
+  chownRoot(dir);
 }
 
 export function selfDeployEnabled(): boolean {
-  return loadMeta().enabled === true;
+  try {
+    if (!existsSync(gatePath())) return false;
+    return readFileSync(gatePath(), "utf8").trim() === "1";
+  } catch {
+    return false;
+  }
 }
 
-/** Public GUI status. Never includes the password or ciphertext. */
+export function selfDeployPrivilegeInstalled(): boolean {
+  try {
+    if (!existsSync(selfDeployHelperPath())) return false;
+    if (!existsSync(sudoersPath())) return false;
+    const st = statSync(selfDeployHelperPath());
+    if ((st.mode & 0o022) !== 0) return false;
+    if (isRoot() && st.uid !== 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Public GUI status. There is no password to return. */
 export function selfDeployStatus(): {
   enabled: boolean;
+  privilegeInstalled: boolean;
   passwordSaved: boolean;
   attempts: SelfDeployAttempt[];
 } {
+  purgeLegacySelfDeployPassword();
+  sealGuiSessionSecrets();
+  const privilegeInstalled = selfDeployPrivilegeInstalled();
   return {
-    enabled: selfDeployEnabled(),
-    passwordSaved: selfDeployPasswordSaved(),
+    enabled: selfDeployEnabled() && privilegeInstalled,
+    privilegeInstalled,
+    // Kept so older GUI builds see "not saved" rather than a secret.
+    passwordSaved: false,
     attempts: listSelfDeployAttempts(20),
   };
 }
 
+function writeGate(on: boolean): void {
+  ensureGateDir();
+  writeFileSync(gatePath(), on ? "1\n" : "0\n", { mode: 0o600 });
+  chmodMode(gatePath(), 0o600);
+  chownRoot(gatePath());
+}
+
+function homebaseProjectPath(): string {
+  const pinned = existsSync(targetPath())
+    ? (() => {
+        try {
+          const raw = JSON.parse(readFileSync(targetPath(), "utf8")) as { path?: string };
+          return String(raw.path || "").trim();
+        } catch {
+          return "";
+        }
+      })()
+    : "";
+  if (pinned) return pinned;
+  const p = loadProjects().get("homebase");
+  return String(p?.path || "").trim();
+}
+
+function writeTarget(path: string): void {
+  ensureGateDir();
+  writeFileSync(targetPath(), JSON.stringify({ path }) + "\n", { mode: 0o600 });
+  chmodMode(targetPath(), 0o600);
+  chownRoot(targetPath());
+}
+
+function helperScript(projectPath: string): string {
+  const gate = gatePath();
+  const build = join(projectPath, "build.sh");
+  return `#!/bin/bash
+# Home Base self-deploy helper. Root-owned. No arguments. No password.
+set -euo pipefail
+if [[ "$#" -ne 0 ]]; then
+  echo "refused: helper takes no arguments" >&2
+  exit 1
+fi
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "refused: helper must run as root" >&2
+  exit 1
+fi
+GATE=${JSON.stringify(gate)}
+if [[ ! -f "$GATE" ]] || [[ "$(tr -d '[:space:]' < "$GATE")" != "1" ]]; then
+  echo "refused: self-deploy switch is off" >&2
+  exit 1
+fi
+BUILD=${JSON.stringify(build)}
+if [[ ! -f "$BUILD" ]]; then
+  echo "refused: Home Base build.sh is missing" >&2
+  exit 1
+fi
+cd ${JSON.stringify(projectPath)}
+exec /bin/bash "$BUILD" --deploy
+`;
+}
+
+function safeSeatName(name: string): string {
+  const n = String(name || "").trim();
+  if (!/^[a-z_][a-z0-9_-]*$/.test(n) || n === "root") {
+    throw new Error("seat user name is not safe for a sudoers rule");
+  }
+  return n;
+}
+
+function installPrivilege(): void {
+  if (!isRoot() && !testMode()) {
+    throw new Error("Self-deploy privilege can only be installed while homebased is root");
+  }
+  const projectPath = homebaseProjectPath();
+  if (!projectPath || !projectPath.startsWith("/")) {
+    throw new Error("Home Base project path is not registered");
+  }
+  writeTarget(projectPath);
+  const helper = selfDeployHelperPath();
+  mkdirSync(resolve(helper, ".."), { recursive: true });
+  writeFileSync(helper, helperScript(projectPath), { mode: 0o755 });
+  chmodMode(helper, 0o755);
+  chownRoot(helper);
+
+  const seat = safeSeatName(detectSeatUser().name);
+  const sudoers = sudoersPath();
+  const body =
+    `# Home Base MCP/bot self-deploy. Exact helper only. No password.\n` +
+    `${seat} ALL=(root) NOPASSWD: ${helper}\n`;
+  mkdirSync(resolve(sudoers, ".."), { recursive: true });
+  const tmp = `${sudoers}.tmp`;
+  writeFileSync(tmp, body, { mode: 0o440 });
+  chmodMode(tmp, 0o440);
+  chownRoot(tmp);
+  if (!testMode()) {
+    const visudo = spawnSync("visudo", ["-cf", tmp], { encoding: "utf8" });
+    if (visudo.status !== 0) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        /* ignore */
+      }
+      throw new Error("sudoers check failed; self-deploy privilege was not installed");
+    }
+  }
+  writeFileSync(sudoers, body, { mode: 0o440 });
+  chmodMode(sudoers, 0o440);
+  chownRoot(sudoers);
+  try {
+    unlinkSync(tmp);
+  } catch {
+    /* ignore */
+  }
+}
+
+function removePrivilege(): void {
+  for (const p of [sudoersPath(), selfDeployHelperPath()]) {
+    try {
+      if (existsSync(p)) unlinkSync(p);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 export function setSelfDeployEnabled(enabled: boolean): ReturnType<typeof selfDeployStatus> {
-  saveMeta({ enabled: enabled === true });
-  if (!enabled) disarmSelfDeploy("switch off");
+  purgeLegacySelfDeployPassword();
+  sealGuiSessionSecrets();
+  if (enabled) {
+    installPrivilege();
+    writeGate(true);
+  } else {
+    writeGate(false);
+    removePrivilege();
+  }
   recordSelfDeployAttempt({
     who: "owner",
     source: "gui",
@@ -187,41 +331,13 @@ export function setSelfDeployEnabled(enabled: boolean): ReturnType<typeof selfDe
   return selfDeployStatus();
 }
 
-export function saveSelfDeployPassword(password: string): ReturnType<typeof selfDeployStatus> {
-  const plain = String(password || "");
-  if (!plain) throw new Error("password required");
-  ensureRuntimeDirs();
-  mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
-  const blob = encryptSecret(plain);
-  writeFileSync(passPath(), blob + "\n", { mode: 0o600 });
-  chmod600(passPath());
-  recordSelfDeployAttempt({
-    who: "owner",
-    source: "gui",
-    result: "allowed",
-    reason: "password saved",
-  });
-  return selfDeployStatus();
-}
-
-export function deleteSelfDeployPassword(): ReturnType<typeof selfDeployStatus> {
-  try {
-    if (existsSync(passPath())) unlinkSync(passPath());
-  } catch {
-    /* ignore */
-  }
-  disarmSelfDeploy("password deleted");
-  recordSelfDeployAttempt({
-    who: "owner",
-    source: "gui",
-    result: "allowed",
-    reason: "password deleted",
-  });
-  return selfDeployStatus();
+/** Remove the deploy privilege and turn the switch off. */
+export function removeSelfDeployPrivilege(): ReturnType<typeof selfDeployStatus> {
+  return setSelfDeployEnabled(false);
 }
 
 export function canAutoSelfDeploy(): boolean {
-  return selfDeployEnabled() && selfDeployPasswordSaved();
+  return selfDeployEnabled() && selfDeployPrivilegeInstalled();
 }
 
 export function isHomeBaseSelfDeployAction(
@@ -249,22 +365,30 @@ export function isHomeBaseSelfDeployAction(
 
 export function looksLikeHomeBaseDeployCommand(command: string): boolean {
   const s = String(command || "");
+  if (s.includes(selfDeployHelperPath()) || /\bhomebase-self-deploy\b/.test(s)) return true;
   if (!/\bbuild\.sh\b/.test(s)) return false;
   return /(^|[\s'"=])--deploy(?:-api|-web)?\b/.test(s);
 }
 
 export function touchesSelfDeploySecret(text: string): boolean {
   const s = String(text || "");
-  return /(?:^|[\s'"`=:\\/])self_deploy\.(?:key|pass\.enc|json|audit\.jsonl)\b/.test(s);
+  if (/(?:^|[\s'"`=:\\/])self-deploy(?:\/|\b)/.test(s)) return true;
+  if (/(?:^|[\s'"`=:\\/])self_deploy\.(?:key|pass\.enc|json|audit\.jsonl)\b/.test(s)) return true;
+  if (/homebase-self-deploy/.test(s) && /\bsudoers\b/.test(s)) return true;
+  if (/\/etc\/sudoers/.test(s)) return true;
+  return false;
 }
 
 export function isSelfDeploySecretPath(absPath: string): boolean {
   const abs = resolve(String(absPath || ""));
+  const dir = resolve(selfDeployDir());
+  if (abs === dir || abs.startsWith(dir + "/")) return true;
   const runtime = resolve(RUNTIME_DIR);
-  if (abs !== runtime && !abs.startsWith(runtime + "/")) {
-    return SECRET_NAMES.has(basename(abs)) && abs.includes(`${runtime}`);
+  if (LEGACY_NAMES.includes(basename(abs)) && (abs === join(runtime, basename(abs)) || abs.startsWith(runtime + "/"))) {
+    return true;
   }
-  return SECRET_NAMES.has(basename(abs));
+  if (abs === resolve(selfDeployHelperPath()) || abs === resolve(sudoersPath())) return true;
+  return false;
 }
 
 export function assertSelfDeployPathAllowed(absPath: string): void {
@@ -273,12 +397,34 @@ export function assertSelfDeployPathAllowed(absPath: string): void {
   }
 }
 
-function refuseReason(): string {
-  if (!selfDeployEnabled()) {
-    return "MCP self-deploy is off. Dan must turn on Settings → Self-deploy.";
+/**
+ * Permission boundary: gate dir is owner-only, and when this process is root
+ * the gate is root-owned so uid 1000 cannot read it.
+ */
+export function selfDeployPermissionBoundary(): {
+  ok: boolean;
+  dir: string;
+  mode: number;
+  uid: number;
+  detail: string;
+} {
+  ensureGateDir();
+  const dir = selfDeployDir();
+  const st = statSync(dir);
+  const mode = st.mode & 0o777;
+  const uid = st.uid;
+  if ((mode & 0o077) !== 0) {
+    return { ok: false, dir, mode, uid, detail: "self-deploy dir is group/other accessible" };
   }
-  if (!selfDeployPasswordSaved()) {
-    return "No self-deploy sudo password is saved. Dan must save one in Settings → Self-deploy.";
+  if (isRoot() && uid !== 0) {
+    return { ok: false, dir, mode, uid, detail: "self-deploy dir is not root-owned" };
+  }
+  return { ok: true, dir, mode, uid, detail: "owner-only" };
+}
+
+function refuseReason(): string {
+  if (!selfDeployEnabled() || !selfDeployPrivilegeInstalled()) {
+    return "MCP self-deploy is off. Dan must turn on Settings → Self-deploy.";
   }
   return "MCP self-deploy refused";
 }
@@ -317,102 +463,9 @@ export function authorizeAiSelfDeploy(opts: {
   return { ok: true };
 }
 
-function hookExitOnce(): void {
-  if (exitHooked) return;
-  exitHooked = true;
-  void import("./pty")
-    .then(({ onSessionExit }) => {
-      onSessionExit((sessionId) => {
-        if (arm?.sessionId && arm.sessionId === sessionId) {
-          disarmSelfDeploy("deploy session ended");
-        }
-      });
-    })
-    .catch(() => {
-      exitHooked = false;
-    });
-}
-
-export function armSelfDeploy(opts: {
-  source: string;
-  actor?: string;
-  sessionId?: string;
-}): void {
-  hookExitOnce();
-  arm = {
-    source: String(opts.source || "ai").slice(0, 40),
-    actor: String(opts.actor || opts.source || "ai").slice(0, 80),
-    sessionId: String(opts.sessionId || ""),
-    until: Date.now() + ARM_TTL_MS,
-    fedSessionSudo: false,
-  };
-}
-
-export function bindSelfDeploySession(sessionId: string): void {
-  if (!arm) return;
-  arm.sessionId = String(sessionId || "");
-}
-
-export function disarmSelfDeploy(_reason?: string): void {
-  const fed = arm?.fedSessionSudo;
-  arm = null;
-  if (fed) {
-    void import("./sudo")
-      .then(({ clearSudo }) => {
-        clearSudo();
-      })
-      .catch(() => undefined);
-  }
-}
-
-export function selfDeployArmed(): boolean {
-  if (!arm) return false;
-  if (Date.now() > arm.until) {
-    disarmSelfDeploy("arm expired");
-    return false;
-  }
-  if (!canAutoSelfDeploy()) {
-    disarmSelfDeploy("gate closed");
-    return false;
-  }
-  return true;
-}
-
-/**
- * If an MCP/bot deploy is armed, decrypt the saved password into the short
- * askpass session cache. Returns whether sudo was fed. Never returns the password.
- */
-export async function tryAutoFeedSelfDeploySudo(): Promise<boolean> {
-  if (!selfDeployArmed()) return false;
-  let password = "";
-  try {
-    if (!existsSync(passPath())) return false;
-    password = decryptSecret(readFileSync(passPath(), "utf8")) || "";
-    if (!password) return false;
-    const { setSudo } = await import("./sudo");
-    setSudo(password, 90);
-    if (arm) arm.fedSessionSudo = true;
-    recordSelfDeployAttempt({
-      who: arm?.actor || "ai",
-      source: arm?.source || "ai",
-      result: "started",
-      reason: "sudo injected for deploy",
-    });
-    appendTrace("info", "self-deploy sudo injected for armed deploy (password not logged)", "sudo");
-    return true;
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    appendTrace("warn", `self-deploy sudo inject failed: ${redactSecrets(detail)}`, "sudo");
-    recordSelfDeployAttempt({
-      who: arm?.actor || "ai",
-      source: arm?.source || "ai",
-      result: "failed",
-      reason: "sudo inject failed",
-    });
-    return false;
-  } finally {
-    password = "";
-  }
+/** Command MCP/bot deploy runs. Seat user may sudo only this helper, and only while the switch is on. */
+export function selfDeployCommand(): string[] {
+  return ["sudo", "-n", "--", selfDeployHelperPath()];
 }
 
 export function recordSelfDeployAttempt(opts: {
@@ -429,10 +482,10 @@ export function recordSelfDeployAttempt(opts: {
     reason: redactSecrets(String(opts.reason || "")).slice(0, 240),
   };
   try {
-    ensureRuntimeDirs();
-    mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+    ensureGateDir();
     appendFileSync(auditPath(), JSON.stringify(row) + "\n", { mode: 0o600 });
-    chmod600(auditPath());
+    chmodMode(auditPath(), 0o600);
+    chownRoot(auditPath());
     trimAudit();
   } catch {
     /* ignore */
@@ -461,7 +514,8 @@ function trimAudit(): void {
     writeFileSync(auditPath(), lines.slice(-MAX_AUDIT_LINES).join("\n") + "\n", {
       mode: 0o600,
     });
-    chmod600(auditPath());
+    chmodMode(auditPath(), 0o600);
+    chownRoot(auditPath());
   } catch {
     /* ignore */
   }
@@ -508,37 +562,60 @@ export function decideSelfDeployHook(opts: {
   const command = String(opts.command || "");
   const payloadText = JSON.stringify(opts.payload || {});
   if (touchesSelfDeploySecret(command) || touchesSelfDeploySecret(payloadText)) {
-    return {
-      permission: "deny",
-      user_message: "Blocked: self-deploy secrets are Settings-only",
-      agent_message:
-        "Blocked by Home Base (self-deploy secrets are Settings-only); do not retry.",
-    };
+    // Allow the gated helper invocation itself; deny reads/writes of the gate.
+    const helperOnly =
+      command.trim() === selfDeployCommand().join(" ") ||
+      (command.includes(selfDeployHelperPath()) &&
+        !/sudoers|self-deploy\/enabled|self_deploy\./.test(command));
+    if (!helperOnly) {
+      return {
+        permission: "deny",
+        user_message: "Blocked: self-deploy gate is Settings-only",
+        agent_message:
+          "Blocked by Home Base (self-deploy gate is Settings-only); do not retry.",
+      };
+    }
   }
   const shell = event.toLowerCase().includes("shell") || /shell|terminal/.test(tool);
-  if (shell && looksLikeHomeBaseDeployCommand(command)) {
-    if (opts.unattended) {
-      if (!canAutoSelfDeploy()) {
-        recordSelfDeployAttempt({
-          who: "bot",
-          source: "bot",
-          result: "refused",
-          reason: refuseReason(),
-        });
-        return {
-          permission: "deny",
-          user_message: refuseReason(),
-          agent_message: `Blocked by Home Base (${refuseReason()}); do not retry.`,
-        };
-      }
-      armSelfDeploy({ source: "bot", actor: "bot" });
-      return null;
-    }
+  const helperCmd = command.includes(selfDeployHelperPath()) || /\bhomebase-self-deploy\b/.test(command);
+  const buildDeploy =
+    /\bbuild\.sh\b/.test(command) && /(^|[\s'"=])--deploy(?:-api|-web)?\b/.test(command);
+  if (shell && opts.unattended && buildDeploy) {
+    recordSelfDeployAttempt({
+      who: "bot",
+      source: "bot",
+      result: "refused",
+      reason: "unattended deploy must use the self-deploy helper",
+    });
+    return {
+      permission: "deny",
+      user_message: "Blocked: unattended Home Base deploy must use the Settings self-deploy helper",
+      agent_message:
+        "Blocked by Home Base (use homebase_self_deploy; do not run build.sh --deploy); do not retry.",
+    };
+  }
+  if (shell && opts.unattended && helperCmd && !canAutoSelfDeploy()) {
+    recordSelfDeployAttempt({
+      who: "bot",
+      source: "bot",
+      result: "refused",
+      reason: refuseReason(),
+    });
+    return {
+      permission: "deny",
+      user_message: refuseReason(),
+      agent_message: `Blocked by Home Base (${refuseReason()}); do not retry.`,
+    };
   }
   return null;
 }
 
-/** Test helper: drop in-memory arm without touching disk. */
-export function _resetSelfDeployArmForTests(): void {
-  arm = null;
+/** Test helper: remove gate files created by this suite. */
+export function _resetSelfDeployForTests(): void {
+  try {
+    rmSync(selfDeployDir(), { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+  purgeLegacySelfDeployPassword();
 }

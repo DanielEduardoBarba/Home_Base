@@ -3197,27 +3197,29 @@ app.post("/api/self-deploy", async (c) => {
     })
     .parse(await readJson(c));
   const { verifyPassword } = await import("./auth");
-  const needsOwner =
-    body.enabled === true || (body.password != null && String(body.password).length > 0);
+  const needsOwner = body.enabled === true;
   if (needsOwner) {
     if (!body.ownerPassword || !verifyPassword(body.ownerPassword)) {
       throw new HttpError(401, "Home Base password required");
     }
   }
   const sd = await import("./self_deploy");
-  if (body.password != null && String(body.password).length > 0) {
-    sd.saveSelfDeployPassword(String(body.password));
-  }
   if (typeof body.enabled === "boolean") {
     sd.setSelfDeployEnabled(body.enabled);
   }
   return c.json(sd.selfDeployStatus());
 });
 
+app.delete("/api/self-deploy/privilege", async (c) => {
+  await requireAuth(c);
+  const { removeSelfDeployPrivilege } = await import("./self_deploy");
+  return c.json(removeSelfDeployPrivilege());
+});
+
 app.delete("/api/self-deploy/password", async (c) => {
   await requireAuth(c);
-  const { deleteSelfDeployPassword } = await import("./self_deploy");
-  return c.json(deleteSelfDeployPassword());
+  const { removeSelfDeployPrivilege } = await import("./self_deploy");
+  return c.json(removeSelfDeployPrivilege());
 });
 
 app.get("/api/view/status", async (c) => {

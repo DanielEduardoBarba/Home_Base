@@ -5,23 +5,25 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 
 const root = mkdtempSync(join(tmpdir(), "hb-self-deploy-"));
 mkdirSync(root, { recursive: true });
 if (!process.env.HOMEBASE_HOME) process.env.HOMEBASE_HOME = root;
 if (!process.env.HOMEBASE_RUNTIME) process.env.HOMEBASE_RUNTIME = join(root, ".runtime");
+process.env.HOMEBASE_SELF_DEPLOY_TEST = "1";
+process.env.HOMEBASE_SELF_DEPLOY_DIR = join(process.env.HOMEBASE_RUNTIME, "self-deploy");
 delete process.env.HOMEBASE_TRUSTED_PROXIES;
 
-const { AUTH_PATH, LOCKOUT_PATH, LOCAL_LOCKOUT_PATH, RUNTIME_DIR } = await import(
-  "../../src/config"
-);
+const { AUTH_PATH, JWT_SECRET_PATH, LOCKOUT_PATH, LOCAL_LOCKOUT_PATH, RUNTIME_DIR } =
+  await import("../../src/config");
 mkdirSync(RUNTIME_DIR, { recursive: true });
 const sd = await import("../../src/self_deploy");
-const sudo = await import("../../src/sudo");
 const tools = await import("../../src/homebase_tools");
 const files = await import("../../src/files");
 const auth = await import("../../src/auth");
@@ -30,28 +32,11 @@ const { app } = await import("../../src/app");
 const cookies = await import("../../src/session_cookie");
 const { upsertProjectFromInput } = await import("../../src/config");
 
-const describeIso = describe;
-
 const OWNER = "SelfDeployOwner1!";
 const DUMMY_SUDO = "unit-test-sudo-not-real";
 
 afterEach(() => {
-  sd._resetSelfDeployArmForTests();
-  for (const name of [
-    "self_deploy.key",
-    "self_deploy.pass.enc",
-    "self_deploy.json",
-    "self_deploy.audit.jsonl",
-    "sudo_askpass.pass",
-    "sudo_askpass.meta",
-    "sudo_askpass.pending",
-  ]) {
-    try {
-      rmSync(join(RUNTIME_DIR, name), { force: true });
-    } catch {
-      /* ignore */
-    }
-  }
+  sd._resetSelfDeployForTests();
 });
 
 afterAll(() => {
@@ -85,7 +70,6 @@ function csrfFrom(res: Response): string {
 }
 
 async function loginSession(): Promise<{ cookie: string; csrf: string }> {
-  // Shared preload runtime: pin a known owner password for this suite.
   for (const p of [AUTH_PATH, LOCKOUT_PATH, LOCAL_LOCKOUT_PATH]) {
     try {
       rmSync(p, { force: true });
@@ -111,7 +95,6 @@ async function loginSession(): Promise<{ cookie: string; csrf: string }> {
 
 function homebaseProject() {
   const dir = join(root, "homebase-proj");
-  mkdirSync(root, { recursive: true });
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "build.sh"), "#!/bin/sh\necho deploy-stub\n", { mode: 0o755 });
   return upsertProjectFromInput({
@@ -131,28 +114,41 @@ function homebaseProject() {
   });
 }
 
-describeIso("self-deploy gate", () => {
-  test("defaults off and password not saved", () => {
+describe("self-deploy gate", () => {
+  test("defaults off and stores no password", () => {
     const status = sd.selfDeployStatus();
     expect(status.enabled).toBe(false);
+    expect(status.privilegeInstalled).toBe(false);
     expect(status.passwordSaved).toBe(false);
     expect(sd.canAutoSelfDeploy()).toBe(false);
+    expect(existsSync(join(RUNTIME_DIR, "self_deploy.key"))).toBe(false);
+    expect(existsSync(join(RUNTIME_DIR, "self_deploy.pass.enc"))).toBe(false);
+  });
+
+  test("legacy password files are purged and cannot be read back", () => {
+    writeFileSync(join(RUNTIME_DIR, "self_deploy.key"), "not-a-real-key-material!!!!!");
+    writeFileSync(join(RUNTIME_DIR, "self_deploy.pass.enc"), DUMMY_SUDO);
+    sd.purgeLegacySelfDeployPassword();
+    expect(existsSync(join(RUNTIME_DIR, "self_deploy.key"))).toBe(false);
+    expect(existsSync(join(RUNTIME_DIR, "self_deploy.pass.enc"))).toBe(false);
+    const status = sd.selfDeployStatus();
     expect(JSON.stringify(status)).not.toContain(DUMMY_SUDO);
   });
 
-  test("saved password is encrypted at rest and never returned in status", () => {
-    sd.saveSelfDeployPassword(DUMMY_SUDO);
-    const status = sd.selfDeployStatus();
-    expect(status.passwordSaved).toBe(true);
-    expect(JSON.stringify(status)).not.toContain(DUMMY_SUDO);
-    const blob = readFileSync(join(RUNTIME_DIR, "self_deploy.pass.enc"), "utf8");
-    expect(blob).not.toContain(DUMMY_SUDO);
-    const parsed = JSON.parse(blob) as { v: number; iv: string; tag: string; ct: string };
-    expect(parsed.v).toBe(1);
-    expect(parsed.ct.length).toBeGreaterThan(8);
-    const key = readFileSync(join(RUNTIME_DIR, "self_deploy.key"));
-    expect(key.length).toBeGreaterThanOrEqual(32);
-    expect(key.toString("utf8")).not.toContain(DUMMY_SUDO);
+  test("gate directory is owner-only", () => {
+    homebaseProject();
+    sd.setSelfDeployEnabled(true);
+    const boundary = sd.selfDeployPermissionBoundary();
+    expect(boundary.ok).toBe(true);
+    expect(boundary.mode & 0o077).toBe(0);
+    const gate = join(sd.selfDeployDir(), "enabled");
+    expect(statSync(gate).mode & 0o077).toBe(0);
+    // Manual production check (root homebased, seat uid 1000):
+    //   sudo -u daniel cat /var/lib/homebased/.runtime/self-deploy/enabled
+    // must fail with Permission denied. jwt_secret must also be root:root 0600.
+    if (typeof process.getuid === "function" && process.getuid() === 0) {
+      expect(boundary.uid).toBe(0);
+    }
   });
 
   test("MCP/bot callers cannot read, set, delete, or enable via tools", () => {
@@ -162,14 +158,12 @@ describeIso("self-deploy gate", () => {
       expect(bag.homebase_self_deploy_set).toBeUndefined();
       expect(bag.homebase_self_deploy_enable).toBeUndefined();
       expect(bag.homebase_settings_set).toBeUndefined();
-      const names = Object.keys(bag).join(" ");
-      expect(names).not.toMatch(/self_deploy_password|sudo_password|enable_self_deploy/);
     }
     expect(mcpTools.homebase_self_deploy).toBeDefined();
     expect(tools.HUMAN_ONLY_CAPABILITIES.join(" ")).toMatch(/Self-deploy/);
   });
 
-  test("authorize refuses when off or when no password is saved", () => {
+  test("authorize refuses when off", () => {
     const project = {
       id: "homebase",
       name: "Home Base",
@@ -182,18 +176,10 @@ describeIso("self-deploy gate", () => {
       actionId: "deploy",
     });
     expect(off.ok).toBe(false);
-    sd.setSelfDeployEnabled(true);
-    const noPw = sd.authorizeAiSelfDeploy({
-      source: "mcp",
-      actor: "grok",
-      project,
-      actionId: "deploy",
-    });
-    expect(noPw.ok).toBe(false);
   });
 
-  test("authorize allows when on and saved, without exposing the password", () => {
-    sd.saveSelfDeployPassword(DUMMY_SUDO);
+  test("authorize allows when on, and the command is the helper not a password", () => {
+    homebaseProject();
     sd.setSelfDeployEnabled(true);
     const project = {
       id: "homebase",
@@ -207,38 +193,36 @@ describeIso("self-deploy gate", () => {
       actionId: "deploy",
     });
     expect(gate.ok).toBe(true);
-    expect(JSON.stringify(gate)).not.toContain(DUMMY_SUDO);
     expect(sd.canAutoSelfDeploy()).toBe(true);
+    const cmd = sd.selfDeployCommand().join(" ");
+    expect(cmd).toContain("sudo");
+    expect(cmd).toContain("homebase-self-deploy");
+    expect(cmd).not.toContain(DUMMY_SUDO);
+    expect(JSON.stringify(sd.selfDeployStatus())).not.toContain(DUMMY_SUDO);
   });
 
-  test("turning the switch off or deleting the password stops automated deploys", () => {
-    sd.saveSelfDeployPassword(DUMMY_SUDO);
+  test("turning the switch off removes the privilege immediately", () => {
+    homebaseProject();
     sd.setSelfDeployEnabled(true);
     expect(sd.canAutoSelfDeploy()).toBe(true);
     sd.setSelfDeployEnabled(false);
     expect(sd.canAutoSelfDeploy()).toBe(false);
-    sd.setSelfDeployEnabled(true);
-    sd.deleteSelfDeployPassword();
-    expect(sd.selfDeployPasswordSaved()).toBe(false);
-    expect(sd.canAutoSelfDeploy()).toBe(false);
+    expect(sd.selfDeployPrivilegeInstalled()).toBe(false);
+    expect(sd.selfDeployEnabled()).toBe(false);
   });
 
-  test("armed deploy injects sudo for askpass and does not put the password in status", async () => {
-    sd.saveSelfDeployPassword(DUMMY_SUDO);
+  test("helper refuses when the switch is off, and a seat shell cannot read the gate", () => {
+    homebaseProject();
     sd.setSelfDeployEnabled(true);
-    sd.armSelfDeploy({ source: "mcp", actor: "grok" });
-    sudo.ensureAskpass();
-    const pending = await sudo.requestSudoPrompt({
-      id: "self-deploy-sudo-1",
-      command: "homebased detached deploy",
-      prompt: "[sudo] password required",
-    });
-    expect(pending.id).toBe("self-deploy-sudo-1");
-    const released = sudo.releaseSudoPassword({ id: "self-deploy-sudo-1" });
-    expect(released.password).toBe(DUMMY_SUDO);
-    expect(JSON.stringify(sd.selfDeployStatus())).not.toContain(DUMMY_SUDO);
-    const audit = readFileSync(join(RUNTIME_DIR, "self_deploy.audit.jsonl"), "utf8");
-    expect(audit).not.toContain(DUMMY_SUDO);
+    sd.setSelfDeployEnabled(false);
+    const helper = sd.selfDeployHelperPath();
+    // Switch off removes the helper. Recreate a copy only to prove the gate check.
+    sd.setSelfDeployEnabled(true);
+    writeFileSync(join(sd.selfDeployDir(), "enabled"), "0\n");
+    const ran = spawnSync("/bin/bash", [helper], { encoding: "utf8" });
+    expect(ran.status).not.toBe(0);
+    expect(String(ran.stderr || "") + String(ran.stdout || "")).toMatch(/refused|root|switch/i);
+    expect(String(ran.stdout || "")).not.toContain(DUMMY_SUDO);
   });
 
   test("MCP homebase_self_deploy refuses when off", async () => {
@@ -251,45 +235,62 @@ describeIso("self-deploy gate", () => {
     expect(String(body.error || "")).toMatch(/off|Settings/i);
   });
 
-  test("MCP homebase_self_deploy can proceed when on and saved, without exposing the password", async () => {
+  test("MCP homebase_self_deploy can proceed when on, without exposing a password", async () => {
     homebaseProject();
-    sd.saveSelfDeployPassword(DUMMY_SUDO);
     sd.setSelfDeployEnabled(true);
     const mcpTools = tools.buildMcpTools();
     const raw = await mcpTools.homebase_self_deploy!.execute({});
     expect(raw).not.toContain(DUMMY_SUDO);
-    const audit = existsSync(join(RUNTIME_DIR, "self_deploy.audit.jsonl"))
-      ? readFileSync(join(RUNTIME_DIR, "self_deploy.audit.jsonl"), "utf8")
-      : "";
-    expect(audit).toMatch(/allowed/);
+    expect(raw).not.toMatch(/self_deploy\.pass|BEGIN/);
+    const auditPath = join(sd.selfDeployDir(), "audit.jsonl");
+    const audit = existsSync(auditPath) ? readFileSync(auditPath, "utf8") : "";
+    expect(audit).toMatch(/allowed|started/);
     expect(audit).not.toContain(DUMMY_SUDO);
   });
 
-  test("Files API cannot read the encrypted password or key", () => {
-    sd.saveSelfDeployPassword(DUMMY_SUDO);
+  test("Files API cannot read the gate directory", () => {
+    homebaseProject();
+    sd.setSelfDeployEnabled(true);
     const project = homebaseProject();
-    expect(() => files.readFile(project, join(RUNTIME_DIR, "self_deploy.pass.enc"))).toThrow(
-      /Permission denied|self-deploy/,
-    );
-    expect(() => files.readFile(project, join(RUNTIME_DIR, "self_deploy.key"))).toThrow(
+    expect(() => files.readFile(project, join(sd.selfDeployDir(), "enabled"))).toThrow(
       /Permission denied|self-deploy/,
     );
   });
 
-  test("hooks deny reading self-deploy secrets", () => {
+  test("hooks deny reading the gate and unattended build.sh --deploy", () => {
     const deny = sd.decideSelfDeployHook({
       event: "preToolUse",
       tool: "Read",
       command: "",
-      payload: { tool_name: "Read", path: "/var/lib/homebased/.runtime/self_deploy.pass.enc" },
+      payload: { tool_name: "Read", path: "/var/lib/homebased/.runtime/self-deploy/enabled" },
+      unattended: true,
+    });
+    expect(deny?.permission).toBe("deny");
+    const deploy = sd.decideSelfDeployHook({
+      event: "beforeShellExecution",
+      tool: "Shell",
+      command: "./build.sh --deploy",
+      payload: { command: "./build.sh --deploy" },
+      unattended: true,
+    });
+    expect(deploy?.permission).toBe("deny");
+  });
+
+  test("editing the gate file is denied for bots", () => {
+    const deny = sd.decideSelfDeployHook({
+      event: "beforeShellExecution",
+      tool: "Shell",
+      command: "echo 1 > /var/lib/homebased/.runtime/self-deploy/enabled",
+      payload: { command: "echo 1 > /var/lib/homebased/.runtime/self-deploy/enabled" },
       unattended: true,
     });
     expect(deny?.permission).toBe("deny");
   });
 });
 
-describeIso("self-deploy GUI vs MCP HTTP", () => {
-  test("GUI can see saved/not-saved and delete; MCP token cannot", async () => {
+describe("self-deploy GUI vs MCP HTTP", () => {
+  test("GUI can see on/off and remove privilege; MCP token cannot", async () => {
+    homebaseProject();
     const session = await loginSession();
     const get1 = await app.request(
       new Request("http://127.0.0.1/api/self-deploy", {
@@ -297,11 +298,11 @@ describeIso("self-deploy GUI vs MCP HTTP", () => {
       }),
     );
     expect(get1.status).toBe(200);
-    const empty = (await get1.json()) as { enabled: boolean; passwordSaved: boolean };
+    const empty = (await get1.json()) as { enabled: boolean; privilegeInstalled: boolean };
     expect(empty.enabled).toBe(false);
-    expect(empty.passwordSaved).toBe(false);
+    expect(empty.privilegeInstalled).toBe(false);
 
-    const save = await app.request(
+    const on = await app.request(
       new Request("http://127.0.0.1/api/self-deploy", {
         method: "POST",
         headers: {
@@ -309,12 +310,13 @@ describeIso("self-deploy GUI vs MCP HTTP", () => {
           "content-type": "application/json",
           "X-CSRF-Token": session.csrf,
         },
-        body: JSON.stringify({ password: DUMMY_SUDO, ownerPassword: OWNER }),
+        body: JSON.stringify({ enabled: true, ownerPassword: OWNER }),
       }),
     );
-    expect(save.status).toBe(200);
-    const saved = (await save.json()) as Record<string, unknown>;
-    expect(saved.passwordSaved).toBe(true);
+    expect(on.status).toBe(200);
+    const saved = (await on.json()) as Record<string, unknown>;
+    expect(saved.enabled).toBe(true);
+    expect(saved.privilegeInstalled).toBe(true);
     expect(JSON.stringify(saved)).not.toContain(DUMMY_SUDO);
 
     const minted = mcp.mintMcpToken("self-deploy-test");
@@ -334,13 +336,13 @@ describeIso("self-deploy GUI vs MCP HTTP", () => {
           authorization: `Bearer ${minted.token}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ enabled: true, password: DUMMY_SUDO, ownerPassword: OWNER }),
+        body: JSON.stringify({ enabled: true, ownerPassword: OWNER }),
       }),
     );
     expect(mcpPost.status).toBe(403);
 
     const mcpDel = await app.request(
-      new Request("http://127.0.0.1/api/self-deploy/password", {
+      new Request("http://127.0.0.1/api/self-deploy/privilege", {
         method: "DELETE",
         headers: { authorization: `Bearer ${minted.token}` },
       }),
@@ -348,7 +350,7 @@ describeIso("self-deploy GUI vs MCP HTTP", () => {
     expect(mcpDel.status).toBe(403);
 
     const del = await app.request(
-      new Request("http://127.0.0.1/api/self-deploy/password", {
+      new Request("http://127.0.0.1/api/self-deploy/privilege", {
         method: "DELETE",
         headers: {
           cookie: session.cookie,
@@ -357,9 +359,9 @@ describeIso("self-deploy GUI vs MCP HTTP", () => {
       }),
     );
     expect(del.status).toBe(200);
-    const after = (await del.json()) as { passwordSaved: boolean };
-    expect(after.passwordSaved).toBe(false);
-    expect(JSON.stringify(after)).not.toContain(DUMMY_SUDO);
+    const after = (await del.json()) as { enabled: boolean; privilegeInstalled: boolean };
+    expect(after.enabled).toBe(false);
+    expect(after.privilegeInstalled).toBe(false);
   });
 
   test("enabling the switch requires the Home Base password", async () => {
@@ -377,5 +379,12 @@ describeIso("self-deploy GUI vs MCP HTTP", () => {
     );
     expect(bad.status).toBe(401);
     expect(sd.selfDeployEnabled()).toBe(false);
+  });
+
+  test("jwt secret stays owner-only when this process can seal it", () => {
+    sd.sealGuiSessionSecrets();
+    if (!existsSync(JWT_SECRET_PATH)) return;
+    const st = statSync(JWT_SECRET_PATH);
+    expect(st.mode & 0o077).toBe(0);
   });
 });

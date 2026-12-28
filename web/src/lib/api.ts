@@ -2283,6 +2283,7 @@ export const api = {
   selfDeployStatus: () =>
     request<{
       enabled: boolean
+      privilegeInstalled: boolean
       passwordSaved: boolean
       attempts: {
         at: number
@@ -2294,11 +2295,11 @@ export const api = {
     }>('/api/self-deploy'),
   setSelfDeploy: (body: {
     enabled?: boolean
-    password?: string
     ownerPassword?: string
   }) =>
     request<{
       enabled: boolean
+      privilegeInstalled: boolean
       passwordSaved: boolean
       attempts: {
         at: number
@@ -2311,9 +2312,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  deleteSelfDeployPassword: () =>
+  removeSelfDeployPrivilege: () =>
     request<{
       enabled: boolean
+      privilegeInstalled: boolean
       passwordSaved: boolean
       attempts: {
         at: number
@@ -2322,7 +2324,7 @@ export const api = {
         result: string
         reason: string
       }[]
-    }>('/api/self-deploy/password', { method: 'DELETE' }),
+    }>('/api/self-deploy/privilege', { method: 'DELETE' }),
   browserStatus: () =>
     request<{
       ok: boolean

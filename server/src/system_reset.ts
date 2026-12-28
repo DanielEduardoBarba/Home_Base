@@ -47,6 +47,7 @@ const KEEP_SOFT = new Set([
   "self_deploy.pass.enc",
   "self_deploy.json",
   "self_deploy.audit.jsonl",
+  "self-deploy",
   "wireguard",
   "cloudflare_tunnel.json",
   "cloudflare_token.enc",
