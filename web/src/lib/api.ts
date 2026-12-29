@@ -2331,6 +2331,50 @@ export const api = {
         reason: string
       }[]
     }>('/api/self-deploy/privilege', { method: 'DELETE' }),
+  expoCredentialStatus: () =>
+    request<{
+      authMode: 'token' | 'password'
+      projectAuth: Record<string, 'token' | 'password'>
+      submitAllow: Record<string, boolean>
+      buildAllow: Record<string, boolean>
+      slots: Record<
+        string,
+        { saved: boolean; type: string; updatedAt: number | null; lastUsedAt: number | null }
+      >
+    }>('/api/expo/credentials'),
+  saveExpoCredentials: (body: Record<string, unknown>) =>
+    request<unknown>('/api/expo/credentials', { method: 'POST', body: JSON.stringify(body) }),
+  deleteExpoCredentials: (body: { ownerPassword: string; which: string; confirm: true }) =>
+    request<unknown>('/api/expo/credentials', { method: 'DELETE', body: JSON.stringify(body) }),
+  setExpoAuthMode: (body: {
+    ownerPassword: string
+    mode: 'token' | 'password' | 'default'
+    projectId?: string
+  }) => request<unknown>('/api/expo/auth-mode', { method: 'POST', body: JSON.stringify(body) }),
+  setExpoSubmitAllow: (body: { ownerPassword: string; projectId: string; allowed: boolean }) =>
+    request<unknown>('/api/expo/submit-allow', { method: 'POST', body: JSON.stringify(body) }),
+  setExpoBuildAllow: (body: { ownerPassword: string; projectId: string; allowed: boolean }) =>
+    request<unknown>('/api/expo/build-allow', { method: 'POST', body: JSON.stringify(body) }),
+  expoProjectStatus: (projectId: string) =>
+    request<{
+      expo: boolean
+      credentials: { expoSaved: boolean; appleSaved: boolean }
+      authMode: 'token' | 'password'
+      buildAllowed: boolean
+      submitAllowed: boolean
+      job: { state?: string } | null
+      lines: string[]
+    }>(`/api/projects/${encodeURIComponent(projectId)}/expo/status`),
+  expoBuild: (projectId: string, body: { profile: string; platform: string }) =>
+    request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/expo/build`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  expoSubmit: (projectId: string, body: { buildId: string; confirm: true }) =>
+    request<unknown>(`/api/projects/${encodeURIComponent(projectId)}/expo/submit`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   browserStatus: () =>
     request<{
       ok: boolean

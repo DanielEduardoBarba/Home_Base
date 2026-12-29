@@ -40,6 +40,8 @@ describe('SelfDeploySettings password errors', () => {
 
     const { SelfDeploySettings } = await import('./SelfDeploySettings')
     const view = render(createElement(SelfDeploySettings))
+    await waitFor(() => view.getByRole('button', { name: 'Enter password to turn self-deploy on' }))
+    view.getByRole('button', { name: 'Enter password to turn self-deploy on' }).click()
     const button = await waitFor(() => view.getByRole('button', { name: 'Turn self-deploy on' }))
     expect(button).toHaveProperty('disabled', true)
     const input = view.container.querySelector('input[type="password"]') as HTMLInputElement
@@ -71,6 +73,8 @@ describe('SelfDeploySettings password errors', () => {
 
     const { SelfDeploySettings } = await import('./SelfDeploySettings')
     const view = render(createElement(SelfDeploySettings))
+    await waitFor(() => view.getByRole('button', { name: 'Enter password to turn self-deploy on' }))
+    view.getByRole('button', { name: 'Enter password to turn self-deploy on' }).click()
     const button = await waitFor(() => view.getByRole('button', { name: 'Turn self-deploy on' }))
     const input = view.container.querySelector('input[type="password"]') as HTMLInputElement
     const user = userEvent.setup({ document: input.ownerDocument })

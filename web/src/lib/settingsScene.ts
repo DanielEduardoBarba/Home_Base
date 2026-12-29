@@ -6,6 +6,7 @@ const SETTINGS_SCENES = [
   'pin',
   'sudo',
   'selfDeploy',
+  'expoCredentials',
   'cursor',
   'callbackAuth',
   'webhooks',

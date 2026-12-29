@@ -71,6 +71,10 @@ export function redactSecrets(text: string): string {
   s = s.replace(/\bgithub_pat_[A-Za-z0-9_]{8,}\b/g, "[redacted]");
   s = s.replace(/"password"\s*:\s*"[^"]*"/gi, '"password":"[redacted]"');
   s = s.replace(/sudo password for [^\n]*/gi, "sudo password for [redacted]");
+  s = s.replace(/\bEXPO_TOKEN\s*[=:]\s*\S+/gi, "EXPO_TOKEN=[redacted]");
+  s = s.replace(/\bEXPO_PASSWORD\s*[=:]\s*\S+/gi, "EXPO_PASSWORD=[redacted]");
+  s = s.replace(/\bEXPO_APPLE_APP_SPECIFIC_PASSWORD\s*[=:]\s*\S+/gi, "EXPO_APPLE_APP_SPECIFIC_PASSWORD=[redacted]");
+  s = s.replace(/\bexpo_[A-Za-z0-9_-]{16,}\b/g, "[redacted]");
   s = s.replace(/\btskey-[A-Za-z0-9_-]+/g, "[redacted]");
   s = s.replace(/(--auth-key(?:=|\s+))\S+/g, "$1[redacted]");
   s = s.replace(/https:\/\/login\.tailscale\.com\/\S+/g, "[redacted]");

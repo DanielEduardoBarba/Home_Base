@@ -3213,6 +3213,213 @@ app.post("/api/self-deploy", async (c) => {
   return c.json(sd.selfDeployStatus());
 });
 
+app.get("/api/expo/credentials", async (c) => {
+  await requireAuth(c);
+  const creds = await import("./expo_credentials");
+  creds.loadExpoCredentialRedactor();
+  return c.json(creds.expoCredentialStatus());
+});
+
+app.post("/api/expo/credentials", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      ownerPassword: z.string().optional(),
+      expo: z
+        .object({
+          kind: z.enum(["token", "password"]),
+          token: z.string().optional(),
+          username: z.string().optional(),
+          password: z.string().optional(),
+        })
+        .optional(),
+      apple: z
+        .object({
+          kind: z.enum(["asc", "appleId"]),
+          keyId: z.string().optional(),
+          issuerId: z.string().optional(),
+          p8: z.string().optional(),
+          teamId: z.string().optional(),
+          teamType: z.string().optional(),
+          appleId: z.string().optional(),
+          appSpecificPassword: z.string().optional(),
+        })
+        .optional(),
+    })
+    .parse(await readJson(c));
+  const { verifyPassword } = await import("./auth");
+  if (!body.ownerPassword || !verifyPassword(body.ownerPassword)) {
+    throw new HttpError(403, { code: "bad_password", message: "Invalid password" });
+  }
+  const creds = await import("./expo_credentials");
+  try {
+    if (body.expo?.kind === "token") creds.saveExpoAuth({ kind: "token", token: body.expo.token || "" });
+    if (body.expo?.kind === "password") {
+      creds.saveExpoAuth({
+        kind: "password",
+        username: body.expo.username || "",
+        password: body.expo.password || "",
+      });
+    }
+    if (body.apple?.kind === "asc") {
+      creds.saveAppleAuth({
+        kind: "asc",
+        keyId: body.apple.keyId || "",
+        issuerId: body.apple.issuerId || "",
+        p8: body.apple.p8 || "",
+        teamId: body.apple.teamId,
+        teamType: body.apple.teamType,
+      });
+    }
+    if (body.apple?.kind === "appleId") {
+      creds.saveAppleAuth({
+        kind: "appleId",
+        appleId: body.apple.appleId || "",
+        appSpecificPassword: body.apple.appSpecificPassword || "",
+      });
+    }
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : String(err));
+  }
+  return c.json(creds.expoCredentialStatus());
+});
+
+app.delete("/api/expo/credentials", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      ownerPassword: z.string().optional(),
+      which: z.enum(["expoToken", "expoPassword", "appleAsc", "applePassword"]),
+      confirm: z.boolean().optional(),
+    })
+    .parse(await readJson(c));
+  const { verifyPassword } = await import("./auth");
+  if (!body.ownerPassword || !verifyPassword(body.ownerPassword)) {
+    throw new HttpError(403, { code: "bad_password", message: "Invalid password" });
+  }
+  if (body.confirm !== true) throw new HttpError(400, "confirm required");
+  const creds = await import("./expo_credentials");
+  return c.json(creds.deleteExpoAuth(body.which));
+});
+
+app.post("/api/expo/submit-allow", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      ownerPassword: z.string().optional(),
+      projectId: z.string(),
+      allowed: z.boolean(),
+    })
+    .parse(await readJson(c));
+  const { verifyPassword } = await import("./auth");
+  if (!body.ownerPassword || !verifyPassword(body.ownerPassword)) {
+    throw new HttpError(403, { code: "bad_password", message: "Invalid password" });
+  }
+  const creds = await import("./expo_credentials");
+  return c.json({ submitAllow: creds.setMcpSubmitAllowed(body.projectId, body.allowed) });
+});
+
+app.post("/api/expo/auth-mode", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      ownerPassword: z.string().optional(),
+      mode: z.enum(["token", "password", "default"]),
+      projectId: z.string().optional(),
+    })
+    .parse(await readJson(c));
+  const { verifyPassword } = await import("./auth");
+  if (!body.ownerPassword || !verifyPassword(body.ownerPassword)) {
+    throw new HttpError(403, { code: "bad_password", message: "Invalid password" });
+  }
+  const creds = await import("./expo_credentials");
+  if (body.projectId) {
+    if (body.mode !== "token" && body.mode !== "password" && body.mode !== "default") {
+      throw new HttpError(400, "invalid mode");
+    }
+    creds.setProjectAuthMode(body.projectId, body.mode);
+  } else {
+    if (body.mode === "default") throw new HttpError(400, "global mode must be token or password");
+    creds.setGlobalAuthMode(body.mode);
+  }
+  return c.json(creds.expoCredentialStatus());
+});
+
+app.post("/api/expo/build-allow", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      ownerPassword: z.string().optional(),
+      projectId: z.string(),
+      allowed: z.boolean(),
+    })
+    .parse(await readJson(c));
+  const { verifyPassword } = await import("./auth");
+  if (!body.ownerPassword || !verifyPassword(body.ownerPassword)) {
+    throw new HttpError(403, { code: "bad_password", message: "Invalid password" });
+  }
+  const creds = await import("./expo_credentials");
+  return c.json({ buildAllow: creds.setExpoBuildAllowed(body.projectId, body.allowed) });
+});
+
+app.post("/api/projects/:id/expo/build", async (c) => {
+  await requireAuth(c);
+  const body = z
+    .object({
+      profile: z.enum(["development", "preview", "production"]),
+      platform: z.enum(["ios", "android", "all"]),
+    })
+    .parse(await readJson(c));
+  const eas = await import("./expo_eas");
+  try {
+    const job = eas.startExpoBuild({
+      projectId: c.req.param("id"),
+      profile: body.profile,
+      platform: body.platform,
+      who: "owner",
+      source: "gui",
+    });
+    return c.json({ ok: true, job });
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.get("/api/projects/:id/expo/status", async (c) => {
+  await requireAuth(c);
+  const eas = await import("./expo_eas");
+  const creds = await import("./expo_credentials");
+  const projectId = c.req.param("id");
+  const project = loadProjects().get(projectId);
+  return c.json({
+    expo: project ? eas.projectLooksLikeExpo(project) : false,
+    credentials: creds.expoCredentialSavedFlags(),
+    authMode: creds.effectiveAuthMode(projectId),
+    buildAllowed: creds.expoBuildAllowed(projectId),
+    submitAllowed: creds.mcpSubmitAllowed(projectId),
+    ...eas.expoBuildStatus(projectId, c.req.query("jobId") || undefined),
+  });
+});
+
+app.post("/api/projects/:id/expo/submit", async (c) => {
+  await requireAuth(c);
+  const body = z.object({ buildId: z.string().optional(), confirm: z.boolean().optional() }).parse(await readJson(c));
+  if (body.confirm !== true) throw new HttpError(400, "confirm required");
+  const eas = await import("./expo_eas");
+  try {
+    const job = eas.startExpoSubmit({
+      projectId: c.req.param("id"),
+      buildId: body.buildId || "latest",
+      who: "owner",
+      source: "gui",
+      mcp: false,
+    });
+    return c.json({ ok: true, job });
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : String(err));
+  }
+});
+
 app.delete("/api/self-deploy/privilege", async (c) => {
   await requireAuth(c);
   const { removeSelfDeployPrivilege } = await import("./self_deploy");

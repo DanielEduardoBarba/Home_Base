@@ -24,6 +24,7 @@ export function SelfDeploySettings() {
     attempts: [],
   })
   const [ownerPassword, setOwnerPassword] = useState('')
+  const [askPassword, setAskPassword] = useState(false)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -71,21 +72,33 @@ export function SelfDeploySettings() {
         checkout. Turning the switch off removes the helper immediately. The first deploy of this
         change still needs your sudo password, because this switch does not exist until then.
       </p>
-      <label className="block space-y-1.5">
-        <span className="text-xs text-mute">Home Base password (required to turn on)</span>
-        <input
-          type="password"
-          autoComplete="current-password"
-          value={ownerPassword}
-          onChange={(e) => setOwnerPassword(e.target.value)}
-          className="w-full rounded-lg bg-panel-2 border border-line px-3 py-2.5 text-sm !min-h-11 outline-none focus:border-accent"
-        />
-      </label>
+      {status.enabled ? (
+        <p className="text-xs text-mute">Self-deploy is on. Deploys do not ask for a password again.</p>
+      ) : askPassword ? (
+        <label className="block space-y-1.5">
+          <span className="text-xs text-mute">Home Base password (required once to turn the switch on)</span>
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={ownerPassword}
+            onChange={(e) => setOwnerPassword(e.target.value)}
+            className="w-full rounded-lg bg-panel-2 border border-line px-3 py-2.5 text-sm !min-h-11 outline-none focus:border-accent"
+          />
+        </label>
+      ) : (
+        <button type="button" className="text-xs text-sky" onClick={() => setAskPassword(true)}>
+          Enter password to turn self-deploy on
+        </button>
+      )}
       <button
         type="button"
         className={`hb-btn text-sm !min-h-11 w-full ${status.enabled ? 'hb-btn-ghost' : 'hb-btn-primary'}`}
-        disabled={busy || (!status.enabled && !ownerPassword)}
+        disabled={busy || (!status.enabled && (!askPassword || !ownerPassword))}
         onClick={() => {
+          if (!status.enabled && !askPassword) {
+            setAskPassword(true)
+            return
+          }
           setBusy(true)
           setMsg('')
           const next = !status.enabled
@@ -97,6 +110,7 @@ export function SelfDeploySettings() {
             .then((s) => {
               apply(s)
               setOwnerPassword('')
+              setAskPassword(false)
               setMsg(next ? 'Self-deploy switch on' : 'Self-deploy switch off')
             })
             .catch((e) => {

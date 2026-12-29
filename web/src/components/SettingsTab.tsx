@@ -56,6 +56,7 @@ import { ClearChatsPanel } from './ClearChatsPanel'
 import { FormaPanel } from './FormaPanel'
 import { CloudAgentsSettings } from './CloudAgentsTab'
 import { SelfDeploySettings } from './SelfDeploySettings'
+import { ExpoCredentialsSettings } from './ExpoCredentialsSettings'
 import { fetchFormaStatus, hubRowCopy, type FormaStatus } from '../lib/formaApi'
 import { WebhookHealthPanel } from './WebhookHealthPanel'
 import type { PresentRequest } from '../lib/chatTypes'
@@ -744,6 +745,12 @@ export function SettingsTab({
             keywords: 'mcp deploy helper factory',
           },
           {
+            id: 'expoCredentials',
+            title: 'Expo & Apple credentials',
+            hint: 'EAS token default · password mode off until you switch it',
+            keywords: 'expo eas apple testflight token',
+          },
+          {
             id: 'security',
             title: 'Security',
             hint: 'Lockouts · devices · event log',
@@ -1323,6 +1330,21 @@ export function SettingsTab({
               </p>
             )}
           </section>
+        </SceneShell>
+        {modals}
+      </>
+    )
+  }
+
+  if (scene === 'expoCredentials') {
+    return (
+      <>
+        <SceneShell
+          title="Expo & Apple credentials"
+          hint="Owner-only. Token mode is the default. Password mode stays off until you switch it. MCP can only see whether credentials are saved."
+          onBack={goHub}
+        >
+          <ExpoCredentialsSettings />
         </SceneShell>
         {modals}
       </>

@@ -23,6 +23,7 @@ import { CursorJobsPanel } from './CursorJobsPanel'
 import { WebhookHealthPanel } from './WebhookHealthPanel'
 import { SelfQaPanel } from './SelfQaPanel'
 import { WebGLPreview } from './WebGLPreview'
+import { ExpoProjectPanel } from './ExpoProjectPanel'
 
 function portUp(p: { up?: boolean; listening?: boolean }): boolean {
   return Boolean(p.up ?? p.listening)
@@ -779,6 +780,8 @@ export function AppsTab({
           </div>
         </section>
       ))}
+
+      <ExpoProjectPanel projectId={project.id} />
 
       <div className="hb-work-pair hb-apps-tools">
         <WebhookHealthPanel compact />
