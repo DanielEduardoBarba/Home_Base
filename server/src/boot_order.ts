@@ -5,13 +5,18 @@
 import { ensureRuntimeDirs } from "./config";
 import { bootSecretsVault } from "./secrets_vault";
 import { ensureAskpass, sudoAskpassEnv } from "./sudo";
-import { purgeLegacySelfDeployPassword, sealGuiSessionSecrets } from "./self_deploy";
+import {
+  purgeLegacySelfDeployPassword,
+  reinstallSelfDeployHelperOnBoot,
+  sealGuiSessionSecrets,
+} from "./self_deploy";
 
 export function bootControlPlane(): void {
   ensureRuntimeDirs();
   bootSecretsVault();
   purgeLegacySelfDeployPassword();
   sealGuiSessionSecrets();
+  reinstallSelfDeployHelperOnBoot();
   ensureAskpass();
   Object.assign(process.env, sudoAskpassEnv());
 }

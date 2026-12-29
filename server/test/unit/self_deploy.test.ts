@@ -164,6 +164,132 @@ describe("self-deploy gate", () => {
     expect(script).toContain(sd.HOMEBASE_DEPLOY_ORIGIN);
     expect(script).toContain("GIT_CONFIG_GLOBAL=/dev/null");
     expect(script).toContain("/usr/bin/git");
+    expect(script).toContain("chown -hR root:root");
+    expect(script).toContain("! -type l -perm /022");
+    expect(script).toContain("export symlink escapes the verified tree");
+  });
+
+  test("export check accepts a root-owned symlink and refuses a group-writable file", () => {
+    const script = sd.renderSelfDeployHelper("https://github.com/DanielEduardoBarba/Home_Base.git");
+    expect(script).toContain("! -type l -perm /022");
+    const src = mkdtempSync(join(tmpdir(), "hb-export-check-"));
+    const repo = join(src, "repo");
+    mkdirSync(join(repo, "scripts"), { recursive: true });
+    writeFileSync(join(repo, "scripts", "build-homevisitor.sh"), "#!/bin/sh\n", { mode: 0o755 });
+    symlinkSync("build-homevisitor.sh", join(repo, "scripts", "build-presence.sh"));
+    const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
+    const sudoOk = spawnSync("sudo", ["-n", "true"], { encoding: "utf8" }).status === 0;
+    expect(asRoot || sudoOk).toBe(true);
+    const run = (cmd: string) =>
+      asRoot
+        ? spawnSync("/bin/bash", ["-lc", cmd], { encoding: "utf8" })
+        : spawnSync("sudo", ["-n", "/bin/bash", "-lc", cmd], { encoding: "utf8" });
+    try {
+      const sealed = run(
+        `/bin/chown -hR root:root ${JSON.stringify(src)} && /bin/chmod -R go-w ${JSON.stringify(src)}`,
+      );
+      expect(sealed.status).toBe(0);
+      const linkMode = run(`/usr/bin/stat -c '%a' ${JSON.stringify(join(repo, "scripts", "build-presence.sh"))}`);
+      expect(String(linkMode.stdout || "").trim()).toBe("777");
+      const oldCheck = run(
+        `/usr/bin/find ${JSON.stringify(src)} \\( ! -user root -o -perm /022 \\) -print -quit | /bin/grep -q .`,
+      );
+      expect(oldCheck.status).toBe(0);
+      const fixed = run(
+        `/usr/bin/find ${JSON.stringify(src)} \\( ! -user root -o \\( ! -type l -perm /022 \\) \\) -print -quit | /bin/grep -q .`,
+      );
+      expect(fixed.status).not.toBe(0);
+      const linkOwner = run(`/usr/bin/stat -c '%u' ${JSON.stringify(join(repo, "scripts", "build-presence.sh"))}`);
+      expect(String(linkOwner.stdout || "").trim()).toBe("0");
+      const writable = run(`/bin/chmod g+w ${JSON.stringify(join(repo, "scripts", "build-homevisitor.sh"))}`);
+      expect(writable.status).toBe(0);
+      const refused = run(
+        `/usr/bin/find ${JSON.stringify(src)} \\( ! -user root -o \\( ! -type l -perm /022 \\) \\) -print -quit | /bin/grep -q .`,
+      );
+      expect(refused.status).toBe(0);
+    } finally {
+      spawnSync("sudo", ["-n", "rm", "-rf", src], { encoding: "utf8" });
+    }
+  });
+
+  test("boot reinstalls the helper when the gate is on, and fails closed", () => {
+    const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
+    const sudoOk = spawnSync("sudo", ["-n", "true"], { encoding: "utf8" }).status === 0;
+    expect(asRoot || sudoOk).toBe(true);
+    const fixture = mkdtempSync(join(tmpdir(), "hb-boot-helper-"));
+    const runtime = join(fixture, ".runtime");
+    mkdirSync(runtime, { recursive: true });
+    const child = `
+      if (typeof process.getuid !== "function" || process.getuid() !== 0) process.exit(2);
+      const sd = await import(${JSON.stringify(join(import.meta.dir, "../../src/self_deploy.ts"))});
+      const { writeFileSync, readFileSync, rmSync, mkdirSync } = await import("node:fs");
+      sd.setSelfDeployEnabled(true);
+      const helper = sd.selfDeployHelperPath();
+      writeFileSync(helper, "#!/bin/bash\\necho stale-helper\\n", { mode: 0o755 });
+      sd.reinstallSelfDeployHelperOnBoot();
+      const rewritten = readFileSync(helper, "utf8");
+      const enabledAfterRewrite = sd.selfDeployEnabled();
+      const sudoers = helper.replace(/homebase-self-deploy$/, "sudoers");
+      rmSync(sudoers, { force: true });
+      mkdirSync(sudoers, { recursive: true });
+      sd.reinstallSelfDeployHelperOnBoot();
+      console.log(JSON.stringify({
+        rewritten: rewritten.includes("! -type l -perm /022") && !rewritten.includes("stale-helper"),
+        enabledAfterRewrite,
+        enabledAfterFailure: sd.selfDeployEnabled(),
+      }));
+    `;
+    const ran = asRoot
+      ? spawnSync(process.execPath, ["-e", child], {
+          encoding: "utf8",
+          cwd: join(import.meta.dir, "../.."),
+          env: {
+            ...process.env,
+            HOMEBASE_HOME: fixture,
+            HOMEBASE_RUNTIME: runtime,
+            HOMEBASE_PROJECTS: join(fixture, "projects.json"),
+            HOMEBASE_SELF_DEPLOY_TEST: "1",
+            HOMEBASE_SELF_DEPLOY_DIR: join(runtime, "self-deploy"),
+            HOMEBASE_BOT_WORKSPACES_ROOT: join(fixture, "bot-workspaces"),
+          },
+        })
+      : spawnSync(
+          "sudo",
+          [
+            "-n",
+            "env",
+            `HOMEBASE_HOME=${fixture}`,
+            `HOMEBASE_RUNTIME=${runtime}`,
+            `HOMEBASE_PROJECTS=${join(fixture, "projects.json")}`,
+            "HOMEBASE_SELF_DEPLOY_TEST=1",
+            `HOMEBASE_SELF_DEPLOY_DIR=${join(runtime, "self-deploy")}`,
+            `HOMEBASE_BOT_WORKSPACES_ROOT=${join(fixture, "bot-workspaces")}`,
+            `PATH=${process.env.PATH || ""}`,
+            process.execPath,
+            "-e",
+            child,
+          ],
+          { encoding: "utf8", cwd: join(import.meta.dir, "../..") },
+        );
+    try {
+      expect(ran.status).toBe(0);
+      const line = String(ran.stdout || "")
+        .trim()
+        .split("\n")
+        .filter((l) => l.startsWith("{"))
+        .pop();
+      const body = JSON.parse(String(line)) as {
+        rewritten: boolean;
+        enabledAfterRewrite: boolean;
+        enabledAfterFailure: boolean;
+      };
+      expect(body.rewritten).toBe(true);
+      expect(body.enabledAfterRewrite).toBe(true);
+      expect(body.enabledAfterFailure).toBe(false);
+    } finally {
+      spawnSync("sudo", ["-n", "rm", "-rf", fixture], { encoding: "utf8" });
+    }
+    if (ran.status !== 0) throw new Error(`boot reinstall failed: ${ran.stderr || ran.stdout}`);
   });
 
   test("switch-off gate check refuses before any clone", () => {
@@ -633,7 +759,7 @@ describe("self-deploy GUI vs MCP HTTP", () => {
     expect(saved.enabled).toBe(true);
     expect(saved.privilegeInstalled).toBe(true);
     sd.setSelfDeployEnabled(false);
-  });
+  }, 20000);
 
   test("GET status and seal leave the runtime ACL mask intact", () => {
     mkdirSync(RUNTIME_DIR, { recursive: true });

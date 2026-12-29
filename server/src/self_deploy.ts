@@ -374,11 +374,21 @@ remote="$(/usr/bin/git -c core.hooksPath=/dev/null ls-remote "$ORIGIN" "refs/hea
 [[ -n "$got" && -n "$remote" && "$got" == "$remote" ]] || refuse "could not verify origin/$REF commit"
 branch="$(/usr/bin/git -C "$SRC/repo" rev-parse --abbrev-ref HEAD)"
 [[ "$branch" == "$REF" ]] || refuse "export is not $REF"
-/bin/chown -R root:root "$SRC"
+# -h so symlink inodes are root-owned. chmod cannot change symlink mode 777.
+/bin/chown -hR root:root "$SRC"
 /bin/chmod -R go-w "$SRC"
-if /usr/bin/find "$SRC" \\( ! -user root -o -perm /022 \\) -print -quit | /bin/grep -q .; then
+# Symlinks are always mode 777; check group/other write only on non-symlinks.
+if /usr/bin/find "$SRC" \\( ! -user root -o \\( ! -type l -perm /022 \\) \\) -print -quit | /bin/grep -q .; then
   refuse "export is not root-owned and non-writable by the seat user"
 fi
+repo_real="$(/usr/bin/realpath -m "$SRC/repo")"
+while IFS= read -r -d '' link; do
+  resolved="$(/usr/bin/realpath -m "$link")"
+  case "$resolved" in
+    "$repo_real"|"$repo_real"/*) ;;
+    *) refuse "export symlink escapes the verified tree" ;;
+  esac
+done < <(/usr/bin/find "$SRC/repo" -type l -print0)
 BUILD="$SRC/repo/build.sh"
 [[ -f "$BUILD" ]] || refuse "exported build.sh is missing"
 [[ "$(/usr/bin/stat -c '%u' "$BUILD")" == "0" ]] || refuse "exported build.sh is not root-owned"
@@ -442,6 +452,36 @@ function removePrivilege(): void {
       const detail = err instanceof Error ? err.message : String(err);
       appendTrace("error", `self-deploy privilege removal failed for ${basename(p)}: ${detail}`, "self-deploy");
       throw err instanceof Error ? err : new Error(detail);
+    }
+  }
+}
+
+/**
+ * After a code deploy, the installed helper is stale until the switch is
+ * toggled. When root and the gate is on, rewrite the helper and re-verify.
+ * Any failure turns the switch off.
+ */
+export function reinstallSelfDeployHelperOnBoot(): void {
+  if (!isRoot()) return;
+  if (!selfDeployEnabled()) return;
+  try {
+    installPrivilege();
+    verifySelfDeployProtections({ requireEnabled: true });
+    appendTrace("info", "self-deploy helper reinstalled on boot", "self-deploy");
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    appendTrace("error", `self-deploy boot reinstall failed: ${detail}`, "self-deploy");
+    try {
+      writeGate(false);
+    } catch (gateErr) {
+      const gateDetail = gateErr instanceof Error ? gateErr.message : String(gateErr);
+      appendTrace("error", `self-deploy boot gate disable failed: ${gateDetail}`, "self-deploy");
+    }
+    try {
+      removePrivilege();
+    } catch (rmErr) {
+      const rmDetail = rmErr instanceof Error ? rmErr.message : String(rmErr);
+      appendTrace("error", `self-deploy boot privilege removal failed: ${rmDetail}`, "self-deploy");
     }
   }
 }
