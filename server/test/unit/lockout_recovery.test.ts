@@ -543,6 +543,12 @@ describeIso("session output redaction and MCP tool", () => {
     expect(out).not.toContain("sk-live-abcdef");
     expect(out).not.toContain("MINIKEY");
     expect(out).toContain("[redacted]");
+    const extra = slog.redactSecrets(
+      `{"password":"hunter2"} github_pat_abcdefghijklmnopqrstuvwxyz\nsudo password for daniel:`,
+    );
+    expect(extra).not.toContain("hunter2");
+    expect(extra).not.toContain("github_pat_abcdefghijklmnopqrstuvwxyz");
+    expect(extra).not.toContain("daniel");
   });
 
   test("takeLastLines caps at 500 and homebase_session_output is a documented read-only tool", () => {

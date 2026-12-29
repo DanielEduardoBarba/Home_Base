@@ -831,7 +831,7 @@ describe("QA3 / CQ2 advance Dan gates", () => {
 });
 
 describe("CQ3 scope + tool count", () => {
-  test("token without factory/status scope refused and nothing written; count is 139", async () => {
+  test("token without factory/status scope refused and nothing written; count is 140", async () => {
     const repo = initRepo();
     registerMonofone(repo);
     const before = listFloors().length;

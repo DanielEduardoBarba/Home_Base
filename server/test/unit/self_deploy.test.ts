@@ -876,6 +876,19 @@ describe("self-deploy GUI vs MCP HTTP", () => {
     }
   });
 
+  test("status log reader returns redacted self-deploy lines", () => {
+    const dir = sd.selfDeployDir();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "last-deploy.json"), JSON.stringify({ kind: "self-deploy", exitCode: 1, step: "build", version: "1.29.69", reason: "trusted toolchain missing" }));
+    writeFileSync(join(dir, "last-deploy.log"), "starting\npassword=super-secret-value\nghp_abcdefghijklmnopqrstuvwxyz\n");
+    const log = sd.readSelfDeployLog(200);
+    expect(log.kind).toBe("self-deploy");
+    expect(log.exitCode).toBe(1);
+    expect(log.step).toBe("build");
+    expect(log.lines.join("\n")).not.toContain("super-secret-value");
+    expect(log.lines.join("\n")).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz");
+  });
+
   test("jwt secret stays owner-only when this process can seal it", () => {
     if (!existsSync(JWT_SECRET_PATH)) {
       writeFileSync(JWT_SECRET_PATH, "test-jwt-secret-not-real\n", { mode: 0o600 });

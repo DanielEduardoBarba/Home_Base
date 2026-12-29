@@ -18,7 +18,7 @@ function realOrResolve(path: string): string {
 
 function gateDir(): string {
   const override = (process.env.HOMEBASE_SELF_DEPLOY_DIR || "").trim();
-  if (override) return resolve(override);
+  if (process.env.HOMEBASE_SELF_DEPLOY_TEST === "1" && override) return resolve(override);
   return "/var/lib/homebased-self-deploy";
 }
 

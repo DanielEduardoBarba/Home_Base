@@ -209,6 +209,15 @@ describeIso("1.20.3b callback auth (R8b)", () => {
     delete process.env.HOMEBASE_CALLBACK_AUTH;
   });
 
+  test("redactSecrets strips JSON passwords, github tokens, and sudo password lines", () => {
+    const raw = `{"password":"hunter2"} github_pat_abcdefghijklmnopqrstuvwxyz ghp_abcdefghijklmnopqrstuvwxyz\nsudo password for daniel:`;
+    const out = redactSecrets(raw);
+    expect(out).not.toContain("hunter2");
+    expect(out).not.toContain("github_pat_abcdefghijklmnopqrstuvwxyz");
+    expect(out).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz");
+    expect(out).not.toContain("daniel");
+  });
+
   test("redactSecrets and redactDeep cover callbackAuth / Bearer / keys", () => {
     const raw = `callbackAuth=${DUMMY} authorization: ${DUMMY} token=hb_mcp_abcDEF123`;
     const out = redactSecrets(raw);

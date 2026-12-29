@@ -70,7 +70,7 @@ export const HOMEBASE_DEPLOY_ORIGIN = "https://github.com/DanielEduardoBarba/Hom
 /** Root-only directory for the gate. Seat users must not be able to read or replace it. */
 export function selfDeployDir(): string {
   const override = (process.env.HOMEBASE_SELF_DEPLOY_DIR || "").trim();
-  if (override) return resolve(override);
+  if (testMode() && override) return resolve(override);
   if (testMode()) return join(RUNTIME_DIR, "self-deploy");
   // Not under .runtime: that tree has been observed owned by the seat uid,
   // and a directory owner can replace children even when the child is root-owned.
@@ -264,15 +264,11 @@ const SELF_DEPLOY_LOG = "/var/lib/homebased-self-deploy/last-deploy.log";
 const SELF_DEPLOY_STATUS_FILE = "/var/lib/homebased-self-deploy/last-deploy.json";
 
 function selfDeployLogPath(): string {
-  const override = (process.env.HOMEBASE_SELF_DEPLOY_DIR || "").trim();
-  if (override) return join(resolve(override), "last-deploy.log");
   if (testMode()) return join(selfDeployDir(), "last-deploy.log");
   return SELF_DEPLOY_LOG;
 }
 
 function selfDeployStatusPath(): string {
-  const override = (process.env.HOMEBASE_SELF_DEPLOY_DIR || "").trim();
-  if (override) return join(resolve(override), "last-deploy.json");
   if (testMode()) return join(selfDeployDir(), "last-deploy.json");
   return SELF_DEPLOY_STATUS_FILE;
 }
@@ -282,17 +278,29 @@ export function readSelfDeployLog(maxLines = 200): {
   exitCode: number | null;
   step: string;
   version: string;
+  kind: string;
+  reason: string;
   lines: string[];
 } {
   let exitCode: number | null = null;
   let step = "";
   let version = "";
+  let kind = "";
+  let reason = "";
   try {
     const raw = readFileSync(selfDeployStatusPath(), "utf8");
-    const parsed = JSON.parse(raw) as { exitCode?: number; step?: string; version?: string };
+    const parsed = JSON.parse(raw) as {
+      exitCode?: number;
+      step?: string;
+      version?: string;
+      kind?: string;
+      reason?: string;
+    };
     if (typeof parsed.exitCode === "number") exitCode = parsed.exitCode;
     step = String(parsed.step || "");
     version = String(parsed.version || "");
+    kind = String(parsed.kind || "");
+    reason = redactSecrets(String(parsed.reason || ""));
   } catch {
     /* no status file yet */
   }
@@ -304,7 +312,7 @@ export function readSelfDeployLog(maxLines = 200): {
   } catch {
     lines = [];
   }
-  return { exitCode, step, version, lines };
+  return { exitCode, step, version, kind, reason, lines };
 }
 
 /** Public GUI status. There is no password to return. */
@@ -440,6 +448,7 @@ BUILD="$SRC/repo/build.sh"
 [[ -f "$BUILD" ]] || refuse "exported build.sh is missing"
 [[ "$(/usr/bin/stat -c '%u' "$BUILD")" == "0" ]] || refuse "exported build.sh is not root-owned"
 cd "$SRC/repo"
+export HOMEBASE_SELF_DEPLOY=1
 exec /bin/bash "$BUILD" --deploy
 `;
 }

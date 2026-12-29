@@ -2013,15 +2013,23 @@ deploy_on_exit() {
 
 record_self_deploy_status() {
   local rc="$1"
-  local dir="/var/lib/homebased-self-deploy"
+  local dir file kind
+  dir="$(homebase_self_deploy_root)"
   [[ "$(id -u)" -eq 0 && -d "$dir" ]] || return 0
+  if homebase_self_deploy_mode; then
+    file="$dir/last-deploy.json"
+    kind="self-deploy"
+  else
+    file="$dir/last-manual-deploy.json"
+    kind="manual"
+  fi
   local version
   version="$(cat "$ROOT/VERSION" 2>/dev/null || echo "?")"
-  printf '{"exitCode":%s,"step":"%s","version":"%s","at":"%s"}\n' \
-    "$rc" "${HB_STEP:-}" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    >"$dir/last-deploy.json" || true
-  chown root:root "$dir/last-deploy.json" 2>/dev/null || true
-  chmod 600 "$dir/last-deploy.json" 2>/dev/null || true
+  printf '{"kind":"%s","exitCode":%s,"step":"%s","version":"%s","at":"%s"}\n' \
+    "$kind" "$rc" "${HB_STEP:-}" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    >"$file" || true
+  chown root:root "$file" 2>/dev/null || true
+  chmod 600 "$file" 2>/dev/null || true
 }
 
 stop_homebased() {
@@ -2584,19 +2592,18 @@ schedule_detached_deploy() {
   echo "==> Detected deploy inside homebased — scheduling detached systemd oneshot"
   ensure_priv_session "homebased detached deploy"
   prepare_self_deploy_build_cache || true
-  if ! ensure_bun_on_path; then
-    echo "Error: bun not found for detached deploy (PATH=$PATH HOME=${HOME:-})" >&2
-    write_deploy_progress 100 "Detached deploy failed: bun not found" failed false || true
+  if ! ensure_bun_on_path || ! ensure_node_on_path; then
+    echo "trusted toolchain missing — run one manual deploy to install it" >&2
+    write_deploy_progress 100 "trusted toolchain missing — run one manual deploy to install it" failed false || true
     exit 1
   fi
-  ensure_node_on_path || true
   # Show the top progress bar before the oneshot takes over / unit restarts.
   HB_NOTIFY_ON_FAIL=1
   write_deploy_progress 5 "Detached deploy scheduled" scheduled true || true
   local unit="homebased-self-deploy-$(date +%s%N)"
   local cmd seat_user log_dir
   seat_user="$(homebase_seat_user 2>/dev/null || true)"
-  log_dir="/var/lib/homebased-self-deploy"
+  log_dir="$(homebase_self_deploy_root)"
   if [[ "$(id -u)" -eq 0 ]]; then
     mkdir -p "$log_dir"
     chown root:root "$log_dir"
@@ -2606,7 +2613,7 @@ schedule_detached_deploy() {
     chmod 600 "$log_dir/last-deploy.log"
   fi
   # Carry PATH (incl. seat bun/node) and the seat user. The oneshot has no SUDO_USER.
-  cmd="cd $(printf %q "$ROOT") && export HOMEBASE_DETACHED_DEPLOY=1 HOMEBASE_SEAT_USER=$(printf %q "$seat_user") PATH=$(printf %q "$PATH") && exec ./build.sh --deploy --from-detached"
+  cmd="cd $(printf %q "$ROOT") && export HOMEBASE_SELF_DEPLOY=1 HOMEBASE_DETACHED_DEPLOY=1 PATH=$(printf %q "$PATH") && exec ./build.sh --deploy --from-detached"
   # --no-block: return immediately so Chat/agent isn't killed when homebased restarts.
   if ! run_priv systemd-run \
       --no-block \
@@ -2614,8 +2621,8 @@ schedule_detached_deploy() {
       --property=Type=oneshot \
       --property=TimeoutStartSec=900 \
       --working-directory="$ROOT" \
-      --property=StandardOutput=append:/var/lib/homebased-self-deploy/last-deploy.log \
-      --property=StandardError=append:/var/lib/homebased-self-deploy/last-deploy.log \
+      --property=StandardOutput=append:"$log_dir/last-deploy.log" \
+      --property=StandardError=append:"$log_dir/last-deploy.log" \
       /bin/bash -lc "$cmd"; then
     echo "Error: systemd-run failed to schedule detached deploy" >&2
     write_deploy_progress 100 "Detached deploy failed to schedule" failed false || true
@@ -2657,13 +2664,21 @@ cmd_deploy() {
   HB_NOTIFY_WHAT="Deploy"
   HB_STEP="sudo / setup"
   trap deploy_on_exit EXIT
-  prepare_self_deploy_build_cache || true
-  ensure_bun_on_path || true
-  ensure_node_on_path || true
   write_deploy_progress 10 "Starting deploy" building true || true
   hb_step "Build → install → restart ${SERVICE_NAME}"
   # Elevate before bin so reclaiming root-owned dist/web paths only prompts once.
   ensure_priv_session "install / deploy"
+  if homebase_self_deploy_mode; then
+    prepare_self_deploy_build_cache || true
+    if ! ensure_bun_on_path || ! ensure_node_on_path; then
+      echo "trusted toolchain missing — run one manual deploy to install it" >&2
+      exit 1
+    fi
+  elif [[ "$(id -u)" -eq 0 ]]; then
+    install_trusted_toolchain || echo "    warning: trusted self-deploy toolchain was not installed" >&2
+    ensure_bun_on_path || true
+    ensure_node_on_path || true
+  fi
   write_deploy_progress 18 "Building binary + SPA" building true || true
   HB_STEP="build"
   cmd_bin

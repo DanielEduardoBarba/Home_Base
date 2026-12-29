@@ -68,6 +68,9 @@ export function redactSecrets(text: string): string {
   // Credential shapes that appear as bare tokens, not key=value pairs.
   s = s.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[redacted]");
   s = s.replace(/\bghp_[A-Za-z0-9]{8,}\b/g, "[redacted]");
+  s = s.replace(/\bgithub_pat_[A-Za-z0-9_]{8,}\b/g, "[redacted]");
+  s = s.replace(/"password"\s*:\s*"[^"]*"/gi, '"password":"[redacted]"');
+  s = s.replace(/sudo password for [^\n]*/gi, "sudo password for [redacted]");
   s = s.replace(/\btskey-[A-Za-z0-9_-]+/g, "[redacted]");
   s = s.replace(/(--auth-key(?:=|\s+))\S+/g, "$1[redacted]");
   s = s.replace(/https:\/\/login\.tailscale\.com\/\S+/g, "[redacted]");
