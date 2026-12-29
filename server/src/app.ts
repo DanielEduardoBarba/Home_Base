@@ -3413,6 +3413,8 @@ app.post("/api/projects/:id/expo/submit", async (c) => {
       who: "owner",
       source: "gui",
       mcp: false,
+      ownerGui: true,
+      confirm: true,
     });
     return c.json({ ok: true, job });
   } catch (err) {

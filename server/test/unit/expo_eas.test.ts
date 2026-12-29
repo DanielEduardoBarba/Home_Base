@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -77,6 +88,80 @@ describe("expo credentials and EAS gate", () => {
     const out = redactSecrets(`EXPO_TOKEN=${TOKEN} ${P8}`);
     expect(out).not.toContain(TOKEN);
     expect(out).not.toContain("BEGIN PRIVATE KEY");
+  });
+
+  test("cursor surface cannot submit while the Apple toggle is off", async () => {
+    const projectDir = join(root, "clock-cursor");
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, "eas.json"), "{}\n");
+    upsertProjectFromInput({ id: "clock-cursor", name: "Clock Cursor", path: projectDir });
+    creds.saveExpoAuth({ kind: "token", token: TOKEN });
+    creds.saveAppleAuth({ kind: "asc", keyId: "KEYID12", issuerId: "issuer-id-value", p8: P8 });
+    const cursorTools = tools.buildHomebaseTools("clock-cursor", false, {}, "cursor");
+    const raw = await cursorTools.homebase_expo_submit!.execute({ projectId: "clock-cursor", buildId: "latest" });
+    expect(raw).toContain("MCP submit to Apple is off");
+    expect(raw).not.toContain('"ok": true');
+  });
+
+  test("submit writes the Apple key to a temp file and removes it", async () => {
+    const projectDir = join(root, "clock-key");
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, "eas.json"), "{}\n");
+    upsertProjectFromInput({ id: "clock-key", name: "Clock Key", path: projectDir });
+    creds.saveExpoAuth({ kind: "token", token: TOKEN });
+    creds.saveAppleAuth({ kind: "asc", keyId: "KEYID12", issuerId: "issuer-id-value", p8: P8 });
+    creds.setMcpSubmitAllowed("clock-key", true);
+    const stub = join(root, "eas-stub.sh");
+    const seen = join(root, "asc-seen.txt");
+    writeFileSync(
+      stub,
+      `#!/bin/sh\nstat -c '%a' "$EXPO_ASC_API_KEY_PATH" > ${JSON.stringify(seen)}\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    chmodSync(stub, 0o755);
+    process.env.HOMEBASE_EXPO_EAS_BIN = stub;
+    const job = eas.startExpoSubmit({
+      projectId: "clock-key",
+      buildId: "latest",
+      who: "owner",
+      source: "gui",
+      mcp: false,
+      ownerGui: true,
+      confirm: true,
+    });
+    for (let i = 0; i < 40 && eas.readExpoJob(job.id)?.state === "running"; i++) {
+      await Bun.sleep(50);
+    }
+    expect(readFileSync(seen, "utf8").trim()).toBe("600");
+    expect(existsSync(join(process.env.HOMEBASE_EXPO_DIR!, "asc.p8"))).toBe(false);
+    const leftovers = readdirSync(process.env.HOMEBASE_EXPO_DIR!).filter((name) => name.startsWith("asc-"));
+    expect(leftovers).toEqual([]);
+    delete process.env.HOMEBASE_EXPO_EAS_BIN;
+  });
+
+  test("a symlinked vault key is refused and status is unhealthy", () => {
+    creds.saveExpoAuth({ kind: "token", token: TOKEN });
+    const key = join(process.env.HOMEBASE_EXPO_DIR!, "vault.key");
+    const real = join(process.env.HOMEBASE_EXPO_DIR!, "vault.key.real");
+    writeFileSync(real, readFileSync(key), { mode: 0o600 });
+    const { unlinkSync } = require("node:fs") as typeof import("node:fs");
+    unlinkSync(key);
+    symlinkSync(real, key);
+    const status = creds.expoCredentialStatus();
+    expect(status.healthy).toBe(false);
+    expect(status.slots.expoToken.saved).toBe(false);
+    expect(lstatSync(key).isSymbolicLink()).toBe(true);
+  });
+
+  test("tampered ciphertext reports an error instead of an empty store", () => {
+    creds.saveExpoAuth({ kind: "token", token: TOKEN });
+    const path = join(process.env.HOMEBASE_EXPO_DIR!, "credentials.enc");
+    writeFileSync(path, "{\"v\":1,\"iv\":\"AAAA\",\"tag\":\"AAAA\",\"ct\":\"AAAA\"}\n", { mode: 0o600 });
+    chmodSync(path, 0o600);
+    const status = creds.expoCredentialStatus();
+    expect(status.healthy).toBe(false);
+    expect(status.error || "").toMatch(/unhealthy|authentication|credential/i);
+    expect(() => creds.expoSecretsForRunner("clock")).toThrow();
   });
 
   test("MCP credentials status returns saved yes/no only", async () => {

@@ -6,15 +6,20 @@ import { spawn } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  openSync,
   readFileSync,
+  rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { loadProjects, type Project } from "./config";
 import {
-  ascKeyPath,
   expoCredentialDir,
   expoSecretsForRunner,
   expoBuildAllowed,
@@ -92,7 +97,21 @@ function easCommand(): { bin: string; prefix: string[] } {
   return { bin: "npx", prefix: ["--yes", "eas-cli"] };
 }
 
-function runnerEnv(projectId: string, needApple: boolean): NodeJS.ProcessEnv {
+function writeAscKeyTemp(p8: string): { path: string; dir: string } {
+  const dir = mkdtempSync(join(expoCredentialDir(), "asc-"));
+  chmodSync(dir, 0o700);
+  const path = join(dir, "key.p8");
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try {
+    writeSync(fd, p8);
+  } finally {
+    closeSync(fd);
+  }
+  chmodSync(path, 0o600);
+  return { path, dir };
+}
+
+function runnerEnv(projectId: string, needApple: boolean): { env: NodeJS.ProcessEnv; cleanup: () => void } {
   const secrets = expoSecretsForRunner(projectId);
   const env: NodeJS.ProcessEnv = {
     PATH: "/usr/sbin:/usr/bin:/sbin:/bin",
@@ -111,24 +130,30 @@ function runnerEnv(projectId: string, needApple: boolean): NodeJS.ProcessEnv {
     env.EXPO_PASSWORD = secrets.expoPassword.password;
     markSlotUsed("expoPassword");
   }
-  if (!needApple) return env;
+  if (!needApple) return { env, cleanup: () => undefined };
   if (secrets.mode === "token") {
     if (!secrets.appleAsc) throw new Error("App Store Connect API key is not saved");
-    writeFileSync(ascKeyPath(), secrets.appleAsc.p8, { mode: 0o600 });
-    chmodSync(ascKeyPath(), 0o600);
-    env.EXPO_ASC_API_KEY_PATH = ascKeyPath();
+    const temp = writeAscKeyTemp(secrets.appleAsc.p8);
+    env.EXPO_ASC_API_KEY_PATH = temp.path;
+    const cleanup = () => {
+      try {
+        rmSync(temp.dir, { recursive: true, force: true });
+      } catch {
+        /* best effort */
+      }
+    };
     env.EXPO_ASC_KEY_ID = secrets.appleAsc.keyId;
     env.EXPO_ASC_ISSUER_ID = secrets.appleAsc.issuerId;
     if (secrets.appleAsc.teamId) env.EXPO_APPLE_TEAM_ID = secrets.appleAsc.teamId;
     if (secrets.appleAsc.teamType) env.EXPO_APPLE_TEAM_TYPE = secrets.appleAsc.teamType;
     markSlotUsed("appleAsc");
-  } else {
-    if (!secrets.applePassword) throw new Error("Apple ID credentials are not saved");
-    env.EXPO_APPLE_ID = secrets.applePassword.appleId;
-    env.EXPO_APPLE_APP_SPECIFIC_PASSWORD = secrets.applePassword.appSpecificPassword;
-    markSlotUsed("applePassword");
+    return { env, cleanup };
   }
-  return env;
+  if (!secrets.applePassword) throw new Error("Apple ID credentials are not saved");
+  env.EXPO_APPLE_ID = secrets.applePassword.appleId;
+  env.EXPO_APPLE_APP_SPECIFIC_PASSWORD = secrets.applePassword.appSpecificPassword;
+  markSlotUsed("applePassword");
+  return { env, cleanup: () => undefined };
 }
 
 function appendLog(id: string, chunk: string): void {
@@ -139,14 +164,16 @@ function startJob(job: ExpoJob, project: Project, args: string[], needApple: boo
   writeJob(job);
   writeFileSync(logPath(job.id), "", { mode: 0o600 });
   const cmd = easCommand();
+  const prepared = runnerEnv(project.id, needApple);
   const child = spawn(cmd.bin, [...cmd.prefix, ...args], {
     cwd: project.path,
-    env: runnerEnv(project.id, needApple),
+    env: prepared.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout?.on("data", (buf: Buffer) => appendLog(job.id, buf.toString("utf8")));
   child.stderr?.on("data", (buf: Buffer) => appendLog(job.id, buf.toString("utf8")));
   child.on("error", (err) => {
+    prepared.cleanup();
     appendLog(job.id, `\n${err.message}\n`);
     const current = readJob(job.id) || job;
     current.state = "failed";
@@ -155,6 +182,7 @@ function startJob(job: ExpoJob, project: Project, args: string[], needApple: boo
     writeJob(current);
   });
   child.on("close", (code) => {
+    prepared.cleanup();
     const current = readJob(job.id) || job;
     current.exitCode = code;
     current.finishedAt = Date.now();
@@ -207,8 +235,11 @@ export function startExpoSubmit(opts: {
   who: string;
   source: string;
   mcp: boolean;
+  ownerGui?: boolean;
+  confirm?: boolean;
 }): ExpoJob {
-  if (opts.mcp && !mcpSubmitAllowed(opts.projectId)) {
+  const ownerGui = opts.ownerGui === true && opts.confirm === true && opts.source === "gui";
+  if (!ownerGui && !mcpSubmitAllowed(opts.projectId)) {
     throw new Error("MCP submit to Apple is off for this project");
   }
   const project = findProject(opts.projectId);

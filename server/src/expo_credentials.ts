@@ -6,9 +6,15 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -84,11 +90,40 @@ function ensureDir(): void {
   }
 }
 
+function expectedOwner(): number {
+  if (isRoot()) return 0;
+  if (testMode() && typeof process.getuid === "function") return process.getuid();
+  return 0;
+}
+
+function assertSecureFile(path: string): void {
+  const st = lstatSync(path);
+  if (st.isSymbolicLink() || !st.isFile()) throw new Error("Expo credential file is not a regular file");
+  if ((st.mode & 0o777) !== 0o600) throw new Error("Expo credential file mode is not 0600");
+  if (st.uid !== expectedOwner()) throw new Error("Expo credential file owner is not trusted");
+}
+
+function readSecureFile(path: string): Buffer {
+  assertSecureFile(path);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || (st.mode & 0o777) !== 0o600 || st.uid !== expectedOwner()) {
+      throw new Error("Expo credential file failed the open check");
+    }
+    const buf = Buffer.alloc(st.size);
+    readSync(fd, buf, 0, st.size, 0);
+    return buf;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function vaultKey(): Buffer {
   ensureDir();
   const path = keyPath();
-  if (existsSync(path)) {
-    const buf = readFileSync(path);
+  if (existsSync(path) || (() => { try { lstatSync(path); return true; } catch { return false; } })()) {
+    const buf = readSecureFile(path);
     if (buf.length !== 32) throw new Error("Expo credential key is unreadable");
     return buf;
   }
@@ -133,15 +168,32 @@ function decrypt(blob: string): string | null {
   }
 }
 
+export class ExpoCredentialStoreError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ExpoCredentialStoreError";
+  }
+}
+
 function readStore(): Store {
   const path = storePath();
-  if (!existsSync(path)) return {};
-  const plain = decrypt(readFileSync(path, "utf8"));
-  if (!plain) return {};
+  try {
+    lstatSync(path);
+  } catch {
+    return {};
+  }
+  let blob: string;
+  try {
+    blob = readSecureFile(path).toString("utf8");
+  } catch (err) {
+    throw new ExpoCredentialStoreError(err instanceof Error ? err.message : "Expo credential store is unhealthy");
+  }
+  const plain = decrypt(blob);
+  if (!plain) throw new ExpoCredentialStoreError("Expo credential store failed authentication");
   try {
     return JSON.parse(plain) as Store;
   } catch {
-    return {};
+    throw new ExpoCredentialStoreError("Expo credential store is unreadable");
   }
 }
 
@@ -225,8 +277,27 @@ export function setProjectAuthMode(projectId: string, mode: ExpoAuthMode | "defa
 }
 
 export function expoCredentialStatus() {
-  const store = readStore();
+  let store: Store;
+  try {
+    store = readStore();
+  } catch (err) {
+    return {
+      healthy: false,
+      error: err instanceof Error ? err.message : "Expo credential store is unhealthy",
+      authMode: "token" as const,
+      projectAuth: {},
+      submitAllow: {},
+      buildAllow: {},
+      slots: {
+        expoToken: { saved: false, type: "expoToken", updatedAt: null, lastUsedAt: null },
+        expoPassword: { saved: false, type: "expoPassword", updatedAt: null, lastUsedAt: null },
+        appleAsc: { saved: false, type: "appleAsc", updatedAt: null, lastUsedAt: null },
+        applePassword: { saved: false, type: "applePassword", updatedAt: null, lastUsedAt: null },
+      },
+    };
+  }
   return {
+    healthy: true,
     authMode: globalAuthMode(),
     projectAuth: store.projectAuth || {},
     submitAllow: mcpSubmitAllowMap(),

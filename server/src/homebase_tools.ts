@@ -1841,7 +1841,9 @@ export function buildHomebaseTools(
             buildId: String(args.buildId || "latest"),
             who: surface === "mcp" ? "mcp" : "cursor",
             source: surface === "mcp" ? "mcp" : "cursor",
-            mcp: surface === "mcp",
+            mcp: surface !== "gui",
+            ownerGui: false,
+            confirm: false,
           });
           return json({ ok: true, job });
         } catch (e) {
