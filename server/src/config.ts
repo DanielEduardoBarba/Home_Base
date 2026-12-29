@@ -740,6 +740,15 @@ export function upsertProjectFromInput(input: {
   if (!existsSync(abs) || !statSync(abs).isDirectory()) {
     throw new Error(`path does not exist or is not a directory: ${abs}`);
   }
+  const { pathOverlapsProtectedTree } = require("./protected_paths") as typeof import("./protected_paths");
+  if (pathOverlapsProtectedTree(abs)) {
+    const alreadyRegistered = [...loadProjects().values()].some(
+      (p) => resolve(p.path) === abs,
+    );
+    if (!alreadyRegistered) {
+      throw new Error("project path is inside a protected Home Base tree");
+    }
+  }
   let raw: Record<string, unknown>;
   if (input.preset) {
     raw = { ...loadPreset(input.preset) };

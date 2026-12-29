@@ -5,18 +5,19 @@
 import { ensureRuntimeDirs } from "./config";
 import { bootSecretsVault } from "./secrets_vault";
 import { ensureAskpass, sudoAskpassEnv } from "./sudo";
-import {
-  purgeLegacySelfDeployPassword,
-  reinstallSelfDeployHelperOnBoot,
-  sealGuiSessionSecrets,
-} from "./self_deploy";
+import { purgeLegacySelfDeployPassword } from "./self_deploy";
 
 export function bootControlPlane(): void {
   ensureRuntimeDirs();
   bootSecretsVault();
   purgeLegacySelfDeployPassword();
-  sealGuiSessionSecrets();
-  reinstallSelfDeployHelperOnBoot();
   ensureAskpass();
   Object.assign(process.env, sudoAskpassEnv());
+}
+
+/** Seal and re-verify self-deploy only after ownership repair has finished. */
+export async function sealAfterOwnershipRepair(): Promise<void> {
+  const { sealGuiSessionSecrets, reinstallSelfDeployHelperOnBoot } = await import("./self_deploy");
+  sealGuiSessionSecrets();
+  reinstallSelfDeployHelperOnBoot();
 }

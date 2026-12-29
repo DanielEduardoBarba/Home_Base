@@ -113,6 +113,13 @@ export function assertFsWriteSafe(absPath: string): void {
   }
 }
 
+function assertProjectTreeWritable(project: Project): void {
+  const { pathOverlapsProtectedTree } = require("./protected_paths") as typeof import("./protected_paths");
+  if (pathOverlapsProtectedTree(project.path)) {
+    throw new Error("Permission denied — protected Home Base tree is read-only");
+  }
+}
+
 const SKIP_DIRS = new Set([
   "node_modules",
   ".git",
@@ -290,6 +297,7 @@ export function writeFile(
   if (Buffer.byteLength(content, "utf8") > MAX_WRITE_BYTES) {
     throw new Error("Content too large");
   }
+  assertProjectTreeWritable(project);
   const path = resolvePath(project, rel);
   assertFsWriteSafe(path);
   const existed = existsSync(path);
@@ -361,6 +369,7 @@ export function createEntry(
   rel: string,
   kind: "file" | "dir",
 ): { path: string; type: "file" | "dir"; ok: boolean } {
+  assertProjectTreeWritable(project);
   const abs = resolvePath(project, rel);
   assertFsWriteSafe(abs);
   validEntryName(basename(abs));
@@ -379,6 +388,7 @@ export function renameEntry(
   fromRel: string,
   toRel: string,
 ): { from: string; path: string; ok: boolean } {
+  assertProjectTreeWritable(project);
   const from = resolvePath(project, fromRel);
   const to = resolvePath(project, toRel);
   assertFsSecretSafe(from);
@@ -405,6 +415,7 @@ export function deleteEntry(
   rel: string,
   opts: { recursive?: boolean } = {},
 ): { path: string; type: "file" | "dir"; ok: boolean } {
+  assertProjectTreeWritable(project);
   const abs = resolvePath(project, rel);
   assertFsSecretSafe(abs);
   let st;
@@ -430,6 +441,7 @@ export function uploadFile(
   opts: { overwrite?: boolean } = {},
 ): { path: string; size: number; replaced: boolean; ok: boolean } {
   if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new Error("too_large");
+  assertProjectTreeWritable(project);
   const dir = resolvePath(project, dirRel);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error("not_found");
   const abs = join(dir, validEntryName(name));

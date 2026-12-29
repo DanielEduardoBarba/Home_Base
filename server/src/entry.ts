@@ -256,6 +256,16 @@ try {
 }
 
 try {
+  const { sealAfterOwnershipRepair } = await import("./boot_order");
+  await sealAfterOwnershipRepair();
+} catch (e) {
+  logWarn(
+    `self-deploy seal after ownership repair failed: ${e instanceof Error ? e.message : String(e)}`,
+    "boot",
+  );
+}
+
+try {
   const { startBotRoutineScheduler } = await import("./bot_routines");
   startBotRoutineScheduler();
   logInfo("bot routine scheduler armed", "boot");

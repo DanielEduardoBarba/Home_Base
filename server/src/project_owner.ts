@@ -13,6 +13,7 @@ import {
   type SeatUser,
 } from "./shell_env";
 import { appendTrace } from "./trace";
+import { pathOverlapsProtectedTree } from "./protected_paths";
 
 const SAMPLE_LIMIT = 8;
 const FIND_TIMEOUT_MS = 45_000;
@@ -22,6 +23,7 @@ export type OwnershipHealth = {
   owner: { uid: number; gid: number; name: string; home: string };
   foreignCount: number;
   samples: string[];
+  skipped?: string;
 };
 
 export type OwnershipRepairResult = {
@@ -131,6 +133,20 @@ export function projectOwnershipHealth(
   const root = resolve(String(projectPath || "").trim() || ".");
   const owner = resolveProjectOwner(root);
   const maxSamples = opts.maxSamples ?? SAMPLE_LIMIT;
+  if (pathOverlapsProtectedTree(root)) {
+    return {
+      ok: true,
+      owner: {
+        uid: owner.uid,
+        gid: owner.gid,
+        name: owner.name,
+        home: owner.home,
+      },
+      foreignCount: 0,
+      samples: [],
+      skipped: "protected path",
+    };
+  }
   if (!existsSync(root)) {
     return {
       ok: true,
@@ -178,6 +194,12 @@ export function repairProjectOwnership(
     name: owner.name,
     home: owner.home,
   };
+  if (pathOverlapsProtectedTree(root)) {
+    if (opts.log !== false) {
+      appendTrace("warn", `ownership repair skipped: protected path ${root}`, "ownership");
+    }
+    return { ok: true, repaired: 0, samples: [], owner: ownerPub, skipped: "protected path" };
+  }
   if (!existsSync(root)) {
     return { ok: true, repaired: 0, samples: [], owner: ownerPub, skipped: "missing" };
   }
@@ -240,6 +262,9 @@ export function repairProjectOwnership(
 export function ensureProjectOwnership(projectPath: string): OwnershipRepairResult {
   // Prefer repairing .git first (the Permission denied surface), then the tree.
   const root = resolve(String(projectPath || "").trim() || ".");
+  if (pathOverlapsProtectedTree(root)) {
+    return repairProjectOwnership(root);
+  }
   const owner = resolveProjectOwner(root);
   const gitDir = join(root, ".git");
   if (existsSync(gitDir)) {
@@ -276,6 +301,10 @@ export function ownershipQaAfterGitOp(projectPath: string): {
   gitCommitProbe?: { ok: boolean; stderr: string };
 } {
   const root = resolve(projectPath);
+  if (pathOverlapsProtectedTree(root)) {
+    const health = projectOwnershipHealth(root);
+    return { ok: true, health };
+  }
   // Prefer repairing first so QA reflects the post-fix world when we can.
   repairProjectOwnership(root);
   const health = projectOwnershipHealth(root);

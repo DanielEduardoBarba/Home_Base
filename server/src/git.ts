@@ -551,6 +551,10 @@ export function runGitAction(
     (action.action === "stash" && action.mode !== "list");
 
   if (isWrite) {
+    const { pathOverlapsProtectedTree } = require("./protected_paths") as typeof import("./protected_paths");
+    if (pathOverlapsProtectedTree(cwd)) {
+      return plainError("refusing git writes inside a protected Home Base tree");
+    }
     const mcpBlock = refuseMcpWrite(surface, opts.mcpWriteAllowed === true);
     if (mcpBlock) return mcpBlock;
     const targetBranch =
