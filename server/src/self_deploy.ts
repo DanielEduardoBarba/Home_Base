@@ -297,9 +297,9 @@ export function readSelfDeployLog(maxLines = 200): {
       reason?: string;
     };
     if (typeof parsed.exitCode === "number") exitCode = parsed.exitCode;
-    step = String(parsed.step || "");
-    version = String(parsed.version || "");
-    kind = String(parsed.kind || "");
+    step = redactSecrets(String(parsed.step || ""));
+    version = redactSecrets(String(parsed.version || ""));
+    kind = redactSecrets(String(parsed.kind || ""));
     reason = redactSecrets(String(parsed.reason || ""));
   } catch {
     /* no status file yet */

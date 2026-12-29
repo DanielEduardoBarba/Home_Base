@@ -879,12 +879,13 @@ describe("self-deploy GUI vs MCP HTTP", () => {
   test("status log reader returns redacted self-deploy lines", () => {
     const dir = sd.selfDeployDir();
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "last-deploy.json"), JSON.stringify({ kind: "self-deploy", exitCode: 1, step: "build", version: "1.29.69", reason: "trusted toolchain missing" }));
+    writeFileSync(join(dir, "last-deploy.json"), JSON.stringify({ kind: "self-deploy", exitCode: 1, step: "build password=step-secret", version: "1.29.70 ghp_abcdefghijklmnopqrstuvwxyz", reason: "trusted toolchain missing" }));
     writeFileSync(join(dir, "last-deploy.log"), "starting\npassword=super-secret-value\nghp_abcdefghijklmnopqrstuvwxyz\n");
     const log = sd.readSelfDeployLog(200);
     expect(log.kind).toBe("self-deploy");
     expect(log.exitCode).toBe(1);
-    expect(log.step).toBe("build");
+    expect(log.step).not.toContain("step-secret");
+    expect(log.version).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz");
     expect(log.lines.join("\n")).not.toContain("super-secret-value");
     expect(log.lines.join("\n")).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz");
   });

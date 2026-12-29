@@ -2025,9 +2025,25 @@ record_self_deploy_status() {
   fi
   local version
   version="$(cat "$ROOT/VERSION" 2>/dev/null || echo "?")"
-  printf '{"kind":"%s","exitCode":%s,"step":"%s","version":"%s","at":"%s"}\n' \
-    "$kind" "$rc" "${HB_STEP:-}" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    >"$file" || true
+  /usr/bin/python3 - "$file" "$kind" "$rc" "${HB_STEP:-}" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY' || true
+import json, re, sys
+path, kind, rc, step, version, at = sys.argv[1:7]
+def scrub(value):
+    text = str(value)
+    text = re.sub(r'(?i)(password|passwd|token|secret)\s*[=:]\s*\S+', '[redacted]', text)
+    text = re.sub(r'\b(?:ghp_|github_pat_)[A-Za-z0-9_]+', '[redacted]', text)
+    return text
+payload = {
+    "kind": scrub(kind),
+    "exitCode": int(rc),
+    "step": scrub(step),
+    "version": scrub(version),
+    "at": scrub(at),
+}
+with open(path, "w", encoding="utf8") as fh:
+    json.dump(payload, fh)
+    fh.write("\n")
+PY
   chown root:root "$file" 2>/dev/null || true
   chmod 600 "$file" 2>/dev/null || true
 }
@@ -2601,8 +2617,7 @@ schedule_detached_deploy() {
   HB_NOTIFY_ON_FAIL=1
   write_deploy_progress 5 "Detached deploy scheduled" scheduled true || true
   local unit="homebased-self-deploy-$(date +%s%N)"
-  local cmd seat_user log_dir
-  seat_user="$(homebase_seat_user 2>/dev/null || true)"
+  local cmd log_dir
   log_dir="$(homebase_self_deploy_root)"
   if [[ "$(id -u)" -eq 0 ]]; then
     mkdir -p "$log_dir"
@@ -2612,7 +2627,7 @@ schedule_detached_deploy() {
     chown root:root "$log_dir/last-deploy.log"
     chmod 600 "$log_dir/last-deploy.log"
   fi
-  # Carry PATH (incl. seat bun/node) and the seat user. The oneshot has no SUDO_USER.
+  # The oneshot gets only the trusted toolchain PATH. No seat home is prepended.
   cmd="cd $(printf %q "$ROOT") && export HOMEBASE_SELF_DEPLOY=1 HOMEBASE_DETACHED_DEPLOY=1 PATH=$(printf %q "$PATH") && exec ./build.sh --deploy --from-detached"
   # --no-block: return immediately so Chat/agent isn't killed when homebased restarts.
   if ! run_priv systemd-run \
@@ -2675,7 +2690,11 @@ cmd_deploy() {
       exit 1
     fi
   elif [[ "$(id -u)" -eq 0 ]]; then
-    install_trusted_toolchain || echo "    warning: trusted self-deploy toolchain was not installed" >&2
+    if ! install_trusted_toolchain; then
+      echo "Error: trusted self-deploy toolchain install failed" >&2
+      HB_STEP="trusted toolchain"
+      exit 1
+    fi
     ensure_bun_on_path || true
     ensure_node_on_path || true
   fi
