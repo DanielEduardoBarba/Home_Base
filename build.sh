@@ -2030,8 +2030,18 @@ import json, re, sys
 path, kind, rc, step, version, at = sys.argv[1:7]
 def scrub(value):
     text = str(value)
-    text = re.sub(r'(?i)(password|passwd|token|secret)\s*[=:]\s*\S+', '[redacted]', text)
-    text = re.sub(r'\b(?:ghp_|github_pat_)[A-Za-z0-9_]+', '[redacted]', text)
+    text = re.sub(r'([a-z][a-z0-9+.-]*://)[^/\s@]+@', r'\1[redacted]@', text, flags=re.I)
+    text = re.sub(r'-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----', '[redacted]', text)
+    text = re.sub(r'\bBearer\s+\S+', '[redacted]', text, flags=re.I)
+    text = re.sub(r'hb_mcp_[A-Za-z0-9_\-]+', '[redacted]', text)
+    text = re.sub(r'eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+', '[redacted]', text)
+    text = re.sub(r'(?:password|passwd|pwd|secret|api[_-]?key|private[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|callback[_-]?auth|authorization|token)\s*[=:]\s*(?:Bearer\s+)?\S+', '[redacted]', text, flags=re.I)
+    text = re.sub(r'\bsk-[A-Za-z0-9_-]{8,}\b', '[redacted]', text)
+    text = re.sub(r'\bghp_[A-Za-z0-9]{8,}\b', '[redacted]', text)
+    text = re.sub(r'\bgithub_pat_[A-Za-z0-9_]{8,}\b', '[redacted]', text)
+    text = re.sub(r'"password"\s*:\s*"[^"]*"', '"password":"[redacted]"', text, flags=re.I)
+    text = re.sub(r'sudo password for [^\n]*', 'sudo password for [redacted]', text, flags=re.I)
+    text = re.sub(r'\btskey-[A-Za-z0-9_-]+', '[redacted]', text)
     return text
 payload = {
     "kind": scrub(kind),
@@ -2695,8 +2705,11 @@ cmd_deploy() {
       HB_STEP="trusted toolchain"
       exit 1
     fi
-    ensure_bun_on_path || true
-    ensure_node_on_path || true
+    if ! activate_trusted_toolchain; then
+      echo "Error: trusted self-deploy toolchain failed verification" >&2
+      HB_STEP="trusted toolchain"
+      exit 1
+    fi
   fi
   write_deploy_progress 18 "Building binary + SPA" building true || true
   HB_STEP="build"

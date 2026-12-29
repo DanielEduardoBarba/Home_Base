@@ -1,10 +1,14 @@
 # Trusted toolchain for passwordless self-deploy.
-# Manual password-backed deploys may still use the seat bun/node.
-# Self-deploy runs only the pinned, root-owned toolchain.
+# Manual password-backed deploys install and then use the pinned toolchain.
+# Self-deploy runs only that root-owned toolchain.
+# Host tools required at install: /usr/bin/tar, gzip (/bin/gzip or /usr/bin/gzip),
+# /usr/bin/curl, /usr/bin/sha256sum, and /usr/bin/unzip or /usr/bin/python3.
+# xz is not required. Node archives are official .tar.gz builds.
 # shellcheck shell=bash
 
 HOMEBASE_SECURE_PATH="/usr/sbin:/usr/bin:/sbin:/bin"
 HB_TOOLCHAIN_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HB_TOOLCHAIN_VERIFY_DIR=""
 
 homebase_self_deploy_test_mode() {
   [[ "${HOMEBASE_SELF_DEPLOY_TEST:-}" == "1" ]]
@@ -88,14 +92,12 @@ homebase_system_bindirs() {
   printf '%s\n' /usr/local/bin /usr/bin
 }
 
-# Regular file or real directory. The named path itself must not be a symlink.
 homebase_regular_or_dir() {
   local path="$1"
   [[ -e "$path" && ! -L "$path" ]] || return 1
   [[ -f "$path" || -d "$path" ]]
 }
 
-# Every component of the real path must be root-owned and not group/world-writable.
 homebase_root_trusted_path() {
   local input="$1" real part cur=""
   [[ "$input" == /* ]] || return 1
@@ -124,6 +126,10 @@ homebase_root_trusted_path() {
 }
 
 homebase_toolchain_dir() {
+  if [[ -n "${HB_TOOLCHAIN_VERIFY_DIR:-}" ]]; then
+    printf '%s\n' "$HB_TOOLCHAIN_VERIFY_DIR"
+    return 0
+  fi
   printf '%s\n' "$(homebase_self_deploy_root)/toolchain"
 }
 
@@ -142,11 +148,30 @@ homebase_lock_get() {
   /usr/bin/awk -F= -v key="$key" '$1 == key { print $2; exit }' "$file"
 }
 
+homebase_machine() {
+  if homebase_self_deploy_test_mode && [[ -n "${HB_TOOLCHAIN_ARCH:-}" ]]; then
+    printf '%s\n' "$HB_TOOLCHAIN_ARCH"
+    return 0
+  fi
+  /usr/bin/uname -m
+}
+
 homebase_arch_key() {
-  case "$(/usr/bin/uname -m)" in
+  case "$(homebase_machine)" in
     x86_64) printf '%s\n' X86_64 ;;
     aarch64|arm64) printf '%s\n' AARCH64 ;;
     *) return 1 ;;
+  esac
+}
+
+homebase_toolchain_assets() {
+  local arch bun_ver node_ver
+  arch="$(homebase_arch_key)" || return 1
+  bun_ver="$(homebase_lock_get BUN_VERSION)"
+  node_ver="$(homebase_lock_get NODE_VERSION)"
+  case "$arch" in
+    X86_64) printf 'bun-linux-x64.zip node-v%s-linux-x64.tar.gz\n' "$node_ver" ;;
+    AARCH64) printf 'bun-linux-aarch64.zip node-v%s-linux-arm64.tar.gz\n' "$node_ver" ;;
   esac
 }
 
@@ -169,38 +194,77 @@ homebase_sha256() {
   /usr/bin/sha256sum "$1" | /usr/bin/awk '{print $1}'
 }
 
-# Node tree: real dirs, root-owned, not group/world-writable.
-# Internal symlinks are allowed only when the target stays inside the tree.
+homebase_gzip_bin() {
+  if [[ -x /bin/gzip ]]; then
+    printf '%s\n' /bin/gzip
+  elif [[ -x /usr/bin/gzip ]]; then
+    printf '%s\n' /usr/bin/gzip
+  else
+    return 1
+  fi
+}
+
+homebase_require_install_tools() {
+  local missing=0 gzip_bin
+  for tool in /usr/bin/tar /usr/bin/curl /usr/bin/sha256sum /usr/bin/find /usr/bin/awk /bin/chmod /bin/chown /bin/mkdir /bin/mv /bin/rm; do
+    if [[ ! -x "$tool" ]]; then
+      echo "Error: required tool missing: $tool" >&2
+      missing=1
+    fi
+  done
+  gzip_bin="$(homebase_gzip_bin || true)"
+  if [[ -z "$gzip_bin" ]]; then
+    echo "Error: required tool missing: gzip (/bin/gzip or /usr/bin/gzip)" >&2
+    missing=1
+  fi
+  if [[ ! -x /usr/bin/unzip && ! -x /usr/bin/python3 ]]; then
+    echo "Error: required tool missing: /usr/bin/unzip or /usr/bin/python3" >&2
+    missing=1
+  fi
+  [[ "$missing" -eq 0 ]]
+}
+
+# One find pass for owner/mode, plus symlink targets that must stay inside the tree.
 homebase_root_trusted_tree() {
-  local root="$1" real entry target uid perm
+  local root="$1" real line uid perm kind target
   [[ -d "$root" && ! -L "$root" ]] || return 1
   homebase_root_trusted_path "$root" || return 1
   real="$(/usr/bin/realpath -e "$root")"
-  while IFS= read -r -d '' entry; do
-    uid="$(/usr/bin/stat -c '%u' "$entry" 2>/dev/null || echo "")"
+  while IFS= read -r line; do
+    uid="${line%% *}"
+    line="${line#* }"
+    perm="${line%% *}"
+    line="${line#* }"
+    kind="${line%% *}"
     [[ "$uid" == "0" ]] || return 1
-    if [[ -L "$entry" ]]; then
-      target="$(/usr/bin/realpath -e "$entry" 2>/dev/null || true)"
-      [[ -n "$target" ]] || return 1
-      case "$target" in
-        "$real"|"$real"/*) ;;
-        *) return 1 ;;
-      esac
-      continue
+    if [[ "$kind" == "l" ]]; then
+      target="$(/usr/bin/realpath -e "${line#* }" 2>/dev/null || true)"
+      # %p is the path; re-parse below if needed
+      :
     fi
-    perm="$(/usr/bin/stat -c '%a' "$entry" 2>/dev/null || echo "")"
-    [[ -n "$perm" ]] || return 1
-    if (( (8#$perm & 8#022) != 0 )); then
-      return 1
+    if [[ "$kind" != "l" ]]; then
+      if (( (8#$perm & 8#022) != 0 )); then
+        return 1
+      fi
     fi
-  done < <(/usr/bin/find "$root" -print0)
+  done < <(/usr/bin/find "$root" -printf '%U %m %y %p\n')
+  while IFS= read -r -d '' target; do
+    local resolved
+    resolved="$(/usr/bin/realpath -e "$target" 2>/dev/null || true)"
+    [[ -n "$resolved" ]] || return 1
+    case "$resolved" in
+      "$real"|"$real"/*) ;;
+      *) return 1 ;;
+    esac
+  done < <(/usr/bin/find "$root" -type l -print0)
 }
 
-homebase_tree_hash() {
+# Sorted path + mode + uid + content hash. Recorded at install, recomputed at verify.
+homebase_tree_manifest() {
   local root="$1"
   (
     cd "$root" || exit 1
-    /usr/bin/find . -printf '%y %p %l\n' | /usr/bin/sort
+    /usr/bin/find . -printf '%P %m %u %y\n' | /usr/bin/sort
     /usr/bin/find . -type f -print0 | /usr/bin/sort -z | /usr/bin/xargs -0 /usr/bin/sha256sum
   ) | /usr/bin/sha256sum | /usr/bin/awk '{print $1}'
 }
@@ -210,6 +274,11 @@ homebase_node_root() {
   dir="$(homebase_toolchain_dir)"
   version="$(homebase_lock_get NODE_VERSION)" || return 1
   printf '%s\n' "$dir/node-${version}"
+}
+
+homebase_verify_fail() {
+  echo "trusted toolchain missing — run one manual deploy to install it" >&2
+  return 1
 }
 
 verify_trusted_toolchain() {
@@ -222,54 +291,26 @@ verify_trusted_toolchain() {
   node="$dir/node"
   npm="$dir/npm"
   npx="$dir/npx"
-  node_root="$(homebase_node_root)" || {
-    PATH="$saved_path"
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    return 1
-  }
-  if [[ ! -f "$bun" || -L "$bun" || ! -x "$bun" ]]; then
-    PATH="$saved_path"
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    return 1
-  fi
-  if ! homebase_root_trusted_path "$bun"; then
-    PATH="$saved_path"
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    return 1
-  fi
+  node_root="$(homebase_node_root)" || { PATH="$saved_path"; homebase_verify_fail; return 1; }
+  local bin
+  for bin in "$bun" "$node" "$npm" "$npx"; do
+    if [[ ! -f "$bin" || -L "$bin" || ! -x "$bin" ]] || ! homebase_root_trusted_path "$bin"; then
+      PATH="$saved_path"
+      homebase_verify_fail
+      return 1
+    fi
+  done
   got="$(homebase_sha256 "$bun")"
-  if [[ "$got" != "$(homebase_recorded_hash "$dir/bun.sha256")" ]]; then
-    PATH="$saved_path"
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    return 1
-  fi
-  if [[ ! -f "$node" || -L "$node" || ! -x "$node" || ! -f "$npm" || -L "$npm" || ! -f "$npx" || -L "$npx" ]]; then
-    PATH="$saved_path"
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    return 1
-  fi
-  if ! homebase_root_trusted_path "$node" || ! homebase_root_trusted_path "$npm" || ! homebase_root_trusted_path "$npx"; then
-    PATH="$saved_path"
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    return 1
-  fi
-  if ! homebase_root_trusted_tree "$node_root"; then
-    PATH="$saved_path"
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    return 1
-  fi
+  [[ "$got" == "$(homebase_recorded_hash "$dir/bun.sha256")" ]] || { PATH="$saved_path"; homebase_verify_fail; return 1; }
   got="$(homebase_sha256 "$node")"
-  if [[ "$got" != "$(homebase_recorded_hash "$dir/node.sha256")" ]]; then
-    PATH="$saved_path"
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    return 1
-  fi
-  got="$(homebase_tree_hash "$node_root")"
-  if [[ "$got" != "$(homebase_recorded_hash "$dir/node.tree.sha256")" ]]; then
-    PATH="$saved_path"
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    return 1
-  fi
+  [[ "$got" == "$(homebase_recorded_hash "$dir/node.sha256")" ]] || { PATH="$saved_path"; homebase_verify_fail; return 1; }
+  got="$(homebase_sha256 "$npm")"
+  [[ "$got" == "$(homebase_recorded_hash "$dir/npm.sha256")" ]] || { PATH="$saved_path"; homebase_verify_fail; return 1; }
+  got="$(homebase_sha256 "$npx")"
+  [[ "$got" == "$(homebase_recorded_hash "$dir/npx.sha256")" ]] || { PATH="$saved_path"; homebase_verify_fail; return 1; }
+  homebase_root_trusted_tree "$node_root" || { PATH="$saved_path"; homebase_verify_fail; return 1; }
+  got="$(homebase_tree_manifest "$node_root")"
+  [[ "$got" == "$(homebase_recorded_hash "$dir/node.tree.sha256")" ]] || { PATH="$saved_path"; homebase_verify_fail; return 1; }
   PATH="$saved_path"
   return 0
 }
@@ -302,21 +343,49 @@ homebase_write_hash() {
   /bin/chmod 644 "$dest"
 }
 
-# Download pinned bun and Node, verify the repo pin, cross-check SHASUMS,
-# and install both root-owned. Never executes a seat or existing bun/node.
+homebase_extract_zip() {
+  local zip="$1" dest="$2"
+  if [[ -x /usr/bin/unzip ]]; then
+    /usr/bin/unzip -qo "$zip" -d "$dest"
+    return $?
+  fi
+  /usr/bin/python3 - "$zip" "$dest" <<'PY'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+PY
+}
+
+homebase_write_wrapper() {
+  local dest="$1" body="$2"
+  /bin/cat >"$dest" <<EOF
+#!/bin/sh
+unset NODE_OPTIONS NODE_PATH
+for _hb_npm in \$(/usr/bin/env | /usr/bin/awk -F= '/^npm_config_/ { print \$1 }'); do
+  unset "\$_hb_npm"
+done
+$body
+EOF
+  /bin/chown root:root "$dest"
+  /bin/chmod 755 "$dest"
+}
+
+# Download pinned bun and Node into a staging dir, verify, then swap.
+# A failure leaves the previous toolchain in place.
 install_trusted_toolchain() {
   [[ "$(/usr/bin/id -u)" -eq 0 ]] || return 1
   local saved_path="$PATH"
   PATH="$HOMEBASE_SECURE_PATH"
   export PATH
-  local dir arch bun_ver node_ver bun_asset node_asset bun_pin node_pin
-  local bun_url node_url bun_sums_url node_sums_url
-  local work bun_zip node_tar bun_sums node_sums got cross
-  dir="$(homebase_toolchain_dir)"
-  /bin/mkdir -p "$dir"
-  /bin/chown root:root "$(homebase_self_deploy_root)" "$dir"
-  /bin/chmod 700 "$(homebase_self_deploy_root)"
-  /bin/chmod 755 "$dir"
+  homebase_require_install_tools || { PATH="$saved_path"; return 1; }
+
+  local root dir staging arch bun_ver node_ver bun_asset node_asset bun_pin node_pin
+  local bun_url node_url bun_sums_url node_sums_url assets
+  local work bun_zip node_tar bun_sums node_sums got cross gzip_bin
+  root="$(homebase_self_deploy_root)"
+  dir="$root/toolchain"
+  /bin/mkdir -p "$root"
+  /bin/chown root:root "$root"
+  /bin/chmod 700 "$root"
 
   arch="$(homebase_arch_key)" || { echo "Error: unsupported arch for trusted toolchain" >&2; PATH="$saved_path"; return 1; }
   bun_ver="$(homebase_lock_get BUN_VERSION)"
@@ -333,21 +402,29 @@ install_trusted_toolchain() {
     PATH="$saved_path"
     return 1
   }
-
-  case "$arch" in
-    X86_64) bun_asset="bun-linux-x64.zip"; node_asset="node-v${node_ver}-linux-x64.tar.xz" ;;
-    AARCH64) bun_asset="bun-linux-aarch64.zip"; node_asset="node-v${node_ver}-linux-arm64.tar.xz" ;;
-  esac
+  assets="$(homebase_toolchain_assets)"
+  bun_asset="${assets%% *}"
+  node_asset="${assets##* }"
   bun_url="https://github.com/oven-sh/bun/releases/download/bun-v${bun_ver}/${bun_asset}"
   bun_sums_url="https://github.com/oven-sh/bun/releases/download/bun-v${bun_ver}/SHASUMS256.txt"
   node_url="https://nodejs.org/dist/v${node_ver}/${node_asset}"
   node_sums_url="https://nodejs.org/dist/v${node_ver}/SHASUMS256.txt"
 
-  work="$(/bin/mktemp -d)"
+  staging="$(/bin/mktemp -d "$root/toolchain.staging.XXXXXX")"
+  /bin/chown root:root "$staging"
+  /bin/chmod 755 "$staging"
+  work="$staging/work"
+  /bin/mkdir -p "$work"
   bun_zip="$work/$bun_asset"
   node_tar="$work/$node_asset"
   bun_sums="$work/bun-SHASUMS256.txt"
   node_sums="$work/node-SHASUMS256.txt"
+
+  homebase_install_fail() {
+    /bin/rm -rf "$staging"
+    PATH="$saved_path"
+    return 1
+  }
 
   if homebase_self_deploy_test_mode && [[ -n "${HB_TOOLCHAIN_BUN_ZIP:-}" && -n "${HB_TOOLCHAIN_NODE_TAR:-}" ]]; then
     /bin/cp "$HB_TOOLCHAIN_BUN_ZIP" "$bun_zip"
@@ -355,89 +432,107 @@ install_trusted_toolchain() {
     /bin/cp "${HB_TOOLCHAIN_BUN_SHASUMS:?}" "$bun_sums"
     /bin/cp "${HB_TOOLCHAIN_NODE_SHASUMS:?}" "$node_sums"
   else
-    homebase_fetch "$bun_url" "$bun_zip" || { echo "Error: bun download failed" >&2; /bin/rm -rf "$work"; PATH="$saved_path"; return 1; }
-    homebase_fetch "$bun_sums_url" "$bun_sums" || { echo "Error: bun SHASUMS download failed" >&2; /bin/rm -rf "$work"; PATH="$saved_path"; return 1; }
-    homebase_fetch "$node_url" "$node_tar" || { echo "Error: node download failed" >&2; /bin/rm -rf "$work"; PATH="$saved_path"; return 1; }
-    homebase_fetch "$node_sums_url" "$node_sums" || { echo "Error: node SHASUMS download failed" >&2; /bin/rm -rf "$work"; PATH="$saved_path"; return 1; }
+    homebase_fetch "$bun_url" "$bun_zip" || { echo "Error: bun download failed" >&2; homebase_install_fail; return 1; }
+    homebase_fetch "$bun_sums_url" "$bun_sums" || { echo "Error: bun SHASUMS download failed" >&2; homebase_install_fail; return 1; }
+    homebase_fetch "$node_url" "$node_tar" || { echo "Error: node download failed" >&2; homebase_install_fail; return 1; }
+    homebase_fetch "$node_sums_url" "$node_sums" || { echo "Error: node SHASUMS download failed" >&2; homebase_install_fail; return 1; }
   fi
 
   got="$(homebase_sha256 "$bun_zip")"
   if [[ "$got" != "$bun_pin" ]]; then
     echo "Error: bun download does not match the pinned SHA-256" >&2
-    /bin/rm -rf "$work"
-    PATH="$saved_path"
+    homebase_install_fail
     return 1
   fi
   cross="$(homebase_shasum_for "$bun_sums" "$bun_asset")"
-  if [[ -n "$cross" && "$cross" != "$bun_pin" ]]; then
+  if [[ -z "$cross" ]]; then
+    echo "Error: bun SHASUMS is missing $bun_asset" >&2
+    homebase_install_fail
+    return 1
+  fi
+  if [[ "$cross" != "$bun_pin" ]]; then
     echo "Error: bun SHASUMS does not match the pinned SHA-256" >&2
-    /bin/rm -rf "$work"
-    PATH="$saved_path"
+    homebase_install_fail
     return 1
   fi
   got="$(homebase_sha256 "$node_tar")"
   if [[ "$got" != "$node_pin" ]]; then
     echo "Error: node download does not match the pinned SHA-256" >&2
-    /bin/rm -rf "$work"
-    PATH="$saved_path"
+    homebase_install_fail
     return 1
   fi
   cross="$(homebase_shasum_for "$node_sums" "$node_asset")"
-  if [[ -n "$cross" && "$cross" != "$node_pin" ]]; then
+  if [[ -z "$cross" ]]; then
+    echo "Error: node SHASUMS is missing $node_asset" >&2
+    homebase_install_fail
+    return 1
+  fi
+  if [[ "$cross" != "$node_pin" ]]; then
     echo "Error: node SHASUMS does not match the pinned SHA-256" >&2
-    /bin/rm -rf "$work"
-    PATH="$saved_path"
+    homebase_install_fail
     return 1
   fi
 
-  /bin/rm -rf "$work/bun-extract" "$dir/node-${node_ver}"
   /bin/mkdir -p "$work/bun-extract"
-  /usr/bin/unzip -qo "$bun_zip" -d "$work/bun-extract"
+  homebase_extract_zip "$bun_zip" "$work/bun-extract" || { echo "Error: bun zip extract failed" >&2; homebase_install_fail; return 1; }
   local extracted
   extracted="$(/usr/bin/find "$work/bun-extract" -type f -name bun | /usr/bin/head -n1)"
   [[ -n "$extracted" && -f "$extracted" && ! -L "$extracted" ]] || {
     echo "Error: bun zip did not contain a regular bun binary" >&2
-    /bin/rm -rf "$work"
-    PATH="$saved_path"
+    homebase_install_fail
     return 1
   }
-  /usr/bin/install -o root -g root -m 0755 "$extracted" "$dir/bun"
-  homebase_write_hash "$dir/bun.sha256" "$(homebase_sha256 "$dir/bun")"
+  /usr/bin/install -o root -g root -m 0755 "$extracted" "$staging/bun"
 
-  /bin/mkdir -p "$dir"
-  /usr/bin/tar -xJf "$node_tar" -C "$work"
+  gzip_bin="$(homebase_gzip_bin)"
+  /usr/bin/tar -xzf "$node_tar" -C "$work" || { echo "Error: node tar extract failed" >&2; homebase_install_fail; return 1; }
   local unpacked
   unpacked="$(/usr/bin/find "$work" -mindepth 1 -maxdepth 1 -type d -name 'node-v*' | /usr/bin/head -n1)"
   [[ -n "$unpacked" && -d "$unpacked" && ! -L "$unpacked" ]] || {
     echo "Error: node tarball did not contain a node directory" >&2
-    /bin/rm -rf "$work"
-    PATH="$saved_path"
+    homebase_install_fail
     return 1
   }
-  /bin/mv "$unpacked" "$dir/node-${node_ver}"
-  /bin/chown -R root:root "$dir/node-${node_ver}"
-  /bin/chmod -R go-w "$dir/node-${node_ver}"
-  [[ -f "$dir/node-${node_ver}/bin/node" && ! -L "$dir/node-${node_ver}/bin/node" ]] || {
+  /bin/mv "$unpacked" "$staging/node-${node_ver}"
+  /bin/chown -R root:root "$staging/node-${node_ver}"
+  /bin/chmod -R go-w "$staging/node-${node_ver}"
+  [[ -f "$staging/node-${node_ver}/bin/node" && ! -L "$staging/node-${node_ver}/bin/node" ]] || {
     echo "Error: node tree is missing a regular node binary" >&2
-    /bin/rm -rf "$work"
-    PATH="$saved_path"
+    homebase_install_fail
     return 1
   }
-  /usr/bin/install -o root -g root -m 0755 "$dir/node-${node_ver}/bin/node" "$dir/node"
-  # npm/npx in the official tree are symlinks to JS. Expose regular wrappers.
-  /bin/cat >"$dir/npm" <<EOF
-#!/bin/sh
-exec "$dir/node" "$dir/node-${node_ver}/lib/node_modules/npm/bin/npm-cli.js" "\$@"
-EOF
-  /bin/cat >"$dir/npx" <<EOF
-#!/bin/sh
-exec "$dir/node" "$dir/node-${node_ver}/lib/node_modules/npm/bin/npx-cli.js" "\$@"
-EOF
-  /bin/chown root:root "$dir/npm" "$dir/npx"
-  /bin/chmod 755 "$dir/npm" "$dir/npx"
-  homebase_write_hash "$dir/node.sha256" "$(homebase_sha256 "$dir/node")"
-  homebase_write_hash "$dir/node.tree.sha256" "$(homebase_tree_hash "$dir/node-${node_ver}")"
+
+  homebase_write_wrapper "$staging/node" "here=\"\$(CDPATH= cd -- \"\$(dirname \"\$0\")\" && pwd)\"
+exec /usr/bin/env -i PATH=\"\$here:$HOMEBASE_SECURE_PATH\" HOME=\"\${HOME:-/root}\" \"\$here/node-${node_ver}/bin/node\" \"\$@\""
+  homebase_write_wrapper "$staging/npm" "here=\"\$(CDPATH= cd -- \"\$(dirname \"\$0\")\" && pwd)\"
+exec /usr/bin/env -i PATH=\"\$here:$HOMEBASE_SECURE_PATH\" HOME=\"\${HOME:-/root}\" \"\$here/node-${node_ver}/bin/node\" \"\$here/node-${node_ver}/lib/node_modules/npm/bin/npm-cli.js\" \"\$@\""
+  homebase_write_wrapper "$staging/npx" "here=\"\$(CDPATH= cd -- \"\$(dirname \"\$0\")\" && pwd)\"
+exec /usr/bin/env -i PATH=\"\$here:$HOMEBASE_SECURE_PATH\" HOME=\"\${HOME:-/root}\" \"\$here/node-${node_ver}/bin/node\" \"\$here/node-${node_ver}/lib/node_modules/npm/bin/npx-cli.js\" \"\$@\""
+
   /bin/rm -rf "$work"
+  homebase_write_hash "$staging/bun.sha256" "$(homebase_sha256 "$staging/bun")"
+  homebase_write_hash "$staging/node.sha256" "$(homebase_sha256 "$staging/node")"
+  homebase_write_hash "$staging/npm.sha256" "$(homebase_sha256 "$staging/npm")"
+  homebase_write_hash "$staging/npx.sha256" "$(homebase_sha256 "$staging/npx")"
+  homebase_write_hash "$staging/node.tree.sha256" "$(homebase_tree_manifest "$staging/node-${node_ver}")"
+
+  HB_TOOLCHAIN_VERIFY_DIR="$staging" verify_trusted_toolchain || {
+    echo "Error: staged toolchain failed verification" >&2
+    homebase_install_fail
+    return 1
+  }
+
+  local prev="$root/toolchain.prev"
+  /bin/rm -rf "$prev"
+  if [[ -d "$dir" && ! -L "$dir" ]]; then
+    /bin/mv "$dir" "$prev" || { homebase_install_fail; return 1; }
+  fi
+  if ! /bin/mv "$staging" "$dir"; then
+    [[ -d "$prev" ]] && /bin/mv "$prev" "$dir"
+    homebase_install_fail
+    return 1
+  fi
+  /bin/rm -rf "$prev"
   PATH="$saved_path"
   verify_trusted_toolchain
 }
