@@ -2619,8 +2619,8 @@ schedule_detached_deploy() {
   ensure_priv_session "homebased detached deploy"
   prepare_self_deploy_build_cache || true
   if ! ensure_bun_on_path || ! ensure_node_on_path; then
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    write_deploy_progress 100 "trusted toolchain missing — run one manual deploy to install it" failed false || true
+    echo "trusted toolchain missing — a normal ./build.sh --deploy will install it" >&2
+    write_deploy_progress 100 "trusted toolchain missing — a normal ./build.sh --deploy will install it" failed false || true
     exit 1
   fi
   # Show the top progress bar before the oneshot takes over / unit restarts.
@@ -2696,11 +2696,12 @@ cmd_deploy() {
   if homebase_self_deploy_mode; then
     prepare_self_deploy_build_cache || true
     if ! ensure_bun_on_path || ! ensure_node_on_path; then
-      echo "trusted toolchain missing — run one manual deploy to install it" >&2
+      echo "trusted toolchain missing — a normal ./build.sh --deploy will install it" >&2
       exit 1
     fi
-  elif [[ "$(id -u)" -eq 0 ]]; then
-    if ! install_trusted_toolchain; then
+  else
+    # Manual deploy, including a normal user who authenticated sudo.
+    if ! install_trusted_toolchain_for_manual_deploy; then
       echo "Error: trusted self-deploy toolchain install failed" >&2
       HB_STEP="trusted toolchain"
       exit 1

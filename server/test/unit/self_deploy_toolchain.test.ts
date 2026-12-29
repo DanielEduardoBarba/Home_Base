@@ -280,6 +280,35 @@ describe("self-deploy toolchain resolution", () => {
     expect(ran.stderr).toContain("trusted toolchain missing");
   });
 
+  test("non-root manual deploy elevates the toolchain install through sudo", () => {
+    expect(typeof process.getuid === "function" && process.getuid() !== 0).toBe(true);
+    const bin = mkdtempSync(join(tmpdir(), "hb-sudo-"));
+    roots.push(bin);
+    const log = join(bin, "sudo.log");
+    writeFileSync(
+      join(bin, "sudo"),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    chmodSync(join(bin, "sudo"), 0o755);
+    const ran = bash(`source "$1" && install_trusted_toolchain_for_manual_deploy`, {
+      PATH: `${bin}:/usr/sbin:/usr/bin:/sbin:/bin`,
+    });
+    expect(ran.status).toBe(0);
+    const recorded = readFileSync(log, "utf8");
+    expect(recorded).toContain("install_trusted_toolchain");
+    expect(recorded).toContain("verify_trusted_toolchain");
+    expect(recorded).toContain("-n");
+  });
+
+  test("self-deploy mode refuses to install the toolchain", () => {
+    const ran = bash(`source "$1" && install_trusted_toolchain_for_manual_deploy`, {
+      HOMEBASE_SELF_DEPLOY: "1",
+    });
+    expect(ran.status).not.toBe(0);
+    expect(ran.stderr).toContain("self-deploy does not install");
+  });
+
   test("cache dir is root-owned in self-deploy mode", () => {
     const root = rootDir("cache");
     const cmd = `source ${JSON.stringify(script)} && prepare_self_deploy_build_cache && stat -c '%u %a' ${JSON.stringify(join(root, "cache"))}`;

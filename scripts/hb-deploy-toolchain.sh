@@ -277,7 +277,7 @@ homebase_node_root() {
 }
 
 homebase_verify_fail() {
-  echo "trusted toolchain missing — run one manual deploy to install it" >&2
+  echo "trusted toolchain missing — a normal ./build.sh --deploy will install it" >&2
   return 1
 }
 
@@ -537,6 +537,26 @@ exec /usr/bin/env -i PATH=\"\$here:$HOMEBASE_SECURE_PATH\" HOME=\"\${HOME:-/root
   verify_trusted_toolchain
 }
 
+# Manual deploy only. Self-deploy must never install the toolchain.
+# A non-root deploy elevates through the existing sudo session.
+install_trusted_toolchain_for_manual_deploy() {
+  if homebase_self_deploy_mode; then
+    echo "Error: self-deploy does not install the trusted toolchain" >&2
+    return 1
+  fi
+  local script="$HB_TOOLCHAIN_SCRIPT_DIR/hb-deploy-toolchain.sh"
+  if [[ "$(/usr/bin/id -u)" -eq 0 ]]; then
+    install_trusted_toolchain && verify_trusted_toolchain
+    return $?
+  fi
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "Error: sudo is required to install the trusted toolchain" >&2
+    return 1
+  fi
+  # Reuse the deploy sudo timestamp. Do not fall back to seat-writable tools.
+  sudo -n /bin/bash -c "source $(printf '%q' "$script") && install_trusted_toolchain && verify_trusted_toolchain"
+}
+
 ensure_bun_on_path() {
   if homebase_self_deploy_mode; then
     activate_trusted_toolchain
@@ -565,7 +585,7 @@ ensure_bun_on_path() {
 ensure_node_on_path() {
   if homebase_self_deploy_mode; then
     activate_trusted_toolchain || {
-      echo "trusted toolchain missing — run one manual deploy to install it" >&2
+      echo "trusted toolchain missing — a normal ./build.sh --deploy will install it" >&2
       return 1
     }
     command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1
