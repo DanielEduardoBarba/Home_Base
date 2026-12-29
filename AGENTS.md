@@ -52,6 +52,10 @@ Bottom dock: Apps · Shell · Files · Chat · **More** (Git · **View** · Logs
 
 Minimal Work+Chat: pick project → folder (app / recent / browse) → chat list → full-screen agent. Same Cursor engine as Homework Chat. Present→shell/files is a bare scene with only ← Chat. Mic **talk mode** dictates + green Confirm send + speaks replies (TTS) while armed.
 
+### Factory Floor (MCP operator)
+
+Operator MCP can drive a Floor. Default **job** mode launches a Cursor job per stage. **External operator** mode (Floor settings, or `executionMode: "external"` at create) is for Grok bots working outside Home Base: start/advance do not launch Cursor jobs; the operator submits stage evidence and AC evidence. Advance in external mode needs that evidence; job mode needs a finished run. Verification stays human-only unless Auditor or QA-attested is on. Dan gates, deploy, and App Store stay owner-only.
+
 ### Home Access
 
 Panel of **button / toggle / slider / gauge** widgets backed by `/api/home-access*` and `homebase_access_*` tools. Hooks: `script` · `http` · `websocket` · `static`. State in `.runtime/home_access.json`. Floating Chat dock helps wire IoT/scripts. Prefer adding widgets over rewriting the framework (see `.cursor/rules/home-access.mdc`).

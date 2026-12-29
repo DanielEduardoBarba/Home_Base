@@ -3,7 +3,7 @@
  * Payloads call the same store/lifecycle functions as the Floor UI.
  */
 import { HttpError } from "../auth";
-import { listFloorBots } from "./bots";
+import { listFloorBots, listFloorTeam } from "./bots";
 import { getFloor, listFloors } from "./floors";
 import { readClaims } from "./claims";
 import { readEntries, verifyChain } from "./ledger";
@@ -12,7 +12,10 @@ import {
   createFactoryFloor,
   danGateForStage,
   hasDanSignoff,
+  hasUsageOverride,
+  isUsageStartGated,
   MCP_ACTOR,
+  pendingGatesFor,
   startFactoryFloor,
 } from "./lifecycle";
 import { getCursorJob } from "../cursor_jobs";
@@ -20,6 +23,19 @@ import { driveFloor, floorWork, setFloorWorkspace, startFloorStep } from "./driv
 import { pauseFloor, resumeFloor, type Actor } from "./floors";
 import { getProgress } from "./progress";
 import { latestStageRun, reviewProblem } from "./review_verdict";
+import {
+  attestItem,
+  floorRefWarnings,
+  isExternalOperator,
+  missingJobNote,
+  operatorSnapshot,
+  registerItemsFromOperator,
+  stageJobRecord,
+  submitItemEvidence,
+  submitStageEvidence,
+} from "./operator";
+import { loadUsagePause } from "./usage_pause";
+import { evaluateStageGate } from "./signoffs";
 
 export function factoryFloorListPayload(opts?: { includeArchived?: boolean }) {
   const floors = listFloors({ includeArchived: opts?.includeArchived === true }).map((floor) => {
@@ -45,11 +61,12 @@ export function factoryFloorGetPayload(idOrSlug: string) {
   const floor = getFloor(idOrSlug);
   if (!floor) throw new HttpError(404, "floor not found");
   const progress = getProgress(floor.id);
-  const team = listFloorBots(floor.id).map((b) => ({
+  const team = listFloorTeam(floor.id).map((b) => ({
     id: b.id,
     role: b.factoryRole || "",
     name: b.name,
   }));
+  const jobRecord = stageJobRecord(floor);
   return {
     floor,
     team,
@@ -57,7 +74,13 @@ export function factoryFloorGetPayload(idOrSlug: string) {
       percentVerified: progress.percentVerified,
       eta: progress.eta,
       drops: progress.drops,
+      items: progress.items,
     },
+    work: floorWork(floor),
+    jobRecord,
+    ...(jobRecord.status === "missing" ? { jobMissing: jobRecord } : {}),
+    executionMode: isExternalOperator(floor) ? "external" : "job",
+    warnings: floorRefWarnings(floor),
     ledgerIntegrity: verifyChain(floor.id),
     spendCap: floor.spendCap ?? null,
   };
@@ -102,18 +125,140 @@ export function factoryFloorCreatePayload(input: {
   title: string;
   brief: string;
   actor?: Actor;
+  executionMode?: string;
 }) {
   const floor = createFactoryFloor({
     projectId: String(input.projectId || ""),
     title: String(input.title || ""),
     brief: String(input.brief || ""),
     actor: input.actor ?? MCP_ACTOR,
+    ...(input.executionMode === "external" || input.executionMode === "job"
+      ? { executionMode: input.executionMode }
+      : {}),
   });
   return {
     floor,
     work: floorWork(floor),
+    executionMode: isExternalOperator(floor) ? "external" : "job",
+    warnings: floorRefWarnings(floor),
     manager: listFloorBots(floor.id).find((b) => b.factoryRole === "floor_manager") ?? null,
   };
+}
+
+/** Operator read: work state, pending approvals, usage gate, pause, override. */
+export async function factoryFloorStatePayload(floorId: string) {
+  const floor = getFloor(String(floorId || ""));
+  if (!floor) throw new HttpError(404, "floor not found");
+  const usageStartGated = await isUsageStartGated({ force: false });
+  const pause = loadUsagePause();
+  const stageGate = evaluateStageGate(floor);
+  const missingDiamond = (stageGate.missing ?? []).filter((m) => m === "diamond1" || m === "diamond2");
+  const pendingGates = pendingGatesFor(floor, { usageStartGated, missingDiamond });
+  const jobRecord = stageJobRecord(floor);
+  const progress = getProgress(floor.id);
+  return {
+    floorId: floor.id,
+    stage: floor.stage,
+    status: floor.status,
+    paused: Boolean(floor.paused),
+    executionMode: isExternalOperator(floor) ? "external" : "job",
+    work: floorWork(floor),
+    pendingApprovals: pendingGates,
+    usageGate: {
+      gated: usageStartGated,
+      pauseLine: pause.status === "ok" ? pause.percent : null,
+      pause,
+    },
+    usageOverrideOpen: hasUsageOverride(floor.id),
+    jobRecord,
+    ...(jobRecord.status === "missing" ? { jobMissing: jobRecord, error: missingJobNote(floor) } : {}),
+    progress: {
+      percentVerified: progress.percentVerified,
+      items: progress.items,
+    },
+    operator: operatorSnapshot(floor.id),
+    warnings: floorRefWarnings(floor),
+    ledgerIntegrity: verifyChain(floor.id),
+    team: listFloorTeam(floor.id).map((b) => ({
+      id: b.id,
+      role: b.factoryRole || "",
+      name: b.name,
+    })),
+  };
+}
+
+export function factoryItemsRegisterPayload(input: {
+  floorId: string;
+  stage?: string;
+  items: Array<{ id?: string; label: string; weight?: number }>;
+}) {
+  const floor = getFloor(String(input.floorId || ""));
+  if (!floor) throw new HttpError(404, "floor not found");
+  const stage = (String(input.stage || floor.stage).trim() || floor.stage) as typeof floor.stage;
+  const items = registerItemsFromOperator({
+    floorId: floor.id,
+    stage,
+    actor: MCP_ACTOR,
+    items: (input.items || []).map((item) => ({
+      ...(item.id ? { id: String(item.id) } : {}),
+      label: String(item.label || item.id || ""),
+      weight: Number(item.weight ?? 1),
+    })),
+  });
+  return { items, registrar: "mcp", producerId: MCP_ACTOR.id };
+}
+
+export function factoryItemEvidencePayload(input: {
+  floorId: string;
+  itemId: string;
+  commitSha: string;
+  testName: string;
+  logExcerpt: string;
+  artifactLink: string;
+}) {
+  return submitItemEvidence({
+    floorId: String(input.floorId || ""),
+    itemId: String(input.itemId || ""),
+    actor: MCP_ACTOR,
+    commitSha: String(input.commitSha || ""),
+    testName: String(input.testName || ""),
+    logExcerpt: String(input.logExcerpt || ""),
+    artifactLink: String(input.artifactLink || ""),
+  });
+}
+
+export function factoryStageEvidencePayload(input: {
+  floorId: string;
+  repo: string;
+  branch: string;
+  commitSha: string;
+  testResults: string;
+  notes?: string;
+}) {
+  return submitStageEvidence({
+    floorId: String(input.floorId || ""),
+    actor: MCP_ACTOR,
+    repo: String(input.repo || ""),
+    branch: String(input.branch || ""),
+    commitSha: String(input.commitSha || ""),
+    testResults: String(input.testResults || ""),
+    notes: input.notes != null ? String(input.notes) : "",
+  });
+}
+
+export function factoryItemAttestPayload(input: {
+  floorId: string;
+  itemId: string;
+  verifierId: string;
+  note?: string;
+}) {
+  return attestItem({
+    floorId: String(input.floorId || ""),
+    itemId: String(input.itemId || ""),
+    actor: MCP_ACTOR,
+    verifierId: String(input.verifierId || ""),
+    note: input.note != null ? String(input.note) : "",
+  });
 }
 
 /** What the Floor page shows: state, work, what is waiting on a human, and spend. */

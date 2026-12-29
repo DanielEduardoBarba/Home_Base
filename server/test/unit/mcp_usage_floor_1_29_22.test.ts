@@ -41,9 +41,10 @@ import {
   MCP_ACTOR,
 } from "../../src/factory/lifecycle";
 import { getFloor, listFloors, _resetFloorsForTests } from "../../src/factory/floors";
-import { readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
+import { appendEntry, readEntries, _resetLedgerForTests } from "../../src/factory/ledger";
 import { _resetClaimsForTests } from "../../src/factory/claims";
 import { _resetProgressForTests } from "../../src/factory/progress";
+import { _upsertCursorJobForTests } from "../../src/cursor_jobs";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import {
   MCP_FEATURE_DEFAULTS,
@@ -112,6 +113,36 @@ function registerMonofone(repo: string) {
     path: repo,
     id: "monofone",
     name: "MonoFone",
+  });
+}
+
+/** Job-mode MCP advance now requires a finished run for the current stage. */
+function markFinishedRun(floorId: string) {
+  const floor = getFloor(floorId);
+  if (!floor) throw new Error("floor missing");
+  const jobId = `fin_${floor.stage}_${floorId.slice(-6)}`;
+  _upsertCursorJobForTests({
+    id: jobId,
+    projectId: String(floor.workspaceProjectId || "monofone"),
+    chatId: "chat-fin",
+    status: "done",
+    prompt: "stage",
+    model: "auto",
+    mode: "agent",
+    cwd: "",
+    branch: "feature/monofone",
+    startedAt: Date.now(),
+    finishedAt: Date.now(),
+  });
+  appendEntry({
+    floorId,
+    kind: "note",
+    actor: MCP_ACTOR,
+    evidence: [],
+    evidenceNote: `Floor started on feature/monofone`,
+    stage: floor.stage,
+    data: { action: "start", jobId, branch: "feature/monofone", source: "mcp" },
+    source: "human",
   });
 }
 
@@ -618,6 +649,7 @@ describe("QA3 / CQ2 advance Dan gates", () => {
       {},
     );
     expect(approveBrief.status).toBe(200);
+    markFinishedRun(floorId);
     const advancedToSpec = JSON.parse(
       String(
         await asAdmin(() =>
@@ -654,6 +686,7 @@ describe("QA3 / CQ2 advance Dan gates", () => {
     for (let i = 0; i < 10; i++) {
       const cur = getFloor(floorId)!;
       if (cur.stage === "plan") break;
+      markFinishedRun(floorId);
       const res = JSON.parse(
         String(
           await asAdmin(() =>
@@ -670,6 +703,7 @@ describe("QA3 / CQ2 advance Dan gates", () => {
     }
     // If we are not yet on plan (diamond1 in between), keep advancing.
     while (getFloor(floorId)!.stage !== "plan") {
+      markFinishedRun(floorId);
       const res = JSON.parse(
         String(
           await asAdmin(() =>
@@ -735,6 +769,7 @@ describe("QA3 / CQ2 advance Dan gates", () => {
       {},
     );
     expect(approveBrief.status).toBe(200);
+    markFinishedRun(floorId);
     const advanced = JSON.parse(
       String(
         await asAdmin(() =>
@@ -831,7 +866,7 @@ describe("QA3 / CQ2 advance Dan gates", () => {
 });
 
 describe("CQ3 scope + tool count", () => {
-  test("token without factory/status scope refused and nothing written; count is 140", async () => {
+  test("token without factory/status scope refused and nothing written; count is 145", async () => {
     const repo = initRepo();
     registerMonofone(repo);
     const before = listFloors().length;
@@ -868,7 +903,7 @@ describe("CQ3 scope + tool count", () => {
     expect(listFloors().length).toBe(before);
 
     const count = Object.keys(buildMcpTools(featuresAll)).length;
-    expect(count).toBe(140);
+    expect(count).toBe(145);
     expect(MCP_TOOL_FEATURE.homebase_cursor_usage_get).toBe("status");
     expect(MCP_TOOL_FEATURE.homebase_factory_floor_create).toBe("factory");
     expect(MCP_TOOL_FEATURE.homebase_factory_floor_start).toBe("factory");

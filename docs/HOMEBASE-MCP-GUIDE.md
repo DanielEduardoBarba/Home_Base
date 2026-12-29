@@ -6,6 +6,23 @@ Copy this whole file (or the **Bot brief** section) into a Grok bot / Custom GPT
 
 ---
 
+## Factory Floor operator tools
+
+When Settings → MCP → Factory is on, the operator token can list and drive Floors. MCP tool count with every feature on is **145**.
+
+| Tool | Role |
+|---|---|
+| `homebase_factory_floor_state` | Work state, pending approvals, usage gate, pause line, override, missing job records |
+| `homebase_factory_floor_create` | Create; optional `executionMode`: `job` or `external` |
+| `homebase_factory_floor_start` | Job mode launches a Cursor job. External mode does not |
+| `homebase_factory_stage_evidence` | External mode: repo, branch, commit SHA, test results, notes |
+| `homebase_factory_items_register` | Register progress / AC items |
+| `homebase_factory_item_evidence` | SHA, test name, log excerpt, artifact link |
+| `homebase_factory_item_attest` | QA-attested verify; owner toggle; separate verifier id |
+| `homebase_factory_floor_advance` | External: needs stage evidence. Job: needs a finished run |
+
+Dan gates, item verification by default, usage override, deploy, and App Store stay human GUI only.
+
 ## Why this exists (token economics)
 
 Grok Bot tokens are burned when you read files, edit, run tests, and retry **step by step**. Home Base is for **handing off whole jobs** to Cursor on the laptop:

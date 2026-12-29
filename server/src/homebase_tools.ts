@@ -138,7 +138,7 @@ export const HUMAN_ONLY_CAPABILITIES = [
   "System soft / hard reset",
   "Bots roster / prefs writes (create/customize in Web GUI; seatmates cannot change own settings — except bot routines via homebase_bot_routine_*)",
   "Cloud Agents caps, repo allowlist, protected branches, and AI provider",
-  "Factory: archive / restore Floors, change toggles, sign off Dan gates (brief/spec/plan)",
+  "Factory: archive / restore Floors, change toggles, sign off Dan gates (brief/spec/plan), verify progress items, usage override, deploy and App Store",
 ] as const;
 
 /** Fine-tunable MCP feature groups (master toggle is separate). */
@@ -399,6 +399,11 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_factory_ledger_read: "factory",
   homebase_factory_claims_read: "factory",
   homebase_factory_claims_repair: "factory",
+  homebase_factory_floor_state: "factory",
+  homebase_factory_items_register: "factory",
+  homebase_factory_item_evidence: "factory",
+  homebase_factory_stage_evidence: "factory",
+  homebase_factory_item_attest: "factory",
 };
 
 export function normalizeMcpFeatures(
@@ -4934,6 +4939,9 @@ export function buildHomebaseTools(
         description:
           "Create a Factory Floor for a registered project (projectId, title, brief). " +
           "Same create path as the Floor UI. Refuses unknown projects and duplicates. " +
+          "executionMode may be job (default) or external. External mode is for an operator " +
+          "working outside Home Base: start and advance do not launch Cursor jobs. " +
+          "Warns when the brief names a missing branch or path, or omits the spec file path. " +
           "Dan gates stay open — this does not approve brief/spec/plan.",
         parameters: {
           type: "object",
@@ -4941,6 +4949,7 @@ export function buildHomebaseTools(
             projectId: { type: "string" },
             title: { type: "string" },
             brief: { type: "string" },
+            executionMode: { type: "string", enum: ["job", "external"] },
           },
           required: ["projectId", "title", "brief"],
         },
@@ -4952,6 +4961,7 @@ export function buildHomebaseTools(
               title: String(args.title || ""),
               brief: String(args.brief || ""),
               actor: await factoryActor(),
+              ...(args.executionMode != null ? { executionMode: String(args.executionMode) } : {}),
             }),
           );
         },
@@ -4963,9 +4973,11 @@ export function buildHomebaseTools(
             "Continue does not: when that step has finished, this refuses, and only Dan carries the Floor on. " +
             "It never approves a brief, spec or plan, records a sign-off, or raises the usage limit. " +
             "Each step uses Cursor usage."
-          : "Start a Factory Floor: launches a Cursor job with git writes off and a pinned feature branch. " +
+          : "Start a Factory Floor. In job mode, launches a Cursor job with git writes off and a pinned feature branch. " +
+            "In external operator mode, records the start and does not launch a Cursor job. " +
             "Refuses when usage is UNKNOWN or at/above Dan's usage pause line (Settings default 40%) — returns waiting_on_dan " +
-            "unless Dan set a per-Floor usage override in the web UI. " +
+            "with pauseLine, usage, and usageOverride unless Dan set a per-Floor usage override in the web UI. " +
+            "If a previous start-job record is missing, the result says so. " +
             "Same start path as the Floor UI. Does not approve Dan gates or set usage overrides.",
         parameters: {
           type: "object",
@@ -4991,6 +5003,9 @@ export function buildHomebaseTools(
             "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI."
           : "Advance a Factory Floor one stage. At brief/spec/plan without Dan's approval returns " +
             "{status:\"waiting_on_dan\", gate}. Skipped or backward moves are refused. " +
+            "In job mode, advance requires a finished run for the current stage. " +
+            "In external operator mode, advance requires submitted stage evidence. " +
+            "A missing start-job record is reported as not found. " +
             "No approve/bypass flag — Dan gates stay human-only. Same advance path as the Floor UI.",
         parameters: {
           type: "object",
@@ -5013,6 +5028,20 @@ export function buildHomebaseTools(
         },
       };
     }
+    tools.homebase_factory_floor_state = {
+      description:
+        "Read a Factory Floor's work state, pending approvals, usage gate, pause line, usage override, " +
+        "execution mode, job record (including a missing start-job), progress items, and reference warnings. Read-only.",
+      parameters: {
+        type: "object",
+        properties: { floorId: { type: "string" } },
+        required: ["floorId"],
+      },
+      execute: async (args) => {
+        const { factoryFloorStatePayload } = await import("./factory/tools");
+        return json(await factoryFloorStatePayload(String(args.floorId || args.id || "")));
+      },
+    };
     tools.homebase_factory_ledger_read = {
       description:
         "Read a Factory Floor ledger page. Read-only. Optional afterSeq, limit, kind, stage, actor.",
@@ -5085,6 +5114,134 @@ export function buildHomebaseTools(
             repairFloorClaimsLedger({
               floorId: String(args.floorId || ""),
               actor: { type: "human", id },
+            }),
+          );
+        },
+      };
+      tools.homebase_factory_items_register = {
+        description:
+          "Register progress and acceptance items (for example AC1..ACn) on a Factory Floor. " +
+          "Does not verify them. The MCP operator is recorded as the producer.",
+        parameters: {
+          type: "object",
+          properties: {
+            floorId: { type: "string" },
+            stage: { type: "string" },
+            items: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  label: { type: "string" },
+                  weight: { type: "number" },
+                },
+              },
+            },
+          },
+          required: ["floorId", "items"],
+        },
+        execute: async (args) => {
+          const { factoryItemsRegisterPayload } = await import("./factory/tools");
+          const raw = Array.isArray(args.items) ? args.items : [];
+          return json(
+            factoryItemsRegisterPayload({
+              floorId: String(args.floorId || ""),
+              ...(args.stage != null ? { stage: String(args.stage) } : {}),
+              items: raw.map((row) => {
+                const item = row as { id?: unknown; label?: unknown; weight?: unknown };
+                return {
+                  ...(item.id != null ? { id: String(item.id) } : {}),
+                  label: String(item.label || item.id || ""),
+                  ...(item.weight != null ? { weight: Number(item.weight) } : {}),
+                };
+              }),
+            }),
+          );
+        },
+      };
+      tools.homebase_factory_item_evidence = {
+        description:
+          "Submit evidence for one progress or acceptance item: commit SHA, test name, log excerpt, and artifact link. " +
+          "Does not verify the item. Verification stays human-only unless the owner turned on Auditor or QA-attested.",
+        parameters: {
+          type: "object",
+          properties: {
+            floorId: { type: "string" },
+            itemId: { type: "string" },
+            commitSha: { type: "string" },
+            testName: { type: "string" },
+            logExcerpt: { type: "string" },
+            artifactLink: { type: "string" },
+          },
+          required: ["floorId", "itemId", "commitSha", "testName", "logExcerpt", "artifactLink"],
+        },
+        execute: async (args) => {
+          const { factoryItemEvidencePayload } = await import("./factory/tools");
+          return json(
+            factoryItemEvidencePayload({
+              floorId: String(args.floorId || ""),
+              itemId: String(args.itemId || ""),
+              commitSha: String(args.commitSha || ""),
+              testName: String(args.testName || ""),
+              logExcerpt: String(args.logExcerpt || ""),
+              artifactLink: String(args.artifactLink || ""),
+            }),
+          );
+        },
+      };
+      tools.homebase_factory_stage_evidence = {
+        description:
+          "Submit external-operator stage artifacts: repo, branch, commit SHA, test results, and notes. " +
+          "Required before advance in external operator mode. Does not launch a Cursor job.",
+        parameters: {
+          type: "object",
+          properties: {
+            floorId: { type: "string" },
+            repo: { type: "string" },
+            branch: { type: "string" },
+            commitSha: { type: "string" },
+            testResults: { type: "string" },
+            notes: { type: "string" },
+          },
+          required: ["floorId", "repo", "branch", "commitSha", "testResults"],
+        },
+        execute: async (args) => {
+          const { factoryStageEvidencePayload } = await import("./factory/tools");
+          return json(
+            factoryStageEvidencePayload({
+              floorId: String(args.floorId || ""),
+              repo: String(args.repo || ""),
+              branch: String(args.branch || ""),
+              commitSha: String(args.commitSha || ""),
+              testResults: String(args.testResults || ""),
+              ...(args.notes != null ? { notes: String(args.notes) } : {}),
+            }),
+          );
+        },
+      };
+      tools.homebase_factory_item_attest = {
+        description:
+          "QA-attested verification of one item. Refused unless the owner turned on QA-attested. " +
+          "verifierId must differ from the producer and from the MCP operator. Bots cannot self-verify.",
+        parameters: {
+          type: "object",
+          properties: {
+            floorId: { type: "string" },
+            itemId: { type: "string" },
+            verifierId: { type: "string" },
+            note: { type: "string" },
+          },
+          required: ["floorId", "itemId", "verifierId"],
+        },
+        execute: async (args) => {
+          const { factoryItemAttestPayload } = await import("./factory/tools");
+          return json(
+            factoryItemAttestPayload({
+              floorId: String(args.floorId || ""),
+              itemId: String(args.itemId || ""),
+              verifierId: String(args.verifierId || ""),
+              ...(args.note != null ? { note: String(args.note) } : {}),
             }),
           );
         },
@@ -5226,6 +5383,11 @@ const ADMIN_MCP_ONLY = new Set([
   "homebase_factory_ledger_read",
   "homebase_factory_claims_read",
   "homebase_factory_claims_repair",
+  "homebase_factory_floor_state",
+  "homebase_factory_items_register",
+  "homebase_factory_item_evidence",
+  "homebase_factory_stage_evidence",
+  "homebase_factory_item_attest",
 ]);
 
 export function buildMcpTools(

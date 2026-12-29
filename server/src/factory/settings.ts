@@ -67,6 +67,17 @@ export type FloorSettings = {
   phase4Enabled: boolean;
   /** Floor code-quality gate. Default on. False skips the check. */
   codeQualityEnabled: boolean;
+  /**
+   * External operator mode. Off: stages run as Home Base Cursor jobs.
+   * On: an outside operator works the stage and submits evidence; start/advance
+   * do not launch Cursor jobs. Owner GUI, or MCP at floor create.
+   */
+  externalOperator: boolean;
+  /**
+   * When on, a QA verifier whose id differs from the producer may attest an
+   * item. Off: verification stays human-only (Auditor uses its own path).
+   */
+  qaAttestedVerify: boolean;
   /** When set, a finished job whose totalTokens exceeds this is flagged. Unset means no cap. */
   maxTokensPerJob?: number;
   /** Fixed `["test","staging"]` for DevCon1-scoped toggles when isDevcon1. */
@@ -103,6 +114,8 @@ export const TOGGLE_KEYS = [
   "changeLanesEnabled",
   "phase4Enabled",
   "codeQualityEnabled",
+  "externalOperator",
+  "qaAttestedVerify",
 ] as const;
 
 export type ToggleKey = (typeof TOGGLE_KEYS)[number];
@@ -207,6 +220,8 @@ function productDefaults(): FloorSettings {
     phase5RunCap: 0,
     phase4Enabled: false,
     codeQualityEnabled: true,
+    externalOperator: false,
+    qaAttestedVerify: false,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
     stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };
@@ -241,6 +256,8 @@ function devcon1Defaults(): FloorSettings {
     phase5RunCap: 0,
     phase4Enabled: false,
     codeQualityEnabled: true,
+    externalOperator: false,
+    qaAttestedVerify: false,
     environmentScope: [...DEVCON1_ENVIRONMENT_SCOPE],
     stageWeights: { ...DEFAULT_STAGE_WEIGHTS },
   };
@@ -655,6 +672,10 @@ export function settingsForCreate(
   }
   out.stageWeights =
     extra.stageWeights != null ? extra.stageWeights : { ...DEFAULT_STAGE_WEIGHTS };
+  // Create may set external operator mode. Other known keys stay at defaults.
+  if (supplied.externalOperator === true || supplied.executionMode === "external") {
+    out.externalOperator = true;
+  }
   if (isDevcon1) {
     out.environmentScope = [...DEVCON1_ENVIRONMENT_SCOPE];
   }

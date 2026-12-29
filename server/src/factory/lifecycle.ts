@@ -44,6 +44,11 @@ export type WaitingOnDan = {
   floorId: string;
   stage: FloorStage;
   reason?: string;
+  pauseLine?: number | null;
+  usage?:
+    | { status: "ok"; percent: number }
+    | { status: "UNKNOWN"; reason: string };
+  usageOverride?: boolean;
 };
 
 export type CreateFloorParams = {
@@ -60,6 +65,8 @@ export type CreateFloorParams = {
   workspaceName?: string;
   /** Human create only. */
   wantToSee?: string;
+  /** job (default) or external. MCP and the Floor UI may set this at create. */
+  executionMode?: "job" | "external";
 };
 
 export type StartFloorParams = {
@@ -293,6 +300,12 @@ export function createFactoryFloor(input: CreateFloorParams): Floor {
     }
   }
 
+  const executionMode = input.executionMode === "external" ? "external" : "job";
+  const settings = {
+    ...(input.settings || {}),
+    ...(executionMode === "external" ? { externalOperator: true, executionMode: "external" } : {}),
+  };
+
   return createFloor({
     name: title,
     idea: brief,
@@ -311,7 +324,7 @@ export function createFactoryFloor(input: CreateFloorParams): Floor {
       ? { workspaceRemoteUrl: input.workspaceRemoteUrl }
       : {}),
     ...(typeof input.isDevcon1 === "boolean" ? { isDevcon1: input.isDevcon1 } : {}),
-    ...(input.settings ? { settings: input.settings } : {}),
+    ...(Object.keys(settings).length ? { settings } : {}),
     ...(input.spendCap ? { spendCap: input.spendCap } : {}),
     ...(input.wantToSee != null ? { wantToSee: input.wantToSee } : {}),
   });
@@ -404,7 +417,7 @@ function jobSourceFor(actor: Actor): "dan" | "mcp" {
 export async function startFactoryFloor(
   input: StartFloorParams,
 ): Promise<
-  | { status: "started"; floor: Floor; job: CursorJob; branch: string }
+  | { status: "started"; floor: Floor; job?: CursorJob; branch: string; executionMode: "job" | "external"; jobRecord?: unknown }
   | WaitingOnDan
 > {
   const floor = getFloor(input.floorId);
@@ -415,13 +428,29 @@ export async function startFactoryFloor(
   if (!projectId) throw new HttpError(400, "floor has no workspace project");
   requireProject(projectId);
 
+  const { isExternalOperator, stageJobRecord } = await import("./operator");
+  if (isExternalOperator(floor)) {
+    const branch = featureBranchFor(floor);
+    const updated = appendMcpNote(floor, input.actor, `External operator started ${floor.stage} on ${branch}`, {
+      action: "start",
+      executionMode: "external",
+      branch,
+      source: jobSourceFor(input.actor),
+    });
+    return { status: "started", floor: updated, branch, executionMode: "external" };
+  }
+
+  const priorJob = stageJobRecord(floor);
   const { gated, usage, pause, pauseLine } = await usageStartGate({ force: true });
   if (gated && !hasUsageOverride(floor.id)) {
     const gate = "usage" as const;
+    const overrideOpen = hasUsageOverride(floor.id);
     appendMcpRefusalRow(floor, input.actor, "Start refused: waiting on Dan (usage)", {
       action: "start",
       gate,
       usage,
+      pauseLine: pauseLine ?? null,
+      usageOverride: overrideOpen,
       ...(pause.status === "UNKNOWN" ? { pause } : {}),
     });
     const current = getFloor(floor.id) || floor;
@@ -434,6 +463,9 @@ export async function startFactoryFloor(
         usage.status === "UNKNOWN"
           ? usage.reason
           : `usage ${usage.percent}% at or above pause line ${pauseLine}%`,
+      pauseLine: pauseLine ?? null,
+      usage,
+      usageOverride: overrideOpen,
     };
   }
 
@@ -465,8 +497,18 @@ export async function startFactoryFloor(
     branch,
     source,
     ...(reviewRun ? { reviewRun } : {}),
+    ...(priorJob.status === "missing" ? { priorJobMissing: priorJob.jobId } : {}),
   });
-  return { status: "started", floor: updated, job, branch };
+  return {
+    status: "started",
+    floor: updated,
+    job,
+    branch,
+    executionMode: "job",
+    ...(priorJob.status === "missing"
+      ? { jobRecord: { status: "missing", jobId: priorJob.jobId, error: priorJob.error } }
+      : {}),
+  };
 }
 
 /**
@@ -476,9 +518,9 @@ export async function startFactoryFloor(
 export function advanceFactoryFloor(
   input: AdvanceFloorParams,
 ):
-  | { status: "advanced"; floor: Floor; from: FloorStage; to: FloorStage }
+  | { status: "advanced"; floor: Floor; from: FloorStage; to: FloorStage; warnings?: string[] }
   | WaitingOnDan
-  | { status: "refused"; reason: string; floor: Floor } {
+  | { status: "refused"; reason: string; floor: Floor; jobId?: string; warnings?: string[] } {
   const floor = getFloor(input.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
   if (floor.status !== "active") throw new HttpError(409, "floor is archived");
@@ -486,7 +528,7 @@ export function advanceFactoryFloor(
 
   const idx = STAGE_ORDER.indexOf(floor.stage);
   if (idx < 0 || idx >= STAGE_ORDER.length - 1) {
-    const updated = appendMcpNote(floor, input.actor, "Advance refused: no next stage", {
+    const updated = appendMcpRefusalRow(floor, input.actor, "Advance refused: no next stage", {
       action: "advance",
       refused: "terminal",
     });
@@ -498,7 +540,7 @@ export function advanceFactoryFloor(
   if (input.toStage) {
     const wantIdx = STAGE_ORDER.indexOf(wanted);
     if (wantIdx < 0) {
-      const updated = appendMcpNote(floor, input.actor, "Advance refused: unknown stage", {
+      const updated = appendMcpRefusalRow(floor, input.actor, "Advance refused: unknown stage", {
         action: "advance",
         refused: "unknown_stage",
         toStage: wanted,
@@ -506,7 +548,7 @@ export function advanceFactoryFloor(
       return { status: "refused", reason: "unknown stage", floor: updated };
     }
     if (wantIdx < idx) {
-      const updated = appendMcpNote(floor, input.actor, "Advance refused: backward stage", {
+      const updated = appendMcpRefusalRow(floor, input.actor, "Advance refused: backward stage", {
         action: "advance",
         refused: "backward",
         toStage: wanted,
@@ -514,7 +556,7 @@ export function advanceFactoryFloor(
       return { status: "refused", reason: "backward stage move refused", floor: updated };
     }
     if (wantIdx > idx + 1) {
-      const updated = appendMcpNote(floor, input.actor, "Advance refused: skipped stage", {
+      const updated = appendMcpRefusalRow(floor, input.actor, "Advance refused: skipped stage", {
         action: "advance",
         refused: "skip",
         toStage: wanted,
@@ -525,7 +567,7 @@ export function advanceFactoryFloor(
 
   const gate = GATE_FOR_STAGE[floor.stage];
   if (gate && !hasDanSignoff(floor.id, gate)) {
-    const updated = appendMcpNote(
+    const updated = appendMcpRefusalRow(
       floor,
       input.actor,
       `Advance waiting on Dan gate: ${gate}`,
@@ -540,9 +582,30 @@ export function advanceFactoryFloor(
     };
   }
 
+  // MCP, bots, and the driver may not skip an unfinished stage. A human on the
+  // Floor page can still advance; the driver itself only advances a finished run.
+  if (input.actor.type !== "human") {
+    const { stageReadyToLeave, floorRefWarnings } = require("./operator") as typeof import("./operator");
+    const ready = stageReadyToLeave(floor);
+    if (!ready.ok) {
+      const updated = appendMcpRefusalRow(floor, input.actor, `Advance refused: ${ready.reason}`, {
+        action: "advance",
+        refused: "unfinished",
+        ...(ready.jobId ? { jobId: ready.jobId, jobMissing: ready.reason.includes("not found") } : {}),
+      });
+      return {
+        status: "refused",
+        reason: ready.reason,
+        floor: updated,
+        ...(ready.jobId ? { jobId: ready.jobId } : {}),
+        warnings: floorRefWarnings(floor),
+      };
+    }
+  }
+
   const problem = reviewProblem(floor);
   if (problem) {
-    const updated = appendMcpNote(floor, input.actor, `Advance refused: ${problem}`, {
+    const updated = appendMcpRefusalRow(floor, input.actor, `Advance refused: ${problem}`, {
       action: "advance",
       refused: "review_verdict",
     });
@@ -568,7 +631,8 @@ export function advanceFactoryFloor(
     ledgerHead: { seq: entry.seq, hash: entry.hash },
     updatedAt: Date.now(),
   });
-  return { status: "advanced", floor: updated, from, to };
+  const { floorRefWarnings } = require("./operator") as typeof import("./operator");
+  return { status: "advanced", floor: updated, from, to, warnings: floorRefWarnings(updated) };
 }
 
 /** Human-only Dan gate / usage override approval (UI). No MCP tool exposes this. */

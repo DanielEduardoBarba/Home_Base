@@ -64,7 +64,12 @@ describe("factory MCP reads", () => {
       "homebase_factory_floor_get",
       "homebase_factory_floor_list",
       "homebase_factory_floor_start",
+      "homebase_factory_floor_state",
+      "homebase_factory_item_attest",
+      "homebase_factory_item_evidence",
+      "homebase_factory_items_register",
       "homebase_factory_ledger_read",
+      "homebase_factory_stage_evidence",
     ]);
     expect(tools.homebase_floor_update).toBeUndefined();
     expect(tools.homebase_factory_bot_add).toBeUndefined();
@@ -89,6 +94,7 @@ describe("factory MCP reads", () => {
       String(await asAdmin(() => tools.homebase_factory_floor_get!.execute({ floorId: floor.floor.id }))),
     ) as { team: Array<{ id: string; role: string }> };
     expect(got.team.some((b) => b.id === floor.manager.id && b.role === "floor_manager")).toBe(true);
+    expect(got.team.some((b) => b.role === "auditor")).toBe(true);
     const ledger = JSON.parse(
       String(await asAdmin(() => tools.homebase_factory_ledger_read!.execute({ floorId: floor.floor.id }))),
     ) as { entries: Array<{ kind: string }> };
@@ -154,6 +160,11 @@ describe("factory MCP reads", () => {
       "homebase_factory_ledger_read",
       "homebase_factory_claims_read",
       "homebase_factory_claims_repair",
+      "homebase_factory_floor_state",
+      "homebase_factory_items_register",
+      "homebase_factory_item_evidence",
+      "homebase_factory_stage_evidence",
+      "homebase_factory_item_attest",
     ] as const) {
       let err: unknown;
       try {

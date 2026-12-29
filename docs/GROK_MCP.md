@@ -307,6 +307,20 @@ Call `homebase_git_status` with that body. For writes, the operator must enable 
 
 ---
 
+## Factory Floor — external operator
+
+Grok bots outside Home Base can drive a Factory Floor over the operator MCP **without** launching Home Base Cursor jobs or Home Base bots.
+
+1. Owner turns on **External operator** in Floor settings, or MCP create passes `executionMode: "external"`.
+2. Read state with `homebase_factory_floor_state`.
+3. `homebase_factory_floor_start` records the stage. It does not launch a Cursor job.
+4. Work the stage outside Home Base, then `homebase_factory_stage_evidence` with repo, branch, commit SHA, test results, and notes.
+5. Register acceptance items with `homebase_factory_items_register` and submit per-item evidence with `homebase_factory_item_evidence`.
+6. Verification stays human-only unless the owner turns on Auditor or **QA-attested**. `homebase_factory_item_attest` needs a `verifierId` that is not the producer. Bots never self-verify.
+7. `homebase_factory_floor_advance` needs the submitted stage evidence. Dan still approves brief, spec, and plan in the GUI. Final release, deploy, and App Store stay owner-only.
+
+Job mode still launches Cursor jobs. Advance then requires a finished run. A missing start-job record is returned as `not found`.
+
 ## Related
 
 Settings → **MCP Server** · `homevisitor/` · `AGENTS.md`

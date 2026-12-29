@@ -308,10 +308,16 @@ function mutateItem(
   input: ItemActionInput,
   nextStatus: ProgressItemStatus,
   kind: "item_verified" | "item_failed" | "item_reopened",
+  opts?: { qaAttest?: boolean },
 ): ProgressItem {
   const floor = getFloor(input.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
-  const who = requireHumanActor(input.actor);
+  const who = opts?.qaAttest
+    ? scrubActor(input.actor as Actor)
+    : requireHumanActor(input.actor);
+  if (opts?.qaAttest && (!who.id || who.role !== "qa")) {
+    throw new HttpError(403, "QA attestation requires a separate verifier identity");
+  }
 
   const store = readStore();
   const idx = store.items.findIndex(
@@ -324,14 +330,12 @@ function mutateItem(
   let reason = "";
   if (kind === "item_verified") {
     evidence = normalizeEvidence(input.evidence);
-    if (
-      item.producerBotId &&
-      item.producerBotId === who.id &&
-      (item.status === "failed" || item.everFailed === true)
-    ) {
+    if (item.producerBotId && item.producerBotId === who.id) {
       throw new HttpError(
         403,
-        "the producing bot cannot re-verify its own failed item",
+        item.status === "failed" || item.everFailed === true
+          ? "the producing bot cannot re-verify its own failed item"
+          : "a producer cannot verify its own claim",
       );
     }
   } else {
@@ -367,7 +371,7 @@ function mutateItem(
       ...(reason ? { reason } : {}),
       ...(delta < 0 ? { delta } : {}),
     },
-    source: "human",
+    source: opts?.qaAttest ? "bot" : "human",
   });
 
   store.items[idx] = item;
@@ -398,6 +402,11 @@ function mutateItem(
 
 export function verifyItem(input: ItemActionInput): ProgressItem {
   return mutateItem(input, "verified", "item_verified");
+}
+
+/** QA-attested path. Human verifyItem stays the default. Producer cannot attest. */
+export function verifyItemFromAttestation(input: ItemActionInput): ProgressItem {
+  return mutateItem(input, "verified", "item_verified", { qaAttest: true });
 }
 
 export function failItem(input: ItemActionInput): ProgressItem {

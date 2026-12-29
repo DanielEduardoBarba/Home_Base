@@ -62,6 +62,13 @@ export function listFloorBots(floorId: string): BotProfile[] {
   return listFactoryBotsForFloor(floorId).filter((b) => b.factoryRole !== AUDITOR_ROLE);
 }
 
+/** Seats plus the hidden Auditor, for Floor team lists. Cap checks still use listFloorBots. */
+export function listFloorTeam(floorId: string): BotProfile[] {
+  const seats = listFloorBots(floorId);
+  const auditor = getFloorAuditor(floorId);
+  return auditor ? [...seats, auditor] : seats;
+}
+
 export function getFloorManager(floorId: string): BotProfile | null {
   return (
     listFloorBots(floorId).find((b) => b.factoryRole === FLOOR_MANAGER_ROLE) ||

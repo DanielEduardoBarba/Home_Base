@@ -157,6 +157,18 @@ export const SETTING_ROWS: SettingRow[] = [
     label: 'Change lanes',
     risk: 'Off until a human turns it on. Records an add, change, or remove after the lock.',
   },
+  {
+    key: 'externalOperator',
+    group: 'Approvals',
+    label: 'External operator',
+    risk: 'On: stages are worked outside Home Base. Start and advance do not launch Cursor jobs. The operator submits evidence over MCP.',
+  },
+  {
+    key: 'qaAttestedVerify',
+    group: 'Approvals',
+    label: 'QA-attested verification',
+    risk: 'On: a QA verifier whose id differs from the producer may attest an item. Off: verification stays human-only. Bots never self-verify.',
+  },
 ]
 
 export function scopeChip(key: string, floorIsDevcon1: boolean): string | null {

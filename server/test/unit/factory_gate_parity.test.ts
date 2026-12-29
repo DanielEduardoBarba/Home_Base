@@ -160,9 +160,17 @@ describe("factory approval gate parity (offline, no Cursor key)", () => {
         src = src
           .replaceAll('"homebase_factory_floor_list"', "")
           .replaceAll('"homebase_factory_floor_get"', "")
+          .replaceAll('"homebase_factory_floor_create"', "")
+          .replaceAll('"homebase_factory_floor_start"', "")
+          .replaceAll('"homebase_factory_floor_advance"', "")
           .replaceAll('"homebase_factory_ledger_read"', "")
           .replaceAll('"homebase_factory_claims_read"', "")
-          .replaceAll('"homebase_factory_claims_repair"', "");
+          .replaceAll('"homebase_factory_claims_repair"', "")
+          .replaceAll('"homebase_factory_floor_state"', "")
+          .replaceAll('"homebase_factory_items_register"', "")
+          .replaceAll('"homebase_factory_item_evidence"', "")
+          .replaceAll('"homebase_factory_stage_evidence"', "")
+          .replaceAll('"homebase_factory_item_attest"', "");
       }
       expect(src, name).not.toMatch(/floorId|hiddenFromBotsSection|factoryFloorId|factoryRole/);
       expect(src, name).not.toMatch(/\bfactory\b/i);

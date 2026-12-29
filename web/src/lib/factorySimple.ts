@@ -332,6 +332,8 @@ const KEY_PLAIN: Record<string, string> = {
   codeQualityEnabled: 'Code-quality check',
   finalProvingEnabled: 'Final proving',
   maxTokensPerJob: 'Token cap per job',
+  externalOperator: 'External operator',
+  qaAttestedVerify: 'QA-attested verification',
 }
 
 export function settingKeyLabel(key: string): string {

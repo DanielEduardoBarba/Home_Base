@@ -26,6 +26,7 @@ import { appendEntry, readEntries } from "./ledger";
 import { advanceFactoryFloor, danGateForStage, startFactoryFloor } from "./lifecycle";
 import { STAGE_ORDER } from "./progress";
 import { latestStageRun, reviewProblem } from "./review_verdict";
+import { isExternalOperator, latestStageEvidence } from "./operator";
 import { exceededTokenCap } from "./settings";
 import { evaluateStageGate } from "./signoffs";
 
@@ -113,6 +114,22 @@ export function floorWork(floor: Floor): FloorWork {
   const stage = floor.stage;
   if (!hasWorkspace(floor)) return { state: "no_workspace", stage };
   const projectId = String(floor.workspaceProjectId || "").trim();
+  if (isExternalOperator(floor)) {
+    const evidence = latestStageEvidence(floor);
+    const started = readEntries(floor.id).some((e) => {
+      const data = e.data as { action?: string; executionMode?: string } | undefined;
+      return e.stage === stage && data?.action === "start" && data.executionMode === "external";
+    });
+    const base = { stage, ...(projectId ? { projectId } : {}) };
+    if (!evidence) {
+      return started
+        ? { ...base, state: "running" as const, note: "External operator is working this stage." }
+        : { ...base, state: "ready" as const };
+    }
+    if (waitingOnHuman(floor)) return { ...base, state: "waiting_you" as const };
+    if (isLastStage(floor)) return { ...base, state: "done" as const };
+    return { ...base, state: "ready" as const, note: `Evidence submitted for ${evidence.commitSha}` };
+  }
   const run = latestStageRun(floor);
   const refused = startErrors.get(floor.id);
   const refusedError = refused && refused.stage === stage ? refused.error : "";
@@ -133,7 +150,13 @@ export function floorWork(floor: Floor): FloorWork {
   };
   if (job && isActiveCursorJobStatus(job.status)) return { ...base, state: "running" };
   if (refusedError) return { ...base, state: "failed", error: refusedError };
-  if (!job) return { ...base, state: "failed", error: "The record of this step's job is gone." };
+  if (!job) {
+    return {
+      ...base,
+      state: "failed",
+      error: `start-job record ${run.jobId} not found`,
+    };
+  }
   if (job.status !== "done") {
     const why =
       job.error ||
@@ -164,6 +187,7 @@ async function startStage(floor: Floor, actor: Actor): Promise<void> {
 async function drive(floorId: string, trigger: DriveTrigger, actor: Actor): Promise<void> {
   let floor = getFloor(floorId);
   if (!floor || floor.status !== "active" || floor.paused || !hasWorkspace(floor)) return;
+  if (isExternalOperator(floor)) return;
   if (trigger === "resume" && !hasEverStarted(floor.id)) return;
 
   const work = floorWork(floor);
@@ -255,6 +279,13 @@ export function driveFloor(
  */
 export async function startFloorStep(floorId: string, actor: Actor) {
   const floor = getFloor(floorId);
+  if (floor && isExternalOperator(floor)) {
+    return queued(floorId, async () => {
+      const result = await startFactoryFloor({ floorId, actor });
+      startErrors.delete(floorId);
+      return result;
+    });
+  }
   const run = floor && floor.status === "active" && !floor.paused ? latestStageRun(floor) : null;
   if (floor && run && getCursorJob(run.jobId)?.status === "done" && !reviewProblem(floor)) {
     await driveFloor(floor.id, "start", actor);

@@ -12,7 +12,7 @@ import { verifyRunHookSecret } from "../internal_secrets";
 import { forbiddenMcpBearerReason } from "../mcp_admin";
 import { assertCsrf, csrfRequired, readSessionCookie } from "../session_cookie";
 import { verifiedHumanFromSession, type VerifiedHumanActor } from "./session_actor";
-import { addFactoryBot, getFloorAuditor, listFloorBots } from "./bots";
+import { addFactoryBot, getFloorAuditor, listFloorBots, listFloorTeam } from "./bots";
 import { verifiedFactoryBotFromCredential } from "./bot_actor";
 import {
   archiveFloor,
@@ -203,12 +203,12 @@ function floorTeamRow(
 }
 
 function floorTeam(floorId: string) {
-  return listFloorBots(floorId).map((b) => floorTeamRow(b, false));
+  return listFloorTeam(floorId).map((b) => floorTeamRow(b, false));
 }
 
 /** Human Floor page: same team, plus the chat ids BotChatPanel needs. */
 function floorTeamChat(floorId: string) {
-  return listFloorBots(floorId).map((b) => floorTeamRow(b, true));
+  return listFloorTeam(floorId).map((b) => floorTeamRow(b, true));
 }
 
 export async function floorView(floor: Floor) {
@@ -429,6 +429,9 @@ export function registerFactoryRoutes(app: Hono): void {
         : {}),
       ...(body.workspaceName ? { workspaceName: String(body.workspaceName) } : {}),
       ...(body.wantToSee != null ? { wantToSee: String(body.wantToSee) } : {}),
+      ...(body.executionMode === "external" || body.executionMode === "job"
+        ? { executionMode: body.executionMode }
+        : {}),
     });
     return c.json({
       floor,

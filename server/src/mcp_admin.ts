@@ -59,6 +59,11 @@ export const ADMIN_MCP_ONLY_TOOLS = new Set([
   "homebase_factory_ledger_read",
   "homebase_factory_claims_read",
   "homebase_factory_claims_repair",
+  "homebase_factory_floor_state",
+  "homebase_factory_items_register",
+  "homebase_factory_item_evidence",
+  "homebase_factory_stage_evidence",
+  "homebase_factory_item_attest",
 ]);
 
 /** If this tools/call slipped a run hook secret or bot token into args, why (else null). */
