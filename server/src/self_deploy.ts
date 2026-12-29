@@ -167,12 +167,15 @@ export function sealGuiSessionSecrets(): void {
 }
 
 /**
- * Keep Isolated Chrome's seat traverse ACL. chmod 0700 only when other bits
- * are open — 0710 is the ACL mask, and chmod 0700 would clear mask::---.
+ * Keep Isolated Chrome's seat traverse ACL. When root, reclaim RUNTIME_DIR
+ * as 0:0 first so a uid-1000 owner cannot replace jwt_secret. chmod 0700
+ * only when other bits are open — 0710 is the ACL mask, and chmod 0700
+ * would clear mask::---. Re-apply the seat ACL after any chown/chmod.
  */
 export function preserveRuntimeDirAccess(): void {
   try {
     if (!existsSync(RUNTIME_DIR)) return;
+    if (isRoot()) chownSync(RUNTIME_DIR, 0, 0);
     const mode = statSync(RUNTIME_DIR).mode & 0o777;
     const otherOpen = (mode & 0o007) !== 0;
     if (otherOpen) chmodSync(RUNTIME_DIR, 0o700);

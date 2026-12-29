@@ -1194,7 +1194,9 @@ export function buildHomebaseTools(
             if (preset) {
               try {
                 presetId = String(loadPreset(preset).id || "").trim();
-              } catch {
+              } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                console.warn(`[homebase] project upsert preset ${preset} failed: ${detail}`);
                 presetId = "";
               }
             }

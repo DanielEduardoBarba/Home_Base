@@ -536,6 +536,100 @@ describe("self-deploy GUI vs MCP HTTP", () => {
     expect(afterAcl).toMatch(/mask::/);
   });
 
+  test("root seal reclaims runtime ownership and keeps the ACL mask", () => {
+    const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
+    const sudoOk = spawnSync("sudo", ["-n", "true"], { encoding: "utf8" }).status === 0;
+    expect(asRoot || sudoOk).toBe(true);
+
+    const fixture = mkdtempSync(join(tmpdir(), "hb-seal-root-"));
+    const runtime = join(fixture, ".runtime");
+    mkdirSync(runtime, { recursive: true });
+    const jwt = join(runtime, "jwt_secret");
+    const authFile = join(runtime, "auth.json");
+    writeFileSync(jwt, "test-jwt-secret-not-real\n", { mode: 0o644 });
+    writeFileSync(authFile, "{}\n", { mode: 0o644 });
+    chmodSync(runtime, 0o710);
+    const user = process.env.USER || "ubuntu";
+    expect(spawnSync("setfacl", ["-m", `u:${user}:--x`, runtime], { encoding: "utf8" }).status).toBe(0);
+    expect(spawnSync("setfacl", ["-m", "m::x", runtime], { encoding: "utf8" }).status).toBe(0);
+    expect(statSync(runtime).uid).not.toBe(0);
+    const beforeAcl = String(spawnSync("getfacl", ["-pn", runtime], { encoding: "utf8" }).stdout || "");
+    expect(beforeAcl).toMatch(/mask::/);
+    expect(beforeAcl).not.toMatch(/mask::---/);
+
+    const bun = process.execPath;
+    const script = `
+      if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+        console.error("seal subprocess is not root");
+        process.exit(2);
+      }
+      const { RUNTIME_DIR, JWT_SECRET_PATH, AUTH_PATH } = await import(${JSON.stringify(join(import.meta.dir, "../../src/config.ts"))});
+      const sd = await import(${JSON.stringify(join(import.meta.dir, "../../src/self_deploy.ts"))});
+      sd.sealGuiSessionSecrets();
+      const { statSync } = await import("node:fs");
+      const { spawnSync } = await import("node:child_process");
+      const dir = statSync(RUNTIME_DIR);
+      const jwtSt = statSync(JWT_SECRET_PATH);
+      const authSt = statSync(AUTH_PATH);
+      const acl = String(spawnSync("getfacl", ["-pn", RUNTIME_DIR], { encoding: "utf8" }).stdout || "");
+      console.log(JSON.stringify({
+        dirUid: dir.uid,
+        dirGid: dir.gid,
+        dirMode: dir.mode & 0o777,
+        jwtUid: jwtSt.uid,
+        jwtMode: jwtSt.mode & 0o777,
+        authUid: authSt.uid,
+        authMode: authSt.mode & 0o777,
+        acl,
+      }));
+    `;
+    const env = {
+      ...process.env,
+      HOMEBASE_HOME: fixture,
+      HOMEBASE_RUNTIME: runtime,
+      HOMEBASE_PROJECTS: join(fixture, "projects.json"),
+      HOMEBASE_SELF_DEPLOY_TEST: "1",
+      HOMEBASE_BOT_WORKSPACES_ROOT: join(fixture, "bot-workspaces"),
+    };
+    const ran = asRoot
+      ? spawnSync(bun, ["-e", script], { encoding: "utf8", env, cwd: join(import.meta.dir, "../..") })
+      : spawnSync("sudo", ["-n", "env", `HOMEBASE_HOME=${fixture}`, `HOMEBASE_RUNTIME=${runtime}`, `HOMEBASE_PROJECTS=${join(fixture, "projects.json")}`, "HOMEBASE_SELF_DEPLOY_TEST=1", `HOMEBASE_BOT_WORKSPACES_ROOT=${join(fixture, "bot-workspaces")}`, `PATH=${process.env.PATH || ""}`, bun, "-e", script], {
+          encoding: "utf8",
+          cwd: join(import.meta.dir, "../.."),
+        });
+    try {
+      expect(ran.status).toBe(0);
+      const line = String(ran.stdout || "")
+        .trim()
+        .split("\n")
+        .filter((l) => l.startsWith("{"))
+        .pop();
+      expect(line).toBeTruthy();
+      const body = JSON.parse(String(line)) as {
+        dirUid: number;
+        dirGid: number;
+        jwtUid: number;
+        jwtMode: number;
+        authUid: number;
+        authMode: number;
+        acl: string;
+      };
+      expect(body.dirUid).toBe(0);
+      expect(body.dirGid).toBe(0);
+      expect(body.jwtUid).toBe(0);
+      expect(body.jwtMode).toBe(0o600);
+      expect(body.authUid).toBe(0);
+      expect(body.authMode).toBe(0o600);
+      expect(body.acl).toMatch(/mask::/);
+      expect(body.acl).not.toMatch(/mask::---/);
+    } finally {
+      spawnSync("sudo", ["-n", "rm", "-rf", fixture], { encoding: "utf8" });
+    }
+    if (ran.status !== 0) {
+      throw new Error(`root seal failed: ${ran.stderr || ran.stdout}`);
+    }
+  });
+
   test("jwt secret stays owner-only when this process can seal it", () => {
     if (!existsSync(JWT_SECRET_PATH)) {
       writeFileSync(JWT_SECRET_PATH, "test-jwt-secret-not-real\n", { mode: 0o600 });
