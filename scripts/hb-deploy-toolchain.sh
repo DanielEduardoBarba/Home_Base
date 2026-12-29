@@ -277,7 +277,7 @@ homebase_node_root() {
 }
 
 homebase_verify_fail() {
-  echo "trusted toolchain missing — a normal ./build.sh --deploy will install it" >&2
+  echo "trusted toolchain missing — run Deploy in the Home Base web GUI or ./build.sh --deploy and enter the sudo password" >&2
   return 1
 }
 
@@ -557,6 +557,18 @@ install_trusted_toolchain_for_manual_deploy() {
   sudo -n /bin/bash -c "source $(printf '%q' "$script") && install_trusted_toolchain && verify_trusted_toolchain"
 }
 
+# Detached deploy started inside homebased.
+# Passwordless self-deploy only verifies. A password-backed GUI/chat deploy
+# installs the pinned toolchain with the unlocked sudo session first.
+homebase_prepare_detached_toolchain() {
+  if homebase_self_deploy_mode; then
+    ensure_bun_on_path && ensure_node_on_path
+    return $?
+  fi
+  install_trusted_toolchain_for_manual_deploy || return 1
+  activate_trusted_toolchain
+}
+
 ensure_bun_on_path() {
   if homebase_self_deploy_mode; then
     activate_trusted_toolchain
@@ -585,7 +597,7 @@ ensure_bun_on_path() {
 ensure_node_on_path() {
   if homebase_self_deploy_mode; then
     activate_trusted_toolchain || {
-      echo "trusted toolchain missing — a normal ./build.sh --deploy will install it" >&2
+      echo "trusted toolchain missing — run Deploy in the Home Base web GUI or ./build.sh --deploy and enter the sudo password" >&2
       return 1
     }
     command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1

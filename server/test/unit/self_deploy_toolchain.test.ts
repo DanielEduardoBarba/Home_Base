@@ -301,6 +301,45 @@ describe("self-deploy toolchain resolution", () => {
     expect(recorded).toContain("-n");
   });
 
+  test("password-backed detached deploy installs the toolchain before scheduling", () => {
+    expect(typeof process.getuid === "function" && process.getuid() !== 0).toBe(true);
+    const bin = mkdtempSync(join(tmpdir(), "hb-sudo-detached-"));
+    roots.push(bin);
+    const log = join(bin, "sudo.log");
+    writeFileSync(
+      join(bin, "sudo"),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    chmodSync(join(bin, "sudo"), 0o755);
+    const ran = bash(`source "$1" && homebase_prepare_detached_toolchain`, {
+      PATH: `${bin}:/usr/sbin:/usr/bin:/sbin:/bin`,
+      ROOT: "/home/ubuntu/Home_Base",
+    });
+    expect(ran.status).not.toBe(0);
+    const recorded = readFileSync(log, "utf8");
+    expect(recorded).toContain("install_trusted_toolchain");
+    expect(recorded).toContain("verify_trusted_toolchain");
+  });
+
+  test("passwordless self-deploy refuses a detached deploy without installing", () => {
+    const bin = mkdtempSync(join(tmpdir(), "hb-sudo-self-"));
+    roots.push(bin);
+    const log = join(bin, "sudo.log");
+    writeFileSync(join(bin, "sudo"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexit 0\n`, {
+      mode: 0o755,
+    });
+    chmodSync(join(bin, "sudo"), 0o755);
+    const ran = bash(`source "$1" && homebase_prepare_detached_toolchain`, {
+      PATH: `${bin}:/usr/sbin:/usr/bin:/sbin:/bin`,
+      HOMEBASE_SELF_DEPLOY: "1",
+      ROOT: "/var/lib/homebased-self-deploy/src/repo",
+    });
+    expect(ran.status).not.toBe(0);
+    expect(ran.stderr).toContain("run Deploy in the Home Base web GUI or ./build.sh --deploy and enter the sudo password");
+    expect(() => readFileSync(log, "utf8")).toThrow();
+  });
+
   test("self-deploy mode refuses to install the toolchain", () => {
     const ran = bash(`source "$1" && install_trusted_toolchain_for_manual_deploy`, {
       HOMEBASE_SELF_DEPLOY: "1",
