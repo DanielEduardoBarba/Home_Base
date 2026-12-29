@@ -32,6 +32,8 @@ export type ProgressItem = {
   status: ProgressItemStatus;
   /** Bot that produced the work. That bot cannot re-verify the item after a fail. */
   producerBotId?: string;
+  /** Authenticated MCP token id that registered this item. Server-set only. */
+  producerTokenId?: string;
   everFailed?: boolean;
   /** Set when the Auditor escalates this item after the gap retry limit. */
   escalated?: boolean;
@@ -211,7 +213,10 @@ export function registerItems(input: RegisterItemsInput): ProgressItem[] {
 }
 
 /** Shared writer. Callers enforce who may register. */
-export function writeRegisteredItems(input: RegisterItemsInput): ProgressItem[] {
+export function writeRegisteredItems(
+  input: RegisterItemsInput,
+  opts?: { producerTokenId?: string },
+): ProgressItem[] {
   const floor = getFloor(input.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
   if (!input.items?.length) throw new HttpError(400, "items required");
@@ -254,6 +259,7 @@ export function writeRegisteredItems(input: RegisterItemsInput): ProgressItem[] 
       ...(producer
         ? { producerBotId: scrubText(producer).slice(0, 128) }
         : {}),
+      ...(opts?.producerTokenId ? { producerTokenId: opts.producerTokenId } : {}),
       createdAt: now,
       updatedAt: now,
     };

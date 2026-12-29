@@ -72,18 +72,33 @@ export type ItemAttestation = {
   note: string;
 };
 
+/** An authenticated MCP token that has driven this Floor as its operator. */
+export type FloorOperator = {
+  floorId: string;
+  tokenId: string;
+  recordedAt: number;
+};
+
 type Store = {
   version: 1;
   stageEvidence: StageEvidence[];
   itemEvidence: ItemEvidence[];
   attestations: ItemAttestation[];
   verifiers: FloorVerifier[];
+  operators: FloorOperator[];
 };
 
 const STORE_PATH = () => join(RUNTIME_DIR, "factory_operator.json");
 
 function emptyStore(): Store {
-  return { version: 1, stageEvidence: [], itemEvidence: [], attestations: [], verifiers: [] };
+  return {
+    version: 1,
+    stageEvidence: [],
+    itemEvidence: [],
+    attestations: [],
+    verifiers: [],
+    operators: [],
+  };
 }
 
 function corruptStore(): never {
@@ -105,12 +120,14 @@ function readStore(): Store {
   if (raw.itemEvidence != null && !Array.isArray(raw.itemEvidence)) corruptStore();
   if (raw.attestations != null && !Array.isArray(raw.attestations)) corruptStore();
   if (raw.verifiers != null && !Array.isArray(raw.verifiers)) corruptStore();
+  if (raw.operators != null && !Array.isArray(raw.operators)) corruptStore();
   return {
     version: 1,
     stageEvidence: Array.isArray(raw.stageEvidence) ? raw.stageEvidence : [],
     itemEvidence: Array.isArray(raw.itemEvidence) ? raw.itemEvidence : [],
     attestations: Array.isArray(raw.attestations) ? raw.attestations : [],
     verifiers: Array.isArray(raw.verifiers) ? raw.verifiers : [],
+    operators: Array.isArray(raw.operators) ? raw.operators : [],
   };
 }
 
@@ -165,8 +182,27 @@ export function normalizePrincipalId(raw: string): string {
     .toLowerCase();
 }
 
+function anyNonZero(text: string, re: RegExp): boolean {
+  for (const match of text.matchAll(re)) {
+    if (Number(match[1]) !== 0) return true;
+  }
+  return false;
+}
+
+const FAILURES_AFTER = /\bfailures["']?\s*(?:[:=]|\s)\s*["']?(-?\d+(?:\.\d+)?)/gi;
+const FAILURES_BEFORE = /(?:^|[^\w.])(\d+)[ \t]+failures\b(?!["']?\s*[:=])/gi;
+const EXIT_CODE =
+  /\bexit(?:ed)?(?:\s+with)?[\s_-]*(?:code|status)["']?\s*(?:[:=]|\s|of\s+|is\s+|was\s+)?\s*["']?(-?\d+)/gi;
+
 function evidenceMarkedFailed(text: string): boolean {
-  return /\b(fail|failed|failing|failure)\b/i.test(text);
+  const value = String(text || "");
+  if (/\b(fail|failed|failing|failure|unsuccessful(?:ly)?)\b/i.test(value)) return true;
+  if (/\bnot\s+ok\b/i.test(value)) return true;
+  return (
+    anyNonZero(value, FAILURES_AFTER) ||
+    anyNonZero(value, FAILURES_BEFORE) ||
+    anyNonZero(value, EXIT_CODE)
+  );
 }
 
 function resolveRepoSha(floor: Floor, sha: string): string {
@@ -196,6 +232,40 @@ function floorBotForVerifier(floorId: string, botId: string) {
   return auditor && auditor.id === id ? auditor : null;
 }
 
+function addOperator(store: Store, floorId: string, tokenId: string): boolean {
+  const key = normalizePrincipalId(tokenId);
+  if (!key) return false;
+  if (store.operators.some((o) => o.floorId === floorId && normalizePrincipalId(o.tokenId) === key)) {
+    return false;
+  }
+  store.operators.push({ floorId, tokenId: String(tokenId).trim(), recordedAt: Date.now() });
+  return true;
+}
+
+/** Fail closed before an operator action when the store cannot be read. */
+export function assertOperatorStoreReadable(): void {
+  readStore();
+}
+
+/** Remember the authenticated MCP token that drove this Floor. */
+export function recordFloorOperator(floorId: string, tokenId: string): void {
+  const store = readStore();
+  if (addOperator(store, floorId, tokenId)) writeStore(store);
+}
+
+function isFloorOperator(floorId: string, tokenId: string): boolean {
+  const key = normalizePrincipalId(tokenId);
+  if (!key) return false;
+  const store = readStore();
+  const same = (id: string | undefined) => normalizePrincipalId(String(id || "")) === key;
+  return (
+    store.operators.some((o) => o.floorId === floorId && same(o.tokenId)) ||
+    store.stageEvidence.some((row) => row.floorId === floorId && same(row.submittedBy?.id)) ||
+    store.itemEvidence.some((row) => row.floorId === floorId && same(row.submittedBy?.id)) ||
+    getProgress(floorId).items.some((item) => same(item.producerTokenId))
+  );
+}
+
 /** Owner registers which MCP token may attest as this Floor's QA tester or Auditor. */
 export function registerFloorVerifier(input: {
   floorId: string;
@@ -212,6 +282,9 @@ export function registerFloorVerifier(input: {
   const tokenKey = normalizePrincipalId(tokenId);
   if (!tokenKey || tokenKey === "mcp" || tokenKey === "operator") {
     throw new HttpError(400, "verifier token must be a distinct QA or auditor principal");
+  }
+  if (isFloorOperator(floor.id, tokenId)) {
+    throw new HttpError(403, "the operator token cannot be registered as QA or auditor");
   }
   const bot = floorBotForVerifier(floor.id, input.botId);
   const role = String(bot?.factoryRole || "");
@@ -305,6 +378,7 @@ export function submitStageEvidence(input: {
   };
   const store = readStore();
   store.stageEvidence.push(evidence);
+  if (input.actor.type === "system") addOperator(store, floor.id, input.actor.id);
   writeStore(store);
   const entry = appendEntry({
     floorId: floor.id,
@@ -333,21 +407,33 @@ export function submitStageEvidence(input: {
 export function registerItemsFromOperator(input: {
   floorId: string;
   stage: FloorStage;
+  /** The authenticated producer. Item fields never override it. */
   actor: Actor;
-  items: Array<{ label: string; weight: number; id?: string; producerBotId?: string }>;
+  items: Array<{ label: string; weight: number; id?: string }>;
 }): ProgressItem[] {
   const floor = getFloor(input.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
-  const producer = String(input.actor.id || "mcp").trim() || "mcp";
-  return writeRegisteredItems({
-    floorId: input.floorId,
-    stage: input.stage,
-    actor: input.actor,
-    items: input.items.map((item) => ({
-      ...item,
-      producerBotId: item.producerBotId || producer,
-    })),
-  });
+  const producer = String(input.actor.id || "").trim();
+  if (!normalizePrincipalId(producer)) {
+    throw new HttpError(403, "authenticated producer principal required");
+  }
+  assertOperatorStoreReadable();
+  const items = writeRegisteredItems(
+    {
+      floorId: floor.id,
+      stage: input.stage,
+      actor: input.actor,
+      items: input.items.map((item) => ({
+        ...(item.id ? { id: item.id } : {}),
+        label: item.label,
+        weight: item.weight,
+        producerBotId: producer,
+      })),
+    },
+    { producerTokenId: producer },
+  );
+  recordFloorOperator(floor.id, producer);
+  return items;
 }
 
 export function submitItemEvidence(input: {
@@ -386,6 +472,7 @@ export function submitItemEvidence(input: {
   };
   const store = readStore();
   store.itemEvidence.push(evidence);
+  if (input.actor.type === "system") addOperator(store, floor.id, input.actor.id);
   writeStore(store);
   const entry = appendEntry({
     floorId: floor.id,
@@ -433,18 +520,30 @@ export function attestItem(input: {
   const progress = getProgress(floor.id);
   const item = progress.items.find((row) => row.id === itemId);
   if (!item) throw new HttpError(404, "progress item not found");
-  const evidence = itemEvidenceFor(floor.id, itemId).at(-1);
+  const evidenceRows = itemEvidenceFor(floor.id, itemId);
+  const evidence = evidenceRows.at(-1);
   if (!evidence) throw new HttpError(409, "item has no submitted evidence");
   if (evidenceMarkedFailed(evidence.logExcerpt) || evidenceMarkedFailed(evidence.testName)) {
     throw new HttpError(409, "failing evidence cannot be verified");
   }
-  const producerId = String(item.producerBotId || evidence.submittedBy.id || "").trim();
+  const producerId = String(
+    item.producerTokenId || item.producerBotId || evidence.submittedBy.id || "",
+  ).trim();
   const principal = normalizePrincipalId(input.principalId);
   if (!principal) throw new HttpError(403, "authenticated verifier principal required");
-  const operatorKeys = new Set(
-    ["mcp", "operator", producerId, evidence.submittedBy.id, input.actor.id].map(normalizePrincipalId),
+  const claimKeys = new Set(
+    [item.producerTokenId, item.producerBotId, ...evidenceRows.map((row) => row.submittedBy?.id)]
+      .map((id) => normalizePrincipalId(String(id || "")))
+      .filter(Boolean),
   );
-  if (operatorKeys.has(principal)) {
+  if (claimKeys.has(principal)) {
+    throw new HttpError(403, "a producer cannot verify its own claim");
+  }
+  if (claimKeys.has("mcp") || claimKeys.has("operator")) {
+    throw new HttpError(403, "producer identity is unknown; verification stays human-only");
+  }
+  const operatorKeys = new Set(["mcp", "operator", input.actor.id].map(normalizePrincipalId));
+  if (operatorKeys.has(principal) || isFloorOperator(floor.id, input.principalId)) {
     throw new HttpError(403, "the operator principal cannot verify its own claim");
   }
   const registered = registeredVerifier(floor.id, input.principalId);
@@ -455,7 +554,7 @@ export function attestItem(input: {
   if (!bot || (bot.factoryRole !== "qa_tester" && bot.factoryRole !== "auditor")) {
     throw new HttpError(403, "registered verifier is not a QA tester or Auditor on this Floor");
   }
-  if (normalizePrincipalId(bot.id) === normalizePrincipalId(producerId)) {
+  if (claimKeys.has(normalizePrincipalId(bot.id))) {
     throw new HttpError(403, "a producer cannot verify its own claim");
   }
   const verifier: Actor = {
@@ -464,9 +563,9 @@ export function attestItem(input: {
     role: "qa",
     label: registered.role === "auditor" ? "auditor-attested" : "qa-attested",
   };
-  const existing = readStore().attestations.find(
-    (row) => row.floorId === floor.id && row.itemId === itemId && row.verifier.id === bot.id,
-  );
+  const isThis = (row: ItemAttestation) =>
+    row.floorId === floor.id && row.itemId === itemId && row.verifier.id === bot.id;
+  const existing = readStore().attestations.find(isThis);
   if (item.status === "verified" && existing) {
     return { item, attestation: existing, floor };
   }
@@ -474,17 +573,7 @@ export function attestItem(input: {
     throw new HttpError(409, "item is already verified");
   }
 
-  const verified = verifyItemFromAttestation({
-    floorId: floor.id,
-    itemId,
-    actor: verifier,
-    evidence: [
-      { type: "commit", ref: evidence.commitSha },
-      { type: "log", ref: evidence.testName },
-      { type: "url", ref: evidence.artifactLink },
-    ],
-    evidenceNote: `QA-attested ${itemId} by ${bot.id} (producer ${producerId})`,
-  });
+  // Persist the attestation first so a failed write leaves the item unverified.
   const attestation: ItemAttestation = {
     floorId: floor.id,
     itemId,
@@ -494,9 +583,34 @@ export function attestItem(input: {
     note: scrubText(String(input.note || "").trim()).slice(0, 1000),
   };
   const store = readStore();
-  if (!store.attestations.some((row) => row.floorId === floor.id && row.itemId === itemId && row.verifier.id === bot.id)) {
-    store.attestations.push(attestation);
-    writeStore(store);
+  const previous = store.attestations;
+  store.attestations = [...previous.filter((row) => !isThis(row)), attestation];
+  writeStore(store);
+  let verified: ProgressItem;
+  try {
+    verified = verifyItemFromAttestation({
+      floorId: floor.id,
+      itemId,
+      actor: verifier,
+      evidence: [
+        { type: "commit", ref: evidence.commitSha },
+        { type: "log", ref: evidence.testName },
+        { type: "url", ref: evidence.artifactLink },
+      ],
+      evidenceNote: `QA-attested ${itemId} by ${bot.id} (producer ${producerId})`,
+    });
+  } catch (err) {
+    const now = getProgress(floor.id).items.find((row) => row.id === itemId);
+    if (now?.status !== "verified") {
+      try {
+        const rollback = readStore();
+        rollback.attestations = previous;
+        writeStore(rollback);
+      } catch {
+        /* the item is still unverified */
+      }
+    }
+    throw err;
   }
   const current = getFloor(floor.id) || floor;
   return { item: verified, attestation, floor: current };

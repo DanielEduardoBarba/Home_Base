@@ -5216,7 +5216,7 @@ export function buildHomebaseTools(
       tools.homebase_factory_items_register = {
         description:
           "Register progress and acceptance items (for example AC1..ACn) on a Factory Floor. " +
-          "Does not verify them. The MCP operator is recorded as the producer.",
+          "Does not verify them. The authenticated MCP token is recorded as the producer.",
         parameters: {
           type: "object",
           properties: {
@@ -5331,13 +5331,10 @@ export function buildHomebaseTools(
         },
         execute: async (args) => {
           const { factoryItemAttestPayload } = await import("./factory/tools");
-          const { getMcpRequestContext } = await import("./mcp_context");
-          const ctx = getMcpRequestContext();
           return json(
             factoryItemAttestPayload({
               floorId: String(args.floorId || ""),
               itemId: String(args.itemId || ""),
-              principalId: String(ctx?.actorId || ""),
               ...(args.note != null ? { note: String(args.note) } : {}),
             }),
           );

@@ -222,7 +222,7 @@ describe("external operator MCP", () => {
       ),
     ) as { items: Array<{ id: string; producerBotId?: string; status: string }> };
     expect(registered.items.map((i) => i.id)).toEqual(["AC1", "AC2"]);
-    expect(registered.items[0]?.producerBotId).toBe("mcp");
+    expect(registered.items[0]?.producerBotId).toBe("tok_admin");
     expect(registered.items[0]?.status).toBe("open");
 
     await asAdmin(() =>
@@ -286,7 +286,7 @@ describe("external operator MCP", () => {
     ) as { item: { status: string }; attestation: { verifier: { id: string }; producerId: string } };
     expect(attested.item.status).toBe("verified");
     expect(attested.attestation.verifier.id).toBe(qa.id);
-    expect(attested.attestation.producerId).toBe("mcp");
+    expect(attested.attestation.producerId).toBe("tok_admin");
     const rows = readEntries(floor.id);
     expect(rows.some((e) => e.kind === "item_verified" && e.actor.id === qa.id)).toBe(true);
     expect(verifyChain(floor.id).ok).toBe(true);

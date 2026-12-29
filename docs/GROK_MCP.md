@@ -316,7 +316,7 @@ Grok bots outside Home Base can drive a Factory Floor over the operator MCP **wi
 3. `homebase_factory_floor_start` records the stage. It does not launch a Cursor job.
 4. Work the stage outside Home Base, then `homebase_factory_stage_evidence` with repo, branch, commit SHA, test results, and notes.
 5. Register acceptance items with `homebase_factory_items_register` and submit per-item evidence with `homebase_factory_item_evidence`.
-6. Verification stays human-only unless the owner turns on Auditor or **QA-attested**. `homebase_factory_item_attest` uses the authenticated MCP token, which Dan must register as that Floor's QA tester or Auditor. A caller-supplied verifier id is ignored. The operator token cannot attest. Bots never self-verify.
+6. Verification stays human-only unless the owner turns on Auditor or **QA-attested**. `homebase_factory_item_attest` uses the authenticated MCP token, which Dan must register as that Floor's QA tester or Auditor. A caller-supplied verifier id is ignored. The operator token (any MCP token that created, started, or advanced the Floor, registered its items, or submitted its evidence) cannot be registered as a verifier and cannot attest. The token that registered an item or submitted its evidence cannot attest that item. Bots never self-verify.
 7. `homebase_factory_floor_advance` needs the submitted stage evidence. Dan still approves brief, spec, and plan in the GUI. Final release, deploy, and App Store stay owner-only.
 
 Job mode still launches Cursor jobs. Advance then requires a finished run. A missing start-job record is returned as `not found`.

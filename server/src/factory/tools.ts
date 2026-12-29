@@ -3,6 +3,7 @@
  * Payloads call the same store/lifecycle functions as the Floor UI.
  */
 import { HttpError } from "../auth";
+import { getMcpRequestContext } from "../mcp_context";
 import { listFloorBots, listFloorTeam } from "./bots";
 import { getFloor, listFloors } from "./floors";
 import { readClaims } from "./claims";
@@ -24,11 +25,14 @@ import { pauseFloor, resumeFloor, type Actor } from "./floors";
 import { getProgress } from "./progress";
 import { latestStageRun, reviewProblem } from "./review_verdict";
 import {
+  assertOperatorStoreReadable,
   attestItem,
   floorRefWarnings,
   isExternalOperator,
   missingJobNote,
+  normalizePrincipalId,
   operatorSnapshot,
+  recordFloorOperator,
   registerItemsFromOperator,
   stageJobRecord,
   submitItemEvidence,
@@ -120,6 +124,23 @@ export function factoryClaimsReadPayload(
   return { floorId: floor.id, claims: claims.slice(0, limit) };
 }
 
+/** The authenticated MCP token id from the server-side request context. */
+function mcpPrincipal(): string {
+  const id = String(getMcpRequestContext()?.actorId || "").trim();
+  if (!normalizePrincipalId(id)) throw new HttpError(403, "authenticated MCP principal required");
+  return id;
+}
+
+function mcpProducer(): Actor {
+  return { type: "system", id: mcpPrincipal(), label: MCP_ACTOR.label };
+}
+
+function lifecycleOperator(): string {
+  const id = String(getMcpRequestContext()?.actorId || "").trim();
+  if (id) assertOperatorStoreReadable();
+  return id;
+}
+
 export function factoryFloorCreatePayload(input: {
   projectId: string;
   title: string;
@@ -127,6 +148,7 @@ export function factoryFloorCreatePayload(input: {
   actor?: Actor;
   executionMode?: string;
 }) {
+  const operator = input.actor ? "" : lifecycleOperator();
   const floor = createFactoryFloor({
     projectId: String(input.projectId || ""),
     title: String(input.title || ""),
@@ -136,6 +158,7 @@ export function factoryFloorCreatePayload(input: {
       ? { executionMode: input.executionMode }
       : {}),
   });
+  if (operator) recordFloorOperator(floor.id, operator);
   return {
     floor,
     work: floorWork(floor),
@@ -195,17 +218,18 @@ export function factoryItemsRegisterPayload(input: {
   const floor = getFloor(String(input.floorId || ""));
   if (!floor) throw new HttpError(404, "floor not found");
   const stage = (String(input.stage || floor.stage).trim() || floor.stage) as typeof floor.stage;
+  const producer = mcpProducer();
   const items = registerItemsFromOperator({
     floorId: floor.id,
     stage,
-    actor: MCP_ACTOR,
+    actor: producer,
     items: (input.items || []).map((item) => ({
       ...(item.id ? { id: String(item.id) } : {}),
       label: String(item.label || item.id || ""),
       weight: Number(item.weight ?? 1),
     })),
   });
-  return { items, registrar: "mcp", producerId: MCP_ACTOR.id };
+  return { items, registrar: "mcp", producerId: producer.id };
 }
 
 export function factoryItemEvidencePayload(input: {
@@ -219,7 +243,7 @@ export function factoryItemEvidencePayload(input: {
   return submitItemEvidence({
     floorId: String(input.floorId || ""),
     itemId: String(input.itemId || ""),
-    actor: MCP_ACTOR,
+    actor: mcpProducer(),
     commitSha: String(input.commitSha || ""),
     testName: String(input.testName || ""),
     logExcerpt: String(input.logExcerpt || ""),
@@ -237,7 +261,7 @@ export function factoryStageEvidencePayload(input: {
 }) {
   return submitStageEvidence({
     floorId: String(input.floorId || ""),
-    actor: MCP_ACTOR,
+    actor: mcpProducer(),
     repo: String(input.repo || ""),
     branch: String(input.branch || ""),
     commitSha: String(input.commitSha || ""),
@@ -249,14 +273,13 @@ export function factoryStageEvidencePayload(input: {
 export function factoryItemAttestPayload(input: {
   floorId: string;
   itemId: string;
-  principalId: string;
   note?: string;
 }) {
   return attestItem({
     floorId: String(input.floorId || ""),
     itemId: String(input.itemId || ""),
     actor: MCP_ACTOR,
-    principalId: String(input.principalId || ""),
+    principalId: mcpPrincipal(),
     note: input.note != null ? String(input.note) : "",
   });
 }
@@ -270,7 +293,10 @@ export async function factoryFloorViewPayload(floorId: string) {
 }
 
 export async function factoryFloorStartPayload(floorId: string) {
-  return startFactoryFloor({ floorId: String(floorId || ""), actor: MCP_ACTOR });
+  const operator = lifecycleOperator();
+  const result = await startFactoryFloor({ floorId: String(floorId || ""), actor: MCP_ACTOR });
+  if (operator && result.status === "started") recordFloorOperator(result.floor.id, operator);
+  return result;
 }
 
 const BOT_CARRY_ON =
@@ -327,11 +353,14 @@ export function factoryFloorAdvancePayload(
     refuseBotCarryOn(floorId, opts?.actor);
     refuseBotSkip(floorId, opts?.actor);
   }
-  return advanceFactoryFloor({
+  const operator = opts?.actor ? "" : lifecycleOperator();
+  const result = advanceFactoryFloor({
     floorId: String(floorId || ""),
     actor: opts?.actor ?? MCP_ACTOR,
     ...(opts?.toStage ? { toStage: opts.toStage as never } : {}),
   });
+  if (operator && result.status === "advanced") recordFloorOperator(result.floor.id, operator);
+  return result;
 }
 
 // Same functions as the Floor page buttons, for Home Base bots.
