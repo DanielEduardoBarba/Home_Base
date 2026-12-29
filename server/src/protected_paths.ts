@@ -48,6 +48,9 @@ export function protectedOwnershipRoots(): string[] {
     SECURITY_DIR,
     CONFIG_DIR,
     gateDir(),
+    process.env.HOMEBASE_EXPO_TEST === "1" && (process.env.HOMEBASE_EXPO_DIR || "").trim()
+      ? resolve(process.env.HOMEBASE_EXPO_DIR!.trim())
+      : "/var/lib/homebased-expo",
     resolve(RUNTIME_DIR, "self-deploy"),
     "/usr/share/homebased",
     "/etc",

@@ -281,6 +281,9 @@ try {
   // Drop expired run secrets (and any per-user copies) left by earlier runs.
   const { sweepRunHookSecrets } = await import("./internal_secrets");
   sweepRunHookSecrets();
+  const { sweepAscTempDirs } = await import("./expo_eas");
+  const sweptAsc = sweepAscTempDirs();
+  if (sweptAsc) logInfo(`removed ${sweptAsc} stale App Store key temp dir(s)`, "boot");
   // H4: settle approved replays a restart cut off, and re-push undelivered failure notices.
   const { recoverReplayingCards } = await import("./unattended_approvals");
   const rr = recoverReplayingCards();

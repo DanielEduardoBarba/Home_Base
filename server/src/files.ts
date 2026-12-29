@@ -38,6 +38,7 @@ function protectedFsPaths(): string[] {
     "/etc/sudoers.d/homebase-self-deploy",
     "/etc/sudoers.d",
     "/var/lib/homebased-self-deploy",
+    "/var/lib/homebased-expo",
   ];
   const out = new Set<string>();
   for (const p of raw) {

@@ -131,6 +131,7 @@ export const HUMAN_ONLY_CAPABILITIES = [
   "Recursive mode: approve / edit a checklist, Re-run check, Force done, Edit checklist after exit",
   "Password, Share QR, App PIN, sudo vault, Cursor API key",
   "Self-deploy switch and encrypted sudo password (Settings only)",
+  "Expo and Apple credentials, and the per-project MCP Apple submit toggle (Settings only)",
   "Email alerts (Resend / SMTP) — suspicious auth + AI-away only",
   "MCP Server enable / disable, feature toggles, and token mint / revoke",
   "Activity history audit (Web + MCP)",
@@ -254,6 +255,10 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_run_action: "projects",
   homebase_self_deploy: "projects",
   homebase_self_deploy_status: "projects",
+  homebase_expo_build: "projects",
+  homebase_expo_build_status: "projects",
+  homebase_expo_submit: "projects",
+  homebase_expo_credentials_status: "projects",
   homebase_selfqa: "projects",
   homebase_stop_project: "projects",
   homebase_cursor_job: "projects",
@@ -1763,6 +1768,96 @@ export function buildHomebaseTools(
           callbackUrl: args.callbackUrl,
           callbackAuth: args.callbackAuth,
         });
+      },
+    };
+    tools.homebase_expo_credentials_status = {
+      description:
+        "Whether Expo and Apple credentials are saved. Returns yes/no only. Never returns secret values.",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        try {
+          const { expoCredentialSavedFlags, loadExpoCredentialRedactor } = await import("./expo_credentials");
+          loadExpoCredentialRedactor();
+          return json({ ok: true, ...expoCredentialSavedFlags() });
+        } catch (e) {
+          return json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+      },
+    };
+    tools.homebase_expo_build = {
+      description:
+        "Start an Expo EAS build on Expo servers for a registered Expo project. " +
+        "profile is development, preview, or production. platform is ios, android, or all. " +
+        "Uses saved credentials. Does not return secrets.",
+      parameters: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          profile: { type: "string", description: "development | preview | production" },
+          platform: { type: "string", description: "ios | android | all" },
+        },
+        required: ["projectId", "profile", "platform"],
+      },
+      execute: async (args) => {
+        try {
+          const { startExpoBuild } = await import("./expo_eas");
+          const job = startExpoBuild({
+            projectId: String(args.projectId || ""),
+            profile: String(args.profile || "") as "development" | "preview" | "production",
+            platform: String(args.platform || "") as "ios" | "android" | "all",
+            who: surface === "mcp" ? "mcp" : "cursor",
+            source: surface === "mcp" ? "mcp" : "cursor",
+          });
+          return json({ ok: true, job });
+        } catch (e) {
+          return json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+      },
+    };
+    tools.homebase_expo_build_status = {
+      description: "Read the latest Expo EAS job for a project, or one job id. Log lines are redacted.",
+      parameters: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          jobId: { type: "string" },
+        },
+        required: ["projectId"],
+      },
+      execute: async (args) => {
+        const { expoBuildStatus } = await import("./expo_eas");
+        return json({ ok: true, ...expoBuildStatus(String(args.projectId || ""), args.jobId ? String(args.jobId) : undefined) });
+      },
+    };
+    tools.homebase_expo_submit = {
+      description:
+        "Submit a production iOS build to App Store Connect / TestFlight. " +
+        "Refused unless the owner turned on Allow MCP submit to Apple for that project. " +
+        "buildId may be a build id or latest.",
+      parameters: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          buildId: { type: "string", description: "EAS build id, or latest" },
+        },
+        required: ["projectId"],
+      },
+      execute: async (args) => {
+        try {
+          const { startExpoSubmit } = await import("./expo_eas");
+          const job = startExpoSubmit({
+            projectId: String(args.projectId || ""),
+            buildId: String(args.buildId || "latest"),
+            who: surface === "mcp" ? "mcp" : "cursor",
+            source: surface === "mcp" ? "mcp" : "cursor",
+            mcp: true,
+            ownerGui: false,
+            confirm: false,
+          });
+          return json({ ok: true, job });
+        } catch (e) {
+          return json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
       },
     };
     tools.homebase_selfqa = {
