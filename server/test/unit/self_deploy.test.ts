@@ -511,8 +511,128 @@ describe("self-deploy GUI vs MCP HTTP", () => {
         body: JSON.stringify({ enabled: true, ownerPassword: "wrong-password" }),
       }),
     );
-    expect(bad.status).toBe(401);
+    expect(bad.status).toBe(403);
+    const badBody = (await bad.json()) as { detail?: { code?: string; message?: string } };
+    expect(badBody.detail?.code).toBe("bad_password");
+    expect(badBody.detail?.message).toBe("Invalid password");
     expect(sd.selfDeployEnabled()).toBe(false);
+
+    const missing = await app.request(
+      new Request("http://127.0.0.1/api/self-deploy", {
+        method: "POST",
+        headers: {
+          cookie: session.cookie,
+          "content-type": "application/json",
+          "X-CSRF-Token": session.csrf,
+        },
+        body: JSON.stringify({ enabled: true }),
+      }),
+    );
+    expect(missing.status).toBe(403);
+    const missingBody = (await missing.json()) as { detail?: { code?: string } };
+    expect(missingBody.detail?.code).toBe("bad_password");
+  });
+
+  test("correct owner password enables self-deploy when this process is root", async () => {
+    const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
+    const sudoOk = spawnSync("sudo", ["-n", "true"], { encoding: "utf8" }).status === 0;
+    expect(asRoot || sudoOk).toBe(true);
+    if (!asRoot) {
+      const fixture = mkdtempSync(join(tmpdir(), "hb-self-deploy-root-"));
+      const runtime = join(fixture, ".runtime");
+      mkdirSync(runtime, { recursive: true });
+      const script = `
+        if (typeof process.getuid !== "function" || process.getuid() !== 0) process.exit(2);
+        const auth = await import(${JSON.stringify(join(import.meta.dir, "../../src/auth.ts"))});
+        const cookies = await import(${JSON.stringify(join(import.meta.dir, "../../src/session_cookie.ts"))});
+        const { app } = await import(${JSON.stringify(join(import.meta.dir, "../../src/app.ts"))});
+        const sd = await import(${JSON.stringify(join(import.meta.dir, "../../src/self_deploy.ts"))});
+        const { upsertProjectFromInput } = await import(${JSON.stringify(join(import.meta.dir, "../../src/config.ts"))});
+        const { mkdirSync, writeFileSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const proj = join(${JSON.stringify(fixture)}, "homebase-proj");
+        mkdirSync(proj, { recursive: true });
+        writeFileSync(join(proj, "build.sh"), "#!/bin/sh\\necho deploy-stub\\n", { mode: 0o755 });
+        upsertProjectFromInput({ id: "homebase", name: "Home Base", path: proj, actions: [] });
+        auth.bootstrapPassword(${JSON.stringify(OWNER)});
+        const login = await app.request(new Request("http://127.0.0.1/api/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ password: ${JSON.stringify(OWNER)} }),
+        }));
+        const setCookie = login.headers.getSetCookie?.() || [];
+        const cookie = setCookie.map((l) => l.split(";")[0]).filter(Boolean).join("; ");
+        const body = await login.json();
+        const csrfLine = setCookie.find((l) => l.toLowerCase().startsWith(cookies.CSRF_COOKIE.toLowerCase() + "="));
+        const csrf = body.csrfToken || (csrfLine ? decodeURIComponent(csrfLine.split("=")[1].split(";")[0]) : "");
+        const on = await app.request(new Request("http://127.0.0.1/api/self-deploy", {
+          method: "POST",
+          headers: { cookie, "content-type": "application/json", "X-CSRF-Token": csrf },
+          body: JSON.stringify({ enabled: true, ownerPassword: ${JSON.stringify(OWNER)} }),
+        }));
+        const payload = await on.json();
+        console.log(JSON.stringify({ status: on.status, enabled: payload.enabled, privilegeInstalled: payload.privilegeInstalled, gate: sd.selfDeployEnabled() }));
+        try { sd.setSelfDeployEnabled(false); } catch {}
+      `;
+      const ran = spawnSync(
+        "sudo",
+        [
+          "-n",
+          "env",
+          `HOMEBASE_HOME=${fixture}`,
+          `HOMEBASE_RUNTIME=${runtime}`,
+          `HOMEBASE_PROJECTS=${join(fixture, "projects.json")}`,
+          "HOMEBASE_SELF_DEPLOY_TEST=1",
+          `HOMEBASE_SELF_DEPLOY_DIR=${join(runtime, "self-deploy")}`,
+          `HOMEBASE_BOT_WORKSPACES_ROOT=${join(fixture, "bot-workspaces")}`,
+          `PATH=${process.env.PATH || ""}`,
+          process.execPath,
+          "-e",
+          script,
+        ],
+        { encoding: "utf8", cwd: join(import.meta.dir, "../..") },
+      );
+      try {
+        expect(ran.status).toBe(0);
+        const line = String(ran.stdout || "")
+          .trim()
+          .split("\n")
+          .filter((l) => l.startsWith("{"))
+          .pop();
+        const body = JSON.parse(String(line)) as {
+          status: number;
+          enabled: boolean;
+          privilegeInstalled: boolean;
+          gate: boolean;
+        };
+        expect(body.status).toBe(200);
+        expect(body.enabled).toBe(true);
+        expect(body.privilegeInstalled).toBe(true);
+        expect(body.gate).toBe(true);
+      } finally {
+        spawnSync("sudo", ["-n", "rm", "-rf", fixture], { encoding: "utf8" });
+      }
+      if (ran.status !== 0) throw new Error(`root enable failed: ${ran.stderr || ran.stdout}`);
+      return;
+    }
+    homebaseProject();
+    const session = await loginSession();
+    const on = await app.request(
+      new Request("http://127.0.0.1/api/self-deploy", {
+        method: "POST",
+        headers: {
+          cookie: session.cookie,
+          "content-type": "application/json",
+          "X-CSRF-Token": session.csrf,
+        },
+        body: JSON.stringify({ enabled: true, ownerPassword: OWNER }),
+      }),
+    );
+    expect(on.status).toBe(200);
+    const saved = (await on.json()) as { enabled: boolean; privilegeInstalled: boolean };
+    expect(saved.enabled).toBe(true);
+    expect(saved.privilegeInstalled).toBe(true);
+    sd.setSelfDeployEnabled(false);
   });
 
   test("GET status and seal leave the runtime ACL mask intact", () => {

@@ -259,7 +259,7 @@ export function changePassword(
     throw new HttpError(400, "No password to change — complete first-time setup");
   }
   if (!currentPassword || !verifyPassword(currentPassword)) {
-    throw new HttpError(401, "Current password is incorrect");
+    throw new HttpError(403, { code: "bad_password", message: "Invalid password" });
   }
   writePasswordHash(newPassword, true);
 }

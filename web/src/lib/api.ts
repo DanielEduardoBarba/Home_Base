@@ -60,7 +60,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         ? (detail as { detail: unknown }).detail
         : detail
     const message =
-      typeof payload === 'string' ? payload : payload != null ? JSON.stringify(payload) : String(detail)
+      typeof payload === 'string'
+        ? payload
+        : payload && typeof payload === 'object' && 'message' in payload && typeof (payload as { message?: unknown }).message === 'string'
+          ? String((payload as { message: string }).message)
+          : payload != null
+            ? JSON.stringify(payload)
+            : String(detail)
     const err = new Error(message) as Error & { status?: number; detail?: unknown }
     err.status = res.status
     err.detail = typeof detail === 'object' && detail && 'detail' in detail
@@ -80,15 +86,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         invalid_kind: 'unauthorized',
         share_token: 'unauthorized',
       }
+      const credentialCodes = new Set(['bad_password', 'bad_pin', 'invalid_password'])
       if (code && reasons[code]) {
         clearSession(reasons[code])
-      } else if (!code && code !== 'bad_pin') {
+      } else if (credentialCodes.has(code)) {
+        // Wrong password or PIN on an already signed-in re-auth. Keep the session.
+      } else if (!code) {
         const msg = String(
           typeof err.detail === 'object' && err.detail && 'message' in err.detail
             ? (err.detail as { message?: string }).message || ''
             : err.detail || '',
         )
-        const credential = /invalid password|incorrect pin|bad_pin/i.test(msg)
+        const credential = /invalid password|incorrect password|incorrect pin|bad_pin|bad_password/i.test(msg)
         if (!credential) clearSession('unauthorized')
       }
     }

@@ -99,7 +99,20 @@ export function SelfDeploySettings() {
               setOwnerPassword('')
               setMsg(next ? 'Self-deploy switch on' : 'Self-deploy switch off')
             })
-            .catch((e) => setMsg(e instanceof Error ? e.message : String(e)))
+            .catch((e) => {
+              const err = e as Error & { status?: number; detail?: unknown }
+              const detail = err.detail
+              const code =
+                detail && typeof detail === 'object' && 'code' in detail
+                  ? String((detail as { code?: string }).code || '')
+                  : ''
+              if (code === 'bad_password') {
+                setOwnerPassword('')
+                setMsg('Incorrect password')
+                return
+              }
+              setMsg(err instanceof Error ? err.message : String(e))
+            })
             .finally(() => setBusy(false))
         }}
       >

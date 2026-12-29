@@ -3199,7 +3199,7 @@ app.post("/api/self-deploy", async (c) => {
   const needsOwner = body.enabled === true;
   if (needsOwner) {
     if (!body.ownerPassword || !verifyPassword(body.ownerPassword)) {
-      throw new HttpError(401, "Home Base password required");
+      throw new HttpError(403, { code: "bad_password", message: "Invalid password" });
     }
   }
   const sd = await import("./self_deploy");
