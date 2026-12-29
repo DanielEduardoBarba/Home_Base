@@ -2710,7 +2710,18 @@ run_self_deploy_seat_build() {
     return 1
   fi
 
-  local build_parent="/tmp"
+  # Build on the seat's home disk, not /tmp (tmpfs/quota on /tmp hit EDQUOT
+  # during web dependency install on the live host).
+  local build_parent="$seat_home/.cache/homebased-self-deploy"
+  if [[ -L "$seat_home/.cache" || -L "$build_parent" ]]; then
+    HB_FAIL_DETAIL="refusing symlinked seat build parent $build_parent"
+    echo "Error: $HB_FAIL_DETAIL" >&2
+    return 1
+  fi
+  if [[ ! -d "$seat_home/.cache" ]]; then
+    install -d -o "$seat_uid" -g "$seat_gid" -m 700 "$seat_home/.cache"
+  fi
+  install -d -o "$seat_uid" -g "$seat_gid" -m 700 "$build_parent"
   if [[ "${HOMEBASE_SELF_DEPLOY_TEST:-}" == "1" && -n "${HOMEBASE_SELF_DEPLOY_BUILD_PARENT:-}" ]]; then
     build_parent="$HOMEBASE_SELF_DEPLOY_BUILD_PARENT"
     mkdir -p "$build_parent"
@@ -2718,7 +2729,7 @@ run_self_deploy_seat_build() {
   local build_dir
   build_dir="$(mktemp -d "${build_parent}/homebased-self-deploy-build.XXXXXX")"
   HB_SEAT_BUILD_DIR="$build_dir"
-  mkdir -p "$build_dir/repo"
+  mkdir -p "$build_dir/repo" "$build_dir/tmp"
   cp -a "$ROOT/." "$build_dir/repo/"
   chown -R "${seat_uid}:${seat_gid}" "$build_dir"
   chmod 700 "$build_dir"
@@ -2775,7 +2786,7 @@ exec /bin/bash ./build.sh --bin
       SHELL="${seat_shell:-/bin/bash}" \
       LANG="${LANG:-C.UTF-8}" \
       TERM="xterm-256color" \
-      TMPDIR="/tmp" \
+      TMPDIR="$build_dir/tmp" \
       /bin/bash -c "$seat_script" _ "$build_dir/repo"; then
     HB_FAIL_DETAIL="seat build failed as $seat_user (uid=$seat_uid)"
     echo "Error: $HB_FAIL_DETAIL" >&2
