@@ -98,6 +98,21 @@ VERSION_FILE="$ROOT/VERSION"
 # Pre-homebased unit name (removed on deploy)
 LEGACY_SERVICE="homebase.service"
 LEGACY_VAR="/var/lib/homebase"
+HB_SEAT_BUILD_DIR=""
+
+if [[ "${HOMEBASE_SELF_DEPLOY_TEST:-}" == "1" && -n "${HOMEBASE_TEST_INSTALL_ROOT:-}" ]]; then
+  INSTALL_SHARE="${HOMEBASE_TEST_INSTALL_ROOT}/usr/share/homebased"
+  INSTALL_BIN_REAL="$INSTALL_SHARE/homebase"
+  INSTALL_BIN_BAK="$INSTALL_SHARE/homebase.bak"
+  LEGACY_SHARE_BIN="$INSTALL_SHARE/homebased"
+  LEGACY_SHARE_BAK="$INSTALL_SHARE/homebased.bak"
+  LEGACY_WRAPPER="${HOMEBASE_TEST_INSTALL_ROOT}/usr/bin/homebased"
+  INSTALL_WRAPPER="${HOMEBASE_TEST_INSTALL_ROOT}/usr/bin/homebase"
+  INSTALL_BIN="$INSTALL_WRAPPER"
+  SERVICE_DST="${HOMEBASE_TEST_INSTALL_ROOT}/etc/systemd/system/$SERVICE_NAME"
+  HOMEBASE_VAR="${HOMEBASE_TEST_INSTALL_ROOT}/var/lib/homebased"
+  LEGACY_VAR="${HOMEBASE_TEST_INSTALL_ROOT}/var/lib/homebase"
+fi
 
 # Ports: prod defaults to HOMEBASE_PORT from .env (8080). Dev sits beside prod.
 DEV_API_PORT=8081
@@ -523,7 +538,7 @@ secure_var_ownership() {
     fi
     for secret in jwt_secret auth.json; do
       f=$(printf %q "$HOMEBASE_VAR/.runtime")/\$secret
-      [[ -f \"\$f\" ]] && chmod 600 \"\$f\"
+      [[ -f \"\$f\" ]] && chmod 600 \"\$f\" || true
     done
   "
 }
@@ -1768,10 +1783,10 @@ prepare_var_lib() {
   fi
   # Keep Run + Expo as compose (two PTYs) even on older prod projects.json
   if [[ -f "$HOMEBASE_VAR/config/projects.json" ]]; then
-    run_priv python3 - <<'PY' || echo "    warning: compose upgrade skipped" >&2
-import json
+    run_priv env HB_VAR_DIR="$HOMEBASE_VAR" python3 - <<'PY' || echo "    warning: compose upgrade skipped" >&2
+import json, os
 from pathlib import Path
-path = Path("/var/lib/homebased/config/projects.json")
+path = Path(os.environ.get("HB_VAR_DIR", "/var/lib/homebased")) / "config/projects.json"
 data = json.loads(path.read_text())
 compose = {
     "id": "run_all",
@@ -2002,6 +2017,10 @@ notify_deploy_failed() {
 
 deploy_on_exit() {
   local rc=$?
+  if [[ -n "${HB_SEAT_BUILD_DIR:-}" && -d "${HB_SEAT_BUILD_DIR}" ]]; then
+    rm -rf "${HB_SEAT_BUILD_DIR}" 2>/dev/null || true
+    HB_SEAT_BUILD_DIR=""
+  fi
   _stop_sudo_keepalive || true
   ensure_homebased_running_on_exit || true
   if [[ "$rc" -ne 0 && "$HB_NOTIFY_ON_FAIL" == "1" ]]; then
@@ -2025,9 +2044,9 @@ record_self_deploy_status() {
   fi
   local version
   version="$(cat "$ROOT/VERSION" 2>/dev/null || echo "?")"
-  /usr/bin/python3 - "$file" "$kind" "$rc" "${HB_STEP:-}" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY' || true
+  /usr/bin/python3 - "$file" "$kind" "$rc" "${HB_STEP:-}" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${HB_FAIL_DETAIL:-}" <<'PY' || true
 import json, re, sys
-path, kind, rc, step, version, at = sys.argv[1:7]
+path, kind, rc, step, version, at, reason = sys.argv[1:8]
 def scrub(value):
     text = str(value)
     text = re.sub(r'([a-z][a-z0-9+.-]*://)[^/\s@]+@', r'\1[redacted]@', text, flags=re.I)
@@ -2048,6 +2067,7 @@ payload = {
     "exitCode": int(rc),
     "step": scrub(step),
     "version": scrub(version),
+    "reason": scrub(reason),
     "at": scrub(at),
 }
 with open(path, "w", encoding="utf8") as fh:
@@ -2612,16 +2632,194 @@ under_homebased_service() {
   grep -qE 'homebased\.service' /proc/self/cgroup 2>/dev/null
 }
 
+# Resolve the non-root seat user for self-deploy builds.
+# Uses HOMEBASE_SELF_DEPLOY_SEAT_USER (baked into the root helper from detectSeatUser),
+# with fallbacks matching detectSeatUser().
+resolve_self_deploy_seat_user() {
+  local candidate=""
+  for candidate in "${HOMEBASE_SELF_DEPLOY_SEAT_USER:-}" "${HOMEBASE_SEAT_USER:-}" "${SUDO_USER:-}"; do
+    if homebase_valid_seat_name "$candidate"; then
+      local entry uid
+      entry="$(/usr/bin/getent passwd "$candidate" 2>/dev/null || true)"
+      uid="$(printf '%s' "$entry" | /usr/bin/cut -d: -f3)"
+      if [[ -n "$entry" && -n "$uid" && "$uid" != "0" ]]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    fi
+  done
+  local disp sock owner
+  for disp in "${HOMEBASE_DISPLAY:-}" "${DISPLAY:-}" ":0"; do
+    [[ -n "$disp" ]] || continue
+    sock="/tmp/.X11-unix/X${disp#:}"
+    sock="${sock%%.*}"
+    [[ -e "$sock" ]] || continue
+    owner="$(/usr/bin/stat -c '%U' "$sock" 2>/dev/null || true)"
+    if homebase_valid_seat_name "$owner"; then
+      printf '%s\n' "$owner"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Run the self-deploy BUILD phase as the non-root seat user in a clean login-like
+# environment (mirroring Dan's terminal build flow), then stage dist/ back to root.
+run_self_deploy_seat_build() {
+  local seat_user seat_entry seat_uid seat_gid seat_home seat_shell
+  if ! seat_user="$(resolve_self_deploy_seat_user)"; then
+    HB_FAIL_DETAIL="self-deploy seat user could not be determined (set HOMEBASE_SELF_DEPLOY_SEAT_USER)"
+    echo "Error: $HB_FAIL_DETAIL" >&2
+    return 1
+  fi
+  seat_entry="$(/usr/bin/getent passwd "$seat_user" 2>/dev/null || true)"
+  if [[ -z "$seat_entry" ]]; then
+    HB_FAIL_DETAIL="self-deploy seat user '$seat_user' not found in passwd"
+    echo "Error: $HB_FAIL_DETAIL" >&2
+    return 1
+  fi
+  seat_uid="$(printf '%s' "$seat_entry" | /usr/bin/cut -d: -f3)"
+  seat_gid="$(printf '%s' "$seat_entry" | /usr/bin/cut -d: -f4)"
+  seat_home="$(printf '%s' "$seat_entry" | /usr/bin/cut -d: -f6)"
+  seat_shell="$(printf '%s' "$seat_entry" | /usr/bin/cut -d: -f7)"
+  if [[ -z "$seat_uid" || "$seat_uid" == "0" ]]; then
+    HB_FAIL_DETAIL="self-deploy seat user '$seat_user' must be non-root (uid=$seat_uid)"
+    echo "Error: $HB_FAIL_DETAIL" >&2
+    return 1
+  fi
+  if [[ -z "$seat_home" || ! -d "$seat_home" ]]; then
+    HB_FAIL_DETAIL="self-deploy seat user '$seat_user' home directory '$seat_home' is missing"
+    echo "Error: $HB_FAIL_DETAIL" >&2
+    return 1
+  fi
+
+  local -a runner=()
+  if [[ -x /usr/sbin/runuser ]]; then
+    runner=(/usr/sbin/runuser -u "$seat_user" --)
+  elif [[ -x /sbin/runuser ]]; then
+    runner=(/sbin/runuser -u "$seat_user" --)
+  elif command -v runuser >/dev/null 2>&1; then
+    runner=("$(command -v runuser)" -u "$seat_user" --)
+  elif [[ -x /usr/bin/setpriv ]]; then
+    runner=(/usr/bin/setpriv --reuid="$seat_uid" --regid="$seat_gid" --init-groups --)
+  elif command -v setpriv >/dev/null 2>&1; then
+    runner=("$(command -v setpriv)" --reuid="$seat_uid" --regid="$seat_gid" --init-groups --)
+  else
+    HB_FAIL_DETAIL="neither runuser nor setpriv is available to drop privileges to '$seat_user'"
+    echo "Error: $HB_FAIL_DETAIL" >&2
+    return 1
+  fi
+
+  local build_parent="/tmp"
+  if [[ "${HOMEBASE_SELF_DEPLOY_TEST:-}" == "1" && -n "${HOMEBASE_SELF_DEPLOY_BUILD_PARENT:-}" ]]; then
+    build_parent="$HOMEBASE_SELF_DEPLOY_BUILD_PARENT"
+    mkdir -p "$build_parent"
+  fi
+  local build_dir
+  build_dir="$(mktemp -d "${build_parent}/homebased-self-deploy-build.XXXXXX")"
+  HB_SEAT_BUILD_DIR="$build_dir"
+  mkdir -p "$build_dir/repo"
+  cp -a "$ROOT/." "$build_dir/repo/"
+  chown -R "${seat_uid}:${seat_gid}" "$build_dir"
+  chmod 700 "$build_dir"
+
+  echo "==> Self-deploy build phase: dropping to seat user '$seat_user' (uid=$seat_uid, home=$seat_home)"
+  # Clean login-like env via env -i: never inherit root's env or secrets.
+  local seat_script
+  seat_script='
+set -euo pipefail
+repo_dir="$1"
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin"
+for d in "$HOME/.cargo/bin" "$HOME/.local/bin" "$HOME/.bun/bin" "$HOME/.local/share/pnpm"; do
+  if [[ -d "$d" ]]; then
+    PATH="$d:$PATH"
+  fi
+done
+if [[ -s "$HOME/.nvm/nvm.sh" ]]; then
+  export NVM_DIR="$HOME/.nvm"
+  # shellcheck disable=SC1090,SC1091
+  . "$NVM_DIR/nvm.sh" --no-use >/dev/null 2>&1 || true
+  nvm use default >/dev/null 2>&1 || true
+fi
+if [[ -d "$HOME/.nvm/versions/node" ]]; then
+  nvm_latest="$(ls -1d "$HOME/.nvm/versions/node"/v*/bin 2>/dev/null | sort -V | tail -n1 || true)"
+  if [[ -n "$nvm_latest" && -d "$nvm_latest" ]]; then
+    case ":$PATH:" in
+      *":$nvm_latest:"*) ;;
+      *) PATH="$nvm_latest:$PATH" ;;
+    esac
+  fi
+fi
+export PATH
+echo "    seat env: user=$(id -un) uid=$(id -u) home=$HOME"
+echo "    seat PATH=$PATH"
+missing=""
+for tool in bun node npm; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    missing="${missing:+$missing, }$tool"
+  fi
+done
+if [[ -n "$missing" ]]; then
+  echo "Error: seat build as $(id -un) (uid=$(id -u)) missing required tool(s): $missing (PATH=$PATH)" >&2
+  exit 1
+fi
+echo "    tools: bun=$(command -v bun) node=$(command -v node) npm=$(command -v npm)"
+cd "$repo_dir"
+exec /bin/bash ./build.sh --bin
+'
+
+  if ! "${runner[@]}" /usr/bin/env -i \
+      HOME="$seat_home" \
+      USER="$seat_user" \
+      LOGNAME="$seat_user" \
+      SHELL="${seat_shell:-/bin/bash}" \
+      LANG="${LANG:-C.UTF-8}" \
+      TERM="xterm-256color" \
+      TMPDIR="/tmp" \
+      /bin/bash -c "$seat_script" _ "$build_dir/repo"; then
+    HB_FAIL_DETAIL="seat build failed as $seat_user (uid=$seat_uid)"
+    echo "Error: $HB_FAIL_DETAIL" >&2
+    rm -rf "$build_dir"
+    HB_SEAT_BUILD_DIR=""
+    return 1
+  fi
+
+  if [[ ! -x "$build_dir/repo/dist/homebase" ]]; then
+    HB_FAIL_DETAIL="seat build finished without producing dist/homebase"
+    echo "Error: $HB_FAIL_DETAIL" >&2
+    rm -rf "$build_dir"
+    HB_SEAT_BUILD_DIR=""
+    return 1
+  fi
+  if [[ ! -d "$build_dir/repo/dist/web/dist" ]]; then
+    HB_FAIL_DETAIL="seat build finished without producing dist/web/dist"
+    echo "Error: $HB_FAIL_DETAIL" >&2
+    rm -rf "$build_dir"
+    HB_SEAT_BUILD_DIR=""
+    return 1
+  fi
+
+  rm -rf "$ROOT/dist"
+  cp -a "$build_dir/repo/dist" "$ROOT/dist"
+  chown -R root:root "$ROOT/dist"
+  chmod 755 "$ROOT/dist/homebase"
+  rm -rf "$build_dir"
+  HB_SEAT_BUILD_DIR=""
+  echo "==> Seat build artifacts staged to $ROOT/dist (root-owned); proceeding to root install"
+}
+
 # Schedule deploy outside homebased's KillMode=control-group so stop/restart
 # cannot abort the job mid-flight (chat-driven ./build.sh --deploy).
 schedule_detached_deploy() {
   echo "==> Detected deploy inside homebased — scheduling detached systemd oneshot"
   ensure_priv_session "homebased detached deploy"
-  prepare_self_deploy_build_cache || true
-  if ! ensure_bun_on_path || ! ensure_node_on_path; then
-    echo "trusted toolchain missing — run one manual deploy to install it" >&2
-    write_deploy_progress 100 "trusted toolchain missing — run one manual deploy to install it" failed false || true
-    exit 1
+  local seat_user=""
+  if homebase_self_deploy_mode; then
+    if ! seat_user="$(resolve_self_deploy_seat_user)"; then
+      echo "Error: self-deploy seat user could not be determined" >&2
+      write_deploy_progress 100 "Self-deploy seat user could not be determined" failed false || true
+      exit 1
+    fi
   fi
   # Show the top progress bar before the oneshot takes over / unit restarts.
   HB_NOTIFY_ON_FAIL=1
@@ -2637,8 +2835,12 @@ schedule_detached_deploy() {
     chown root:root "$log_dir/last-deploy.log"
     chmod 600 "$log_dir/last-deploy.log"
   fi
-  # The oneshot gets only the trusted toolchain PATH. No seat home is prepended.
-  cmd="cd $(printf %q "$ROOT") && export HOMEBASE_SELF_DEPLOY=1 HOMEBASE_DETACHED_DEPLOY=1 PATH=$(printf %q "$PATH") && exec ./build.sh --deploy --from-detached"
+  if homebase_self_deploy_mode; then
+    # The oneshot runs as root, drops to seat_user for build, then installs+restarts as root.
+    cmd="cd $(printf %q "$ROOT") && export HOMEBASE_SELF_DEPLOY=1 HOMEBASE_DETACHED_DEPLOY=1 HOMEBASE_SELF_DEPLOY_SEAT_USER=$(printf %q "$seat_user") PATH='/usr/sbin:/usr/bin:/sbin:/bin' && exec ./build.sh --deploy --from-detached"
+  else
+    cmd="cd $(printf %q "$ROOT") && export HOMEBASE_DETACHED_DEPLOY=1 PATH=$(printf %q "$PATH")${HOMEBASE_SEAT_USER:+ HOMEBASE_SEAT_USER=$(printf %q "$HOMEBASE_SEAT_USER")}${SUDO_USER:+ SUDO_USER=$(printf %q "$SUDO_USER")} && exec ./build.sh --deploy --from-detached"
+  fi
   # --no-block: return immediately so Chat/agent isn't killed when homebased restarts.
   if ! run_priv systemd-run \
       --no-block \
@@ -2694,31 +2896,21 @@ cmd_deploy() {
   # Elevate before bin so reclaiming root-owned dist/web paths only prompts once.
   ensure_priv_session "install / deploy"
   if homebase_self_deploy_mode; then
-    prepare_self_deploy_build_cache || true
-    if ! ensure_bun_on_path || ! ensure_node_on_path; then
-      echo "trusted toolchain missing — run one manual deploy to install it" >&2
-      exit 1
-    fi
-  elif [[ "$(id -u)" -eq 0 ]]; then
-    if ! install_trusted_toolchain; then
-      echo "Error: trusted self-deploy toolchain install failed" >&2
-      HB_STEP="trusted toolchain"
-      exit 1
-    fi
-    if ! activate_trusted_toolchain; then
-      echo "Error: trusted self-deploy toolchain failed verification" >&2
-      HB_STEP="trusted toolchain"
-      exit 1
-    fi
+    write_deploy_progress 18 "Building binary + SPA (seat user)" building true || true
+    HB_STEP="seat build"
+    run_self_deploy_seat_build
+  else
+    write_deploy_progress 18 "Building binary + SPA" building true || true
+    HB_STEP="build"
+    cmd_bin
   fi
-  write_deploy_progress 18 "Building binary + SPA" building true || true
-  HB_STEP="build"
-  cmd_bin
   write_deploy_progress 70 "Installing service" installing true || true
   # install_binary runs once inside cmd_service (avoid double-install, which
   # would copy the NEW primary over .bak and lose the real previous binary)
   cmd_service
-  seed_homebase_project || true
+  if ! homebase_self_deploy_mode; then
+    seed_homebase_project || true
+  fi
   refresh_prod_port
   write_deploy_progress 100 "Deploy complete" done false || true
   hb_ok "deployed → http://0.0.0.0:${PROD_PORT}/"

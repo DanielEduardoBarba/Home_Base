@@ -212,7 +212,8 @@ export function verifySelfDeployProtections(opts?: { requireEnabled?: boolean })
   if ((hs.mode & 0o022) !== 0) throw new Error("self-deploy helper is writable by group or other");
   const sudoers = sudoersPath();
   assertRootFile(sudoers, 0o440, "self-deploy sudoers");
-  const visudo = spawnSync("visudo", ["-cf", sudoers], { encoding: "utf8" });
+  const visudoBin = existsSync("/usr/sbin/visudo") ? "/usr/sbin/visudo" : "visudo";
+  const visudo = spawnSync(visudoBin, ["-cf", sudoers], { encoding: "utf8" });
   if (visudo.status !== 0) throw new Error("self-deploy sudoers failed visudo -c");
   if (existsSync(RUNTIME_DIR)) {
     const rt = statOwnerMode(RUNTIME_DIR);
@@ -354,8 +355,9 @@ export function assertSelfDeployGateOpen(): void {
 }
 
 /** Helper text. Deploy runs only from a root-owned export of origin/development_grok. */
-export function renderSelfDeployHelper(originUrl: string): string {
+export function renderSelfDeployHelper(originUrl: string, seatUserName?: string): string {
   const origin = assertGithubOriginUrl(originUrl);
+  const seat = safeSeatName(seatUserName ?? detectSeatUser().name);
   const gateDir = selfDeployDir();
   const gate = gatePath();
   const helper = selfDeployHelperPath();
@@ -447,8 +449,14 @@ done < <(/usr/bin/find "$SRC/repo" -type l -print0)
 BUILD="$SRC/repo/build.sh"
 [[ -f "$BUILD" ]] || refuse "exported build.sh is missing"
 [[ "$(/usr/bin/stat -c '%u' "$BUILD")" == "0" ]] || refuse "exported build.sh is not root-owned"
+SEAT_USER=${JSON.stringify(seat)}
+seat_entry="$(/usr/bin/getent passwd "$SEAT_USER" 2>/dev/null || true)"
+[[ -n "$seat_entry" ]] || refuse "seat user '$SEAT_USER' not found in passwd"
+seat_uid="$(printf '%s' "$seat_entry" | /usr/bin/cut -d: -f3)"
+[[ -n "$seat_uid" && "$seat_uid" != "0" ]] || refuse "seat user '$SEAT_USER' must be non-root"
 cd "$SRC/repo"
 export HOMEBASE_SELF_DEPLOY=1
+export HOMEBASE_SELF_DEPLOY_SEAT_USER="$SEAT_USER"
 exec /bin/bash "$BUILD" --deploy
 `;
 }
@@ -465,14 +473,13 @@ function installPrivilege(): void {
   requireRoot("Enabling self-deploy");
   sealGuiSessionSecrets();
   const originUrl = assertGithubOriginUrl(HOMEBASE_DEPLOY_ORIGIN);
+  const seat = safeSeatName(detectSeatUser().name);
   const helper = selfDeployHelperPath();
   if (!helper.startsWith("/")) throw new Error("self-deploy helper path must be absolute");
   mkdirSync(resolve(helper, ".."), { recursive: true });
-  writeFileSync(helper, renderSelfDeployHelper(originUrl), { mode: 0o755 });
+  writeFileSync(helper, renderSelfDeployHelper(originUrl, seat), { mode: 0o755 });
   chmodMode(helper, 0o755);
   chownRoot(helper);
-
-  const seat = safeSeatName(detectSeatUser().name);
   const sudoers = sudoersPath();
   const body =
     `# Home Base MCP/bot self-deploy. Exact helper only. No password. No SETENV.\n` +

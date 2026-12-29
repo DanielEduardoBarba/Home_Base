@@ -902,4 +902,154 @@ describe("self-deploy GUI vs MCP HTTP", () => {
       expect(st.uid).toBe(0);
     }
   });
+
+  test("helper exports HOMEBASE_SELF_DEPLOY_SEAT_USER from seat user and refuses root", () => {
+    const script = sd.renderSelfDeployHelper(sd.HOMEBASE_DEPLOY_ORIGIN, "alice");
+    expect(script).toContain('SEAT_USER="alice"');
+    expect(script).toContain('getent passwd "$SEAT_USER"');
+    expect(script).toContain("export HOMEBASE_SELF_DEPLOY=1");
+    expect(script).toContain('export HOMEBASE_SELF_DEPLOY_SEAT_USER="$SEAT_USER"');
+    expect(() => sd.renderSelfDeployHelper(sd.HOMEBASE_DEPLOY_ORIGIN, "root")).toThrow(/seat user/);
+  });
+
+  test("self-deploy drops build phase to seat user with clean env and stages root-owned dist without trusted toolchain", () => {
+    const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
+    const sudoOk = spawnSync("sudo", ["-n", "true"], { encoding: "utf8" }).status === 0;
+    expect(asRoot || sudoOk).toBe(true);
+    const { detectSeatUser } = require("../../src/shell_env") as typeof import("../../src/shell_env");
+    const seat = detectSeatUser();
+    expect(seat.uid).toBeGreaterThan(0);
+
+    const work = mkdtempSync(join(tmpdir(), "hb-seat-build-test-"));
+    const gateDir = join(work, "self-deploy");
+    const repoDir = join(gateDir, "src", "repo");
+    const probeFile = join(work, "seat-probe.json");
+    const realBuildSh = join(import.meta.dir, "../../../build.sh");
+    const realToolchainSh = join(import.meta.dir, "../../../scripts/hb-deploy-toolchain.sh");
+    const runnerScript = [
+      "set -euo pipefail",
+      `mkdir -p "${gateDir}/src/repo/scripts"`,
+      `chown root:root "${gateDir}" && chmod 700 "${gateDir}"`,
+      `cp "${realToolchainSh}" "${repoDir}/scripts/hb-deploy-toolchain.sh"`,
+      `cat > "${repoDir}/build.sh" <<'MINI'`,
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      'if [[ "${1:-}" == "--bin" ]]; then',
+      `  /usr/bin/python3 -c 'import json,os,shutil,sys; open(sys.argv[1],"w").write(json.dumps({"uid":os.getuid(),"user":os.environ.get("USER"),"home":os.environ.get("HOME"),"path":os.environ.get("PATH"),"leak":os.environ.get("ROOT_LEAK_CANARY",""),"sd":os.environ.get("HOMEBASE_SELF_DEPLOY",""),"bun":shutil.which("bun"),"node":shutil.which("node"),"npm":shutil.which("npm")}))' "${probeFile}"`,
+      "  mkdir -p dist/web/dist",
+      '  printf "#!/bin/sh\\nexit 0\\n" > dist/homebase',
+      "  chmod 755 dist/homebase",
+      '  printf "<html>ok</html>\\n" > dist/web/dist/index.html',
+      "  exit 0",
+      "fi",
+      "exit 1",
+      "MINI",
+      `chmod 755 "${repoDir}/build.sh"`,
+      `chmod 777 "${work}"`,
+      `chown -R root:root "${gateDir}/src"`,
+      `ROOT="${repoDir}"`,
+      "HOMEBASE_SELF_DEPLOY=1",
+      "HOMEBASE_SELF_DEPLOY_TEST=1",
+      `HOMEBASE_SELF_DEPLOY_DIR="${gateDir}"`,
+      `HOMEBASE_SELF_DEPLOY_SEAT_USER="${seat.name}"`,
+      'ROOT_LEAK_CANARY="root-secret-do-not-leak"',
+      "export ROOT HOMEBASE_SELF_DEPLOY HOMEBASE_SELF_DEPLOY_TEST HOMEBASE_SELF_DEPLOY_DIR HOMEBASE_SELF_DEPLOY_SEAT_USER ROOT_LEAK_CANARY",
+      `source "${realToolchainSh}"`,
+      `eval "$(sed -n '/^resolve_self_deploy_seat_user()/,/^# Schedule deploy outside/p' "${realBuildSh}" | sed '$d')"`,
+      "HB_SEAT_BUILD_DIR=''",
+      "HB_FAIL_DETAIL=''",
+      "run_self_deploy_seat_build",
+      `echo "DIST_UID=$(stat -c %u "${repoDir}/dist/homebase")"`,
+      `echo "GATE_MODE=$(stat -c %u:%a "${gateDir}")"`,
+    ].join("\n");
+
+    const ran = asRoot
+      ? spawnSync("/bin/bash", ["-c", runnerScript], { encoding: "utf8" })
+      : spawnSync("sudo", ["-n", "/bin/bash", "-c", runnerScript], { encoding: "utf8" });
+    try {
+      expect(ran.status).toBe(0);
+      expect(ran.stdout).toContain("DIST_UID=0");
+      expect(ran.stdout).toContain("GATE_MODE=0:700");
+      const probe = JSON.parse(readFileSync(probeFile, "utf8")) as {
+        uid: number;
+        user: string;
+        home: string;
+        path: string;
+        leak: string;
+        sd: string;
+        bun: string | null;
+        node: string | null;
+        npm: string | null;
+      };
+      expect(probe.uid).toBe(seat.uid);
+      expect(probe.user).toBe(seat.name);
+      expect(probe.home).toBe(seat.home);
+      expect(probe.leak).toBe("");
+      expect(probe.sd).toBe("");
+      expect(probe.bun).toBeTruthy();
+      expect(probe.node).toBeTruthy();
+      expect(probe.npm).toBeTruthy();
+    } finally {
+      spawnSync("sudo", ["-n", "rm", "-rf", work], { encoding: "utf8" });
+    }
+  });
+
+  test("schedule_detached_deploy works without trusted toolchain and passes seat user", () => {
+    const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
+    const sudoOk = spawnSync("sudo", ["-n", "true"], { encoding: "utf8" }).status === 0;
+    expect(asRoot || sudoOk).toBe(true);
+    const { detectSeatUser } = require("../../src/shell_env") as typeof import("../../src/shell_env");
+    const seat = detectSeatUser();
+
+    const work = mkdtempSync(join(tmpdir(), "hb-detached-test-"));
+    const gateDir = join(work, "self-deploy");
+    const stubBin = join(work, "bin");
+    const stubLog = join(work, "systemd-run.log");
+    const realBuildSh = join(import.meta.dir, "../../../build.sh");
+    const realToolchainSh = join(import.meta.dir, "../../../scripts/hb-deploy-toolchain.sh");
+    const runnerScript = [
+      "set -euo pipefail",
+      `mkdir -p "${gateDir}/src/repo" "${stubBin}"`,
+      `chown root:root "${gateDir}" && chmod 700 "${gateDir}"`,
+      `cat > "${stubBin}/systemd-run" <<'STUB'`,
+      "#!/usr/bin/env bash",
+      `echo "UID=$(id -u) ARGS=$*" > "${stubLog}"`,
+      "exit 0",
+      "STUB",
+      `chmod 755 "${stubBin}/systemd-run"`,
+      `PATH="${stubBin}:/usr/sbin:/usr/bin:/sbin:/bin"`,
+      `ROOT="${gateDir}/src/repo"`,
+      "HOMEBASE_SELF_DEPLOY=1",
+      "HOMEBASE_SELF_DEPLOY_TEST=1",
+      `HOMEBASE_SELF_DEPLOY_DIR="${gateDir}"`,
+      `HOMEBASE_SELF_DEPLOY_SEAT_USER="${seat.name}"`,
+      "PROD_PORT=8080",
+      "export PATH ROOT HOMEBASE_SELF_DEPLOY HOMEBASE_SELF_DEPLOY_TEST HOMEBASE_SELF_DEPLOY_DIR HOMEBASE_SELF_DEPLOY_SEAT_USER PROD_PORT",
+      `source "${realToolchainSh}"`,
+      `eval "$(sed -n '/^resolve_self_deploy_seat_user()/,/^# Restart via transient timer/p' "${realBuildSh}" | sed '$d')"`,
+      "ensure_priv_session() { PRIV_MODE=root; }",
+      "write_deploy_progress() { :; }",
+      'run_priv() { "$@"; }',
+      "schedule_detached_deploy",
+      `echo "GATE_MODE=$(stat -c %u:%a "${gateDir}")"`,
+      `echo "LOG_MODE=$(stat -c %u:%a "${gateDir}/last-deploy.log")"`,
+    ].join("\n");
+
+    const ran = asRoot
+      ? spawnSync("/bin/bash", ["-c", runnerScript], { encoding: "utf8" })
+      : spawnSync("sudo", ["-n", "/bin/bash", "-c", runnerScript], { encoding: "utf8" });
+    try {
+      expect(ran.status).toBe(0);
+      expect(ran.stderr).not.toContain("trusted toolchain missing");
+      expect(ran.stdout).toContain("GATE_MODE=0:700");
+      expect(ran.stdout).toContain("LOG_MODE=0:600");
+      const logged = readFileSync(stubLog, "utf8");
+      expect(logged).toContain("UID=0");
+      expect(logged).toContain("HOMEBASE_SELF_DEPLOY=1");
+      expect(logged).toContain("HOMEBASE_DETACHED_DEPLOY=1");
+      expect(logged).toContain(`HOMEBASE_SELF_DEPLOY_SEAT_USER=${seat.name}`);
+    } finally {
+      spawnSync("sudo", ["-n", "rm", "-rf", work], { encoding: "utf8" });
+    }
+  });
 });
