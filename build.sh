@@ -6,6 +6,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
+# Toolchain lookup for root self-deploy (secure_path, HOME=/root).
+# shellcheck source=scripts/hb-deploy-toolchain.sh
+source "$ROOT/scripts/hb-deploy-toolchain.sh"
 
 DO_SETUP=false
 DO_RUN=false
@@ -638,6 +641,10 @@ build_web_dist() {
     touch "$web_stamp"
   fi
   reclaim_web_build_dirs
+  if ! ensure_node_on_path; then
+    echo "Error: node/npm not found (secure_path has no seat toolchain)" >&2
+    exit 1
+  fi
   HB_STEP="web UI build"
   local log
   log="$(mktemp "${TMPDIR:-/tmp}/homebase-web-build.XXXXXX")"
@@ -1353,36 +1360,7 @@ dev_session_alive() {
   return 1
 }
 
-# systemd oneshots often lack ~/.bun/bin — resolve bun into PATH when missing.
-ensure_bun_on_path() {
-  if command -v bun >/dev/null 2>&1; then
-    return 0
-  fi
-  local candidate home owner_home
-  home="${HOME:-}"
-  owner_home=""
-  # systemd oneshots often have no HOME; bun lives in the repo owner's home.
-  if [[ -n "${ROOT:-}" ]]; then
-    local owner
-    owner="$(stat -c '%U' "$ROOT" 2>/dev/null || true)"
-    if [[ -n "$owner" ]]; then
-      owner_home="$(getent passwd "$owner" 2>/dev/null | cut -d: -f6 || true)"
-    fi
-  fi
-  for candidate in \
-    "${BUN_INSTALL:+$BUN_INSTALL/bin/bun}" \
-    ${home:+"$home/.bun/bin/bun"} \
-    ${owner_home:+"$owner_home/.bun/bin/bun"} \
-    /opt/homebrew/bin/bun \
-    /usr/local/bin/bun \
-    /usr/bin/bun; do
-    if [[ -n "$candidate" && -x "$candidate" ]]; then
-      export PATH="$(dirname "$candidate"):$PATH"
-      return 0
-    fi
-  done
-  return 1
-}
+# ensure_bun_on_path lives in scripts/hb-deploy-toolchain.sh (sourced above).
 
 ensure_bun_server() {
   if ! ensure_bun_on_path; then
@@ -2030,6 +2008,20 @@ deploy_on_exit() {
     HB_NOTIFY_ON_FAIL=0
     notify_deploy_failed "$rc" || true
   fi
+  record_self_deploy_status "$rc" || true
+}
+
+record_self_deploy_status() {
+  local rc="$1"
+  local dir="/var/lib/homebased-self-deploy"
+  [[ "$(id -u)" -eq 0 && -d "$dir" ]] || return 0
+  local version
+  version="$(cat "$ROOT/VERSION" 2>/dev/null || echo "?")"
+  printf '{"exitCode":%s,"step":"%s","version":"%s","at":"%s"}\n' \
+    "$rc" "${HB_STEP:-}" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    >"$dir/last-deploy.json" || true
+  chown root:root "$dir/last-deploy.json" 2>/dev/null || true
+  chmod 600 "$dir/last-deploy.json" 2>/dev/null || true
 }
 
 stop_homebased() {
@@ -2591,14 +2583,30 @@ under_homebased_service() {
 schedule_detached_deploy() {
   echo "==> Detected deploy inside homebased — scheduling detached systemd oneshot"
   ensure_priv_session "homebased detached deploy"
-  ensure_bun_on_path || true
+  prepare_self_deploy_build_cache || true
+  if ! ensure_bun_on_path; then
+    echo "Error: bun not found for detached deploy (PATH=$PATH HOME=${HOME:-})" >&2
+    write_deploy_progress 100 "Detached deploy failed: bun not found" failed false || true
+    exit 1
+  fi
+  ensure_node_on_path || true
   # Show the top progress bar before the oneshot takes over / unit restarts.
   HB_NOTIFY_ON_FAIL=1
   write_deploy_progress 5 "Detached deploy scheduled" scheduled true || true
   local unit="homebased-self-deploy-$(date +%s%N)"
-  local cmd
-  # Carry PATH (incl. ~/.bun/bin) so the oneshot can find bun/node.
-  cmd="cd $(printf %q "$ROOT") && export HOMEBASE_DETACHED_DEPLOY=1 PATH=$(printf %q "$PATH") && exec ./build.sh --deploy --from-detached"
+  local cmd seat_user log_dir
+  seat_user="$(homebase_seat_user 2>/dev/null || true)"
+  log_dir="/var/lib/homebased-self-deploy"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    mkdir -p "$log_dir"
+    chown root:root "$log_dir"
+    chmod 700 "$log_dir"
+    : >"$log_dir/last-deploy.log"
+    chown root:root "$log_dir/last-deploy.log"
+    chmod 600 "$log_dir/last-deploy.log"
+  fi
+  # Carry PATH (incl. seat bun/node) and the seat user. The oneshot has no SUDO_USER.
+  cmd="cd $(printf %q "$ROOT") && export HOMEBASE_DETACHED_DEPLOY=1 HOMEBASE_SEAT_USER=$(printf %q "$seat_user") PATH=$(printf %q "$PATH") && exec ./build.sh --deploy --from-detached"
   # --no-block: return immediately so Chat/agent isn't killed when homebased restarts.
   if ! run_priv systemd-run \
       --no-block \
@@ -2606,6 +2614,8 @@ schedule_detached_deploy() {
       --property=Type=oneshot \
       --property=TimeoutStartSec=900 \
       --working-directory="$ROOT" \
+      --property=StandardOutput=append:/var/lib/homebased-self-deploy/last-deploy.log \
+      --property=StandardError=append:/var/lib/homebased-self-deploy/last-deploy.log \
       /bin/bash -lc "$cmd"; then
     echo "Error: systemd-run failed to schedule detached deploy" >&2
     write_deploy_progress 100 "Detached deploy failed to schedule" failed false || true
@@ -2647,6 +2657,9 @@ cmd_deploy() {
   HB_NOTIFY_WHAT="Deploy"
   HB_STEP="sudo / setup"
   trap deploy_on_exit EXIT
+  prepare_self_deploy_build_cache || true
+  ensure_bun_on_path || true
+  ensure_node_on_path || true
   write_deploy_progress 10 "Starting deploy" building true || true
   hb_step "Build → install → restart ${SERVICE_NAME}"
   # Elevate before bin so reclaiming root-owned dist/web paths only prompts once.

@@ -253,6 +253,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_project_delete: "projects",
   homebase_run_action: "projects",
   homebase_self_deploy: "projects",
+  homebase_self_deploy_status: "projects",
   homebase_selfqa: "projects",
   homebase_stop_project: "projects",
   homebase_cursor_job: "projects",
@@ -1715,6 +1716,17 @@ export function buildHomebaseTools(
             error: e instanceof Error ? e.message : String(e),
           });
         }
+      },
+    };
+    tools.homebase_self_deploy_status = {
+      description:
+        "Read the last Home Base self-deploy result: exit code, step, and the last ~200 log lines. " +
+        "Secrets are redacted. Read-only. Does not start a deploy.",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        const { readSelfDeployLog } = await import("./self_deploy");
+        const log = readSelfDeployLog(200);
+        return json({ ok: true, ...log });
       },
     };
     tools.homebase_self_deploy = {

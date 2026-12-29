@@ -868,7 +868,7 @@ describe("CQ3 scope + tool count", () => {
     expect(listFloors().length).toBe(before);
 
     const count = Object.keys(buildMcpTools(featuresAll)).length;
-    expect(count).toBe(139);
+    expect(count).toBe(140);
     expect(MCP_TOOL_FEATURE.homebase_cursor_usage_get).toBe("status");
     expect(MCP_TOOL_FEATURE.homebase_factory_floor_create).toBe("factory");
     expect(MCP_TOOL_FEATURE.homebase_factory_floor_start).toBe("factory");

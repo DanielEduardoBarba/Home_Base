@@ -260,6 +260,53 @@ export function selfDeployPrivilegeInstalled(): boolean {
   }
 }
 
+const SELF_DEPLOY_LOG = "/var/lib/homebased-self-deploy/last-deploy.log";
+const SELF_DEPLOY_STATUS_FILE = "/var/lib/homebased-self-deploy/last-deploy.json";
+
+function selfDeployLogPath(): string {
+  const override = (process.env.HOMEBASE_SELF_DEPLOY_DIR || "").trim();
+  if (override) return join(resolve(override), "last-deploy.log");
+  if (testMode()) return join(selfDeployDir(), "last-deploy.log");
+  return SELF_DEPLOY_LOG;
+}
+
+function selfDeployStatusPath(): string {
+  const override = (process.env.HOMEBASE_SELF_DEPLOY_DIR || "").trim();
+  if (override) return join(resolve(override), "last-deploy.json");
+  if (testMode()) return join(selfDeployDir(), "last-deploy.json");
+  return SELF_DEPLOY_STATUS_FILE;
+}
+
+/** Last detached deploy log, redacted. Safe for MCP. */
+export function readSelfDeployLog(maxLines = 200): {
+  exitCode: number | null;
+  step: string;
+  version: string;
+  lines: string[];
+} {
+  let exitCode: number | null = null;
+  let step = "";
+  let version = "";
+  try {
+    const raw = readFileSync(selfDeployStatusPath(), "utf8");
+    const parsed = JSON.parse(raw) as { exitCode?: number; step?: string; version?: string };
+    if (typeof parsed.exitCode === "number") exitCode = parsed.exitCode;
+    step = String(parsed.step || "");
+    version = String(parsed.version || "");
+  } catch {
+    /* no status file yet */
+  }
+  let lines: string[] = [];
+  try {
+    const text = redactSecrets(readFileSync(selfDeployLogPath(), "utf8"));
+    lines = text.split("\n").filter((line, i, all) => line.length > 0 || i < all.length - 1);
+    if (lines.length > maxLines) lines = lines.slice(-maxLines);
+  } catch {
+    lines = [];
+  }
+  return { exitCode, step, version, lines };
+}
+
 /** Public GUI status. There is no password to return. */
 export function selfDeployStatus(): {
   enabled: boolean;
