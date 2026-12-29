@@ -72,9 +72,28 @@ function isRoot(): boolean {
   return typeof process.getuid === "function" && process.getuid() === 0;
 }
 
+export class ExpoCredentialStoreError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ExpoCredentialStoreError";
+  }
+}
+
 function ensureDir(): void {
   const dir = expoCredentialDir();
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    const existing = lstatSync(dir);
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new ExpoCredentialStoreError("Expo credential directory is a symlink or not a directory");
+    }
+  } catch (err) {
+    if (err instanceof ExpoCredentialStoreError) throw err;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const created = lstatSync(dir);
+  if (created.isSymbolicLink() || !created.isDirectory()) {
+    throw new ExpoCredentialStoreError("Expo credential directory is a symlink or not a directory");
+  }
   try {
     chmodSync(dir, 0o700);
   } catch {
@@ -98,9 +117,13 @@ function expectedOwner(): number {
 
 function assertSecureFile(path: string): void {
   const st = lstatSync(path);
-  if (st.isSymbolicLink() || !st.isFile()) throw new Error("Expo credential file is not a regular file");
-  if ((st.mode & 0o777) !== 0o600) throw new Error("Expo credential file mode is not 0600");
-  if (st.uid !== expectedOwner()) throw new Error("Expo credential file owner is not trusted");
+  const label = path.endsWith("vault.key") ? "Expo credential key" : "Expo credential file";
+  if (st.isSymbolicLink()) throw new Error(`${label} is a symlink`);
+  if (!st.isFile()) throw new Error(`${label} is not a regular file`);
+  if ((st.mode & 0o777) !== 0o600) throw new Error(`${label} mode is not 0600`);
+  if (st.uid !== expectedOwner()) {
+    throw new Error(`${label} is owned by uid ${st.uid}, expected uid ${expectedOwner()}`);
+  }
 }
 
 function readSecureFile(path: string): Buffer {
@@ -154,10 +177,13 @@ function encrypt(plain: string): string {
 }
 
 function decrypt(blob: string): string | null {
+  // Key permission failures must surface as themselves. Only a bad ciphertext
+  // is an authentication failure.
+  const key = vaultKey();
   try {
     const o = JSON.parse(blob) as { iv?: string; tag?: string; ct?: string };
     if (!o.iv || !o.tag || !o.ct) return null;
-    const decipher = createDecipheriv("aes-256-gcm", vaultKey(), Buffer.from(o.iv, "base64"));
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(o.iv, "base64"));
     decipher.setAuthTag(Buffer.from(o.tag, "base64"));
     return Buffer.concat([
       decipher.update(Buffer.from(o.ct, "base64")),
@@ -165,13 +191,6 @@ function decrypt(blob: string): string | null {
     ]).toString("utf8");
   } catch {
     return null;
-  }
-}
-
-export class ExpoCredentialStoreError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ExpoCredentialStoreError";
   }
 }
 
@@ -188,7 +207,12 @@ function readStore(): Store {
   } catch (err) {
     throw new ExpoCredentialStoreError(err instanceof Error ? err.message : "Expo credential store is unhealthy");
   }
-  const plain = decrypt(blob);
+  let plain: string | null;
+  try {
+    plain = decrypt(blob);
+  } catch (err) {
+    throw new ExpoCredentialStoreError(err instanceof Error ? err.message : "Expo credential store is unhealthy");
+  }
   if (!plain) throw new ExpoCredentialStoreError("Expo credential store failed authentication");
   try {
     return JSON.parse(plain) as Store;
@@ -249,7 +273,11 @@ function syncRedactor(store: Store): void {
 }
 
 export function loadExpoCredentialRedactor(): void {
-  syncRedactor(readStore());
+  try {
+    syncRedactor(readStore());
+  } catch {
+    /* status callers report the store error; do not crash the request */
+  }
 }
 
 export function globalAuthMode(): ExpoAuthMode {

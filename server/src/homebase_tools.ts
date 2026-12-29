@@ -1770,9 +1770,13 @@ export function buildHomebaseTools(
         "Whether Expo and Apple credentials are saved. Returns yes/no only. Never returns secret values.",
       parameters: { type: "object", properties: {} },
       execute: async () => {
-        const { expoCredentialSavedFlags, loadExpoCredentialRedactor } = await import("./expo_credentials");
-        loadExpoCredentialRedactor();
-        return json({ ok: true, ...expoCredentialSavedFlags() });
+        try {
+          const { expoCredentialSavedFlags, loadExpoCredentialRedactor } = await import("./expo_credentials");
+          loadExpoCredentialRedactor();
+          return json({ ok: true, ...expoCredentialSavedFlags() });
+        } catch (e) {
+          return json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
       },
     };
     tools.homebase_expo_build = {
@@ -1841,7 +1845,7 @@ export function buildHomebaseTools(
             buildId: String(args.buildId || "latest"),
             who: surface === "mcp" ? "mcp" : "cursor",
             source: surface === "mcp" ? "mcp" : "cursor",
-            mcp: surface !== "gui",
+            mcp: true,
             ownerGui: false,
             confirm: false,
           });

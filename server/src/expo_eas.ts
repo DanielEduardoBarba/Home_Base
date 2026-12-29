@@ -9,9 +9,11 @@ import {
   closeSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -46,6 +48,33 @@ export type ExpoJob = {
   exitCode?: number | null;
   detail?: string;
 };
+
+/** Remove leftover App Store key temp dirs from a crash or restart. */
+export function sweepAscTempDirs(): number {
+  const root = expoCredentialDir();
+  let removed = 0;
+  let names: string[] = [];
+  try {
+    const st = lstatSync(root);
+    if (st.isSymbolicLink() || !st.isDirectory()) return 0;
+    names = readdirSync(root);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    if (!name.startsWith("asc-")) continue;
+    const path = join(root, name);
+    try {
+      const st = lstatSync(path);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      rmSync(path, { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      /* leave a dir we cannot inspect */
+    }
+  }
+  return removed;
+}
 
 function jobsDir(): string {
   const dir = join(expoCredentialDir(), "jobs");

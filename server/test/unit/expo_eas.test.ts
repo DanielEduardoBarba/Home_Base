@@ -149,8 +149,44 @@ describe("expo credentials and EAS gate", () => {
     symlinkSync(real, key);
     const status = creds.expoCredentialStatus();
     expect(status.healthy).toBe(false);
+    expect(status.error || "").toContain("symlink");
+    expect(status.error || "").not.toContain("failed authentication");
     expect(status.slots.expoToken.saved).toBe(false);
     expect(lstatSync(key).isSymbolicLink()).toBe(true);
+  });
+
+  test("a credential directory symlink is refused", () => {
+    const dir = process.env.HOMEBASE_EXPO_DIR!;
+    const target = join(root, "expo-real");
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+    const { rmSync } = require("node:fs") as typeof import("node:fs");
+    rmSync(dir, { recursive: true, force: true });
+    symlinkSync(target, dir);
+    expect(() => creds.saveExpoAuth({ kind: "token", token: TOKEN })).toThrow(/symlink/);
+    rmSync(dir, { force: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  });
+
+  test("a key owned by another uid reports the owner, not authentication", () => {
+    creds.saveExpoAuth({ kind: "token", token: TOKEN });
+    const key = join(process.env.HOMEBASE_EXPO_DIR!, "vault.key");
+    const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+    const chowned = spawnSync("sudo", ["-n", "chown", "0:0", key], { encoding: "utf8" });
+    expect(chowned.status).toBe(0);
+    const status = creds.expoCredentialStatus();
+    spawnSync("sudo", ["-n", "chown", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, key]);
+    expect(status.healthy).toBe(false);
+    expect(status.error || "").toMatch(/owned by uid/);
+    expect(status.error || "").not.toContain("failed authentication");
+  });
+
+  test("startup sweep removes stale App Store key temp dirs", () => {
+    creds.saveExpoAuth({ kind: "token", token: TOKEN });
+    const stale = join(process.env.HOMEBASE_EXPO_DIR!, "asc-stale");
+    mkdirSync(stale, { recursive: true, mode: 0o700 });
+    writeFileSync(join(stale, "key.p8"), P8, { mode: 0o600 });
+    expect(eas.sweepAscTempDirs()).toBe(1);
+    expect(existsSync(stale)).toBe(false);
   });
 
   test("tampered ciphertext reports an error instead of an empty store", () => {
@@ -173,5 +209,17 @@ describe("expo credentials and EAS gate", () => {
     expect(raw).toContain('"expoSaved": true');
     expect(raw).not.toContain(TOKEN);
     expect(raw).not.toContain("authMode");
+  });
+
+  test("MCP credentials status returns a JSON error when the store is unhealthy", async () => {
+    creds.saveExpoAuth({ kind: "token", token: TOKEN });
+    const path = join(process.env.HOMEBASE_EXPO_DIR!, "credentials.enc");
+    writeFileSync(path, "{\"v\":1,\"iv\":\"AAAA\",\"tag\":\"AAAA\",\"ct\":\"AAAA\"}\n", { mode: 0o600 });
+    chmodSync(path, 0o600);
+    const mcpTools = tools.buildMcpTools();
+    const raw = await mcpTools.homebase_expo_credentials_status!.execute({});
+    expect(raw).toContain('"ok": false');
+    expect(raw).toContain("error");
+    expect(raw).not.toContain(TOKEN);
   });
 });
