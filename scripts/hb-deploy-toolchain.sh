@@ -326,6 +326,35 @@ activate_trusted_toolchain() {
   [[ "$(command -v npm)" == "$dir/npm" ]] || return 1
 }
 
+# Non-root deploys verify as root, then put the toolchain on PATH.
+# The seat user does not read the gate directory to perform the check.
+activate_trusted_toolchain_for_manual_deploy() {
+  local script dir
+  script="$HB_TOOLCHAIN_SCRIPT_DIR/hb-deploy-toolchain.sh"
+  dir="$(homebase_toolchain_dir)"
+  if [[ "$(/usr/bin/id -u)" -eq 0 ]]; then
+    activate_trusted_toolchain
+    return $?
+  fi
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "Error: sudo is required to verify the trusted toolchain" >&2
+    return 1
+  fi
+  local -a pass=(
+    "HOMEBASE_SELF_DEPLOY_TEST=${HOMEBASE_SELF_DEPLOY_TEST:-}"
+    "HOMEBASE_SELF_DEPLOY_DIR=${HOMEBASE_SELF_DEPLOY_DIR:-}"
+    "HB_TOOLCHAIN_LOCK=${HB_TOOLCHAIN_LOCK:-}"
+  )
+  sudo -n /usr/bin/env "${pass[@]}" /bin/bash -c "source $(printf '%q' "$script") && verify_trusted_toolchain" || return 1
+  # Verification ran as root against the 0700 directory. Open traverse only,
+  # so this deploy can execute the root-owned binaries and still cannot list
+  # the directory or read 0600 files beside the toolchain.
+  sudo -n /bin/chmod 711 "$(homebase_self_deploy_root)" || return 1
+  export PATH="$dir:$HOMEBASE_SECURE_PATH"
+  hash -r 2>/dev/null || true
+  [[ -x "$dir/bun" && -x "$dir/node" && -x "$dir/npm" ]] || return 1
+}
+
 homebase_fetch() {
   local url="$1" dest="$2"
   /usr/bin/curl -fsSL "$url" -o "$dest"
@@ -385,7 +414,9 @@ install_trusted_toolchain() {
   dir="$root/toolchain"
   /bin/mkdir -p "$root"
   /bin/chown root:root "$root"
-  /bin/chmod 700 "$root"
+  # 0711: root can list. Other users can traverse to the toolchain but cannot
+  # list the directory or read 0600 files stored beside it.
+  /bin/chmod 711 "$root"
 
   arch="$(homebase_arch_key)" || { echo "Error: unsupported arch for trusted toolchain" >&2; PATH="$saved_path"; return 1; }
   bun_ver="$(homebase_lock_get BUN_VERSION)"
@@ -566,7 +597,7 @@ homebase_prepare_detached_toolchain() {
     return $?
   fi
   install_trusted_toolchain_for_manual_deploy || return 1
-  activate_trusted_toolchain
+  activate_trusted_toolchain_for_manual_deploy
 }
 
 ensure_bun_on_path() {

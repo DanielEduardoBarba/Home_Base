@@ -267,6 +267,43 @@ describe("self-deploy toolchain resolution", () => {
     expect(still.stdout).toContain("trusted-bun");
   }, 30000);
 
+  test("non-root deploy verifies and activates a root-only toolchain directory", () => {
+    expect(typeof process.getuid === "function" && process.getuid() !== 0).toBe(true);
+    const root = rootDir("elevate");
+    const fixtures = mkdtempSync(join(tmpdir(), "hb-fix-elevate-"));
+    roots.push(fixtures);
+    const made = makeFixtures(fixtures, "#!/bin/sh\necho trusted-bun\n");
+    const installed = spawnSync(
+      "sudo",
+      [...installEnv(root, fixtures, made), "/bin/bash", "-c", `source ${JSON.stringify(script)} && install_trusted_toolchain && chmod 700 ${JSON.stringify(root)} && stat -c '%a' ${JSON.stringify(root)}`],
+      { encoding: "utf8" },
+    );
+    if (installed.status !== 0) throw new Error(installed.stderr || installed.stdout || "install failed");
+    expect(installed.stdout.trim()).toBe("700");
+    const seatRead = spawnSync("/bin/bash", ["-c", `ls ${JSON.stringify(root)}`], { encoding: "utf8" });
+    expect(seatRead.status).not.toBe(0);
+    const ran = spawnSync(
+      "/bin/bash",
+      [
+        "-c",
+        `source ${JSON.stringify(script)} && activate_trusted_toolchain_for_manual_deploy && bun && node`,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/sbin:/usr/bin:/sbin:/bin",
+          HOME: "/root",
+          HOMEBASE_SELF_DEPLOY_TEST: "1",
+          HOMEBASE_SELF_DEPLOY_DIR: root,
+          HB_TOOLCHAIN_LOCK: made.lockPath,
+        },
+      },
+    );
+    if (ran.status !== 0) throw new Error(ran.stderr || ran.stdout || "elevated activate failed");
+    expect(ran.stdout).toContain("trusted-bun");
+    expect(ran.stdout).toContain("trusted-node");
+  }, 30000);
+
   test("self-deploy refuses when trusted node is missing", () => {
     const root = mkdtempSync(join(tmpdir(), "hb-tc-node-"));
     roots.push(root);

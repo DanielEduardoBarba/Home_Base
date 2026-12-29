@@ -2706,7 +2706,7 @@ cmd_deploy() {
       HB_STEP="trusted toolchain"
       exit 1
     fi
-    if ! activate_trusted_toolchain; then
+    if ! activate_trusted_toolchain_for_manual_deploy; then
       echo "Error: trusted self-deploy toolchain failed verification" >&2
       HB_STEP="trusted toolchain"
       exit 1
