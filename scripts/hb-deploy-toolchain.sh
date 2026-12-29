@@ -277,7 +277,7 @@ homebase_node_root() {
 }
 
 homebase_verify_fail() {
-  echo "trusted toolchain missing — run one manual deploy to install it" >&2
+  echo "trusted toolchain missing — run Deploy in the Home Base web GUI or ./build.sh --deploy and enter the sudo password" >&2
   return 1
 }
 
@@ -324,6 +324,35 @@ activate_trusted_toolchain() {
   [[ "$(command -v bun)" == "$dir/bun" ]] || return 1
   [[ "$(command -v node)" == "$dir/node" ]] || return 1
   [[ "$(command -v npm)" == "$dir/npm" ]] || return 1
+}
+
+# Non-root deploys verify as root, then put the toolchain on PATH.
+# The seat user does not read the gate directory to perform the check.
+activate_trusted_toolchain_for_manual_deploy() {
+  local script dir
+  script="$HB_TOOLCHAIN_SCRIPT_DIR/hb-deploy-toolchain.sh"
+  dir="$(homebase_toolchain_dir)"
+  if [[ "$(/usr/bin/id -u)" -eq 0 ]]; then
+    activate_trusted_toolchain
+    return $?
+  fi
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "Error: sudo is required to verify the trusted toolchain" >&2
+    return 1
+  fi
+  local -a pass=(
+    "HOMEBASE_SELF_DEPLOY_TEST=${HOMEBASE_SELF_DEPLOY_TEST:-}"
+    "HOMEBASE_SELF_DEPLOY_DIR=${HOMEBASE_SELF_DEPLOY_DIR:-}"
+    "HB_TOOLCHAIN_LOCK=${HB_TOOLCHAIN_LOCK:-}"
+  )
+  sudo -n /usr/bin/env "${pass[@]}" /bin/bash -c "source $(printf '%q' "$script") && verify_trusted_toolchain" || return 1
+  # Verification ran as root against the 0700 directory. Open traverse only,
+  # so this deploy can execute the root-owned binaries and still cannot list
+  # the directory or read 0600 files beside the toolchain.
+  sudo -n /bin/chmod 711 "$(homebase_self_deploy_root)" || return 1
+  export PATH="$dir:$HOMEBASE_SECURE_PATH"
+  hash -r 2>/dev/null || true
+  [[ -x "$dir/bun" && -x "$dir/node" && -x "$dir/npm" ]] || return 1
 }
 
 homebase_fetch() {
@@ -385,7 +414,9 @@ install_trusted_toolchain() {
   dir="$root/toolchain"
   /bin/mkdir -p "$root"
   /bin/chown root:root "$root"
-  /bin/chmod 700 "$root"
+  # 0711: root can list. Other users can traverse to the toolchain but cannot
+  # list the directory or read 0600 files stored beside it.
+  /bin/chmod 711 "$root"
 
   arch="$(homebase_arch_key)" || { echo "Error: unsupported arch for trusted toolchain" >&2; PATH="$saved_path"; return 1; }
   bun_ver="$(homebase_lock_get BUN_VERSION)"
@@ -537,6 +568,38 @@ exec /usr/bin/env -i PATH=\"\$here:$HOMEBASE_SECURE_PATH\" HOME=\"\${HOME:-/root
   verify_trusted_toolchain
 }
 
+# Manual deploy only. Self-deploy must never install the toolchain.
+# A non-root deploy elevates through the existing sudo session.
+install_trusted_toolchain_for_manual_deploy() {
+  if homebase_self_deploy_mode; then
+    echo "Error: self-deploy does not install the trusted toolchain" >&2
+    return 1
+  fi
+  local script="$HB_TOOLCHAIN_SCRIPT_DIR/hb-deploy-toolchain.sh"
+  if [[ "$(/usr/bin/id -u)" -eq 0 ]]; then
+    install_trusted_toolchain && verify_trusted_toolchain
+    return $?
+  fi
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "Error: sudo is required to install the trusted toolchain" >&2
+    return 1
+  fi
+  # Reuse the deploy sudo timestamp. Do not fall back to seat-writable tools.
+  sudo -n /bin/bash -c "source $(printf '%q' "$script") && install_trusted_toolchain && verify_trusted_toolchain"
+}
+
+# Detached deploy started inside homebased.
+# Passwordless self-deploy only verifies. A password-backed GUI/chat deploy
+# installs the pinned toolchain with the unlocked sudo session first.
+homebase_prepare_detached_toolchain() {
+  if homebase_self_deploy_mode; then
+    ensure_bun_on_path && ensure_node_on_path
+    return $?
+  fi
+  install_trusted_toolchain_for_manual_deploy || return 1
+  activate_trusted_toolchain_for_manual_deploy
+}
+
 ensure_bun_on_path() {
   if homebase_self_deploy_mode; then
     activate_trusted_toolchain
@@ -565,7 +628,7 @@ ensure_bun_on_path() {
 ensure_node_on_path() {
   if homebase_self_deploy_mode; then
     activate_trusted_toolchain || {
-      echo "trusted toolchain missing — run one manual deploy to install it" >&2
+      echo "trusted toolchain missing — run Deploy in the Home Base web GUI or ./build.sh --deploy and enter the sudo password" >&2
       return 1
     }
     command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1
