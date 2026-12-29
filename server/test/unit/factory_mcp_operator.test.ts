@@ -24,7 +24,8 @@ import {
   MCP_ACTOR,
   startFactoryFloor,
 } from "../../src/factory/lifecycle";
-import { floorRefWarnings, _resetOperatorForTests } from "../../src/factory/operator";
+import { floorRefWarnings, registerFloorVerifier, _resetOperatorForTests } from "../../src/factory/operator";
+import { addFactoryBot } from "../../src/factory/bots";
 import { _resetProgressForTests } from "../../src/factory/progress";
 import { applySettingsPatch } from "../../src/factory/settings";
 import { _setFactoryInstanceForTests } from "../../src/factory/instance";
@@ -58,6 +59,10 @@ function initRepo(): string {
   return dir;
 }
 
+function repoSha(dir: string): string {
+  return execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+}
+
 function registerProject(repo: string, id = "monofone") {
   return upsertProjectFromInput({ path: repo, id, name: "MonoFone" });
 }
@@ -77,6 +82,7 @@ beforeEach(() => {
 describe("external operator MCP", () => {
   test("create in external mode, start and advance do not launch Cursor jobs", async () => {
     const repo = initRepo();
+    const sha = repoSha(repo);
     registerProject(repo);
     const tools = buildMcpTools(features);
     const created = JSON.parse(
@@ -119,14 +125,14 @@ describe("external operator MCP", () => {
             floorId,
             repo: "monofone",
             branch: "feature/monofone",
-            commitSha: "abcdef1",
+            commitSha: sha,
             testResults: "feasibility checks passed",
             notes: "worked outside Home Base",
           }),
         ),
       ),
     ) as { evidence: { commitSha: string } };
-    expect(submitted.evidence.commitSha).toBe("abcdef1");
+    expect(submitted.evidence.commitSha).toBe(sha);
 
     const advanced = JSON.parse(
       String(await asAdmin(() => tools.homebase_factory_floor_advance!.execute({ floorId }))),
@@ -192,6 +198,7 @@ describe("external operator MCP", () => {
 
   test("register AC items, submit evidence, refuse self-verify, allow QA attest when toggled", async () => {
     const repo = initRepo();
+    const sha = repoSha(repo);
     registerProject(repo, "acfloor");
     const floor = createFactoryFloor({
       projectId: "acfloor",
@@ -222,7 +229,7 @@ describe("external operator MCP", () => {
       tools.homebase_factory_item_evidence!.execute({
         floorId: floor.id,
         itemId: "AC1",
-        commitSha: "abcdef1",
+        commitSha: sha,
         testName: "boots.test.ts",
         logExcerpt: "pass 1",
         artifactLink: "https://example.test/ac1.log",
@@ -258,23 +265,30 @@ describe("external operator MCP", () => {
     }
     expect((self as { status?: number }).status).toBe(403);
 
+    const qa = await addFactoryBot(getFloor(floor.id)!, "qa_tester", { name: "Floor QA" });
+    registerFloorVerifier({
+      floorId: floor.id,
+      tokenId: "tok_qa",
+      botId: qa.id,
+      actor: dan,
+    });
     const attested = JSON.parse(
       String(
-        await asAdmin(() =>
+        await mcpRequestContext.run({ actorId: "tok_qa", actorLabel: "qa" }, () =>
           tools.homebase_factory_item_attest!.execute({
             floorId: floor.id,
             itemId: "AC1",
-            verifierId: "qa-1",
+            verifierId: "anyone-i-made-up",
             note: "QA saw the log",
           }),
         ),
       ),
     ) as { item: { status: string }; attestation: { verifier: { id: string }; producerId: string } };
     expect(attested.item.status).toBe("verified");
-    expect(attested.attestation.verifier.id).toBe("qa-1");
+    expect(attested.attestation.verifier.id).toBe(qa.id);
     expect(attested.attestation.producerId).toBe("mcp");
     const rows = readEntries(floor.id);
-    expect(rows.some((e) => e.kind === "item_verified" && e.actor.id === "qa-1")).toBe(true);
+    expect(rows.some((e) => e.kind === "item_verified" && e.actor.id === qa.id)).toBe(true);
     expect(verifyChain(floor.id).ok).toBe(true);
   });
 

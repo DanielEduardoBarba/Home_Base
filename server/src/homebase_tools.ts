@@ -5223,24 +5223,26 @@ export function buildHomebaseTools(
       tools.homebase_factory_item_attest = {
         description:
           "QA-attested verification of one item. Refused unless the owner turned on QA-attested. " +
-          "verifierId must differ from the producer and from the MCP operator. Bots cannot self-verify.",
+          "The verifier is the authenticated MCP token, which the owner must register as this Floor's QA tester or Auditor. " +
+          "A caller-supplied verifierId is ignored. The operator token cannot attest.",
         parameters: {
           type: "object",
           properties: {
             floorId: { type: "string" },
             itemId: { type: "string" },
-            verifierId: { type: "string" },
             note: { type: "string" },
           },
-          required: ["floorId", "itemId", "verifierId"],
+          required: ["floorId", "itemId"],
         },
         execute: async (args) => {
           const { factoryItemAttestPayload } = await import("./factory/tools");
+          const { getMcpRequestContext } = await import("./mcp_context");
+          const ctx = getMcpRequestContext();
           return json(
             factoryItemAttestPayload({
               floorId: String(args.floorId || ""),
               itemId: String(args.itemId || ""),
-              verifierId: String(args.verifierId || ""),
+              principalId: String(ctx?.actorId || ""),
               ...(args.note != null ? { note: String(args.note) } : {}),
             }),
           );

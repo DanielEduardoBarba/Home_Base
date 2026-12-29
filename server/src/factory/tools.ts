@@ -249,14 +249,14 @@ export function factoryStageEvidencePayload(input: {
 export function factoryItemAttestPayload(input: {
   floorId: string;
   itemId: string;
-  verifierId: string;
+  principalId: string;
   note?: string;
 }) {
   return attestItem({
     floorId: String(input.floorId || ""),
     itemId: String(input.itemId || ""),
     actor: MCP_ACTOR,
-    verifierId: String(input.verifierId || ""),
+    principalId: String(input.principalId || ""),
     note: input.note != null ? String(input.note) : "",
   });
 }

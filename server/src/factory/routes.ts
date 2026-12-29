@@ -583,6 +583,20 @@ export function registerFactoryRoutes(app: Hono): void {
     });
   });
 
+  app.post("/api/factory/floors/:id/verifier", async (c) => {
+    const human = await mutationActor(c);
+    const floor = requireFloor(c.req.param("id"));
+    const body = await readBody(c);
+    const { registerFloorVerifier } = await import("./operator");
+    const verifier = registerFloorVerifier({
+      floorId: floor.id,
+      tokenId: String(body.tokenId || ""),
+      botId: String(body.botId || ""),
+      actor: plainHuman(human),
+    });
+    return c.json({ verifier });
+  });
+
   app.post("/api/factory/floors/:id/bots", async (c) => {
     await mutationActor(c);
     const floor = requireFloor(c.req.param("id"));

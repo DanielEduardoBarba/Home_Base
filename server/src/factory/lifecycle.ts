@@ -175,20 +175,25 @@ function appendMcpRefusalRow(
   data?: Record<string, unknown>,
 ): Floor {
   const entries = readEntries(floor.id);
-  const last = entries.at(-1);
   const fp = refusalFingerprint(note, data);
-  if (
-    last &&
-    last.kind === "note" &&
-    (last.data as { refused?: boolean; via?: string } | undefined)?.refused ===
-      true &&
-    (last.data as { via?: string } | undefined)?.via === "lifecycle" &&
-    refusalFingerprint(
-      String(last.evidenceNote || ""),
-      last.data as Record<string, unknown> | undefined,
-    ) === fp
-  ) {
-    return floor;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const row = entries[i]!;
+    const rowData = row.data as
+      | { refused?: boolean | string; via?: string; action?: string }
+      | undefined;
+    if (row.stage && row.stage !== floor.stage && rowData?.action === "advance" && !rowData.refused) {
+      break;
+    }
+    if (rowData?.action === "start" && rowData.refused !== true) break;
+    if (
+      row.kind === "note" &&
+      rowData?.refused === true &&
+      rowData.via === "lifecycle" &&
+      row.stage === floor.stage &&
+      refusalFingerprint(String(row.evidenceNote || ""), row.data as Record<string, unknown>) === fp
+    ) {
+      return floor;
+    }
   }
   const entry = appendEntry({
     floorId: floor.id,
