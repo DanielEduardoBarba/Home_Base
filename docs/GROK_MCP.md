@@ -317,9 +317,20 @@ Grok bots outside Home Base can drive a Factory Floor over the operator MCP **wi
 4. Work the stage outside Home Base, then `homebase_factory_stage_evidence` with repo, branch, commit SHA, test results, and notes.
 5. Register acceptance items with `homebase_factory_items_register` and submit per-item evidence with `homebase_factory_item_evidence`.
 6. Verification stays human-only unless the owner turns on Auditor or **QA-attested**. `homebase_factory_item_attest` uses the authenticated MCP token, which Dan must register as that Floor's QA tester or Auditor. A caller-supplied verifier id is ignored. The operator token (any MCP token that created, started, or advanced the Floor, registered its items, or submitted its evidence) cannot be registered as a verifier and cannot attest. The token that registered an item or submitted its evidence cannot attest that item. Bots never self-verify.
-7. `homebase_factory_floor_advance` needs the submitted stage evidence. Dan still approves brief, spec, and plan in the GUI. Final release, deploy, and App Store stay owner-only.
+7. `homebase_factory_floor_advance` needs the submitted stage evidence. Dan still approves brief, spec, and plan in the GUI. Final release, deploy, and App Store stay owner-only. See MCP debug access for the exceptions.
 
 Job mode still launches Cursor jobs. Advance then requires a finished run. A missing start-job record is returned as `not found`.
+
+## MCP debug access (1.29.79)
+
+Off by default. Only the owner can change it, in **Settings → MCP Server** in the web GUI (turning it on needs the owner password). No MCP tool can read or change it. While it is on, the GUI shows an "MCP debug access ON" banner and these tools are available:
+
+- `homebase_factory_verifier_register`: register an MCP token as a Floor's QA tester or Auditor (`role` or `botId`; omit `tokenId` for the calling token).
+- `homebase_factory_spec_approve`: approve the spec gate on `spec1`. Call advance separately.
+- `homebase_expo_credentials_set`: save the Expo token and/or App Store Connect key (write-only).
+- `homebase_expo_submit_allow_set`: set a project's Allow MCP submit to Apple setting.
+
+Every action and every toggle change is audited (time, who, action, target, result). The operator token still cannot be registered or attest, and a producer or evidence submitter still cannot verify its own item. Other Dan gates stay human-only. Changes made while it was on remain after it is turned off.
 
 ## Related
 

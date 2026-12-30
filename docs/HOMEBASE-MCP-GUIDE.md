@@ -21,7 +21,18 @@ When Settings → MCP → Factory is on, the operator token can list and drive F
 | `homebase_factory_item_attest` | QA-attested verify; owner toggle; authenticated QA/auditor token only; operator, producer, and submitter refused |
 | `homebase_factory_floor_advance` | External: needs stage evidence. Job: needs a finished run |
 
-Dan gates, item verification by default, usage override, deploy, and App Store stay human GUI only.
+Dan gates, item verification by default, usage override, deploy, and App Store stay human GUI only, except as MCP debug access allows.
+
+## MCP debug access (1.29.79)
+
+Off by default. Only the owner can change it, in **Settings → MCP Server** in the web GUI (turning it on needs the owner password). No MCP tool can read or change it. While it is on, the GUI shows an "MCP debug access ON" banner and these tools are available:
+
+- `homebase_factory_verifier_register`: register an MCP token as a Floor's QA tester or Auditor (`role` or `botId`; omit `tokenId` for the calling token).
+- `homebase_factory_spec_approve`: approve the spec gate on `spec1`. Call advance separately.
+- `homebase_expo_credentials_set`: save the Expo token and/or App Store Connect key (write-only).
+- `homebase_expo_submit_allow_set`: set a project's Allow MCP submit to Apple setting.
+
+Every action and every toggle change is audited (time, who, action, target, result). The operator token still cannot be registered or attest, and a producer or evidence submitter still cannot verify its own item. Other Dan gates stay human-only. Changes made while it was on remain after it is turned off.
 
 ## Why this exists (token economics)
 
