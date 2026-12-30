@@ -36,13 +36,13 @@ export const mcp = (who: Token, name: string, args: Record<string, unknown>) => 
 
 export async function ok(who: Token, name: string, args: Record<string, unknown>) {
   const out = await mcp(who, name, args);
-  expect(out.isError, out.text).toBe(false);
+  expect(out.isError, `${out.text} ${String(args.logExcerpt ?? args.testResults ?? "")}`).toBe(false);
   return out.body;
 }
 
 export async function refused(who: Token, name: string, args: Record<string, unknown>, why: RegExp) {
   const out = await mcp(who, name, args);
-  expect(out.isError, out.text).toBe(true);
+  expect(out.isError, `${String(args.logExcerpt ?? "")} ${out.text.slice(0, 200)}`).toBe(true);
   expect(out.text).toMatch(why);
   return out.text;
 }

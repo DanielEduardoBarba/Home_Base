@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "../auth";
+import { logError } from "../console_log";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
 import { isVerifiedHumanActor } from "./actor";
 import type { Actor, FloorStage } from "./floors";
@@ -358,27 +359,63 @@ function mutateItem(
     weightedDisplay(floor.id, afterItems) - weightedDisplay(floor.id, beforeItems),
   );
 
-  const entry = appendEntry({
-    floorId: floor.id,
-    kind,
-    actor: who,
-    stage: item.stage,
-    evidence,
-    evidenceNote:
-      kind === "item_verified"
-        ? input.evidenceNote != null
-          ? scrubText(String(input.evidenceNote))
-          : `${kind} ${item.id}`
-        : reason,
-    data: {
-      itemId: item.id,
-      status: item.status,
-      weight: item.weight,
-      ...(reason ? { reason } : {}),
-      ...(delta < 0 ? { delta } : {}),
-    },
-    source: opts?.qaAttest ? "bot" : "human",
-  });
+  // Attested verify writes the item first, so a failed write leaves no
+  // item_verified row in the ledger for an item that is still open.
+  let staged: Store | null = null;
+  if (opts?.qaAttest && kind === "item_verified") {
+    const ts = Date.now();
+    staged = {
+      ...store,
+      items: afterItems,
+      verifiedEvents: [
+        ...store.verifiedEvents,
+        { ts, floorId: floor.id, stage: item.stage, itemId: item.id, weight: item.weight },
+      ],
+    };
+    writeStore(staged);
+  }
+
+  let entry: LedgerEntry;
+  try {
+    entry = appendEntry({
+      ...(staged ? { ts: staged.verifiedEvents.at(-1)!.ts } : {}),
+      floorId: floor.id,
+      kind,
+      actor: who,
+      stage: item.stage,
+      evidence,
+      evidenceNote:
+        kind === "item_verified"
+          ? input.evidenceNote != null
+            ? scrubText(String(input.evidenceNote))
+            : `${kind} ${item.id}`
+          : reason,
+      data: {
+        itemId: item.id,
+        status: item.status,
+        weight: item.weight,
+        ...(reason ? { reason } : {}),
+        ...(delta < 0 ? { delta } : {}),
+      },
+      source: opts?.qaAttest ? "bot" : "human",
+    });
+  } catch (err) {
+    if (staged) {
+      try {
+        writeStore(store);
+      } catch (restoreErr) {
+        const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+        const detail = `ledger write failed: ${msg(err)}; restoring ${item.id} also failed: ${msg(restoreErr)}`;
+        logError(`factory ${floor.id}: ${detail}`, "factory");
+        throw new HttpError(500, detail);
+      }
+    }
+    throw err;
+  }
+  if (staged) {
+    touchFloorHead(floor.id, entry.seq, entry.hash);
+    return item;
+  }
 
   store.items[idx] = item;
   if ((kind === "item_failed" || kind === "item_reopened") && delta < 0) {

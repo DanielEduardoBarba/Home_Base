@@ -15,6 +15,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "../auth";
+import { logError } from "../console_log";
+import { appendTrace } from "../trace";
 import { loadProjects, RUNTIME_DIR, ensureRuntimeDirs } from "../config";
 import { getCursorJob } from "../cursor_jobs";
 import { mcpDebugGrantActive } from "../mcp_debug_access";
@@ -195,9 +197,35 @@ const FAILURES_BEFORE = /(?:^|[^\w.])(\d+)[ \t]+failures\b(?!["']?\s*[:=])/gi;
 const EXIT_CODE =
   /\bexit(?:ed)?(?:\s+with)?[\s_-]*(?:code|status)["']?\s*(?:[:=]|\s|of\s+|is\s+|was\s+)?\s*["']?(-?\d+)/gi;
 
+const FAIL_WORD = "(?:fail|failed|failing|failure)";
+// A lone zero: not 10, 0.5, 0/3, 0%, or 0-2.
+const ZERO_END = String.raw`0(?![\w%]|[.,/:-]\d|\s*/\s*\d)`;
+/** "failed: 0", "fail=0", '"failed": 0' */
+const ZERO_AFTER_SEP = new RegExp(String.raw`(["']?)\b${FAIL_WORD}\1[ \t]*[:=][ \t]*(["']?)${ZERO_END}\2`, "gi");
+/** "# fail 0" (TAP) and "fail 0" when the zero does not start the next count. */
+const ZERO_AFTER_SPACE = new RegExp(
+  String.raw`(?:#[ \t]*${FAIL_WORD}[ \t]+${ZERO_END}|\b${FAIL_WORD}[ \t]+${ZERO_END}(?=[ \t]*(?:$|[\r\n,;|)\]}])))`,
+  "gi",
+);
+/** "0 failed". Skipped when the zero belongs to a label before it ("pass 0 failed"). */
+const ZERO_BEFORE = new RegExp(
+  String.raw`(^|[^\w.,/:=+#-]|[:,](?=[ \t]))(?<![:=][ \t]*)(?<!(?<!\d[ \t]+)\b(?:pass|passed|passing|ok|skip|skipped|total|todo|errors?|tests?|case|step|run|exit|code|status|${FAIL_WORD}|failures)[ \t]+)0[ \t]+${FAIL_WORD}\b(?!["']?[ \t]*[:=]|[ \t]+-?\d)`,
+  "gi",
+);
+/** "Tests: 0 failed" is a summary label, so the zero counts failures. */
+const ZERO_AFTER_SUMMARY = new RegExp(String.raw`\b((?:tests?|test suites|suites|results?|summary)[ \t]*:[ \t]*)0[ \t]+${FAIL_WORD}\b(?!["']?[ \t]*[:=]|[ \t]+-?\d)`, "gi");
+
+function withoutZeroFailCounts(text: string): string {
+  return text
+    .replace(ZERO_AFTER_SEP, " ; ")
+    .replace(ZERO_AFTER_SPACE, " ; ")
+    .replace(ZERO_AFTER_SUMMARY, "$1; ")
+    .replace(ZERO_BEFORE, "$1; ");
+}
+
 function evidenceMarkedFailed(text: string): boolean {
   const value = String(text || "");
-  if (/\b(fail|failed|failing|failure|unsuccessful(?:ly)?)\b/i.test(value)) return true;
+  if (/\b(fail|failed|failing|failure|unsuccessful(?:ly)?)\b/i.test(withoutZeroFailCounts(value))) return true;
   if (/\bnot\s+ok\b/i.test(value)) return true;
   return (
     anyNonZero(value, FAILURES_AFTER) ||
@@ -610,15 +638,21 @@ export function attestItem(input: {
       evidenceNote: `QA-attested ${itemId} by ${bot.id} (producer ${producerId})`,
     });
   } catch (err) {
-    const now = getProgress(floor.id).items.find((row) => row.id === itemId);
-    if (now?.status !== "verified") {
-      try {
+    const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    try {
+      const now = getProgress(floor.id).items.find((row) => row.id === itemId);
+      if (now?.status !== "verified") {
         const rollback = readStore();
         rollback.attestations = previous;
         writeStore(rollback);
-      } catch {
-        /* the item is still unverified */
       }
+    } catch (rollbackErr) {
+      const detail = scrubText(
+        `verification of ${itemId} failed: ${message(err)}; attestation rollback also failed: ${message(rollbackErr)}`,
+      );
+      logError(`factory ${floor.id}: ${detail}`, "factory");
+      appendTrace("error", `factory ${floor.id}: ${detail}`, "factory");
+      throw new HttpError(500, detail);
     }
     throw err;
   }
