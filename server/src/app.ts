@@ -3,6 +3,7 @@ import { getBotHookPublicStatus } from "./bot_hooks";
 import { readCursorSdkVersion } from "./cursor_sdk_version";
 import { registerFactoryPhase3Routes } from "./factory/phase3_routes";
 import { registerFactoryRoutes } from "./factory/routes";
+import { registerMcpDebugAccessRoutes } from "./mcp_debug_access_routes";
 import { z } from "zod";
 import {
   appPinStatus,
@@ -392,6 +393,8 @@ app.use("/api/*", async (c, next) => {
   }
   await next();
 });
+
+registerMcpDebugAccessRoutes(app);
 
 async function hasSession(c: import("hono").Context): Promise<boolean> {
   try {

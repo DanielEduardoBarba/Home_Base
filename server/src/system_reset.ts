@@ -187,6 +187,12 @@ function wipeBotWorkspacesRoot(): number {
 
 export function hardReset(): { ok: boolean; removed: number } {
   ensureRuntimeDirs();
+  try {
+    const { mcpDebugAccessDir } = require("./mcp_debug_guard") as typeof import("./mcp_debug_guard");
+    rmSync(mcpDebugAccessDir(), { recursive: true, force: true });
+  } catch {
+    /* the signed state dies with jwt_secret anyway */
+  }
   let removed = softReset().removed;
   // Wipe almost everything under runtime (includes bots.json + bot_routines.json).
   removed += wipeDirContents(RUNTIME_DIR, new Set(["logs"]));

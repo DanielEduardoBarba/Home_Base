@@ -6,6 +6,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CONFIG_DIR, ROOT, RUNTIME_DIR, SECURITY_DIR } from "./config";
+import { MCP_DEBUG_ACCESS_ROOT_DIR } from "./mcp_debug_guard";
 
 function realOrResolve(path: string): string {
   const abs = resolve(String(path || "").trim() || ".");
@@ -51,6 +52,7 @@ export function protectedOwnershipRoots(): string[] {
     process.env.HOMEBASE_EXPO_TEST === "1" && (process.env.HOMEBASE_EXPO_DIR || "").trim()
       ? resolve(process.env.HOMEBASE_EXPO_DIR!.trim())
       : "/var/lib/homebased-expo",
+    MCP_DEBUG_ACCESS_ROOT_DIR,
     resolve(RUNTIME_DIR, "self-deploy"),
     "/usr/share/homebased",
     "/etc",

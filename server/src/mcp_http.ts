@@ -14,6 +14,7 @@ import { readVersion } from "./config";
 import { clientIp, clientUserAgent } from "./http";
 import { buildMcpTools } from "./homebase_tools";
 import { mcpRequestContext } from "./mcp_context";
+import { mcpDebugAccessToolRefusal } from "./mcp_debug_guard";
 import {
   mcpServerEnabled,
   mcpServerFeatures,
@@ -57,6 +58,13 @@ function createOpsMcpServer(ctx: {
       },
       async () => {
         const name = request.params.name;
+        const refusal = mcpDebugAccessToolRefusal(name, request.params.arguments || {});
+        if (refusal) {
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: JSON.stringify({ error: refusal }) }],
+          };
+        }
         const def = tools[name];
         if (!def) {
           return {

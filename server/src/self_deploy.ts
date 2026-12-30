@@ -34,6 +34,7 @@ import {
   grantSeatBrowserRuntimeAccess,
 } from "./config";
 import { recordActivity } from "./activity_audit";
+import { MCP_DEBUG_ACCESS_DENIED, touchesMcpDebugAccess } from "./mcp_debug_guard";
 import { appendTrace } from "./trace";
 import { redactSecrets } from "./redact";
 import { detectSeatUser } from "./shell_env";
@@ -818,6 +819,13 @@ export function decideSelfDeployHook(opts: {
   const tool = String(opts.tool || "").toLowerCase();
   const command = String(opts.command || "");
   const payloadText = JSON.stringify(opts.payload || {});
+  if (touchesMcpDebugAccess(command) || touchesMcpDebugAccess(payloadText)) {
+    return {
+      permission: "deny",
+      user_message: `Blocked: ${MCP_DEBUG_ACCESS_DENIED}`,
+      agent_message: `Blocked by Home Base (${MCP_DEBUG_ACCESS_DENIED}); do not retry.`,
+    };
+  }
   if (touchesSelfDeploySecret(command) || touchesSelfDeploySecret(payloadText)) {
     // Allow the gated helper invocation itself; deny reads/writes of the gate.
     const helperOnly =

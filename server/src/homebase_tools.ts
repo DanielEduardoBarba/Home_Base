@@ -1,3 +1,11 @@
+import { HttpError } from "./auth";
+import {
+  MCP_DEBUG_ACCESS_DENIED,
+  MCP_DEBUG_ACCESS_DENIED_TOOLS,
+  isMcpDebugAccessToolName,
+  mcpDebugAccessToolRefusal,
+  mentionsMcpDebugAccess,
+} from "./mcp_debug_guard";
 import {
   listPresets,
   loadPreset,
@@ -76,6 +84,7 @@ export const AI_DENIED_TOOLS = [
   "homebase_cursor_job_recheck",
   "homebase_cursor_job_force_done",
   "homebase_cursor_job_edit_checklist",
+  ...MCP_DEBUG_ACCESS_DENIED_TOOLS,
 ] as const;
 
 export const AI_DENIED_TOOL_SET = new Set<string>(AI_DENIED_TOOLS);
@@ -131,6 +140,7 @@ export const HUMAN_ONLY_CAPABILITIES = [
   "Recursive mode: approve / edit a checklist, Re-run check, Force done, Edit checklist after exit",
   "Password, Share QR, App PIN, sudo vault, Cursor API key",
   "Self-deploy switch and encrypted sudo password (Settings only)",
+  "MCP debug access toggle (owner Settings only)",
   "Expo and Apple credentials, and the per-project MCP Apple submit toggle (Settings only)",
   "Email alerts (Resend / SMTP) — suspicious auth + AI-away only",
   "MCP Server enable / disable, feature toggles, and token mint / revoke",
@@ -1690,6 +1700,10 @@ export function buildHomebaseTools(
             extraArgs,
           });
           if (!gate.ok) return json({ ok: false, error: gate.error });
+          // Every action is checked because compose actions can chain others.
+          if (mentionsMcpDebugAccess({ path: p.path, actions: p.actions || [], extraArgs }, { values: true })) {
+            return json({ ok: false, error: MCP_DEBUG_ACCESS_DENIED });
+          }
           const deploying = isHomeBaseSelfDeployAction(p, actionId, extraArgs);
           if (deploying) {
             // Do not run build.sh as the seat user: that path would need a
@@ -5400,6 +5414,19 @@ export function buildHomebaseTools(
         },
       };
     }
+  }
+
+  for (const [name, def] of Object.entries(tools)) {
+    if (isMcpDebugAccessToolName(name)) {
+      delete tools[name];
+      continue;
+    }
+    const inner = def.execute;
+    def.execute = (args) => {
+      const refusal = mcpDebugAccessToolRefusal(name, args);
+      if (refusal) return Promise.reject(new HttpError(403, refusal));
+      return inner(args);
+    };
   }
 
   return tools;

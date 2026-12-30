@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { AUTH_PATH, JWT_SECRET_PATH, type Project } from "./config";
+import { isMcpDebugAccessPath } from "./mcp_debug_guard";
 import {
   assertSelfDeployPathAllowed,
   isSelfDeploySecretPath,
@@ -87,7 +88,7 @@ function finalComponentIsSymlink(absPath: string): boolean {
 
 function candidateIsProtected(candidate: string): boolean {
   const resolved = resolve(candidate);
-  if (isSelfDeploySecretPath(resolved)) return true;
+  if (isSelfDeploySecretPath(resolved) || isMcpDebugAccessPath(resolved)) return true;
   for (const prot of protectedFsPaths()) {
     if (resolved === prot || resolved.startsWith(prot + "/")) return true;
   }

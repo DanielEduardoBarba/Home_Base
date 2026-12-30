@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { HttpError } from "./auth";
+import { MCP_DEBUG_ACCESS_DENIED, mentionsMcpDebugAccess } from "./mcp_debug_guard";
 import { appendTrace } from "./trace";
 
 export type AccessWidgetKind = "button" | "toggle" | "slider" | "gauge";
@@ -207,6 +208,7 @@ export function upsertAccessWidget(
   const kind = normalizeKind(input.kind || existing?.kind || "button");
   const label = String(input.label ?? existing?.label ?? "Control").trim() || "Control";
   const hook = normalizeHook(input.hook ?? existing?.hook ?? { type: "static" });
+  if (mentionsMcpDebugAccess(input, { values: true })) throw new HttpError(403, MCP_DEBUG_ACCESS_DENIED);
   if (!id) {
     const now = Date.now();
     const dup = store.widgets.find(
@@ -474,6 +476,9 @@ export async function invokeAccessWidget(
   const idx = store.widgets.findIndex((w) => w.id === id);
   if (idx < 0) throw new HttpError(404, "widget not found");
   const widget = store.widgets[idx]!;
+  if (mentionsMcpDebugAccess({ hook: widget.hook, value: opts.value }, { values: true })) {
+    throw new HttpError(403, MCP_DEBUG_ACCESS_DENIED);
+  }
   if (widget.kind === "gauge" && opts.value === undefined) {
     // refresh only
   } else if (opts.value !== undefined || widget.kind === "button" || widget.kind === "toggle") {

@@ -1,0 +1,190 @@
+/** 1.29.79 — owner-only MCP debug access toggle, denylist, and audit. */
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { listActivity } from "../../src/activity_audit";
+import * as auth from "../../src/auth";
+import { LOCKOUT_PATH, deleteProject, upsertProjectFromInput } from "../../src/config";
+import { assertFsWriteSafe } from "../../src/files";
+import { listAccessWidgets, upsertAccessWidget } from "../../src/home_access";
+import { MCP_FEATURE_DEFAULTS, buildHomebaseTools, buildMcpTools, listHomebaseToolNames } from "../../src/homebase_tools";
+import { ensureAdminSecret } from "../../src/internal_secrets";
+import { mcpRequestContext } from "../../src/mcp_context";
+import { mintMcpToken, revokeMcpToken } from "../../src/mcp_server";
+import { decideSelfDeployHook } from "../../src/self_deploy";
+import {
+  OWNER, ROUTE, STATE_DIR, STATE_FILE,
+  call, clearToggle, installOwner, mcpCall, ownerHeaders, ownerToken, readToggle, setToggle,
+} from "../helpers/mcp_debug_fixture";
+
+const DENIED = /MCP debug access is owner-only/;
+let restore: () => void;
+let mcp: { id: string; token: string };
+const root = mkdtempSync(join(tmpdir(), "hb-mcp-debug-"));
+
+beforeAll(() => {
+  restore = installOwner();
+  mcp = mintMcpToken("debug-settings-test");
+});
+afterAll(() => {
+  revokeMcpToken(mcp.id);
+  deleteProject("mcp-debug-action");
+  restore();
+  rmSync(root, { recursive: true, force: true });
+});
+beforeEach(() => {
+  clearToggle();
+  rmSync(LOCKOUT_PATH, { force: true });
+});
+
+describe("MCP debug access settings route", () => {
+  test("defaults off, and the owner can flip it with an audit trail", async () => {
+    expect((await readToggle()).enabled).toBe(false);
+    const on = await setToggle(true);
+    expect(on.status).toBe(200);
+    const state = await readToggle();
+    expect(state.enabled).toBe(true);
+    expect(state.changedBy).toBe("homebase");
+    expect(typeof state.changedAt).toBe("number");
+    expect((await setToggle(false)).status).toBe(200);
+    const after = await readToggle();
+    expect(after.enabled).toBe(false);
+    expect(after.audit!.map((a) => [a.actorId, a.from, a.to])).toEqual([
+      ["homebase", true, false],
+      ["homebase", false, true],
+    ]);
+    expect(Number.isNaN(Date.parse(String(after.audit![0]!.timestamp)))).toBe(false);
+    const logged = listActivity({ limit: 20 }).events.find((e) => e.kind === "mcp_debug_access_toggle");
+    expect(logged?.detail).toMatchObject({ actorId: "homebase", from: true, to: false });
+  });
+
+  test("missing, corrupt, or tampered state reads as off", async () => {
+    expect((await setToggle(true)).status).toBe(200);
+    const good = readFileSync(STATE_FILE, "utf8");
+    for (const bad of ["{not json", "null", "[]", JSON.stringify({ enabled: true }), JSON.stringify({ ...JSON.parse(good), changedAt: 1 })]) {
+      writeFileSync(STATE_FILE, bad, { mode: 0o600 });
+      expect((await readToggle()).enabled).toBe(false);
+    }
+    writeFileSync(STATE_FILE, good, { mode: 0o600 });
+    expect((await readToggle()).enabled).toBe(true);
+    chmodSync(STATE_FILE, 0o666);
+    expect((await readToggle()).enabled).toBe(false);
+    rmSync(STATE_FILE);
+    expect((await readToggle()).enabled).toBe(false);
+  });
+
+  test("MCP token auth is refused on the settings route", async () => {
+    const owner = ownerHeaders(await ownerToken());
+    const body = { enabled: true, ownerPassword: OWNER };
+    for (const headers of [
+      { authorization: `Bearer ${mcp.token}` },
+      { ...owner, authorization: `Bearer ${mcp.token}` },
+    ]) {
+      expect([401, 403]).toContain((await call(ROUTE, "POST", headers, body)).status);
+      expect([401, 403]).toContain((await call(ROUTE, "GET", headers)).status);
+    }
+    const inCookie = ownerHeaders(mcp.token);
+    expect([401, 403]).toContain((await call(ROUTE, "POST", inCookie, body)).status);
+    expect((await readToggle()).enabled).toBe(false);
+  });
+
+  test("non-owner auth cannot flip it", async () => {
+    const owner = await ownerToken();
+    const body = { enabled: true, ownerPassword: OWNER };
+    const share = (await auth.issueJwt({ kind: "share" })).token;
+    const other = (await auth.issueJwt({ kind: "session", subject: "guest" })).token;
+    const noCsrf = ownerHeaders(owner);
+    delete noCsrf["X-CSRF-Token"];
+    for (const k of Object.keys(noCsrf)) if (/csrf/i.test(k)) delete noCsrf[k];
+    const attempts: Array<[Record<string, string>, unknown]> = [
+      [{}, body],
+      [ownerHeaders(share), body],
+      [ownerHeaders(other), body],
+      [{ authorization: `Bearer ${owner}` }, body],
+      [{ authorization: `Bearer ${ensureAdminSecret()}` }, body],
+      [noCsrf, body],
+      [{ ...ownerHeaders(owner), origin: "http://evil.example" }, body],
+      [ownerHeaders(owner), { enabled: true }],
+      [ownerHeaders(owner), { enabled: true, ownerPassword: "Wrong-password-1!" }],
+    ];
+    for (const [headers, payload] of attempts) {
+      expect([401, 403]).toContain((await call(ROUTE, "POST", headers, payload)).status);
+    }
+    expect((await readToggle()).enabled).toBe(false);
+  });
+
+  test("generic settings routes reject the key", async () => {
+    const owner = ownerHeaders(await ownerToken());
+    for (const [method, path] of [
+      ["POST", "/api/mcp-server"],
+      ["PUT", "/api/recursive/settings"],
+      ["PATCH", "/api/bots/settings"],
+    ] as const) {
+      const res = await call(path, method, owner, { enabled: true, mcpDebugAccess: true });
+      expect(res.status).toBe(403);
+      expect(await res.text()).toMatch(DENIED);
+    }
+    expect((await call("/api/mcp-server", "POST", owner, { enabled: true })).status).toBe(200);
+    expect((await readToggle()).enabled).toBe(false);
+  });
+});
+
+describe("MCP debug access denylist", () => {
+  test("no tool exposes or changes the toggle", async () => {
+    const all = Object.fromEntries(Object.keys(MCP_FEATURE_DEFAULTS).map((k) => [k, true]));
+    const names = [
+      ...Object.keys(buildMcpTools(all as typeof MCP_FEATURE_DEFAULTS)),
+      ...listHomebaseToolNames("mcp"),
+      ...listHomebaseToolNames("cursor"),
+    ];
+    expect(names.filter((n) => /debug/i.test(n))).toEqual([]);
+    for (const name of ["homebase_mcp_debug_access_set", "homebase_mcp_debug_access_get", "homebase_set_mcp_debug_access"]) {
+      const r = await mcpCall(mcp.token, name, { enabled: true });
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(DENIED);
+    }
+    expect((await readToggle()).enabled).toBe(false);
+  });
+
+  test("indirect tools cannot reach the key, route, or file", async () => {
+    const before = listAccessWidgets().length;
+    const attempts: Array<[string, Record<string, unknown>]> = [
+      ["homebase_access_upsert", { kind: "toggle", label: "x", hook: { type: "http", url: `http://127.0.0.1${ROUTE}`, method: "POST" } }],
+      ["homebase_access_upsert", { kind: "button", label: "x", hook: { type: "script", command: `echo 1 > ${STATE_FILE}` } }],
+      ["homebase_access_invoke", { id: "mcp_debug_access", value: true }],
+      ["homebase_run_action", { projectId: "p", actionId: "a", extraArgs: [STATE_FILE] }],
+      ["homebase_project_upsert", { id: "p", path: STATE_DIR }],
+      ["homebase_bot_connector_create", { botId: "b", name: "c", transport: "http", url: `http://127.0.0.1${ROUTE}` }],
+      ["homebase_bot_update", { botId: "b", mcpDebugAccess: true }],
+      ["homebase_list_projects", { settings: { mcp_debug_access: true } }],
+    ];
+    for (const [name, args] of attempts) {
+      const r = await mcpCall(mcp.token, name, args);
+      expect(r.isError, name).toBe(true);
+      expect(r.text, name).toMatch(DENIED);
+    }
+    expect(listAccessWidgets().length).toBe(before);
+    expect(() => upsertAccessWidget({ kind: "button", label: "x", hook: { type: "script", command: `cat ${STATE_FILE}` } })).toThrow(DENIED);
+    expect(() => assertFsWriteSafe(STATE_FILE)).toThrow(/Permission denied/);
+    expect(decideSelfDeployHook({ event: "beforeShellExecution", tool: "Shell", command: `cat ${STATE_FILE}`, payload: {}, unattended: true })?.permission).toBe("deny");
+    expect((await readToggle()).enabled).toBe(false);
+  });
+
+  test("a preconfigured action aimed at the toggle is refused", async () => {
+    const dir = join(root, "proj");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "run.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    upsertProjectFromInput({
+      id: "mcp-debug-action",
+      name: "Action",
+      path: dir,
+      actions: [{ id: "go", label: "Go", script: "./run.sh", args: [STATE_FILE], kind: "run", group: "run" }],
+    });
+    const tools = buildHomebaseTools("", false, {}, "mcp");
+    const out = await mcpRequestContext.run({ actorId: mcp.id, actorLabel: "t" }, () =>
+      tools.homebase_run_action!.execute({ projectId: "mcp-debug-action", actionId: "go" }),
+    );
+    expect(String(out)).toMatch(DENIED);
+  });
+});

@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
 import { HttpError } from "./auth";
+import { MCP_DEBUG_ACCESS_DENIED, mentionsMcpDebugAccess } from "./mcp_debug_guard";
 import { BOT_SECRET_NAME_RE, listBotSecretNames, resolveBotSecret } from "./bot_secrets";
 import { appendTrace } from "./trace";
 
@@ -245,6 +246,7 @@ export function createBotConnector(
     { transport: "stdio", ...input },
   );
   if (!fields.name) throw new HttpError(400, "connector name required");
+  if (mentionsMcpDebugAccess(input, { values: true })) throw new HttpError(403, MCP_DEBUG_ACCESS_DENIED);
   if (mine.some((c) => c.name === fields.name)) {
     throw new HttpError(409, `this bot already has a connector named ${fields.name}`);
   }
@@ -273,6 +275,7 @@ export function updateBotConnector(
   const cur = store.connectors[at]!;
   if (scopeBotId && cur.botId !== scopeBotId) throw new HttpError(404, "connector not found");
   const { id, botId, createdAt, createdBy, ...base } = cur;
+  if (mentionsMcpDebugAccess(input, { values: true })) throw new HttpError(403, MCP_DEBUG_ACCESS_DENIED);
   const fields = applyFields(base, input);
   if (
     fields.name !== cur.name &&
