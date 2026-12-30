@@ -9927,3 +9927,29 @@ html.hb-view-max .hb-topbar {
 @media (prefers-reduced-motion: reduce) {
   .hb-floor-spinner { animation: none; }
 }
+
+/* MCP debug access: persistent banner above every signed-in screen. */
+.hb-mcp-debug-frame,
+.hb-mcp-debug-body {
+  display: contents;
+}
+.hb-mcp-debug-frame.is-on {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.hb-mcp-debug-frame.is-on > .hb-mcp-debug-body {
+  display: block;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.hb-mcp-debug-banner {
+  flex: none;
+  padding: calc(0.4rem + env(safe-area-inset-top, 0px)) 0.75rem 0.4rem;
+  background: #b45309;
+  color: #fff;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  text-align: center;
+}

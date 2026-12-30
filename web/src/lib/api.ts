@@ -38,6 +38,26 @@ function authHeaders(method?: string): HeadersInit {
   return headers
 }
 
+export type McpDebugAccessAuditEntry = {
+  at: number
+  kind: 'toggle' | 'action'
+  actorId: string
+  actorLabel: string
+  action: string
+  target: string
+  result: 'ok' | 'error'
+  error?: string
+  from?: boolean
+  to?: boolean
+}
+
+export type McpDebugAccessStatus = {
+  enabled: boolean
+  changedAt: number | null
+  changedBy: string | null
+  audit?: McpDebugAccessAuditEntry[]
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -2316,6 +2336,13 @@ export const api = {
         reason: string
       }[]
     }>('/api/self-deploy', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  mcpDebugAccess: (withAudit = false) =>
+    request<McpDebugAccessStatus>(`/api/settings/mcp-debug-access${withAudit ? '?audit=1' : ''}`),
+  setMcpDebugAccess: (body: { enabled: boolean; ownerPassword?: string }) =>
+    request<McpDebugAccessStatus>('/api/settings/mcp-debug-access', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

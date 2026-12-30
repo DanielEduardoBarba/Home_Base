@@ -43,6 +43,7 @@ import { UsageBillingPanel } from './UsageBillingPanel'
 import { RemoteAccessPanel } from './RemoteAccessPanel'
 import { WireGuardPanel } from './WireGuardPanel'
 import { McpServerPanel } from './McpServerPanel'
+import { McpDebugAccessSettings } from './McpDebugAccess'
 import { ActivityHistoryPanel } from './ActivityHistoryPanel'
 import { SecurityPanel } from './SecurityPanel'
 import { EmailAlertsPanel } from './EmailAlertsPanel'
@@ -1975,6 +1976,7 @@ export function SettingsTab({
             goHub()
           }}
         >
+          <McpDebugAccessSettings />
           <McpServerPanel />
         </SceneShell>
         {modals}

@@ -18,6 +18,7 @@ import { ProjectSelect } from './components/ProjectSelect'
 import { PullToRefresh } from './components/PullToRefresh'
 import { StatusChip } from './components/StatusChip'
 import { DeployProgressBanner } from './components/DeployProgressBanner'
+import { McpDebugAccessFrame } from './components/McpDebugAccess'
 import { GlobalSudoGate } from './components/GlobalSudoGate'
 import { ToastStack } from './components/ToastStack'
 import { api } from './lib/api'
@@ -1224,7 +1225,9 @@ export default function App() {
       <AppSceneProvider>
         <DeployProgressBanner />
         <PinLock>
-          <AuthedApp />
+          <McpDebugAccessFrame>
+            <AuthedApp />
+          </McpDebugAccessFrame>
         </PinLock>
         {/* App-wide: deploy/PTY askpass must surface even on Bots / Home. */}
         <GlobalSudoGate />
