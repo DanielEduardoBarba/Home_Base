@@ -241,12 +241,11 @@ export function assertMcpDebugAccessEnabled(): void {
 }
 
 /** Run one owner-only step for the authenticated MCP token and audit the result. */
-export function runMcpDebugAction<T>(
+export async function runMcpDebugAction<T>(
   action: McpDebugAction,
   target: string,
-  fn: (principalId: string) => T,
-  opts?: { hideError?: boolean },
-): T {
+  fn: (principalId: string) => T | Promise<T>,
+): Promise<T> {
   const ctx = getMcpRequestContext();
   const principalId = String(ctx?.actorId || "").trim();
   if (!ctx || !principalId) throw new HttpError(403, "authenticated MCP principal required");
@@ -261,17 +260,12 @@ export function runMcpDebugAction<T>(
   };
   // Prove the audit log is writable before doing anything privileged.
   ensureDir();
-  appendFileSync(auditPath(), "", { mode: 0o600, flag: "a" });
+  appendFileSync(auditPath(), "", { mode: 0o600 });
   let out: T;
   try {
-    out = grantScope.run({ action, principalId }, () => fn(principalId));
+    out = await grantScope.run({ action, principalId }, () => fn(principalId));
   } catch (err) {
-    const error = opts?.hideError
-      ? "request failed"
-      : err instanceof Error
-        ? err.message
-        : String(err);
-    appendAudit({ ...base, result: "error", error });
+    appendAudit({ ...base, result: "error", error: err instanceof Error ? err.message : String(err) });
     throw err;
   }
   appendAudit({ ...base, result: "ok" });

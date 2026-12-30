@@ -1,10 +1,12 @@
 /**
  * Factory Floor create / start / advance — shared by the Floor UI routes and MCP.
- * Dan gates (brief, spec, plan) stay human-only; MCP has no approve path and no skip flag.
+ * Dan gates (brief, spec, plan) stay human-only. The one exception is the spec
+ * gate while the owner has MCP debug access on. MCP has no skip flag.
  */
 import { HttpError } from "../auth";
 import { loadProjects } from "../config";
 import { startCursorJob, type CursorJob } from "../cursor_jobs";
+import { mcpDebugGrantActive } from "../mcp_debug_access";
 import { protectedPushBranches } from "../operator_push";
 import { cursorUsageGet } from "../usage_stats";
 import {
@@ -109,11 +111,24 @@ function featureBranchFor(floor: Floor): string {
   return branch;
 }
 
+const MCP_DEBUG_VIA = "mcp_debug";
+
 export function hasDanSignoff(floorId: string, gate: DanGate): boolean {
   for (const e of readEntries(floorId)) {
     if (e.kind !== "signoff") continue;
-    const role = String((e.data as { role?: string } | undefined)?.role || "");
+    const data = e.data as { role?: string; danGate?: boolean; via?: string } | undefined;
+    const role = String(data?.role || "");
     if (role === gate && e.actor?.type === "human") return true;
+    // An approval recorded while debug access was on stays recorded.
+    if (
+      gate === "spec" &&
+      role === "spec" &&
+      e.actor?.type === "system" &&
+      data?.danGate === true &&
+      data.via === MCP_DEBUG_VIA
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -640,13 +655,17 @@ export function advanceFactoryFloor(
   return { status: "advanced", floor: updated, from, to, warnings: floorRefWarnings(updated) };
 }
 
-/** Human-only Dan gate / usage override approval (UI). No MCP tool exposes this. */
+/** Human-only Dan gate / usage override approval (UI), except spec under MCP debug access. */
 export function approveDanGate(input: {
   floorId: string;
   gate: DanGate;
   actor: Actor;
 }): { ok: true; gate: DanGate; floorId: string } {
-  if (input.actor?.type !== "human") {
+  const viaDebug =
+    input.gate === "spec" &&
+    input.actor?.type === "system" &&
+    mcpDebugGrantActive("factory.spec.approve", String(input.actor.id || ""));
+  if (!viaDebug && input.actor?.type !== "human") {
     throw new HttpError(403, "verified human session required");
   }
   if (input.actor.id === "mcp") {
@@ -667,18 +686,22 @@ export function approveDanGate(input: {
   const entry = appendEntry({
     floorId: floor.id,
     kind: "signoff",
-    actor: { type: "human", id: input.actor.id },
+    actor: viaDebug
+      ? { type: "system", id: input.actor.id, label: "mcp-debug" }
+      : { type: "human", id: input.actor.id },
     evidence: [
       { type: "report", kind: "ops_report", ref: `dan-gate/${gate}` },
     ],
-    evidenceNote:
-      gate === "usage"
+    evidenceNote: viaDebug
+      ? `Spec gate approved by MCP token ${input.actor.id} (debug access)`
+      : gate === "usage"
         ? "Dan usage pause override approved"
         : `Dan gate approved: ${gate}`,
     stage: floor.stage,
     data: {
       role: gate,
       danGate: true,
+      ...(viaDebug ? { via: MCP_DEBUG_VIA } : {}),
       ...(gate === "usage" ? { usageOverride: true } : {}),
     },
     source: "human",

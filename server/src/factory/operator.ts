@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { HttpError } from "../auth";
 import { loadProjects, RUNTIME_DIR, ensureRuntimeDirs } from "../config";
 import { getCursorJob } from "../cursor_jobs";
+import { mcpDebugGrantActive } from "../mcp_debug_access";
 import type { Actor, Floor, FloorStage } from "./floors";
 import { getFloor, _replaceFloorRecord } from "./floors";
 import { appendEntry } from "./ledger";
@@ -267,25 +268,34 @@ function isFloorOperator(floorId: string, tokenId: string): boolean {
 }
 
 /** Owner registers which MCP token may attest as this Floor's QA tester or Auditor. */
+export function assertVerifierRegistrar(actor: Actor | undefined): void {
+  if (actor?.type === "human" && String(actor.id || "").trim()) return;
+  if (actor?.type === "system" && mcpDebugGrantActive("factory.verifier.register", String(actor.id || ""))) return;
+  throw new HttpError(403, "only a human session can register a Floor verifier");
+}
+
+export function assertVerifierCandidate(floorId: string, tokenId: string): void {
+  const tokenKey = normalizePrincipalId(tokenId);
+  if (!tokenKey || tokenKey === "mcp" || tokenKey === "operator") {
+    throw new HttpError(400, "verifier token must be a distinct QA or auditor principal");
+  }
+  if (isFloorOperator(floorId, tokenId)) {
+    throw new HttpError(403, "the operator token cannot be registered as QA or auditor");
+  }
+}
+
 export function registerFloorVerifier(input: {
   floorId: string;
   tokenId: string;
   botId: string;
   actor: Actor;
 }): FloorVerifier {
-  if (input.actor?.type !== "human" || !String(input.actor.id || "").trim()) {
-    throw new HttpError(403, "only a human session can register a Floor verifier");
-  }
+  assertVerifierRegistrar(input.actor);
   const floor = getFloor(input.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
   const tokenId = String(input.tokenId || "").trim();
   const tokenKey = normalizePrincipalId(tokenId);
-  if (!tokenKey || tokenKey === "mcp" || tokenKey === "operator") {
-    throw new HttpError(400, "verifier token must be a distinct QA or auditor principal");
-  }
-  if (isFloorOperator(floor.id, tokenId)) {
-    throw new HttpError(403, "the operator token cannot be registered as QA or auditor");
-  }
+  assertVerifierCandidate(floor.id, tokenId);
   const bot = floorBotForVerifier(floor.id, input.botId);
   const role = String(bot?.factoryRole || "");
   if (!bot || (role !== "qa_tester" && role !== "auditor")) {

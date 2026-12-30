@@ -15,6 +15,7 @@ import { clientIp, clientUserAgent } from "./http";
 import { buildMcpTools } from "./homebase_tools";
 import { mcpRequestContext } from "./mcp_context";
 import { mcpDebugAccessToolRefusal } from "./mcp_debug_guard";
+import { MCP_DEBUG_TOOLS } from "./mcp_debug_tools";
 import {
   mcpServerEnabled,
   mcpServerFeatures,
@@ -28,7 +29,8 @@ function createOpsMcpServer(ctx: {
   actorLabel: string;
   peerIp?: string;
 }): Server {
-  const tools = buildMcpTools(mcpServerFeatures());
+  const features = mcpServerFeatures();
+  const tools = buildMcpTools(features);
   const server = new Server(
     { name: "homebase", version: readVersion() },
     { capabilities: { tools: {} } },
@@ -65,7 +67,9 @@ function createOpsMcpServer(ctx: {
             content: [{ type: "text" as const, text: JSON.stringify({ error: refusal }) }],
           };
         }
-        const def = tools[name];
+        // Unlisted while off, but the gated handler still answers with a clear refusal.
+        const gated = Object.hasOwn(MCP_DEBUG_TOOLS, name) ? MCP_DEBUG_TOOLS[name] : undefined;
+        const def = tools[name] || (gated && features[gated.feature] ? gated.def : undefined);
         if (!def) {
           return {
             isError: true,

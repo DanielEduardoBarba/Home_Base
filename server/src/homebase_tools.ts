@@ -1,4 +1,6 @@
 import { HttpError } from "./auth";
+import { mcpDebugAccessEnabled } from "./mcp_debug_access";
+import { MCP_DEBUG_TOOLS } from "./mcp_debug_tools";
 import {
   MCP_DEBUG_ACCESS_DENIED,
   MCP_DEBUG_ACCESS_DENIED_TOOLS,
@@ -5544,6 +5546,12 @@ export function buildMcpTools(
       }
       return inner(args);
     };
+  }
+  if (mcpDebugAccessEnabled()) {
+    const feats = normalizeMcpFeatures(features);
+    for (const [name, entry] of Object.entries(MCP_DEBUG_TOOLS)) {
+      if (feats[entry.feature]) tools[name] = { ...entry.def };
+    }
   }
   return tools;
 }
