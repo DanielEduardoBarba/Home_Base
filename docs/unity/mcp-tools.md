@@ -25,7 +25,7 @@ Related (not Unity-prefixed):
 
 - `homebase_create_mcp_workspace` `{ name, preset: "unity" }` — seat-owned `Unity -createProject` + Coplay package + scripts (HB-U-03).
 - `homebase_project_upsert` `{ path, refreshUnityScripts: true }` — same refresh as `homebase_unity_refresh_scripts` (by id or after upsert).
-- `homebase_github_create_repo` — empty workspace gets Unity `.gitignore` + initial commit + `development_grok` / `development` (HB-U-04).
+- `homebase_github_create_repo` — empty workspace gets Unity `.gitignore` + initial commit, then pushes only the requested branches (or the current branch). Default branch is set only when asked.
 - `homebase_run_action` — preset actions: `unity_dev` (bridge+preview), `editor`, `webgl_build`, `webgl_serve`, `webgl` (live), `stop`.
 
 ## Examples

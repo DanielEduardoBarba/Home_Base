@@ -345,6 +345,11 @@ export type Project = {
   stateDir: string;
   /** True when registered via link-in-place (folder stays where it is). */
   linked?: boolean;
+  /**
+   * Optional relative path inside the project for job evidence/report files.
+   * Used by homebase_job_evidence_read. Absolute paths and `..` are ignored.
+   */
+  evidencePath?: string;
 };
 
 function actionFromRaw(raw: Record<string, unknown>): ActionDef {
@@ -901,6 +906,11 @@ export function loadProjects(): Map<string, Project> {
         ),
         stateDir: String(raw.stateDir || raw.state_dir || ""),
         ...(raw.linked === true ? { linked: true } : {}),
+        ...(typeof raw.evidencePath === "string" && raw.evidencePath.trim()
+          ? { evidencePath: raw.evidencePath.trim() }
+          : typeof raw.evidence_path === "string" && raw.evidence_path.trim()
+            ? { evidencePath: raw.evidence_path.trim() }
+            : {}),
       };
       map.set(proj.id, proj);
     }

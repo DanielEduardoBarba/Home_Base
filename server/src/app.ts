@@ -2162,7 +2162,7 @@ app.post("/api/projects/:projectId/git", async (c) => {
       action = { action: "status" };
       break;
     case "log":
-      action = { action: "log", limit: body.limit };
+      action = { action: "log", limit: body.limit, branch: body.branch };
       break;
     case "diff":
       action = { action: "diff", staged: body.staged, path: body.path };
