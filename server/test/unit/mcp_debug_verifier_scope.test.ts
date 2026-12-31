@@ -42,11 +42,11 @@ function verifierIds() {
 }
 
 async function auditError(actorId: string, reason: RegExp) {
-  const row = (await readToggle()).audit!.filter(
+  const rows = (await readToggle()).audit!.filter(
     (a) => a.action === "factory.verifier.register" && a.actorId === actorId && a.result === "error",
-  ).at(-1);
-  expect(row, `audit for ${actorId}`).toBeDefined();
-  expect(String(row!.error || "")).toMatch(reason);
+  );
+  expect(rows.length, `audit for ${actorId}`).toBeGreaterThan(0);
+  expect(rows.some((row) => reason.test(String(row.error || "")))).toBe(true);
 }
 
 describe("MCP debug access on — verifier registration scope", () => {
@@ -70,6 +70,9 @@ describe("MCP debug access on — verifier registration scope", () => {
     const who = mint("clean");
     const out = await ok(who, REG, { floorId, role: "qa_tester" });
     expect(out.verifier).toMatchObject({ tokenId: who.id, role: "qa_tester" });
+    expect(verifierIds()).toEqual([who.id]);
+    const other = mint("clean-other");
+    await refused(who, REG, { floorId, tokenId: other.id, role: "auditor" }, SELF_ONLY);
     expect(verifierIds()).toEqual([who.id]);
   });
 
@@ -104,6 +107,9 @@ describe("MCP debug access on — verifier registration scope", () => {
     const before = verifierIds();
     await refused(operator, REG, { floorId, role: "qa_tester" }, OPERATOR);
     await auditError(operator.id, OPERATOR);
+    const other = mint("op-other");
+    await refused(operator, REG, { floorId, tokenId: other.id, role: "auditor" }, SELF_ONLY);
+    await auditError(operator.id, SELF_ONLY);
     expect(verifierIds()).toEqual(before);
   });
 
@@ -136,6 +142,7 @@ describe("MCP debug access off — verifier registration", () => {
     const who = mint("off");
     const other = mint("off-other");
     await refused(who, REG, { floorId, role: "qa_tester" }, OFF);
+    await refused(who, REG, { floorId, tokenId: who.id, role: "qa_tester" }, OFF);
     await refused(who, REG, { floorId, tokenId: other.id, role: "auditor" }, OFF);
     expect(readStoreFile().verifiers).toHaveLength(0);
     const listed = await mcp(who, REG, { floorId, role: "qa_tester" });

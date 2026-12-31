@@ -87,6 +87,13 @@ describe("spec file path warning", () => {
       "Spec lives at docs/factory/product-spec.md.",
     );
     expect(warnings.some((w) => SPEC_WARN.test(w))).toBe(false);
+    const missing = initRepo();
+    const missingWarnings = await createWarnings(
+      missing,
+      "specnamedmiss",
+      "Spec lives at docs/factory/product-spec.md after the spec is approved.",
+    );
+    expect(missingWarnings.some((w) => SPEC_WARN.test(w))).toBe(true);
   });
 
   test("present when the spec file does not exist in the workspace", async () => {
