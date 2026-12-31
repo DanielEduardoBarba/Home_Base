@@ -26,6 +26,7 @@ export type FactoryFloor = {
   team?: FactoryTeamBot[]
   /** Registered project this Floor builds in. */
   workspaceProjectId?: string
+  ownerApproval?: FactoryOwnerApproval | null
 }
 
 export type FactoryPresetName = 'careful' | 'balanced' | 'fast'
@@ -45,6 +46,20 @@ export type FactoryPendingGate = {
   asks: string
   expiresAt: number | null
   expiryNote: string
+}
+
+export type FactoryOwnerApproval = {
+  id: string
+  floorId: string
+  projectId: string
+  stage: string
+  gate: 'spec'
+  status: 'pending' | 'approved' | 'rejected'
+  createdAt: number
+  decidedAt?: number
+  decidedBy?: string
+  decision?: 'approve' | 'reject'
+  note?: string
 }
 
 export type FactorySettingChange = { key: string; old: unknown; new: unknown }
@@ -171,6 +186,7 @@ export type FactoryFloorDetail = {
   /** Paused: nothing runs on this Floor until a human resumes it. */
   paused?: boolean
   pendingGates?: FactoryPendingGate[]
+  ownerApproval?: FactoryOwnerApproval | null
   preset?: FactoryPresetName | 'custom'
 }
 
@@ -247,6 +263,23 @@ export const registerFactoryItems = (id: string, stage: string, label: string) =
 
 export const fetchFactoryFloor = (id: string) =>
   call<FactoryFloorDetail>('GET', `/api/factory/floors/${encodeURIComponent(id)}`)
+
+export const fetchOwnerApprovals = (status?: FactoryOwnerApproval['status']) =>
+  call<{ requests: FactoryOwnerApproval[] }>(
+    'GET',
+    `/api/factory/owner-approvals${status ? `?status=${encodeURIComponent(status)}` : ''}`,
+  )
+
+export const decideOwnerApproval = (
+  id: string,
+  decision: 'approve' | 'reject',
+  note?: string,
+) =>
+  call<{ request: FactoryOwnerApproval; advanced: boolean; idempotent: boolean }>(
+    'POST',
+    `/api/factory/owner-approvals/${encodeURIComponent(id)}/decide`,
+    { decision, ...(note ? { note } : {}) },
+  )
 
 export const archiveFactoryFloor = (id: string) =>
   call<{ floor: FactoryFloor }>('POST', `/api/factory/floors/${encodeURIComponent(id)}/archive`, {})

@@ -324,6 +324,8 @@ const LEDGER_KIND_LABELS: Record<string, string> = {
   merge: 'Merge',
   deploy: 'Deploy',
   secret_ref: 'Secret reference',
+  owner_approval: 'Owner approval',
+  verifier_registered: 'Verifier registered',
 }
 
 export const LEDGER_FILTER_KINDS = [
@@ -341,6 +343,8 @@ export const LEDGER_FILTER_KINDS = [
   'note',
   'escalation',
   'merge',
+  'owner_approval',
+  'verifier_registered',
 ] as const
 
 export function ledgerKindLabel(kind: string): string {

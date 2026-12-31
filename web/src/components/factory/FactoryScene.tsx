@@ -8,6 +8,8 @@ import {
   fetchFactoryFloor,
   fetchFactoryInstance,
   fetchFloors,
+  fetchOwnerApprovals,
+  type FactoryOwnerApproval,
   restoreFactoryFloor,
   type FactoryFloor,
   type FactoryFloorDetail,
@@ -39,6 +41,7 @@ export function FactoryScene({
   const [instanceLocked, setInstanceLocked] = useState(false)
   const [error, setError] = useState('')
   const [listReady, setListReady] = useState(false)
+  const [ownerApprovals, setOwnerApprovals] = useState<FactoryOwnerApproval[]>([])
   const [detailReady, setDetailReady] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
   const reload = () => setReloadToken((n) => n + 1)
@@ -95,6 +98,17 @@ export function FactoryScene({
           setError('')
           setListReady(true)
         }
+      })
+    void fetchOwnerApprovals()
+      .then((res) => {
+        if (!cancelled) {
+          setOwnerApprovals(
+            res.requests.filter((row) => row.status === 'pending' || row.status === 'rejected'),
+          )
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setOwnerApprovals([])
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -173,6 +187,23 @@ export function FactoryScene({
             }}
             onReload={reload}
           />
+        )}
+        {!floorId && ownerApprovals.length > 0 && (
+          <section className="hb-surface p-3.5 space-y-2" data-testid="factory-owner-approvals">
+            <h2 className="hb-label">Owner approvals</h2>
+            <ul className="space-y-2">
+              {ownerApprovals.map((row) => (
+                <li key={row.id} className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm">
+                    Spec approval for floor {row.floorId} · {row.status}
+                  </span>
+                  <button type="button" className="hb-btn hb-btn-sm" onClick={() => onOpenFloor(row.floorId)}>
+                    Review
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
         {!floorId && (
           <>

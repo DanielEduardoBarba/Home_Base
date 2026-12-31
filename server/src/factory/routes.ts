@@ -224,11 +224,14 @@ export async function floorView(floor: Floor) {
   const stageGate = evaluateStageGate(floor);
   const missingDiamond = (stageGate.missing ?? []).filter((m) => m === "diamond1" || m === "diamond2");
   const pendingGates = scrubData(pendingGatesFor(floor, { usageStartGated, missingDiamond }));
+  const { ensureOwnerApprovalRequest } = await import("./owner_approval");
+  const ownerApproval = ensureOwnerApprovalRequest(floor);
   return {
     floor,
     work: floorWork(floor),
     paused: Boolean(floor.paused),
     pendingGates,
+    ownerApproval,
     preset: matchFloorPreset(floor.settings),
     team,
     spend: floorSpend(floor.id),
@@ -356,10 +359,12 @@ export function registerFactoryRoutes(app: Hono): void {
     await humanActor(c);
     const includeArchived =
       c.req.query("includeArchived") === "1" || c.req.query("includeArchived") === "true";
+    const { ensureOwnerApprovalRequest } = await import("./owner_approval");
     const floors = listFloors({ includeArchived }).map((floor) => {
       const chain = verifyChain(floor.id);
       const openEscalation = readEntries(floor.id).some((e) => e.kind === "escalation");
       const attention = claimsNeedsYou(floor.id);
+      const ownerApproval = ensureOwnerApprovalRequest(floor);
       return {
         ...floor,
         progress: progressSummary(floor),
@@ -369,9 +374,35 @@ export function registerFactoryRoutes(app: Hono): void {
         needsYou: attention.needsYou,
         needsYouMessage: attention.needsYouMessage,
         team: floorTeam(floor.id),
+        ownerApproval,
       };
     });
     return c.json({ floors });
+  });
+
+  app.get("/api/factory/owner-approvals", async (c) => {
+    await humanActor(c);
+    const { listOwnerApprovalRequests } = await import("./owner_approval");
+    const statusRaw = String(c.req.query("status") || "").trim();
+    const status =
+      statusRaw === "pending" || statusRaw === "approved" || statusRaw === "rejected"
+        ? statusRaw
+        : undefined;
+    const floorId = String(c.req.query("floorId") || "").trim();
+    return c.json({
+      requests: listOwnerApprovalRequests({
+        ...(floorId ? { floorId } : {}),
+        ...(status ? { status } : {}),
+      }),
+    });
+  });
+
+  app.get("/api/factory/owner-approvals/:id", async (c) => {
+    await humanActor(c);
+    const { getOwnerApprovalRequest } = await import("./owner_approval");
+    const request = getOwnerApprovalRequest(c.req.param("id"));
+    if (!request) throw new HttpError(404, "owner approval request not found");
+    return c.json({ request });
   });
 
   app.get("/api/factory/usage-pause", async (c) => {
@@ -477,8 +508,35 @@ export function registerFactoryRoutes(app: Hono): void {
       gate,
       actor: plainHuman(human),
     });
+    if (gate === "spec") {
+      const { recordOwnerApprovalFromExistingGate } = await import("./owner_approval");
+      recordOwnerApprovalFromExistingGate({
+        floorId: approved.floorId,
+        actor: plainHuman(human),
+      });
+    }
     await driveFloor(approved.floorId, "approve", plainHuman(human));
     return c.json(approved);
+  });
+
+  app.post("/api/factory/owner-approvals/:id/decide", async (c) => {
+    const human = await mutationActor(c);
+    if (human.id !== "homebase") {
+      throw new HttpError(403, "only the owner can approve or reject a spec request");
+    }
+    const body = await readBody(c);
+    const decision = String(body.decision || "").trim();
+    if (decision !== "approve" && decision !== "reject") {
+      throw new HttpError(400, "decision must be approve or reject");
+    }
+    const { decideOwnerApproval } = await import("./owner_approval");
+    const result = await decideOwnerApproval({
+      requestId: c.req.param("id"),
+      decision,
+      note: body.note != null ? String(body.note) : "",
+      actor: plainHuman(human),
+    });
+    return c.json(result);
   });
 
   app.get("/api/factory/floors/:id", async (c) => {

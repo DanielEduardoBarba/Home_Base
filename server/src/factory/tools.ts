@@ -177,6 +177,8 @@ export async function factoryFloorStatePayload(floorId: string) {
   const stageGate = evaluateStageGate(floor);
   const missingDiamond = (stageGate.missing ?? []).filter((m) => m === "diamond1" || m === "diamond2");
   const pendingGates = pendingGatesFor(floor, { usageStartGated, missingDiamond });
+  const { ensureOwnerApprovalRequest } = await import("./owner_approval");
+  const ownerApproval = ensureOwnerApprovalRequest(floor);
   const jobRecord = stageJobRecord(floor);
   const progress = getProgress(floor.id);
   return {
@@ -187,6 +189,7 @@ export async function factoryFloorStatePayload(floorId: string) {
     executionMode: isExternalOperator(floor) ? "external" : "job",
     work: floorWork(floor),
     pendingApprovals: pendingGates,
+    ownerApproval,
     usageGate: {
       gated: usageStartGated,
       pauseLine: pause.status === "ok" ? pause.percent : null,

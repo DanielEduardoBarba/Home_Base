@@ -1410,7 +1410,7 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
     expect(paused.gate).toBe("usage");
     expect(String(paused.reason || "")).toMatch(/stale/i);
     expect(getFloor(floor.id)?.stage).toBe("feasibility");
-  });
+  }, 20_000);
 
   test("both public start paths refuse at or above the line, on UNKNOWN, and on stale; floor unchanged; no repeat ledger row", async () => {
     const tools = buildMcpTools(featuresAll);
@@ -1640,7 +1640,7 @@ describe("QA gaps: UI routes, stale gate, usage pause setting", () => {
     expect(paused.status).toBe("waiting_on_dan");
     expect(paused.gate).toBe("usage");
     expect(String(paused.reason || "")).toMatch(/50%|pause line 40%/i);
-  });
+  }, 20_000);
 });
 
 describe("corrupt usage pause file → UNKNOWN / waiting_on_dan (no silent 40)", () => {

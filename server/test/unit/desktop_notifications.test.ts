@@ -105,19 +105,33 @@ describe("desktop notifications setting", () => {
     expect(logged?.detail).toMatchObject({ actorId: "homebase", from: false, to: true });
   });
 
-  test("in-app history records ordinary and security events in both states", () => {
-    pushNotification("Ordinary off", "still stored", { category: "system" });
+  test("in-app history records ordinary and security events in both states", async () => {
+    const { markRead } = await import("../../src/notifications");
+    const { NOTIFICATIONS_PATH } = await import("../../src/config");
+    rmSync(NOTIFICATIONS_PATH, { force: true });
+
+    const first = pushNotification("Ordinary off", "still stored", { category: "system" });
     desktopNotify("Ordinary off", "still stored");
-    expect(listNotifications({ limit: 20 }).items.some((i) => i.title === "Ordinary off")).toBe(true);
+    const second = pushNotification("Auth lockout", "pin failed", { category: "security", level: "error" });
     desktopNotify("Auth lockout", "pin", { event: "auth.lockout", urgency: "critical" });
-    pushNotification("Auth lockout", "pin", { category: "security" });
     setDesktopNotifications({ enabled: true, changedBy: "homebase" });
-    pushNotification("Ordinary on", "stored", { category: "system" });
+    const third = pushNotification("Ordinary on", "stored after toggle", { category: "system" });
     desktopNotify("Ordinary on", "stored");
-    const titles = listNotifications({ limit: 50 }).items.map((i) => i.title);
-    expect(titles).toContain("Ordinary off");
-    expect(titles).toContain("Auth lockout");
-    expect(titles).toContain("Ordinary on");
+    markRead([first.id, second.id, third.id]);
+
+    const token = await ownerToken();
+    const res = await call("/api/notifications?history=true&limit=25", "GET", {
+      authorization: `Bearer ${token}`,
+    });
+    expect(res.status).toBe(200);
+    const history = (await res.json()) as {
+      items: Array<{ id: string; title: string; body: string; category: string; read: boolean }>;
+    };
+    expect(history.items.map((i) => i.title)).toEqual(["Ordinary on", "Auth lockout", "Ordinary off"]);
+    expect(history.items.map((i) => i.body)).toEqual(["stored after toggle", "pin failed", "still stored"]);
+    expect(history.items.map((i) => i.category)).toEqual(["system", "security", "system"]);
+    expect(history.items.every((i) => i.read)).toBe(true);
+    expect(history.items.map((i) => i.id)).toEqual([third.id, second.id, first.id]);
   });
 
   test("upgrade: missing or corrupt setting reads as off while security alerts still send", () => {

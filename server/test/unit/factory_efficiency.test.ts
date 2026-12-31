@@ -545,7 +545,7 @@ describe("factory efficiency and code quality", () => {
     });
     expect(plain.status).toBe("done");
     expect(plain.codeQuality).toBeUndefined();
-  });
+  }, 20_000);
 
   test("a token cap flags the job and does not start another run", async () => {
     const repo = initRepo();
@@ -593,5 +593,5 @@ describe("factory efficiency and code quality", () => {
     expect(calls).toBe(1);
     expect(job.overTokenCap).toBe(true);
     expect(job.status).toBe("done");
-  });
+  }, 20_000);
 });

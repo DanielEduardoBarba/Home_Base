@@ -64,11 +64,14 @@ async function approveSpec(args: Record<string, unknown>) {
     if (floor.status !== "active") throw new HttpError(409, "floor is archived");
     assertFloorNotPaused(floor, "approve");
     if (!verifyChain(floor.id).ok) throw new HttpError(409, "ledger integrity failed");
-    return approveDanGate({
+    const approved = approveDanGate({
       floorId: floor.id,
       gate: "spec",
       actor: { type: "system", id: principalId, label: "mcp-debug" },
     });
+    const { syncOwnerApprovalFromGate } = await import("./factory/owner_approval");
+    syncOwnerApprovalFromGate(floor.id);
+    return approved;
   });
 }
 

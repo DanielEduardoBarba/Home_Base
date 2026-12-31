@@ -63,7 +63,9 @@ export type LedgerKind =
   | "escalation"
   | "merge"
   | "deploy"
-  | "secret_ref";
+  | "secret_ref"
+  | "owner_approval"
+  | "verifier_registered";
 
 export type LedgerCrossCheck = {
   targetEntryId: string;

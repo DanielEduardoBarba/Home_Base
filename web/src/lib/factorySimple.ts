@@ -142,7 +142,15 @@ export function needsYouItems(detail: FactoryFloorDetail): NeedsYouItem[] {
     })
   }
   if (detail.pendingGates) {
-    items.push(...detail.pendingGates.filter((g) => !notWrittenYet(detail, g)).map(gateItem))
+    const ownerSpec =
+      detail.ownerApproval &&
+      (detail.ownerApproval.status === 'pending' || detail.ownerApproval.status === 'rejected')
+    items.push(
+      ...detail.pendingGates
+        .filter((g) => !notWrittenYet(detail, g))
+        .filter((g) => !(ownerSpec && g.kind === 'dan_gate' && g.gate === 'spec'))
+        .map(gateItem),
+    )
   } else if (!detail.usageOverride && detail.usageStartGated !== false) {
     items.push({
       id: 'usage',

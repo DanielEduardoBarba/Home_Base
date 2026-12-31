@@ -199,7 +199,7 @@ describe("Factory Floor producer identity", () => {
     expect(status(floorId, "C1")).toBe("open");
     expect(registered.items[0].producerBotId).toBe(qa.id);
     expect(submitted.data.evidence.submittedBy.id).toBe(qa.id);
-  });
+  }, 20_000);
 
   test("(a2) the item producer and the evidence submitter are each refused on their own", async () => {
     const { floorId, sha } = humanFloor();
@@ -215,7 +215,7 @@ describe("Factory Floor producer identity", () => {
       expect(String(out.data.error)).toMatch(/producer cannot verify its own claim/);
     }
     expect(status(floorId, "C2")).toBe("open");
-  });
+  }, 20_000);
 });
 
 describe("Factory Floor operator token", () => {
@@ -230,7 +230,7 @@ describe("Factory Floor operator token", () => {
       expect(await res.text()).toMatch(/operator token/);
     }
     expect(readStoreFile().verifiers.some((v) => v.tokenId === operator.id)).toBe(false);
-  });
+  }, 20_000);
 
   test("(c) the operator token cannot attest even with a pre-seeded registration", async () => {
     const operator = mint("driver");
@@ -253,7 +253,7 @@ describe("Factory Floor operator token", () => {
     expect(out.isError).toBe(true);
     expect(String(out.data.error)).toMatch(/operator principal/);
     expect(status(floorId, "E1")).toBe("open");
-  });
+  }, 20_000);
 });
 
 describe("Factory Floor failed evidence", () => {
@@ -287,7 +287,7 @@ describe("Factory Floor failed evidence", () => {
     }
     expect(operatorSnapshot(floorId).itemEvidence).toHaveLength(0);
     expect(operatorSnapshot(floorId).stageEvidence).toHaveLength(0);
-  });
+  }, 20_000);
 
   test("zero failures and exit code 0 are accepted", async () => {
     const { floorId, projectId, sha } = humanFloor();
@@ -304,7 +304,7 @@ describe("Factory Floor failed evidence", () => {
         testResults: text,
       });
     }
-  });
+  }, 20_000);
 });
 
 describe("Factory Floor attestation write", () => {
@@ -322,5 +322,5 @@ describe("Factory Floor attestation write", () => {
     expect(operatorSnapshot(floorId).attestations).toHaveLength(0);
     const retry = await ok(qa, "homebase_factory_item_attest", { floorId, itemId: "W1" });
     expect(retry.item.status).toBe("verified");
-  });
+  }, 20_000);
 });

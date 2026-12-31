@@ -652,6 +652,10 @@ export function advanceFactoryFloor(
     updatedAt: Date.now(),
   });
   const { floorRefWarnings } = require("./operator") as typeof import("./operator");
+  if (to === "spec1") {
+    const { ensureOwnerApprovalRequest } = require("./owner_approval") as typeof import("./owner_approval");
+    ensureOwnerApprovalRequest(updated);
+  }
   return { status: "advanced", floor: updated, from, to, warnings: floorRefWarnings(updated) };
 }
 

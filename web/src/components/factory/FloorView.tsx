@@ -10,6 +10,7 @@ import {
   fetchFactoryLedger,
   patchFactorySettings,
   pauseFactoryFloor,
+  decideOwnerApproval,
   postFactoryDanGate,
   postFactoryFloorStart,
   postFactoryFloorWorkspace,
@@ -135,6 +136,7 @@ export function FloorView({
   const [ledgerError, setLedgerError] = useState('')
   const [archiveAsk, setArchiveAsk] = useState(false)
   const [gateAsk, setGateAsk] = useState<NeedsYouItem | null>(null)
+  const ownerNoteRef = useRef<HTMLTextAreaElement | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const cap = spendCapDisplay(spendCap, spend.tokens)
@@ -434,6 +436,72 @@ export function FloorView({
           <span className="hb-floor-warning" data-testid="floor-usage-override">
             Usage pause override on
           </span>
+        )}
+        {detail.ownerApproval &&
+          (detail.ownerApproval.status === 'pending' || detail.ownerApproval.status === 'rejected') && (
+          <section
+            className="hb-floor-needs hb-surface"
+            data-testid="floor-owner-approval"
+            aria-label="Owner spec approval"
+          >
+            <h2 className="hb-label">Owner approval</h2>
+            <p className="text-sm break-words">
+              The spec stage needs your approval before this Floor can move on.
+              {detail.ownerApproval.status === 'rejected'
+                ? ' You rejected this request. You can still approve it.'
+                : ''}
+            </p>
+            <p className="text-xs text-mute">
+              Request {detail.ownerApproval.id} · {detail.ownerApproval.stage} · project{' '}
+              {detail.ownerApproval.projectId}
+            </p>
+            <label className="block text-xs text-mute mt-2">
+              Note (optional)
+              <textarea
+                ref={ownerNoteRef}
+                className="hb-input mt-1 w-full"
+                data-testid="floor-owner-approval-note"
+                rows={2}
+                defaultValue=""
+              />
+            </label>
+            <div className="flex flex-wrap gap-2 mt-2">
+              <button
+                type="button"
+                className="hb-btn hb-btn-primary"
+                data-testid="floor-owner-approval-approve"
+                disabled={actionBusy}
+                onClick={() =>
+                  void run(() =>
+                    decideOwnerApproval(
+                      detail.ownerApproval!.id,
+                      'approve',
+                      ownerNoteRef.current?.value.trim() || undefined,
+                    ),
+                  )
+                }
+              >
+                Approve spec
+              </button>
+              <button
+                type="button"
+                className="hb-btn"
+                data-testid="floor-owner-approval-reject"
+                disabled={actionBusy || detail.ownerApproval.status === 'rejected'}
+                onClick={() =>
+                  void run(() =>
+                    decideOwnerApproval(
+                      detail.ownerApproval!.id,
+                      'reject',
+                      ownerNoteRef.current?.value.trim() || undefined,
+                    ),
+                  )
+                }
+              >
+                Reject spec
+              </button>
+            </div>
+          </section>
         )}
         {needs.length > 0 && (
           <section className="hb-floor-needs hb-surface" data-testid="floor-needs-you" aria-label="Needs you">

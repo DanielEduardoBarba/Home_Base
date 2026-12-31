@@ -67,6 +67,8 @@ const reads = [
   "GET /api/factory/floors/missing/ledger",
   "GET /api/factory/floors/missing/claims",
   "GET /api/factory/floors/missing/progress",
+  "GET /api/factory/owner-approvals",
+  "GET /api/factory/owner-approvals/missing",
 ];
 
 const writes = [
@@ -78,6 +80,7 @@ const writes = [
   "POST /api/factory/floors/missing/ledger/notes",
   "POST /api/factory/floors/missing/items",
   "POST /api/factory/floors/missing/signoffs",
+  "POST /api/factory/owner-approvals/missing/decide",
 ];
 
 describe("factory routes auth", () => {

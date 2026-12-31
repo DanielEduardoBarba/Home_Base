@@ -1,0 +1,340 @@
+/**
+ * Owner spec-approval requests.
+ * When a Floor is on spec1 and the spec gate is still open, Home Base keeps one
+ * pending request the owner can approve or reject in the normal Factory UI.
+ * MCP tokens and bots may read the request; only an owner web session may decide.
+ */
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { HttpError } from "../auth";
+import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
+import { getFloor, listFloors, type Actor, type Floor, type FloorStage } from "./floors";
+import { appendEntry, readEntries } from "./ledger";
+
+export const OWNER_SUBJECT = "homebase";
+
+export type OwnerApprovalStatus = "pending" | "approved" | "rejected";
+export type OwnerApprovalDecision = "approve" | "reject";
+
+export type OwnerApprovalRequest = {
+  id: string;
+  floorId: string;
+  projectId: string;
+  stage: FloorStage;
+  gate: "spec";
+  status: OwnerApprovalStatus;
+  createdAt: number;
+  decidedAt?: number;
+  decidedBy?: string;
+  decision?: OwnerApprovalDecision;
+  note?: string;
+};
+
+type Store = { version: 1; requests: OwnerApprovalRequest[] };
+
+const STORE_PATH = () => join(RUNTIME_DIR, "factory", "owner_approvals.json");
+
+function emptyStore(): Store {
+  return { version: 1, requests: [] };
+}
+
+function readStore(): Store {
+  ensureRuntimeDirs();
+  const path = STORE_PATH();
+  if (!existsSync(path)) return emptyStore();
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<Store>;
+    if (!raw || !Array.isArray(raw.requests)) return emptyStore();
+    return { version: 1, requests: raw.requests.filter((row) => row && typeof row.id === "string") };
+  } catch {
+    return emptyStore();
+  }
+}
+
+function writeStore(store: Store): void {
+  ensureRuntimeDirs();
+  const dir = join(RUNTIME_DIR, "factory");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    /* ignore */
+  }
+  const path = STORE_PATH();
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 });
+  try {
+    chmodSync(tmp, 0o600);
+  } catch {
+    /* ignore */
+  }
+  renameSync(tmp, path);
+}
+
+function projectIdOf(floor: Floor): string {
+  return String(floor.workspaceProjectId || floor.id);
+}
+
+function specSigned(floorId: string): boolean {
+  for (const e of readEntries(floorId)) {
+    if (e.kind !== "signoff") continue;
+    const data = e.data as { role?: string; danGate?: boolean; via?: string } | undefined;
+    if (String(data?.role || "") !== "spec") continue;
+    if (e.actor?.type === "human") return true;
+    if (e.actor?.type === "system" && data?.danGate === true && data.via === "mcp_debug") return true;
+  }
+  return false;
+}
+
+function specNeedsOwner(floor: Floor): boolean {
+  return floor.status === "active" && floor.stage === "spec1" && !specSigned(floor.id);
+}
+
+function newRequestId(): string {
+  return `oa_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
+}
+
+function clipNote(note: unknown): string {
+  return String(note ?? "")
+    .trim()
+    .slice(0, 2000);
+}
+
+/** Create or return the open spec request for this Floor. Idempotent. */
+export function ensureOwnerApprovalRequest(floor: Floor): OwnerApprovalRequest | null {
+  if (!specNeedsOwner(floor)) {
+    syncOwnerApprovalFromGate(floor.id);
+    return currentOwnerApproval(floor.id);
+  }
+  const store = readStore();
+  const open = store.requests.find(
+    (row) => row.floorId === floor.id && row.stage === "spec1" && row.status === "pending",
+  );
+  if (open) return open;
+  const rejected = [...store.requests]
+    .reverse()
+    .find((row) => row.floorId === floor.id && row.stage === "spec1" && row.status === "rejected");
+  // A rejected request stays the current record until the owner approves it.
+  if (rejected) return rejected;
+  const row: OwnerApprovalRequest = {
+    id: newRequestId(),
+    floorId: floor.id,
+    projectId: projectIdOf(floor),
+    stage: "spec1",
+    gate: "spec",
+    status: "pending",
+    createdAt: Date.now(),
+  };
+  store.requests.push(row);
+  writeStore(store);
+  return row;
+}
+
+export function currentOwnerApproval(floorId: string): OwnerApprovalRequest | null {
+  const rows = readStore().requests.filter((row) => row.floorId === floorId && row.stage === "spec1");
+  return rows.at(-1) ?? null;
+}
+
+export function listOwnerApprovalRequests(opts?: {
+  floorId?: string;
+  status?: OwnerApprovalStatus;
+}): OwnerApprovalRequest[] {
+  for (const floor of listFloors()) ensureOwnerApprovalRequest(floor);
+  const floorId = String(opts?.floorId || "").trim();
+  const status = opts?.status;
+  return readStore().requests.filter((row) => {
+    if (floorId && row.floorId !== floorId) return false;
+    if (status && row.status !== status) return false;
+    return true;
+  });
+}
+
+export function getOwnerApprovalRequest(id: string): OwnerApprovalRequest | null {
+  const key = String(id || "").trim();
+  if (!key) return null;
+  const found = readStore().requests.find((row) => row.id === key);
+  if (!found) return null;
+  const floor = getFloor(found.floorId);
+  if (floor) ensureOwnerApprovalRequest(floor);
+  return readStore().requests.find((row) => row.id === key) ?? found;
+}
+
+function writeDecisionLedger(input: {
+  request: OwnerApprovalRequest;
+  actor: Actor;
+  decision: OwnerApprovalDecision;
+  note: string;
+}): void {
+  const floor = getFloor(input.request.floorId);
+  const entry = appendEntry({
+    floorId: input.request.floorId,
+    kind: "owner_approval",
+    actor: input.actor,
+    evidence: [],
+    evidenceNote: input.note
+      ? `Owner ${input.decision}d spec request ${input.request.id}: ${input.note}`
+      : `Owner ${input.decision}d spec request ${input.request.id}`,
+    stage: input.request.stage,
+    data: {
+      who: input.actor.id,
+      when: Date.now(),
+      stage: input.request.stage,
+      project: input.request.projectId,
+      requestId: input.request.id,
+      decision: input.decision,
+      note: input.note,
+    },
+    source: "human",
+  });
+  if (floor) {
+    const { _replaceFloorRecord } = require("./floors") as typeof import("./floors");
+    _replaceFloorRecord({
+      ...floor,
+      ledgerHead: { seq: entry.seq, hash: entry.hash },
+      updatedAt: Date.now(),
+    });
+  }
+}
+
+function replaceRequest(next: OwnerApprovalRequest): OwnerApprovalRequest {
+  const store = readStore();
+  store.requests = store.requests.map((row) => (row.id === next.id ? next : row));
+  writeStore(store);
+  return next;
+}
+
+/** If the spec gate was signed through an existing path, mark the request approved. */
+export function syncOwnerApprovalFromGate(floorId: string): OwnerApprovalRequest | null {
+  if (!specSigned(floorId)) return currentOwnerApproval(floorId);
+  const store = readStore();
+  let changed = false;
+  const now = Date.now();
+  store.requests = store.requests.map((row) => {
+    if (row.floorId !== floorId || row.stage !== "spec1" || row.status === "approved") return row;
+    changed = true;
+    return {
+      ...row,
+      status: "approved" as const,
+      decidedAt: row.decidedAt ?? now,
+      decidedBy: row.decidedBy ?? "homebase",
+      decision: "approve" as const,
+    };
+  });
+  if (changed) writeStore(store);
+  return currentOwnerApproval(floorId);
+}
+
+export function assertOwnerApprover(actor: Actor | undefined): void {
+  if (!actor || actor.type !== "human") {
+    throw new HttpError(403, "only the owner can approve or reject a spec request");
+  }
+  if (String(actor.id || "").trim() !== OWNER_SUBJECT) {
+    throw new HttpError(403, "only the owner can approve or reject a spec request");
+  }
+}
+
+/**
+ * Owner approve or reject. Approving twice does not sign or advance again.
+ * Approval uses the existing spec gate, then the same drive path as the Floor page.
+ */
+export async function decideOwnerApproval(input: {
+  requestId: string;
+  decision: OwnerApprovalDecision;
+  note?: string;
+  actor: Actor;
+}): Promise<{ request: OwnerApprovalRequest; advanced: boolean; idempotent: boolean }> {
+  assertOwnerApprover(input.actor);
+  const decision = input.decision;
+  if (decision !== "approve" && decision !== "reject") {
+    throw new HttpError(400, "decision must be approve or reject");
+  }
+  const existing = getOwnerApprovalRequest(input.requestId);
+  if (!existing) throw new HttpError(404, "owner approval request not found");
+  const floor = getFloor(existing.floorId);
+  if (!floor) throw new HttpError(404, "floor not found");
+  if (floor.status !== "active") throw new HttpError(409, "floor is archived");
+
+  if (existing.status === "approved" && decision === "approve") {
+    return { request: existing, advanced: false, idempotent: true };
+  }
+  if (existing.status === "approved" && decision === "reject") {
+    throw new HttpError(409, "spec request already approved");
+  }
+  if (existing.status === "rejected" && decision === "reject") {
+    return { request: existing, advanced: false, idempotent: true };
+  }
+
+  const note = clipNote(input.note);
+  const beforeStage = floor.stage;
+
+  if (decision === "approve") {
+    if (!specSigned(floor.id)) {
+      const { approveDanGate } = await import("./lifecycle");
+      approveDanGate({ floorId: floor.id, gate: "spec", actor: input.actor });
+    }
+    const request = replaceRequest({
+      ...existing,
+      status: "approved",
+      decidedAt: Date.now(),
+      decidedBy: input.actor.id,
+      decision: "approve",
+      ...(note ? { note } : {}),
+    });
+    writeDecisionLedger({ request, actor: input.actor, decision, note });
+    const { driveFloor } = await import("./driver");
+    await driveFloor(floor.id, "approve", input.actor);
+    const after = getFloor(floor.id);
+    return {
+      request,
+      advanced: Boolean(after && after.stage !== beforeStage),
+      idempotent: false,
+    };
+  }
+
+  const request = replaceRequest({
+    ...existing,
+    status: "rejected",
+    decidedAt: Date.now(),
+    decidedBy: input.actor.id,
+    decision: "reject",
+    ...(note ? { note } : {}),
+  });
+  writeDecisionLedger({ request, actor: input.actor, decision, note });
+  return { request, advanced: false, idempotent: false };
+}
+
+/** Record an owner-approval ledger row when the existing spec gate path is used. */
+export function recordOwnerApprovalFromExistingGate(input: {
+  floorId: string;
+  actor: Actor;
+  note?: string;
+}): OwnerApprovalRequest | null {
+  const floor = getFloor(input.floorId);
+  if (!floor) return null;
+  const request = ensureOwnerApprovalRequest(floor) ?? currentOwnerApproval(floor.id);
+  if (!request) return syncOwnerApprovalFromGate(floor.id);
+  if (request.status === "approved") return request;
+  if (input.actor.type !== "human" || input.actor.id !== OWNER_SUBJECT) {
+    return syncOwnerApprovalFromGate(floor.id);
+  }
+  const note = clipNote(input.note);
+  const next = replaceRequest({
+    ...request,
+    status: "approved",
+    decidedAt: Date.now(),
+    decidedBy: input.actor.id,
+    decision: "approve",
+    ...(note ? { note } : {}),
+  });
+  const already = readEntries(floor.id).some((e) => {
+    const data = e.data as { requestId?: string; decision?: string } | undefined;
+    return e.kind === "owner_approval" && data?.requestId === next.id && data.decision === "approve";
+  });
+  if (!already) writeDecisionLedger({ request: next, actor: input.actor, decision: "approve", note });
+  return next;
+}
+
+export function _resetOwnerApprovalsForTests(): void {
+  writeStore(emptyStore());
+}

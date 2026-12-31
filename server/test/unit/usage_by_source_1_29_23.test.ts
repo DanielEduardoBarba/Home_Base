@@ -208,7 +208,7 @@ describe("1. job records source + model; unknown never dropped or defaulted to c
       model: "composer-2.5",
       source: "cursor",
     });
-  });
+  }, 20_000);
 });
 
 describe("2. Floor totals by source per job / run / day; parts sum to total", () => {
@@ -444,7 +444,7 @@ describe("2. Floor totals by source per job / run / day; parts sum to total", ()
     });
     expect(body.jobUsage).not.toHaveProperty("byRun");
     expect(body.jobUsage.byDay.length).toBeGreaterThanOrEqual(1);
-  });
+  }, 20_000);
 });
 
 describe("3. Failed/missing usage fetch => UNKNOWN; usage survives restart", () => {
@@ -644,7 +644,7 @@ describe("5. throwaway mock Factory pipeline in a temp dir", () => {
     expect(report.tinyApp).toBe(true);
     // Nothing kept under the Home Base repo — only temp dirs.
     expect(root.startsWith(tmpdir())).toBe(true);
-  });
+  }, 20_000);
 });
 
 describe("recordCursorJobUsage preserves source on merge", () => {

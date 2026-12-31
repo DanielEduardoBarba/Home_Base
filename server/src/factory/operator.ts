@@ -363,6 +363,30 @@ export function registerFloorVerifier(input: {
   );
   store.verifiers.push(row);
   writeStore(store);
+  const projectId = String(floor.workspaceProjectId || floor.id);
+  const entry = appendEntry({
+    floorId: floor.id,
+    kind: "verifier_registered",
+    actor: input.actor,
+    evidence: [],
+    evidenceNote: `Verifier registered: ${bot.name || bot.id} (${tokenId})`,
+    stage: floor.stage,
+    data: {
+      who: input.actor.id,
+      verifierId: tokenId,
+      verifierName: bot.name || bot.id,
+      botId: bot.id,
+      role: row.role,
+      project: projectId,
+      when: row.registeredAt,
+    },
+    source: input.actor.type === "bot" ? "bot" : "human",
+  });
+  _replaceFloorRecord({
+    ...floor,
+    ledgerHead: { seq: entry.seq, hash: entry.hash },
+    updatedAt: Date.now(),
+  });
   return row;
 }
 

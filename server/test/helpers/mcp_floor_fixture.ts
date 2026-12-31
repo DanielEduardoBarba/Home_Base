@@ -14,6 +14,7 @@ import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { _resetLedgerForTests } from "../../src/factory/ledger";
 import { createFactoryFloor } from "../../src/factory/lifecycle";
 import { _resetOperatorForTests } from "../../src/factory/operator";
+import { _resetOwnerApprovalsForTests } from "../../src/factory/owner_approval";
 import { getProgress, _resetProgressForTests } from "../../src/factory/progress";
 import { applySettingsPatch } from "../../src/factory/settings";
 import { mintMcpToken, revokeMcpToken } from "../../src/mcp_server";
@@ -126,6 +127,7 @@ export function resetFloors() {
   _resetClaimsForTests();
   _resetProgressForTests();
   _resetOperatorForTests();
+  _resetOwnerApprovalsForTests();
   _resetBotsStoreForTests();
   _resetCursorJobsForTests();
   _setFactoryInstanceForTests(false);

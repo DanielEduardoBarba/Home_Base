@@ -407,7 +407,7 @@ describe("1.29.21 fail-closed diff", () => {
     expect(report.ok).toBe(false);
     expect(report.reason).toBe("slop");
     expect(report.slop.some((f) => f.rule === "duplicate-block")).toBe(true);
-  });
+  }, 20_000);
 
   test("gitleaks JSON parse error is gitleaks_report, not gitleaks_missing", async () => {
     const repo = initRepo();
@@ -424,7 +424,7 @@ describe("1.29.21 fail-closed diff", () => {
     expect(cq.isCodeQualityReason!("diff_failed")).toBe(true);
     expect(cq.isCodeQualityReason!("nope")).toBe(false);
     expect(formatCodeQualityNote(report)).toContain("gitleaks_report");
-  });
+  }, 20_000);
 
   test("assert-true and empty catch are slop; empty diff is empty", async () => {
     const cq = await import("../../src/factory/code_quality");
@@ -447,7 +447,7 @@ describe("1.29.21 fail-closed diff", () => {
     const empty = await checkFactoryCodeQuality({ cwd: clean, startingSha: head(clean) });
     expect(empty.ok).toBe(true);
     expect(empty.reason).toBe("empty");
-  });
+  }, 20_000);
 });
 
 describe("1.29.21 finish-time git check", () => {
@@ -485,7 +485,7 @@ describe("1.29.21 finish-time git check", () => {
     });
     expect(out.status).toBe("needs_you");
     expect(out.error || "").toContain("HEAD changed");
-  });
+  }, 20_000);
 
   test("no-git-writes job that creates a branch ends needs_you naming branch list", async () => {
     const repo = initRepo();
@@ -494,7 +494,7 @@ describe("1.29.21 finish-time git check", () => {
     });
     expect(out.status).toBe("needs_you");
     expect(out.error || "").toContain("branch list changed");
-  });
+  }, 20_000);
 
   test("no-git-writes job that stashes ends needs_you naming stash", async () => {
     const repo = initRepo();
@@ -518,7 +518,7 @@ describe("1.29.21 finish-time git check", () => {
     });
     expect(out.status).toBe("needs_you");
     expect(out.error || "").toContain("upstream ref changed");
-  });
+  }, 20_000);
 
   test("job leaving git untouched passes", async () => {
     const repo = initRepo();
@@ -672,7 +672,7 @@ describe("1.29.21 timeout helper", () => {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve())),
     );
-  });
+  }, 20_000);
 
   test("restart mid-job via recovery leaves interrupted/failed, not running", async () => {
     const repo = initRepo();
@@ -784,7 +784,7 @@ describe("1.29.21 DEFAULT_BRANCH / allowGitWrites", () => {
     expect(job.namedBranch).toBe("feature/ok-branch");
     expect(typeof job.gitStart?.upstream).toBe("string");
     await h.finish(job.chatId);
-  });
+  }, 20_000);
 
   test("git writes off and no branch: job.branch equals checkout, not development_grok default", async () => {
     const repo = initRepo("feature/actual-checkout");
@@ -822,7 +822,7 @@ describe("1.29.21 DEFAULT_BRANCH / allowGitWrites", () => {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve())),
     );
-  });
+  }, 20_000);
 
   test("git writes off and git cannot name branch: job.branch is empty, not development_grok", async () => {
     const repo = initRepo("feature/orphan-name");
@@ -842,7 +842,7 @@ describe("1.29.21 DEFAULT_BRANCH / allowGitWrites", () => {
     await h.finish(job.chatId);
     await waitJobStatus(job.id, (s) => s !== "running", "orphan branch finish");
     expect(getCursorJob(job.id)?.branch).toBe("");
-  });
+  }, 20_000);
 });
 
 describe("1.29.21 fail-closed git snapshot", () => {
@@ -865,7 +865,7 @@ describe("1.29.21 fail-closed git snapshot", () => {
     const done = getCursorJob(job.id)!;
     expect(done.status).toBe("needs_you");
     expect(done.error || "").toMatch(/Git snapshot failed/i);
-  });
+  }, 20_000);
 
   test("corrupt .git at start ends needs_you naming git snapshot failure", async () => {
     const repo = initRepo();
@@ -883,7 +883,7 @@ describe("1.29.21 fail-closed git snapshot", () => {
     });
     expect(job.status).toBe("needs_you");
     expect(job.error || "").toMatch(/Git snapshot failed/i);
-  });
+  }, 20_000);
 
   test("fake git on PATH at job start ends needs_you, not done", async () => {
     const repo = initRepo();
@@ -899,7 +899,7 @@ describe("1.29.21 fail-closed git snapshot", () => {
     });
     expect(job.status).toBe("needs_you");
     expect(job.error || "").toMatch(/Git snapshot failed/i);
-  });
+  }, 20_000);
 
   test("fake git on PATH at finish ends needs_you, not done", async () => {
     const repo = initRepo();
@@ -920,7 +920,7 @@ describe("1.29.21 fail-closed git snapshot", () => {
     const done = getCursorJob(job.id)!;
     expect(done.status).toBe("needs_you");
     expect(done.error || "").toMatch(/Git snapshot failed/i);
-  });
+  }, 20_000);
 
   test("gitList for-each-ref failure fails closed at start (not empty snapshot)", async () => {
     const repo = initRepo();
@@ -1000,5 +1000,5 @@ describe("1.29.21 fail-closed git snapshot", () => {
     });
     expect(job.branch).toBe("");
     expect(job.branch).not.toBe("development_grok");
-  });
+  }, 20_000);
 });

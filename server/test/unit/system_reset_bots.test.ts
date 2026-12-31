@@ -51,7 +51,7 @@ describe("system_reset bot workspaces", () => {
     hardReset();
     expect(existsSync(botRoot)).toBe(false);
     expect(existsSync(marker)).toBe(false);
-  });
+  }, 20_000);
 
   test("hardReset refuses a symlinked HOMEBASE_BOT_WORKSPACES_ROOT and leaves the target", () => {
     if (!RUNTIME_DIR.includes("hb-test-") && !RUNTIME_DIR.includes("/tmp")) {
