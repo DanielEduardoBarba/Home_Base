@@ -6,7 +6,7 @@ import { RUNTIME_DIR } from "../../src/config";
 import { mcpDebugAccessDir } from "../../src/mcp_debug_guard";
 import { hardReset } from "../../src/system_reset";
 
-const isolated = () => RUNTIME_DIR.includes("hb-test-") || RUNTIME_DIR.includes("/tmp");
+const isolated = () => RUNTIME_DIR.includes("hb-test-");
 
 function restoreDir(dir: string) {
   try {
@@ -22,7 +22,9 @@ describe("hardReset debug-access directory removal", () => {
   });
 
   test("a failed debug-access directory removal is warned and listed without aborting reset", () => {
-    if (!isolated()) return;
+    if (!isolated()) {
+      throw new Error(`refusing to chmod debug-access dir outside isolated test runtime: ${RUNTIME_DIR}`);
+    }
     const dir = mcpDebugAccessDir();
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(join(dir, "mcp_debug_access.json"), "{}\n", { mode: 0o600 });
