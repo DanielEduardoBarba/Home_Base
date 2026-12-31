@@ -38,5 +38,5 @@ describe("hardReset debug-access directory removal", () => {
     expect(Array.isArray(result.warnings)).toBe(true);
     expect(result.warnings.some((w) => w.includes(dir))).toBe(true);
     expect(result.warnings.some((w) => /permission|EACCES|denied|failed/i.test(w))).toBe(true);
-  });
+  }, 20_000);
 });

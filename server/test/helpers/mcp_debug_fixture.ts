@@ -15,6 +15,7 @@ const PIN = join(RUNTIME_DIR, "app_pin.json");
 
 export type Status = {
   enabled: boolean;
+  pinRequired?: boolean;
   changedAt: number | null;
   changedBy: string | null;
   audit?: Array<Record<string, unknown>>;
