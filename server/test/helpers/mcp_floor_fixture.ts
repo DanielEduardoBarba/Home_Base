@@ -1,6 +1,7 @@
 /** External-operator Floor fixtures driven through /mcp. */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "bun:test";
@@ -24,7 +25,6 @@ export type Token = { id: string; token: string };
 
 const made: Array<{ dir: string; id: string }> = [];
 const tokens: string[] = [];
-let seq = 0;
 
 export function mint(label: string): Token {
   const m = mintMcpToken(label);
@@ -47,24 +47,41 @@ export async function refused(who: Token, name: string, args: Record<string, unk
   return out.text;
 }
 
-export function project(prefix = "dbg") {
+const GIT_FAST = [
+  "-c", "commit.gpgsign=false",
+  "-c", "core.fsmonitor=false",
+  "-c", "user.email=t@example.com",
+  "-c", "user.name=T",
+];
+
+export function project(prefix = "dbg", opts?: { git?: boolean }) {
   const parent = ROOT.startsWith("/tmp/") ? "/tmp" : tmpdir();
   const dir = mkdtempSync(join(parent, "hb-dbg-"));
-  const git = (...a: string[]) =>
-    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", ...a], { cwd: dir, encoding: "utf8" }).trim();
-  git("init", "-q");
-  writeFileSync(join(dir, "readme.txt"), "base\n");
-  git("add", "readme.txt");
-  git("commit", "-qm", "base");
-  const sha = git("rev-parse", "HEAD");
-  const projectId = `${prefix}${++seq}`;
+  const wantGit = opts?.git !== false;
+  let sha = "";
+  if (wantGit) {
+    const git = (...a: string[]) =>
+      execFileSync("git", [...GIT_FAST, ...a], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_TERMINAL_PROMPT: "0" },
+      }).trim();
+    git("init", "-q");
+    writeFileSync(join(dir, "readme.txt"), "base\n");
+    git("add", "readme.txt");
+    git("commit", "-qm", "base");
+    sha = git("rev-parse", "HEAD");
+  } else {
+    writeFileSync(join(dir, "readme.txt"), "base\n");
+  }
+  const projectId = `${prefix}${randomUUID().replace(/-/g, "").slice(0, 12)}`;
   made.push({ dir, id: projectId });
   upsertProjectFromInput({ path: dir, id: projectId, name: "Debug" });
   return { projectId, sha, dir };
 }
 
-export function humanFloor() {
-  const p = project();
+export function humanFloor(opts?: { git?: boolean }) {
+  const p = project("dbg", opts);
   const floor = createFactoryFloor({ projectId: p.projectId, title: `F ${p.projectId}`, brief: "b", actor: dan, executionMode: "external" });
   applySettingsPatch(floor.id, { qaAttestedVerify: true }, { actor: dan });
   return { ...p, floorId: floor.id };
@@ -93,7 +110,10 @@ export const stageArgs = (floorId: string, repo: string, commitSha: string, test
 
 export const itemStatus = (floorId: string, id: string) => getProgress(floorId).items.find((i) => i.id === id)?.status;
 
-export const readStoreFile = () => JSON.parse(readFileSync(STORE, "utf8")) as { verifiers: Array<Record<string, any>> };
+export const readStoreFile = () => {
+  if (!existsSync(STORE)) return { verifiers: [] as Array<Record<string, any>> };
+  return JSON.parse(readFileSync(STORE, "utf8")) as { verifiers: Array<Record<string, any>> };
+};
 
 export function resetFloors() {
   _resetFloorsForTests();
@@ -104,6 +124,12 @@ export function resetFloors() {
   _resetBotsStoreForTests();
   _resetCursorJobsForTests();
   _setFactoryInstanceForTests(false);
+}
+
+/** Drop leftover tokens, dirs, and stores so a timed-out test cannot leak into the next. */
+export function isolateFloors() {
+  cleanupFloors();
+  resetFloors();
 }
 
 export function cleanupFloors() {
