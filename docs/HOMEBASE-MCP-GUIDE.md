@@ -8,7 +8,7 @@ Copy this whole file (or the **Bot brief** section) into a Grok bot / Custom GPT
 
 ## Factory Floor operator tools
 
-When Settings → MCP → Factory is on, the operator token can list and drive Floors. MCP tool count with every feature on is **149**.
+When Settings → MCP → Factory is on, the operator token can list and drive Floors. MCP tool count with every feature on is **151**.
 
 | Tool | Role |
 |---|---|
@@ -140,7 +140,7 @@ This lives in the repo until Home Base is pulled and deployed. The running servi
 
 **Persistence + retries:** Job snapshots are written to `cursor_jobs.state.json` (no auth). When a job has a callback URL, Home Base also keeps an encrypted pending-callback record (`cursor_callbacks.pending.enc`, mode 0600) that holds the auth blob and delivery bookkeeping. On every terminal status (`done` / `error` / `timeout` / `interrupted` / `cancelled`) Home Base POSTs the webhook and **retries with backoff** (up to 5 attempts). Each attempt is logged with time, HTTP status or error, and attempt number — never the Authorization value. The pending record is removed only after success or final failure; failed attempts remain visible in webhook health.
 
-**Restart mid-job / undelivered:** If Home Base restarts while a job was still `queued`/`running`, startup delivers the webhook with status `interrupted` and the summary `Home Base restarted while this job was running; the job did not finish`, Authorization intact. If the job had already finished but the webhook had not yet succeeded, startup **resumes** delivery with the original terminal status (it is **not** re-labeled `interrupted`). Records older than 24 hours are expired and logged, not delivered. If the stored token cannot be decrypted, the webhook is **not** sent unauthenticated; a lost-callback entry appears in `homebase_cursor_job_list` / webhook health.
+**Restart mid-job / undelivered:** If Home Base restarts while a job was still `queued`/`running`, startup delivers the webhook with status `interrupted` and the summary `Home Base restarted while this job was running; the job did not finish`, Authorization intact. Jobs are **not** auto-resumed (a re-run could duplicate commits or pushes). Call `homebase_cursor_job_resume` with the interrupted `jobId` to continue the same lineage. If the job had already finished but the webhook had not yet succeeded, startup **resumes** delivery with the original terminal status (it is **not** re-labeled `interrupted`). Records older than 24 hours are expired and logged, not delivered. If the stored token cannot be decrypted, the webhook is **not** sent unauthenticated; a lost-callback entry appears in `homebase_cursor_job_list` / webhook health.
 
 **Health:** Settings → Job webhooks (also on Apps next to Cursor jobs) and MCP `homebase_webhook_health` show per-job redacted URL (host+path), sent-at, status code, retries, last error, and a failed badge. `homebase_webhook_test_ping` POSTs a one-shot test body (`type: homebase.webhook_test_ping`) using the Settings default URL/auth when args are omitted.
 
@@ -292,12 +292,14 @@ Placeholders:
 | `homebase_github_status` | Laptop `gh auth status` + seat login-env summary. No tokens |
 | `homebase_git_env_check` | Read-only git/gh paths, operator login-env, seat HOME/PATH, fix hints |
 | `homebase_github_list_repos` / `_clone_workspace` / `_connect_workspace` / `_create_repo` | **Allow MCP GitHub repo access**; clone also needs workspace-create; create/push needs git-write |
-| `homebase_git_status` / `_branches` / `_log` | Read-only git (when **Projects** feature is on) |
+| `homebase_git_status` / `_branches` / `_log` | Read-only git (when **Projects** feature is on). `_log` accepts optional `branch` |
 | `homebase_git_fetch` / `_pull` / `_checkout` / `_create_branch` / `_merge` / `_commit` / `_push` / `_stash` | Non-destructive git writes (**Allow MCP git write actions**, default Off) |
 | `homebase_selfqa` | Start Self-QA sprint (`./build.sh --selfqa`); one per project; `callbackUrl` (+ optional `callbackAuth`) POSTs `SUMMARY.json` |
 | `homebase_run_action` | Run action; optional `callbackUrl`/`callbackAuth` when session(s) exit; `actionId: selfqa` starts Self-QA |
 | `homebase_cursor_job` | One job per project at a time; `callbackUrl` (+ optional `callbackAuth`) or `waitMs: 600000`; falls back to Settings default callback URL |
-| `homebase_cursor_job_status` | Rare (≥5 min) |
+| `homebase_cursor_job_status` | Rare (≥5 min). Optional `waitMs` blocks until terminal or a status change (max 45m) |
+| `homebase_cursor_job_resume` | Resume an `interrupted` job after restart; same job id and lineage; refuses a second copy |
+| `homebase_job_evidence_read` | Read-only list/read of job evidence files (declared path, `.homebase/jobs/<jobId>/`, `docs/factory/`) |
 | `homebase_cursor_job_list` | See active/recent |
 | `homebase_cursor_job_cancel` | Cancel queued/running job or Self-QA (`projectId`, optional `jobId`); status `cancelled` + webhook |
 | `homebase_webhook_health` | Redacted delivery health per job (sent-at, status, retries, failed); never returns auth |
@@ -360,7 +362,7 @@ Lower either dial to spend less AI usage.
 
 Allow-listed, non-destructive only (no force-push, reset --hard, clean, rebase, branch delete). Runs `git` with an argv array inside the project path.
 
-**Reads** (Projects feature on): `homebase_git_status`, `homebase_git_branches`, `homebase_git_log`.
+**Reads** (Projects feature on): `homebase_git_status`, `homebase_git_branches`, `homebase_git_log` (optional `branch`; omit to log current HEAD).
 
 **Writes** need **Settings → MCP Server → Allow MCP git write actions** (default **Off**):
 
@@ -391,7 +393,7 @@ Flow for humans or MCP bots: GitHub → clone/connect → Home Base workspace �
 | `homebase_github_list_repos` | Search/filter; private flag; default branch |
 | `homebase_github_clone_workspace` | Clone into `~/MCP_WORKSPACES/<name>`; ensure `development_grok`; needs GitHub + workspace-create toggles |
 | `homebase_github_connect_workspace` | Init+origin if needed; **refuses** a different existing origin (no remote removal) |
-| `homebase_github_create_repo` | `confirm: true`; private by default; `git push -u` never force; needs GitHub + git-write toggles |
+| `homebase_github_create_repo` | `confirm: true`; private by default; pushes only requested `branches` (or the current branch); sets default branch only when `defaultBranch` is passed; `git push -u` never force; needs GitHub + git-write toggles |
 
 GUI: **New workspace → From GitHub**; each project’s **Git** panel has **Connect to GitHub**. Settings → **Git & GitHub** (operator login env, install/sign-in/setup-git/test) and Settings → **Allow MCP GitHub repo access** (default Off). Git/gh spawn as the seat user with login HOME/PATH (default On) so they match the operator’s own terminal — never stores tokens in the repo or settings.
 

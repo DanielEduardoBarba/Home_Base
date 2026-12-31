@@ -52,7 +52,7 @@ function publish(repo: string, remote: string, id: string) {
   }
 }
 
-test("HEAD planted at main publishes development branches and does not push main", () => {
+test("HEAD planted at main publishes only the current branch and does not invent development branches", () => {
   const prev = process.env.HOMEBASE_OPERATOR_GIT_ENV;
   process.env.HOMEBASE_OPERATOR_GIT_ENV = "0";
   const root = mkdtempSync(join(tmpdir(), "hb-pub-main-"));
@@ -71,9 +71,9 @@ test("HEAD planted at main publishes development branches and does not push main
     const result = publish(repo, remote, "pub-main");
     expect(result.ok).toBe(true);
     const refs = ls(remote);
-    expect(refs).not.toContain("refs/heads/main");
-    expect(refs).toContain("refs/heads/development\n");
-    expect(refs).toContain("refs/heads/development_grok\n");
+    expect(refs).toContain("refs/heads/main");
+    expect(refs).not.toContain("refs/heads/development\n");
+    expect(refs).not.toContain("refs/heads/development_grok\n");
   } finally {
     if (prev === undefined) delete process.env.HOMEBASE_OPERATOR_GIT_ENV;
     else process.env.HOMEBASE_OPERATOR_GIT_ENV = prev;
@@ -118,7 +118,7 @@ test("HEAD at development_grok with an existing remote branch is refused and the
   }
 });
 
-test("a fresh empty remote allows development and development_grok", () => {
+test("a fresh empty remote pushes only the current branch", () => {
   const prev = process.env.HOMEBASE_OPERATOR_GIT_ENV;
   process.env.HOMEBASE_OPERATOR_GIT_ENV = "0";
   const root = mkdtempSync(join(tmpdir(), "hb-pub-empty-"));
@@ -137,9 +137,9 @@ test("a fresh empty remote allows development and development_grok", () => {
     const result = publish(repo, remote, "pub-empty");
     expect(result.ok).toBe(true);
     const refs = ls(remote);
-    expect(refs).toContain("refs/heads/development\n");
-    expect(refs).toContain("refs/heads/development_grok\n");
-    expect(refs).not.toContain("refs/heads/main");
+    expect(refs).toContain("refs/heads/main");
+    expect(refs).not.toContain("refs/heads/development\n");
+    expect(refs).not.toContain("refs/heads/development_grok\n");
   } finally {
     if (prev === undefined) delete process.env.HOMEBASE_OPERATOR_GIT_ENV;
     else process.env.HOMEBASE_OPERATOR_GIT_ENV = prev;

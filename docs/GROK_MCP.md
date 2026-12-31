@@ -264,7 +264,9 @@ Placeholders:
 | `homebase_selfqa` | Start Self-QA sprint (`./build.sh --selfqa`); current branch except main; `testers` 1–6 or `"any"`; one per project; `callbackUrl` (+ optional `callbackAuth`) POSTs `SUMMARY.json` |
 | `homebase_run_action` | Run action; optional `callbackUrl`/`callbackAuth` when session(s) exit; `actionId: selfqa` starts Self-QA |
 | `homebase_cursor_job` | One job per project at a time; `callbackUrl` (+ optional `callbackAuth`) or `waitMs: 600000` |
-| `homebase_cursor_job_status` | Rare (≥5 min) |
+| `homebase_cursor_job_status` | Rare (≥5 min); optional `waitMs` until terminal or status change |
+| `homebase_cursor_job_resume` | Resume interrupted job after restart (same id/lineage) |
+| `homebase_job_evidence_read` | Read-only job evidence files for a project |
 | `homebase_cursor_job_list` | See active/recent |
 | `homebase_cursor_job_cancel` | Cancel queued/running job or Self-QA (`projectId`, optional `jobId`); status `cancelled` + webhook |
 | `homebase_presence_express` | Blob on laptop: `mood` / `form` / `color` / `energy` / `bubble` / `name` |
@@ -280,7 +282,7 @@ Prefer `homebase_ping` over opening a test chat or starting a job. Returns Home 
 
 ### GitHub → workspace → push
 
-End-to-end: `homebase_github_status` / `homebase_git_env_check` → `homebase_github_list_repos` → `homebase_github_clone_workspace` (lands under `~/MCP_WORKSPACES`, ensures `development_grok`) → develop → `homebase_git_push`. Or connect an existing project with `homebase_github_connect_workspace` (refuses a different origin; never removes remotes). Create+push a new repo with `homebase_github_create_repo` (`confirm: true`, private by default, never force-push). Git/gh run in the operator’s login-shell env (seat user + keyring; Settings → **Git & GitHub**). Home Base never stores GitHub tokens.
+End-to-end: `homebase_github_status` / `homebase_git_env_check` → `homebase_github_list_repos` → `homebase_github_clone_workspace` (lands under `~/MCP_WORKSPACES`, ensures `development_grok`) → develop → `homebase_git_push`. Or connect an existing project with `homebase_github_connect_workspace` (refuses a different origin; never removes remotes). Create+push a new repo with `homebase_github_create_repo` (`confirm: true`, private by default, never force-push). It pushes only the branches you pass (or the current branch) and sets the default branch only when `defaultBranch` is given. Git/gh run in the operator’s login-shell env (seat user + keyring; Settings → **Git & GitHub**). Home Base never stores GitHub tokens.
 
 ### Safe git example
 
@@ -288,7 +290,7 @@ End-to-end: `homebase_github_status` / `homebase_git_env_check` → `homebase_gi
 { "projectId": "homebase" }
 ```
 
-Call `homebase_git_status` with that body. For writes, the operator must enable **Settings → MCP Server → Allow MCP git write actions**. Dirty tree → commit/stash before pull/checkout/merge. Active `homebase_cursor_job` on the same project → writes refused. No force-push / reset --hard / rebase.
+Call `homebase_git_status` with that body. For writes, the operator must enable **Settings → MCP Server → Allow MCP git write actions**. Dirty tree → commit/stash before pull/checkout/merge. Active `homebase_cursor_job` on the same project → writes refused, except a push whose local branch head equals the SHA the job last committed or already pushed. No force-push / reset --hard / rebase.
 
 **Note:** Home Base was **not** restarted when these tools landed — operator must restart/redeploy for MCP to list them.
 

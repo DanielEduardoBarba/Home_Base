@@ -5,7 +5,11 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { RUNTIME_DIR, type Project } from "./config";
-import { projectHasActiveCursorJob } from "./cursor_jobs";
+import {
+  cursorJobAllowsSameShaPush,
+  noteCursorJobPush,
+  projectHasActiveCursorJob,
+} from "./cursor_jobs";
 import { pushNotification } from "./notifications";
 import { appendTrace } from "./trace";
 import { pinHomebaseGitEnv, runOperatorCmd } from "./operator_git_env";
@@ -287,9 +291,17 @@ function refuseIfCursorJob(
   projectId: string,
   cwd: string,
   targetBranch?: string,
+  actionName?: string,
 ): GitResult | null {
   const active = projectHasActiveCursorJob(projectId);
   if (!active) return null;
+  if (
+    actionName === "push" &&
+    targetBranch &&
+    cursorJobAllowsSameShaPush(projectId, cwd, targetBranch)
+  ) {
+    return null;
+  }
   if (active.allowGitWrites === true) {
     const current = currentBranchName(cwd);
     const blocked = [targetBranch || "", current, active.namedBranch || ""].find((name) =>
@@ -416,7 +428,7 @@ function parseStatusFiles(cwd: string): {
   return out;
 }
 
-function recentLog(cwd: string, limit = 8): {
+function recentLog(cwd: string, limit = 8, branch?: string): {
   hash: string;
   short: string;
   subject: string;
@@ -424,11 +436,10 @@ function recentLog(cwd: string, limit = 8): {
   date: string;
 }[] {
   const n = Math.min(Math.max(1, limit), 50);
-  const r = runGitRaw(cwd, [
-    "log",
-    `-n${n}`,
-    "--format=%H%x09%h%x09%s%x09%an%x09%cs",
-  ]);
+  const args = ["log", `-n${n}`, "--format=%H%x09%h%x09%s%x09%an%x09%cs"];
+  const named = String(branch || "").trim();
+  if (named) args.push(named);
+  const r = runGitRaw(cwd, args);
   if (r.code !== 0) return [];
   return r.stdout
     .split("\n")
@@ -510,7 +521,7 @@ export function gitStatusSnapshot(project: Project): GitResult {
 
 export type GitAction =
   | { action: "status" }
-  | { action: "log"; limit?: number }
+  | { action: "log"; limit?: number; branch?: string }
   | { action: "diff"; staged?: boolean; path?: string }
   | { action: "branches" }
   | { action: "remotes" }
@@ -563,7 +574,7 @@ export function runGitAction(
         : action.action === "create_branch"
           ? action.name
           : undefined;
-    const jobBlock = refuseIfCursorJob(project.id, cwd, targetBranch);
+    const jobBlock = refuseIfCursorJob(project.id, cwd, targetBranch, action.action);
     if (jobBlock) return jobBlock;
   }
 
@@ -572,9 +583,14 @@ export function runGitAction(
       return gitStatusSnapshot(project);
 
     case "log": {
-      const commits = recentLog(cwd, action.limit ?? 15);
-      appendProjectLog(project, `git log (${commits.length})`);
-      return { ok: true, data: { commits } };
+      const branch = String(action.branch || "").trim();
+      if (branch) {
+        const err = validateBranchName(branch);
+        if (err) return plainError(err);
+      }
+      const commits = recentLog(cwd, action.limit ?? 15, branch || undefined);
+      appendProjectLog(project, `git log (${commits.length}${branch ? ` ${branch}` : ""})`);
+      return { ok: true, data: { commits, ...(branch ? { branch } : {}) } };
     }
 
     case "diff": {
@@ -933,6 +949,11 @@ export function runGitAction(
       const r = runGitRaw(cwd, plan.args, {
         timeoutMs: 180_000,
       });
+      if (r.code === 0) {
+        const sha = runGitRaw(cwd, ["rev-parse", "--verify", `refs/heads/${plan.dest}`]);
+        const hash = String(sha.stdout || "").trim();
+        if (hash) noteCursorJobPush(project.id, plan.dest, hash);
+      }
       return finishWrite(
         project,
         "push",

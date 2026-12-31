@@ -278,6 +278,8 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_cursor_job_list: "projects",
   homebase_cursor_job_cancel: "projects",
   homebase_cursor_job_checklist: "projects",
+  homebase_cursor_job_resume: "projects",
+  homebase_job_evidence_read: "projects",
   homebase_webhook_health: "projects",
   homebase_webhook_test_ping: "projects",
   homebase_git_status: "projects",
@@ -1096,12 +1098,17 @@ export function buildHomebaseTools(
   };
   tools.homebase_git_log = {
     description:
-      "Recent commits for a registered project (limited). Read-only.",
+      "Recent commits for a registered project (limited). Read-only. " +
+      "Pass branch to log that branch; omit branch to log the current HEAD.",
     parameters: {
       type: "object",
       properties: {
         projectId: { type: "string" },
         limit: { type: "number", description: "Max commits (default 15, max 50)" },
+        branch: {
+          type: "string",
+          description: "Branch to log. Omit to use the current HEAD.",
+        },
       },
       required: ["projectId"],
     },
@@ -1109,6 +1116,7 @@ export function buildHomebaseTools(
       runProjectGit(args, {
         action: "log",
         limit: args.limit != null ? Number(args.limit) : 15,
+        branch: args.branch != null ? String(args.branch) : undefined,
       }),
   };
 
@@ -1478,9 +1486,11 @@ export function buildHomebaseTools(
     tools.homebase_github_create_repo = {
       description:
         "Create a new GitHub repo from a workspace (private by default), add origin, " +
-        "and push the current branch with -u (never force). For empty workspaces: writes " +
-        "a preset .gitignore, makes an initial commit, pushes, then creates development_grok " +
-        "(+ development). Requires confirm:true, Allow MCP GitHub repo access, and Allow MCP " +
+        "and push only the requested branches with -u (never force). Omit branches to " +
+        "push the current branch only — development and development_grok are not created " +
+        "or pushed unless named. Default branch is set only when defaultBranch is passed. " +
+        "For empty workspaces: writes a preset .gitignore and makes an initial commit. " +
+        "Requires confirm:true, Allow MCP GitHub repo access, and Allow MCP " +
         "git write actions. Does not delete/archive repos, change visibility, or remove remotes.",
       parameters: {
         type: "object",
@@ -1495,6 +1505,17 @@ export function buildHomebaseTools(
             type: "boolean",
             description: "Must be true — mirrors the GUI confirm dialog",
           },
+          branches: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Branches to push. Omit to push only the branch currently checked out.",
+          },
+          defaultBranch: {
+            type: "string",
+            description:
+              "When set, GitHub default branch is changed to this name. Omit to leave the default unchanged.",
+          },
         },
         required: ["projectId", "confirm"],
       },
@@ -1504,6 +1525,9 @@ export function buildHomebaseTools(
           String(args.visibility || "private").toLowerCase() === "public"
             ? "public"
             : "private";
+        const branches = Array.isArray(args.branches)
+          ? (args.branches as unknown[]).map((b) => String(b || "").trim()).filter(Boolean)
+          : undefined;
         return json(
           createGithubRepoFromWorkspace({
             projectId: resolvePid(args),
@@ -1511,6 +1535,9 @@ export function buildHomebaseTools(
             visibility: vis,
             confirm: args.confirm === true,
             surface: "mcp",
+            branches,
+            defaultBranch:
+              args.defaultBranch != null ? String(args.defaultBranch) : undefined,
           }),
         );
       },
@@ -2139,7 +2166,8 @@ export function buildHomebaseTools(
     tools.homebase_cursor_job_status = {
       description:
         "Check a homebase_cursor_job by id (use sparingly: ≥5 min between polls). " +
-        "Prefer callbackUrl or waitMs=600000 instead. When done: summary (≤10 lines) + commit. " +
+        "Prefer callbackUrl or waitMs=600000 instead. When done: summary + commit. " +
+        "Pass waitMs to block until the job is terminal or its status changes (max 45m). " +
         "job.usage is the CLI run result: inputTokens, outputTokens, totalTokens, model, and source " +
         "(cursor|grok|other|unknown). Token fields are null when the CLI omitted them; " +
         "unknown source is stored as unknown (never dropped or defaulted to cursor). " +
@@ -2150,16 +2178,97 @@ export function buildHomebaseTools(
         properties: {
           jobId: { type: "string" },
           detail: { type: "boolean", description: "recursive jobs: include full per-round detail" },
+          waitMs: {
+            type: "number",
+            description:
+              "Block up to this many ms until the job is terminal or its status changes. Max 45 minutes. 0 = return immediately.",
+          },
         },
         required: ["jobId"],
       },
       execute: async (args) => {
-        const { getCursorJob } = await import("./cursor_jobs");
-        const job = getCursorJob(String(args.jobId || ""), {
+        const { waitCursorJob } = await import("./cursor_jobs");
+        const job = await waitCursorJob(String(args.jobId || ""), {
           detail: args.detail === true,
+          waitMs: args.waitMs != null ? Number(args.waitMs) : 0,
         });
         if (!job) return json({ ok: false, error: "job not found" });
         return json({ ok: true, job });
+      },
+    };
+    tools.homebase_cursor_job_resume = {
+      description:
+        "Resume an interrupted homebase_cursor_job after a Home Base restart. " +
+        "Reuses the same job id and lineage (rootId/parentId), same branch and settings. " +
+        "Refuses if the job is not interrupted, or if this job or another job on the project is already queued/running. " +
+        "Startup does not auto-resume: a restart marks running jobs interrupted, and this call is the explicit resume.",
+      parameters: {
+        type: "object",
+        properties: {
+          jobId: { type: "string" },
+          waitMs: {
+            type: "number",
+            description: "Optional wait after resume (same cap as homebase_cursor_job).",
+          },
+        },
+        required: ["jobId"],
+      },
+      execute: async (args) => {
+        try {
+          const { resumeCursorJob } = await import("./cursor_jobs");
+          const job = await resumeCursorJob({
+            jobId: String(args.jobId || ""),
+            waitMs: args.waitMs != null ? Number(args.waitMs) : 0,
+          });
+          return json({ ok: true, job });
+        } catch (e) {
+          return json({
+            ok: false,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    };
+    tools.homebase_job_evidence_read = {
+      description:
+        "Read-only: list or read job evidence files for a project. " +
+        "Scope is the project's declared evidencePath, .homebase/jobs/<jobId>/, and docs/factory/. " +
+        "Refuses path traversal, absolute paths, and symlinks that escape the evidence root. " +
+        "The job must belong to projectId. Omit path to list files. " +
+        "Text is redacted with the same secret redaction as other MCP reads. " +
+        "Binary files are refused unless encoding=base64 (short prefix only).",
+      parameters: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          jobId: { type: "string" },
+          path: {
+            type: "string",
+            description: "Relative path inside the evidence root. Omit to list files.",
+          },
+          offset: { type: "number", description: "Byte offset (default 0)" },
+          limit: { type: "number", description: "Max bytes to return (default 64000, max 256000)" },
+          maxBytes: { type: "number", description: "Alias for limit / byte cap" },
+          encoding: {
+            type: "string",
+            description: "utf8 (default) or base64 for a short binary prefix",
+          },
+        },
+        required: ["projectId", "jobId"],
+      },
+      execute: async (args) => {
+        const { readJobEvidence } = await import("./job_evidence");
+        return json(
+          readJobEvidence({
+            projectId: resolvePid(args),
+            jobId: String(args.jobId || ""),
+            path: args.path != null ? String(args.path) : undefined,
+            offset: args.offset != null ? Number(args.offset) : undefined,
+            limit: args.limit != null ? Number(args.limit) : undefined,
+            maxBytes: args.maxBytes != null ? Number(args.maxBytes) : undefined,
+            encoding: args.encoding != null ? String(args.encoding) : undefined,
+          }),
+        );
       },
     };
     tools.homebase_cursor_job_checklist = {
@@ -2452,7 +2561,7 @@ export function buildHomebaseTools(
     };
     tools.homebase_git_push = {
       description:
-        "Push an explicit branch to origin as refs/heads/<branch>:refs/heads/<branch> (never HEAD, never --force). The branch argument is the destination that the protected-branch check sees. MCP may push development_grok. development, main, and master stay refused on MCP; humans can confirm a warning in the web GUI. MCP write toggle required.",
+        "Push an explicit branch to origin as refs/heads/<branch>:refs/heads/<branch> (never HEAD, never --force). The branch argument is the destination that the protected-branch check sees. MCP may push development_grok. development, main, and master stay refused on MCP; humans can confirm a warning in the web GUI. MCP write toggle required. While a Cursor job is running, a push is allowed only when the local branch head equals the SHA the job last committed or already pushed; other writes stay refused.",
       parameters: {
         type: "object",
         properties: {

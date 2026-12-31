@@ -764,12 +764,41 @@ export function connectWorkspaceToGithub(opts: {
   };
 }
 
+function currentBranchName(cwd: string): string {
+  const r = run("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+    cwd,
+    timeoutMs: 10_000,
+  });
+  const name = String(r.stdout || "").trim();
+  if (r.code !== 0 || !name || name === "HEAD") return "";
+  return name;
+}
+
+function normalizeRequestedBranches(raw: unknown, cwd: string): string[] | { error: string } {
+  const list = Array.isArray(raw)
+    ? raw.map((b) => String(b || "").trim()).filter(Boolean)
+    : [];
+  const branches = list.length ? list : [currentBranchName(cwd)].filter(Boolean);
+  if (!branches.length) return { error: "no branch to push — pass branches or check out a branch" };
+  const out: string[] = [];
+  for (const name of branches) {
+    const err = validateBranchName(name);
+    if (err) return { error: err };
+    if (!out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
 export function createGithubRepoFromWorkspace(opts: {
   projectId: string;
   name?: string;
   visibility?: "private" | "public";
   confirm?: boolean;
   surface?: GithubSurface;
+  /** Branches to push. Omit to push only the current branch. */
+  branches?: string[];
+  /** Set GitHub default branch only when this is passed. */
+  defaultBranch?: string;
 }): GithubResult {
   const surface = opts.surface || "gui";
   const gate = refuseMcpGithub(surface);
@@ -928,9 +957,12 @@ export function createGithubRepoFromWorkspace(opts: {
     };
   }
 
-  let developmentCreated = false;
-  let grokCreated = false;
-  for (const branch of [DEV_BRANCH, "development"] as const) {
+  const requested = normalizeRequestedBranches(opts.branches, cwd);
+  if ("error" in requested) return plainError(requested.error);
+
+  const pushedBranches: string[] = [];
+  const createdBranches: string[] = [];
+  for (const branch of requested) {
     const has = run("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
       cwd,
       timeoutMs: 10_000,
@@ -940,10 +972,13 @@ export function createGithubRepoFromWorkspace(opts: {
       if (mk.code !== 0) {
         return plainError((mk.stderr || mk.stdout || `could not create ${branch}`).slice(0, 400));
       }
-      if (branch === DEV_BRANCH) grokCreated = true;
-      else developmentCreated = true;
+      createdBranches.push(branch);
     }
-    const plan = explicitPushPlan(branch, { allowProtected: true });
+    const allowProtected = branch === DEV_BRANCH || branch === "development";
+    const plan = explicitPushPlan(branch, {
+      allowProtected,
+      confirmProtected: surface === "gui" && (branch === "main" || branch === "master"),
+    });
     if ("error" in plan) return plainError(plan.error);
     const pushed = run("git", plan.args, { cwd, timeoutMs: 300_000 });
     if (pushed.code !== 0) {
@@ -955,10 +990,38 @@ export function createGithubRepoFromWorkspace(opts: {
           pushed: false,
           initialCommit,
           gitignore: gi,
+          branches: pushedBranches,
           note: "Repo may exist on GitHub; push failed (no force used).",
         },
       };
     }
+    pushedBranches.push(branch);
+  }
+
+  let defaultBranchSet: string | undefined;
+  const wantDefault = String(opts.defaultBranch || "").trim();
+  if (wantDefault) {
+    const err = validateBranchName(wantDefault);
+    if (err) return plainError(err);
+    const edited = run(
+      "gh",
+      ["repo", "edit", "--default-branch", wantDefault],
+      { cwd, timeoutMs: 60_000 },
+    );
+    if (edited.code !== 0) {
+      return {
+        ok: false,
+        error: (edited.stderr || edited.stdout || "could not set default branch").slice(0, 400),
+        data: {
+          origin: originUrl(cwd),
+          pushed: true,
+          branches: pushedBranches,
+          initialCommit,
+          gitignore: gi,
+        },
+      };
+    }
+    defaultBranchSet = wantDefault;
   }
 
   return {
@@ -971,8 +1034,9 @@ export function createGithubRepoFromWorkspace(opts: {
       pushed: true,
       initialCommit,
       gitignore: gi,
-      developmentGrok: { branch: DEV_BRANCH, created: grokCreated },
-      developmentBranch: true,
+      branches: pushedBranches,
+      createdBranches,
+      ...(defaultBranchSet ? { defaultBranch: defaultBranchSet } : {}),
     },
   };
 }

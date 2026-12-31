@@ -223,6 +223,19 @@ export type CursorJob = {
   allowGitWrites?: boolean;
   /** Branch the request named. Absent when the caller left branch unset. */
   namedBranch?: string;
+  /**
+   * Lineage root. Original jobs use their own id. A resume keeps this id
+   * (same job record) so the chain stays ba7a… → same id.
+   */
+  rootId?: string;
+  /** Previous job id in the lineage. Same as id when resume reuses the record. */
+  parentId?: string;
+  /** How many times this job was resumed after interrupt. */
+  resumeCount?: number;
+  /** SHA the job last observed on its branch (start SHA, or a later commit). */
+  lastCommitSha?: string;
+  /** SHA this job (or a same-SHA push) last published for its branch. */
+  lastPushedSha?: string;
   /** Set when a Floor cap is configured and totalTokens is a number over it. */
   overTokenCap?: boolean;
   codeQuality?: CodeQualityReport;
@@ -397,10 +410,26 @@ const callbackAuthByJobId = new Map<string, string>();
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let jobsHydrated = false;
 const MAX_JOBS = 40;
-const MAX_SUMMARY_LINES = 10;
-const MAX_SUMMARY_CHARS = 1200;
+const DEFAULT_SUMMARY_LINES = 40;
+const DEFAULT_SUMMARY_CHARS = 8000;
 const KICKOFF_WAIT_MS = 15_000;
 const IDLE_POLL_MS = 200;
+/** Status waitMs ceiling — same 45 minute cap as homebase_cursor_job. */
+export const JOB_STATUS_WAIT_MAX_MS = 45 * 60_000;
+
+function envCap(name: string, fallback: number, min: number, max: number): number {
+  const raw = Number(process.env[name]);
+  if (!Number.isFinite(raw)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(raw)));
+}
+
+export function jobSummaryLineCap(): number {
+  return envCap("HOMEBASE_JOB_SUMMARY_MAX_LINES", DEFAULT_SUMMARY_LINES, 1, 200);
+}
+
+export function jobSummaryCharCap(): number {
+  return envCap("HOMEBASE_JOB_SUMMARY_MAX_CHARS", DEFAULT_SUMMARY_CHARS, 200, 32_000);
+}
 
 const TERMINAL_STATUSES: ReadonlySet<CursorJobStatus> = new Set([
   "done",
@@ -574,6 +603,26 @@ function hydrateJobsFromDisk(): void {
         namedBranch:
           typeof raw.namedBranch === "string" && raw.namedBranch.trim()
             ? raw.namedBranch.trim().slice(0, 200)
+            : undefined,
+        rootId:
+          typeof raw.rootId === "string" && raw.rootId.trim()
+            ? raw.rootId.trim().slice(0, 64)
+            : undefined,
+        parentId:
+          typeof raw.parentId === "string" && raw.parentId.trim()
+            ? raw.parentId.trim().slice(0, 64)
+            : undefined,
+        resumeCount:
+          raw.resumeCount != null && Number.isFinite(Number(raw.resumeCount))
+            ? Math.max(0, Math.floor(Number(raw.resumeCount)))
+            : undefined,
+        lastCommitSha:
+          typeof raw.lastCommitSha === "string" && /^[0-9a-f]{7,40}$/i.test(raw.lastCommitSha)
+            ? raw.lastCommitSha
+            : undefined,
+        lastPushedSha:
+          typeof raw.lastPushedSha === "string" && /^[0-9a-f]{7,40}$/i.test(raw.lastPushedSha)
+            ? raw.lastPushedSha
             : undefined,
         overTokenCap: raw.overTokenCap === true ? true : undefined,
         codeQuality: parseStoredCodeQuality(raw.codeQuality),
@@ -850,16 +899,111 @@ export function gitTip(cwd: string): CursorJobCommit | null {
   }
 }
 
-/** Hard cap so Grok never pays to re-read a novel. */
+function readBranchSha(cwd: string, branch: string): string | undefined {
+  const name = String(branch || "").trim();
+  if (!cwd || !name) return undefined;
+  try {
+    const r = runOperatorCmd("git", ["rev-parse", "--verify", `refs/heads/${name}`], {
+      cwd,
+      timeoutMs: 8_000,
+    });
+    const h = String(r.stdout || "").trim();
+    if (r.code === 0 && /^[0-9a-f]{7,40}$/i.test(h)) return h;
+  } catch {
+    /* ignore */
+  }
+  return undefined;
+}
+
+function readRemoteBranchSha(cwd: string, branch: string): string | undefined {
+  const name = String(branch || "").trim();
+  if (!cwd || !name) return undefined;
+  try {
+    const r = runOperatorCmd("git", ["rev-parse", "--verify", `refs/remotes/origin/${name}`], {
+      cwd,
+      timeoutMs: 8_000,
+    });
+    const h = String(r.stdout || "").trim();
+    if (r.code === 0 && /^[0-9a-f]{7,40}$/i.test(h)) return h;
+  } catch {
+    /* ignore */
+  }
+  return undefined;
+}
+
+/** Keep lastCommitSha / lastPushedSha current while a job is active. */
+export function refreshJobGitShas(job: CursorJob): void {
+  if (!job?.cwd) return;
+  const branch = String(job.namedBranch || job.branch || "").trim();
+  const tip = branch ? readBranchSha(job.cwd, branch) : gitTip(job.cwd)?.hash;
+  if (tip) {
+    if (job.allowGitWrites === true) job.lastCommitSha = tip;
+    else if (!job.lastCommitSha) job.lastCommitSha = job.startingSha || tip;
+  }
+  const pushed = branch ? readRemoteBranchSha(job.cwd, branch) : undefined;
+  if (pushed) job.lastPushedSha = pushed;
+}
+
+/** Record a successful same-SHA (or job) push so a later no-op push still matches. */
+export function noteCursorJobPush(projectId: string, branch: string, sha: string): void {
+  const pid = String(projectId || "").trim();
+  const name = String(branch || "").trim();
+  const hash = String(sha || "").trim();
+  if (!pid || !name || !/^[0-9a-f]{7,40}$/i.test(hash)) return;
+  for (const job of jobs.values()) {
+    if (job.projectId !== pid) continue;
+    if (job.status !== "queued" && job.status !== "running") continue;
+    const jobBranch = String(job.namedBranch || job.branch || "").trim();
+    if (jobBranch && jobBranch !== name) continue;
+    job.lastPushedSha = hash;
+    if (job.allowGitWrites === true) job.lastCommitSha = hash;
+    jobs.set(job.id, job);
+    persistJobsNow();
+  }
+}
+
+/**
+ * True when a push of `branch` would only publish a SHA the running job
+ * already has locally (start SHA, last commit, last push, or live tip when
+ * the job may write git). Other writes stay refused.
+ */
+export function cursorJobAllowsSameShaPush(
+  projectId: string,
+  cwd: string,
+  branch: string,
+): boolean {
+  const active = projectHasActiveCursorJob(projectId);
+  if (!active) return false;
+  const name = String(branch || "").trim();
+  if (!name) return false;
+  const jobBranch = String(active.namedBranch || active.branch || "").trim();
+  if (jobBranch && jobBranch !== name) return false;
+  const local = readBranchSha(cwd, name);
+  if (!local) return false;
+  const allowed = new Set(
+    [active.lastCommitSha, active.lastPushedSha, active.startingSha, active.commit?.hash]
+      .map((s) => String(s || "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (active.allowGitWrites === true) {
+    const live = readBranchSha(cwd, name);
+    if (live) allowed.add(live.toLowerCase());
+  }
+  return allowed.has(local.toLowerCase());
+}
+
+/** Hard cap so Grok never pays to re-read a novel. Default 8000 chars (was 1200). */
 export function capSummary(raw: string): string {
+  const maxLines = jobSummaryLineCap();
+  const maxChars = jobSummaryCharCap();
   const lines = String(raw || "")
     .trim()
     .split(/\r?\n/)
     .map((l) => l.trimEnd())
     .filter((l, i, arr) => l.length > 0 || (i > 0 && arr[i - 1]!.length > 0));
-  const sliced = lines.slice(0, MAX_SUMMARY_LINES).join("\n").trim();
-  if (sliced.length <= MAX_SUMMARY_CHARS) return sliced;
-  return `${sliced.slice(0, MAX_SUMMARY_CHARS - 1).trimEnd()}…`;
+  const sliced = lines.slice(0, maxLines).join("\n").trim();
+  if (sliced.length <= maxChars) return sliced;
+  return `${sliced.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
 function lastAssistantSummary(projectId: string, chatId: string): string {
@@ -913,8 +1057,8 @@ export function handoffPrompt(
       ? `Git writes are refused without an explicit non-protected branch. Do not commit. Do not push. Do not create or switch branches. Do not stash.`
       : `Do not commit. Do not push. Do not create or switch branches. Do not stash.`;
   const summary = opts.allowGitWrites
-    ? `Final reply, at most ${MAX_SUMMARY_LINES} lines: what changed, tests, commit, blocker.`
-    : `Final reply, at most ${MAX_SUMMARY_LINES} lines: what changed, tests, blocker.`;
+    ? `Final reply, at most ${jobSummaryLineCap()} lines: what changed, tests, commit, blocker.`
+    : `Final reply, at most ${jobSummaryLineCap()} lines: what changed, tests, blocker.`;
   if (opts.lean) return `${userPrompt.trim()}\n\n${git}\n${summary}`;
   return `${userPrompt.trim()}\n\n---\nHome Base job rules:\n1) ${git}\n2) ${summary}`;
 }
@@ -1186,6 +1330,10 @@ async function finishJob(
     /* best-effort */
   }
   job.commit = gitTip(job.cwd);
+  if (job.commit?.hash) {
+    job.lastCommitSha = job.commit.hash;
+  }
+  refreshJobGitShas(job);
   const rsLive = recursiveByJob.get(job.id);
   if (rsLive) job.recursive = toPublic(rsLive.report);
   jobs.set(job.id, job);
@@ -1369,6 +1517,7 @@ export function projectHasActiveCursorJob(projectId: string): CursorJob | null {
     if (j.status === "queued" || j.status === "running") {
       maybeFinishIfIdle(j);
       if (j.status === "queued" || j.status === "running") {
+        refreshJobGitShas(j);
         return publicJob(j);
       }
     }
@@ -1601,11 +1750,12 @@ export async function startCursorJob(opts: {
     source: opts.source || "mcp",
     callbackUrl,
     ...(wakeBotId ? { wakeBotId } : {}),
-    ...(startingSha ? { startingSha } : {}),
+    ...(startingSha ? { startingSha, lastCommitSha: startingSha } : {}),
     ...(gitStart ? { gitStart } : {}),
     ...(opts.allowGitWrites === true ? { allowGitWrites: true } : {}),
     ...(branchExplicit ? { namedBranch: branchExplicit } : {}),
   };
+  job.rootId = job.id;
   jobs.set(job.id, job);
   if (callbackUrl) {
     job.callbackAuthExpected = Boolean(callbackAuth);
@@ -1768,6 +1918,145 @@ export async function cancelCursorJob(opts: {
   return finishJob(job, "cancelled", "Cancelled by operator");
 }
 
+/**
+ * Resume an interrupted job after a Home Base restart.
+ *
+ * Choice: explicit MCP/API resume, not automatic restart-on-boot. Auto-resume
+ * is risky: the Cursor process is gone, a re-run can duplicate commits or
+ * pushes, and recursive state may be partial. Startup still marks running
+ * jobs `interrupted`; the caller decides whether to resume.
+ *
+ * Resume reuses the same job id (rootId stays the original id, parentId is
+ * the same id) so lineage and status handles do not fork. A second copy is
+ * refused while this job or another job on the project is queued/running.
+ */
+export async function resumeCursorJob(opts: {
+  jobId: string;
+  waitMs?: number;
+}): Promise<CursorJob> {
+  const jobId = String(opts.jobId || "").trim();
+  if (!jobId) throw new Error("jobId required");
+  hydrateJobsFromDisk();
+  const job = jobs.get(jobId);
+  if (!job) throw new Error(`job not found: ${jobId}`);
+  if (job.status === "queued" || job.status === "running") {
+    throw new Error(`job ${jobId} is already ${job.status} — refusing a second copy`);
+  }
+  if (job.status !== "interrupted") {
+    throw new Error(`job ${jobId} is ${job.status}; only interrupted jobs can be resumed`);
+  }
+  const active = projectHasActiveCursorJob(job.projectId);
+  if (active) {
+    throw new Error(
+      `Project already has an active Home Base job (${active.id}, status=${active.status}). ` +
+        `One job at a time — wait for it to finish before resuming.`,
+    );
+  }
+  if (!deps.configured()) {
+    throw new Error(
+      "Cursor API key not set on Home Base — human must add it in Settings",
+    );
+  }
+  const project = deps.getProject(job.projectId);
+  if (!project) throw new Error(`project not found: ${job.projectId}`);
+
+  job.rootId = job.rootId || job.id;
+  job.parentId = job.parentId || job.id;
+  job.resumeCount = (job.resumeCount || 0) + 1;
+  job.status = "queued";
+  job.finishedAt = undefined;
+  job.error = undefined;
+  job.summary = undefined;
+  job.webhookDelivered = undefined;
+  job.webhookError = undefined;
+  job.startedAt = Date.now();
+
+  const cwd = String(job.cwd || project.path || "").trim() || project.path;
+  const title = `Resume · ${job.prompt.slice(0, 28)}${job.prompt.length > 28 ? "…" : ""}`;
+  const tab = deps.createChat(job.projectId, { title, cwd, origin: "work" });
+  job.chatId = tab.id;
+  jobs.set(job.id, job);
+  persistJobsNow();
+
+  const source =
+    job.source === "web" || job.source === "system" || job.source === "dan"
+      ? job.source
+      : "mcp";
+  const mode = job.mode || "agent";
+  const branchExplicit = explicitJobBranch(job.namedBranch || "");
+
+  if (mode === "recursive") {
+    const settings = (recursiveSettingsOverride || loadRecursiveSettings)();
+    const recursiveOptions = resolveRecursiveOptions({
+      settings,
+      mcp: {},
+      projectId: job.projectId,
+    });
+    return launchRecursiveJob({
+      job,
+      options: recursiveOptions,
+      source,
+      sourceLabel: "",
+      waitMs: Math.min(45 * 60_000, Math.max(0, Number(opts.waitMs) || 0)),
+      workerMode: "agent",
+    });
+  }
+
+  const start = { started: false, error: null as unknown, settled: false };
+  detach(() => {
+    void deps
+      .runner(job.projectId, {
+        chatId: tab.id,
+        prompt: handoffPrompt(job.prompt, {
+          allowGitWrites: job.allowGitWrites === true,
+          branch: branchExplicit || undefined,
+        }),
+        model: job.model,
+        ...(job.modelParams?.length ? { modelParams: job.modelParams } : {}),
+        mode,
+        cwd,
+        queueIfBusy: true,
+        source,
+        jobId: job.id,
+        onStarted: () => {
+          start.started = true;
+        },
+      })
+      .then(
+        () => {
+          start.settled = true;
+        },
+        (e) => {
+          start.error = e;
+          start.settled = true;
+          if (job.status === "queued" || job.status === "running") {
+            const msg = e instanceof Error ? e.message : String(e);
+            void finishJob(job, isTimeoutRunError(msg) ? "timeout" : "error", msg);
+          }
+        },
+      );
+  });
+
+  const failed = await waitForKickoff(job, start);
+  if (failed) return failed;
+
+  job.status = "running";
+  jobs.set(job.id, job);
+  persistJobsNow();
+  if (job.callbackUrl) {
+    syncPendingFromJob(job, callbackAuthByJobId.get(job.id));
+  }
+
+  const waitMs = Math.min(45 * 60_000, Math.max(0, Number(opts.waitMs) || 0));
+  if (waitMs <= 0) {
+    detach(() => {
+      void watchUntilIdle(job);
+    });
+    return publicJob(job);
+  }
+  return watchUntilSettled(job, waitMs);
+}
+
 /** Cancel active job for a chat (used when the UI stops a job chat). */
 export async function cancelCursorJobByChat(
   projectId: string,
@@ -1865,10 +2154,37 @@ export function getCursorJob(
   const job = jobs.get(String(id || "").trim());
   if (!job) return null;
   maybeFinishIfIdle(job);
+  refreshJobGitShas(job);
   const pub = publicJob(job);
   const rs = recursiveByJob.get(job.id);
   if (opts.detail && rs) pub.recursive = toPublic(rs.report, { detail: true, actions: recursiveActionsFor(job, rs), offers: offersFor(job) });
   return applyCursorJobListFlags(pub, [...jobs.values()]);
+}
+
+/**
+ * Block up to waitMs until the job is terminal or its status changes.
+ * waitMs is capped at JOB_STATUS_WAIT_MAX_MS. waitMs <= 0 returns immediately.
+ */
+export async function waitCursorJob(
+  id: string,
+  opts: { detail?: boolean; waitMs?: number } = {},
+): Promise<CursorJob | null> {
+  const waitMs = Math.min(
+    JOB_STATUS_WAIT_MAX_MS,
+    Math.max(0, Math.floor(Number(opts.waitMs) || 0)),
+  );
+  const first = getCursorJob(id, { detail: opts.detail });
+  if (!first || waitMs <= 0) return first;
+  if (isTerminalStatus(first.status)) return first;
+  const startStatus = first.status;
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    await Bun.sleep(IDLE_POLL_MS);
+    const cur = getCursorJob(id, { detail: opts.detail });
+    if (!cur) return null;
+    if (isTerminalStatus(cur.status) || cur.status !== startStatus) return cur;
+  }
+  return getCursorJob(id, { detail: opts.detail });
 }
 
 export function listCursorJobs(limit = 20): CursorJob[] {
