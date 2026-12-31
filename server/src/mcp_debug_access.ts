@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { recordActivity } from "./activity_audit";
+import { desktopNotify } from "./desktop_notify";
 import { HttpError, authEpoch, jwtSecret } from "./auth";
 import { logError } from "./console_log";
 import { getMcpRequestContext } from "./mcp_context";
@@ -240,6 +241,18 @@ export function setMcpDebugAccess(input: {
       logError(`MCP debug access audit failed: ${err instanceof Error ? err.message : String(err)}`, "mcp-debug");
     }
   }
+  desktopNotify(
+    body.enabled ? "MCP debug access on" : "MCP debug access off",
+    body.enabled ? "Owner turned MCP debug access on." : "Owner turned MCP debug access off.",
+    {
+      urgency: "normal",
+      replaceKey: "mcp-debug-access",
+      dedupeKey: `mcp-debug-access:${body.enabled ? "on" : "off"}:${body.changedAt}`,
+      dedupeMs: 1_000,
+      expireMs: 5_000,
+      event: body.enabled ? "mcp.debug_access_on" : "mcp.debug_access_off",
+    },
+  );
   return mcpDebugAccessStatus();
 }
 

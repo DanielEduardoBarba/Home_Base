@@ -4,6 +4,8 @@
  * or the first interesting remote join.
  */
 import { spawn, spawnSync } from "node:child_process";
+import { isSecurityDesktopEvent } from "./desktop_notify_class";
+import { desktopNotificationsEnabled } from "./desktop_notify_settings";
 import { discoverX11Env } from "./view";
 import { detectSeatUser } from "./shell_env";
 
@@ -23,7 +25,24 @@ type NotifyOpts = {
   replaceKey?: string;
   /** Hint libnotify this is transient (easier to dismiss). Default true. */
   transient?: boolean;
+  /**
+   * Server-side event type. Security class is decided only by
+   * isSecurityDesktopEvent(event); caller flags are ignored.
+   */
+  event?: string;
 };
+
+export type DesktopNotifyCall = { title: string; body: string; event?: string };
+
+const stubCalls: DesktopNotifyCall[] = [];
+
+function stubbed(): boolean {
+  return process.env.HOMEBASE_DESKTOP_NOTIFY_STUB === "1";
+}
+
+export function desktopNotifyStubCalls(): DesktopNotifyCall[] {
+  return stubCalls.slice();
+}
 
 const lastByKey = new Map<string, number>();
 /** replaceKey → freedesktop notification id */
@@ -31,6 +50,13 @@ const openIds = new Map<string, number>();
 
 let globalLastAt = 0;
 const GLOBAL_MIN_GAP_MS = 4_000;
+
+export function _resetDesktopNotifyForTests(): void {
+  stubCalls.length = 0;
+  lastByKey.clear();
+  openIds.clear();
+  globalLastAt = 0;
+}
 
 type SeatRun = {
   wrap: (argv: string[]) => string[];
@@ -124,6 +150,8 @@ export function desktopNotify(
   body: string,
   opts?: NotifyOpts,
 ): void {
+  if (!desktopNotificationsEnabled() && !isSecurityDesktopEvent(opts?.event)) return;
+
   const urgency: Urgency = opts?.urgency || "low";
   const dedupeKey = opts?.dedupeKey || opts?.replaceKey || `${title}|${body}`;
   const dedupeMs = opts?.dedupeMs ?? 30_000;
@@ -134,7 +162,13 @@ export function desktopNotify(
 
   const last = lastByKey.get(dedupeKey) || 0;
   if (now - last < dedupeMs) return;
-  if (now - globalLastAt < GLOBAL_MIN_GAP_MS && urgency !== "critical") return;
+  if (
+    now - globalLastAt < GLOBAL_MIN_GAP_MS &&
+    urgency !== "critical" &&
+    !isSecurityDesktopEvent(opts?.event)
+  ) {
+    return;
+  }
 
   lastByKey.set(dedupeKey, now);
   globalLastAt = now;
@@ -142,6 +176,11 @@ export function desktopNotify(
     for (const [k, t] of lastByKey) {
       if (now - t > 10 * 60_000) lastByKey.delete(k);
     }
+  }
+
+  if (stubbed()) {
+    stubCalls.push({ title: String(title), body: String(body), event: opts?.event });
+    return;
   }
 
   const seat = seatRun();

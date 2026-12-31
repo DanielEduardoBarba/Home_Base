@@ -24,6 +24,8 @@ if (!process.env.HOMEBASE_PROJECTS) process.env.HOMEBASE_PROJECTS = join(dir, "p
 if (!process.env.HOMEBASE_BOT_WORKSPACES_ROOT) {
   process.env.HOMEBASE_BOT_WORKSPACES_ROOT = join(dir, "bot-workspaces");
 }
+// Never pop a real GNOME/libnotify bubble during bun test.
+process.env.HOMEBASE_DESKTOP_NOTIFY_STUB = "1";
 
 // H9-PATH: bot-run guards require `git` on PATH to be Home Base's trusted entry, as it is in the
 // real worker env. Mirror that here (the dir lives in the throwaway folder).

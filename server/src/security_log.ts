@@ -204,6 +204,15 @@ function alert(title: string, body: string, level: "warn" | "error", meta: Recor
   try {
     const { pushNotification } = require("./notifications") as typeof import("./notifications");
     pushNotification(title, body, { level, category: "security", meta });
+    const { desktopNotify } = require("./desktop_notify") as typeof import("./desktop_notify");
+    desktopNotify(title, body.slice(0, 160), {
+      urgency: level === "error" ? "critical" : "normal",
+      replaceKey: `security-log:${title}`,
+      dedupeKey: `security-log:${title}:${String(meta.ip || "")}`,
+      dedupeMs: 30_000,
+      expireMs: 8_000,
+      event: level === "error" ? "security.intrusion" : "security.breach",
+    });
   } catch {
     /* ignore */
   }

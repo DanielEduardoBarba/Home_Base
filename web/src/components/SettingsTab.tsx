@@ -43,6 +43,7 @@ import { UsageBillingPanel } from './UsageBillingPanel'
 import { RemoteAccessPanel } from './RemoteAccessPanel'
 import { WireGuardPanel } from './WireGuardPanel'
 import { McpServerPanel } from './McpServerPanel'
+import { DesktopNotificationsSettings } from './DesktopNotifications'
 import { McpDebugAccessSettings } from './McpDebugAccess'
 import { ActivityHistoryPanel } from './ActivityHistoryPanel'
 import { SecurityPanel } from './SecurityPanel'
@@ -1768,6 +1769,7 @@ export function SettingsTab({
           onBack={goHub}
         >
           <section className="hb-surface p-3.5 space-y-2.5">
+            <DesktopNotificationsSettings />
             <button
               type="button"
               role="switch"

@@ -119,6 +119,7 @@ export function softReset(): { ok: boolean; removed: number } {
     "security_monitor.json",
     "lockout.json",
     "mcp_lockout.json",
+    "security/desktop_notifications.json",
   ]) {
     const p = join(RUNTIME_DIR, name);
     if (existsSync(p)) {

@@ -327,6 +327,8 @@ Off by default. Only the owner can change it, in **Settings → MCP Server** in 
 
 Settings shows MCP debug access as a toggle; turning it on opens a confirm modal that asks for the Owner PIN when a PIN is set, otherwise the owner password, and turning it off needs no secret.
 
+Host desktop notifications (GNOME/libnotify) are off by default; the owner can turn them on in Settings → Notifications, and security alerts still show while they are off.
+
 - `homebase_factory_verifier_register`: register an MCP token as a Floor's QA tester or Auditor (`role` or `botId`; omit `tokenId` for the calling token).
 - `homebase_factory_spec_approve`: approve the spec gate on `spec1`. Call advance separately.
 - `homebase_expo_credentials_set`: save the Expo token and/or App Store Connect key (write-only).

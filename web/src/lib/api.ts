@@ -2347,6 +2347,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  desktopNotifications: () =>
+    request<{ enabled: boolean; changedAt: number | null; changedBy: string | null }>(
+      '/api/settings/desktop-notifications',
+    ),
+  setDesktopNotifications: (body: { enabled: boolean }) =>
+    request<{ enabled: boolean; changedAt: number | null; changedBy: string | null }>(
+      '/api/settings/desktop-notifications',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
   removeSelfDeployPrivilege: () =>
     request<{
       enabled: boolean

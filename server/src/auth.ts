@@ -505,6 +505,7 @@ export function recordFailure(
       dedupeKey: `auth-fail:${ip}`,
       dedupeMs: 20_000,
       expireMs: failCount >= FAIL_THRESHOLD ? 6_000 : 4_000,
+      event: failCount >= FAIL_THRESHOLD ? "auth.lockout" : reason === "invalid_pin" ? "auth.pin_failed" : "auth.password_failed",
     });
   }
   const retryAfter = Math.max(0, Math.floor(lockedUntil - now));
@@ -677,6 +678,7 @@ export function recordMcpFailure(
       dedupeKey: `mcp-auth-fail:${key}`,
       dedupeMs: 20_000,
       expireMs: failCount >= FAIL_THRESHOLD ? 6_000 : 4_000,
+      event: failCount >= FAIL_THRESHOLD ? "mcp.token_lockout" : "mcp.token_failed",
     });
   }
   const retryAfter = Math.max(0, Math.floor(lockedUntil - now));

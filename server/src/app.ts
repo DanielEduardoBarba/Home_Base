@@ -3,6 +3,7 @@ import { getBotHookPublicStatus } from "./bot_hooks";
 import { readCursorSdkVersion } from "./cursor_sdk_version";
 import { registerFactoryPhase3Routes } from "./factory/phase3_routes";
 import { registerFactoryRoutes } from "./factory/routes";
+import { registerDesktopNotifyRoutes } from "./desktop_notify_routes";
 import { registerMcpDebugAccessRoutes } from "./mcp_debug_access_routes";
 import { z } from "zod";
 import {
@@ -373,6 +374,7 @@ app.use("/api/*", async (c, next) => {
         dedupeKey: `mcp-web:${ip}`,
         dedupeMs: 60_000,
         expireMs: 5_000,
+        event: "mcp.token_misuse",
       },
     );
     throw new HttpError(403, {
@@ -395,6 +397,7 @@ app.use("/api/*", async (c, next) => {
 });
 
 registerMcpDebugAccessRoutes(app);
+registerDesktopNotifyRoutes(app);
 
 async function hasSession(c: import("hono").Context): Promise<boolean> {
   try {

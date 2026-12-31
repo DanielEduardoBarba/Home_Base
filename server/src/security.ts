@@ -6,6 +6,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "./config";
+import { desktopNotify } from "./desktop_notify";
 import { pushNotification } from "./notifications";
 import { askpassMatchesIntent, sudoVaultFingerprint } from "./sudo";
 import { lockoutStatus } from "./auth";
@@ -60,6 +61,20 @@ function notifyOnce(
     level,
     category: "security",
     meta: { key, at: now },
+  });
+  const event =
+    key.startsWith("vault-") ? "security.vault_tamper"
+    : key.startsWith("askpass-") ? "security.askpass"
+    : key.startsWith("probe:") ? "security.suspicious"
+    : key.startsWith("auth-fail:") ? "security.intrusion"
+    : "security.breach";
+  desktopNotify(title, body.slice(0, 160), {
+    urgency: level === "error" ? "critical" : "normal",
+    replaceKey: `security:${key.slice(0, 40)}`,
+    dedupeKey: `security:${key}`,
+    dedupeMs: 5 * 60_000,
+    expireMs: 8_000,
+    event,
   });
 }
 

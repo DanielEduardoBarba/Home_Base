@@ -7,6 +7,7 @@
 import type { Context, Hono } from "hono";
 import { isAppPinEnabled, verifyAppPin } from "./app_pin";
 import { HttpError, assertNotLocked, recordFailure, recordSuccess, verifyPassword } from "./auth";
+import { desktopNotify } from "./desktop_notify";
 import { assertSameOrigin, clientIp, clientUserAgent, readJson, requireAuth } from "./http";
 import {
   auditMcpDebugAccessFailure,
@@ -93,6 +94,18 @@ export function registerMcpDebugAccessRoutes(app: Hono): void {
       const fail = (code: string, message: string, reason: string) => {
         recordFailure(ctx.ip, reason, ctx);
         auditMcpDebugAccessFailure({ actorId: owner, error: message, peerIp: ctx.ip });
+        desktopNotify(
+          reason === "invalid_pin" ? "Failed Owner PIN" : "Failed owner password",
+          `${message} while turning MCP debug access on.`,
+          {
+            urgency: "normal",
+            replaceKey: `mcp-debug-confirm:${reason}`,
+            dedupeKey: `mcp-debug-confirm:${reason}:${Date.now()}`,
+            dedupeMs: 1_000,
+            expireMs: 5_000,
+            event: reason === "invalid_pin" ? "auth.pin_failed" : "auth.password_failed",
+          },
+        );
         throw new HttpError(403, { code, message });
       };
       if (pinRequired) {
