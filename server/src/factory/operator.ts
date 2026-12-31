@@ -786,8 +786,12 @@ export function floorRefWarnings(
   }
 
   const mentionsSpec = /spec/i.test(brief) || floor.stage === "spec1" || floor.stage === "spec2";
-  const hasSpecPath = [...paths].some((p) => /spec/i.test(p)) || /docs\/factory\/spec\.md/.test(brief);
-  if (mentionsSpec && !hasSpecPath) {
+  const specCandidates = new Set<string>(["docs/factory/spec.md"]);
+  for (const rel of paths) {
+    if (/spec/i.test(rel)) specCandidates.add(rel);
+  }
+  const specOnDisk = Boolean(repoPath) && [...specCandidates].some((rel) => existsSync(join(repoPath, rel)));
+  if (mentionsSpec && !specOnDisk) {
     warnings.push("spec file path is missing from the brief (expected docs/factory/spec.md)");
   }
   if (extra?.repo && projectId && extra.repo !== projectId && extra.repo !== project?.path) {

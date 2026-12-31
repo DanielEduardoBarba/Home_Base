@@ -84,6 +84,8 @@ describe("external operator MCP", () => {
     const repo = initRepo();
     const sha = repoSha(repo);
     registerProject(repo);
+    mkdirSync(join(repo, "docs", "factory"), { recursive: true });
+    writeFileSync(join(repo, "docs", "factory", "spec.md"), "# spec\n");
     const tools = buildMcpTools(features);
     const created = JSON.parse(
       String(
