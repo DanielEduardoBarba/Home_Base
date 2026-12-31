@@ -28,14 +28,15 @@
  *
  * 2. Scoped, read-only job evidence MCP tool + raised job summary cap:
  *    - MCP tool: `homebase_job_evidence_read` (feature: "projects"; read-only).
- *      Args: `{ projectId: string, path: string, maxBytes?: number }`
- *      Reads ONLY files inside `<project.path>/.homebase/evidence/`.
- *      Returns: `{ ok: true, projectId: string, path: string, content: string, bytes: number, truncated?: boolean }`.
- *      Refuses path traversal (`../`, absolute paths outside the evidence dir),
- *      symlinks escaping the evidence dir, and files outside `.homebase/evidence/`.
- *      Never modifies or creates files.
+ *      Args: `{ projectId: string, jobId: string, path?: string, offset?: number, limit?: number, maxBytes?: number, encoding?: "utf8" | "base64" }`
+ *      Reads ONLY files inside the project's evidence roots (`evidencePath`,
+ *      `.homebase/jobs/<jobId>/`, `docs/factory/`) for a job belonging to `projectId`.
+ *      Returns `{ ok: true, projectId, jobId, path, text, bytes, truncated, encoding, redacted: true }`.
+ *      Refuses path traversal (`../`, absolute paths), symlinks escaping the root,
+ *      files outside the evidence roots, and binary files unless `encoding: "base64"`.
+ *      Redacts secrets in output and never modifies or creates files.
  *    - `capSummary(raw: string): string` in `server/src/cursor_jobs.ts` preserves
- *      summaries of at least 3,000 characters intact (cap raised above 1,200).
+ *      summaries of at least 3,000 characters intact (cap raised from 1,200 to 8,000).
  *
  * 3. Jobs survive a Home Base restart (auto-resume OR single MCP resume call):
  *    - After simulated restart (`_forgetInMemoryJobsForTests()` +
@@ -45,8 +46,9 @@
  *      (b) resumable with one MCP call `homebase_cursor_job_resume({ jobId })`
  *          (feature: "projects") returning `{ ok: true, job }` where `job.status`
  *          is not `"interrupted"` and lineage links to the original job
- *          (`job.id === original.id || job.rootJobId === original.id ||
- *            job.parentJobId === original.id || job.resumedFromJobId === original.id`).
+ *          (`job.id === original.id || job.rootId === original.id || job.parentId === original.id ||
+ *            job.rootJobId === original.id || job.parentJobId === original.id || job.resumedFromJobId === original.id`),
+ *          and refuses a duplicate resume while already running.
  *
  * 4. Same-SHA git push allowed while a job is running on the project:
  *    - `runGitAction(project, { action: "push", branch }, { surface: "mcp" | "gui" })`:
@@ -387,39 +389,81 @@ describe("1.29.82 item 1: owner spec approval via in-app approval request", () =
 // 2. Scoped, read-only job evidence MCP tool + raised job summary cap
 // ============================================================================
 describe("1.29.82 item 2: job evidence read MCP tool and raised summary cap", () => {
-  test("homebase_job_evidence_read reads files under .homebase/evidence read-only and refuses traversal/outside paths", async () => {
-    const p = makeFloorProject("evread", { git: false });
+  test("homebase_job_evidence_read reads files under .homebase/jobs/<jobId>/ read-only, redacts secrets, refuses traversal/outside/binary", async () => {
+    const repo = initGitRepo("feature/ev-read");
+    const pid = "evread-demo";
+    registerProjectInConfig(pid, repo);
+    const h = makeCursorHarness(pid, repo);
     const caller = mint("ev-reader");
-    const evDir = join(p.dir, ".homebase", "evidence");
-    mkdirSync(evDir, { recursive: true });
-    const evFile = join(evDir, "qa-report.md");
-    const outsideFile = join(p.dir, "secret-outside.txt");
-    const escapeLink = join(evDir, "escape.txt");
-    writeFileSync(evFile, "# QA Evidence\nPASS 12/12\n");
-    writeFileSync(outsideFile, "TOP_SECRET_OUTSIDE\n");
-    symlinkSync(outsideFile, escapeLink);
-    const mtimeBefore = statSync(evFile).mtimeMs;
 
-    // Valid read inside .homebase/evidence
-    const okRes = await mcpCall(caller.token, "homebase_job_evidence_read", {
-      projectId: p.projectId,
-      path: "qa-report.md",
-    });
-    expect(okRes.isError, `expected homebase_job_evidence_read to exist and succeed, got: ${okRes.text}`).toBe(false);
-    const okBody = parseToolJson(okRes);
-    expect(okBody.ok).toBe(true);
-    expect(String(okBody.content || "")).toContain("PASS 12/12");
-    expect(statSync(evFile).mtimeMs).toBe(mtimeBefore);
-
-    // Path traversal, absolute path, and symlink escape must all be refused.
-    for (const badPath of ["../../secret-outside.txt", "../secret-outside.txt", outsideFile, "/etc/hosts", "escape.txt"]) {
-      const badRes = await mcpCall(caller.token, "homebase_job_evidence_read", {
-        projectId: p.projectId,
-        path: badPath,
+    try {
+      const job = await startCursorJob({
+        projectId: pid,
+        prompt: "Collect QA evidence",
+        cwd: repo,
+        waitMs: 0,
+        source: "mcp",
       });
-      const badBody = parseToolJson(badRes);
-      expect(badRes.isError || badBody.ok === false, `expected refusal for path: ${badPath}`).toBe(true);
-      expect(badRes.text).not.toContain("TOP_SECRET_OUTSIDE");
+      h.release(job.chatId);
+
+      const evDir = join(repo, ".homebase", "jobs", job.id);
+      mkdirSync(evDir, { recursive: true });
+      const evFile = join(evDir, "qa-report.md");
+      const binFile = join(evDir, "shot.bin");
+      const outsideFile = join(repo, "secret-outside.txt");
+      const escapeLink = join(evDir, "escape.txt");
+      const fakeSecret = "ghp_1234567890abcdefghijklmnopqrstuv1234";
+      writeFileSync(evFile, `# QA Evidence\nPASS 12/12\ntoken=${fakeSecret}\n`);
+      writeFileSync(binFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]));
+      writeFileSync(outsideFile, "TOP_SECRET_OUTSIDE\n");
+      symlinkSync(outsideFile, escapeLink);
+      const mtimeBefore = statSync(evFile).mtimeMs;
+
+      // Valid read inside .homebase/jobs/<jobId>/
+      const okRes = await mcpCall(caller.token, "homebase_job_evidence_read", {
+        projectId: pid,
+        jobId: job.id,
+        path: "qa-report.md",
+      });
+      expect(okRes.isError, `expected homebase_job_evidence_read to exist and succeed, got: ${okRes.text}`).toBe(false);
+      const okBody = parseToolJson(okRes);
+      expect(okBody.ok).toBe(true);
+      const readText = String(okBody.text ?? okBody.content ?? "");
+      expect(readText).toContain("PASS 12/12");
+      expect(readText).not.toContain(fakeSecret);
+      expect(statSync(evFile).mtimeMs).toBe(mtimeBefore);
+
+      // Binary file refused unless encoding=base64
+      const binRefused = await mcpCall(caller.token, "homebase_job_evidence_read", {
+        projectId: pid,
+        jobId: job.id,
+        path: "shot.bin",
+      });
+      const binRefusedBody = parseToolJson(binRefused);
+      expect(binRefused.isError || binRefusedBody.ok === false, "binary file without base64 must be refused").toBe(true);
+
+      const binOk = await mcpCall(caller.token, "homebase_job_evidence_read", {
+        projectId: pid,
+        jobId: job.id,
+        path: "shot.bin",
+        encoding: "base64",
+      });
+      expect(binOk.isError).toBe(false);
+      expect(parseToolJson(binOk).ok).toBe(true);
+
+      // Path traversal, absolute path, and symlink escape must all be refused.
+      for (const badPath of ["../../../secret-outside.txt", "../secret-outside.txt", outsideFile, "/etc/hosts", "escape.txt"]) {
+        const badRes = await mcpCall(caller.token, "homebase_job_evidence_read", {
+          projectId: pid,
+          jobId: job.id,
+          path: badPath,
+        });
+        const badBody = parseToolJson(badRes);
+        expect(badRes.isError || badBody.ok === false, `expected refusal for path: ${badPath}`).toBe(true);
+        expect(badRes.text).not.toContain("TOP_SECRET_OUTSIDE");
+      }
+    } finally {
+      h.releaseAll();
     }
   }, HEAVY_MS);
 
@@ -480,10 +524,18 @@ describe("1.29.82 item 3: jobs survive Home Base restart with lineage preserved"
         expect(resumed!.status).not.toBe("interrupted");
         const linked =
           resumed!.id === original.id ||
+          resumed!.rootId === original.id ||
+          resumed!.parentId === original.id ||
           resumed!.rootJobId === original.id ||
           resumed!.parentJobId === original.id ||
           resumed!.resumedFromJobId === original.id;
         expect(linked).toBe(true);
+        // Duplicate resume while already running must be refused.
+        const dupRes = await mcpCall(caller.token, "homebase_cursor_job_resume", {
+          jobId: original.id,
+        });
+        const dupBody = parseToolJson(dupRes);
+        expect(dupRes.isError || dupBody.ok === false, "duplicate resume while running must be refused").toBe(true);
       }
     } finally {
       h.releaseAll();
