@@ -24,6 +24,9 @@ async function registerVerifier(args: Record<string, unknown>) {
     const { addFactoryBot, getFloorAuditor, listFloorTeam } = await import("./factory/bots");
     const op = await import("./factory/operator");
     const { listMcpTokens } = await import("./mcp_server");
+    if (str(args.tokenId) && op.normalizePrincipalId(tokenId) !== op.normalizePrincipalId(principalId)) {
+      throw new HttpError(403, "MCP debug access may only register the calling token");
+    }
     const actor = { type: "system" as const, id: principalId, label: "mcp-debug" };
     op.assertVerifierRegistrar(actor);
     const floor = getFloor(floorId);
@@ -135,9 +138,9 @@ export const MCP_DEBUG_TOOLS: Record<string, { feature: McpFeatureId; def: Homeb
   homebase_factory_verifier_register: {
     feature: "factory",
     def: tool(
-      "Register an MCP token as a Floor's QA tester or Auditor. Omit tokenId to register the calling token. " +
-        "Pass botId or role. The operator token is refused, and a producer still cannot verify its own claim.",
-      { floorId: S(), tokenId: S("MCP token id; defaults to the caller"), botId: S(), role: S("qa_tester | auditor") },
+      "Register the calling MCP token as a Floor's QA tester or Auditor. Omit tokenId, or pass the caller's own id. " +
+        "A different tokenId is refused. Pass botId or role. The operator token is refused, and a token that produced items or submitted evidence on the Floor is refused.",
+      { floorId: S(), tokenId: S("MCP token id; must be the caller when set"), botId: S(), role: S("qa_tester | auditor") },
       ["floorId"],
       registerVerifier,
     ),

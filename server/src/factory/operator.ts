@@ -289,9 +289,22 @@ function isFloorOperator(floorId: string, tokenId: string): boolean {
   const same = (id: string | undefined) => normalizePrincipalId(String(id || "")) === key;
   return (
     store.operators.some((o) => o.floorId === floorId && same(o.tokenId)) ||
+    tokenWorkedOnFloor(floorId, tokenId)
+  );
+}
+
+/** True when this token produced items or submitted evidence on the Floor. Reads the stores. */
+function tokenWorkedOnFloor(floorId: string, tokenId: string): boolean {
+  const key = normalizePrincipalId(tokenId);
+  if (!key) return false;
+  const store = readStore();
+  const same = (id: string | undefined) => normalizePrincipalId(String(id || "")) === key;
+  return (
     store.stageEvidence.some((row) => row.floorId === floorId && same(row.submittedBy?.id)) ||
     store.itemEvidence.some((row) => row.floorId === floorId && same(row.submittedBy?.id)) ||
-    getProgress(floorId).items.some((item) => same(item.producerTokenId))
+    getProgress(floorId).items.some(
+      (item) => same(item.producerTokenId) || same(item.producerBotId),
+    )
   );
 }
 
@@ -307,7 +320,14 @@ export function assertVerifierCandidate(floorId: string, tokenId: string): void 
   if (!tokenKey || tokenKey === "mcp" || tokenKey === "operator") {
     throw new HttpError(400, "verifier token must be a distinct QA or auditor principal");
   }
-  if (isFloorOperator(floorId, tokenId)) {
+  if (tokenWorkedOnFloor(floorId, tokenId)) {
+    throw new HttpError(
+      403,
+      "a token that produced items or submitted evidence on this Floor cannot be registered as QA or auditor",
+    );
+  }
+  const store = readStore();
+  if (store.operators.some((o) => o.floorId === floorId && normalizePrincipalId(o.tokenId) === tokenKey)) {
     throw new HttpError(403, "the operator token cannot be registered as QA or auditor");
   }
 }

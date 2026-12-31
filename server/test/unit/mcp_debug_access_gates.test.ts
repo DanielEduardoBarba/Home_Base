@@ -122,9 +122,9 @@ describe("MCP debug access on", () => {
     const self = await ok(who, REG, { floorId, role: "qa_tester" });
     expect(self.verifier).toMatchObject({ tokenId: who.id, role: "qa_tester", registeredBy: { type: "system", id: who.id } });
     await expectAudit(who.id, "factory.verifier.register", `${floorId} verifier ${who.id}`);
-    const second = await ok(who, REG, { floorId, tokenId: other.id, role: "auditor" });
+    const second = await ok(other, REG, { floorId, role: "auditor" });
     expect(second.verifier).toMatchObject({ tokenId: other.id, role: "auditor" });
-    await expectAudit(who.id, "factory.verifier.register", `verifier ${other.id}`);
+    await expectAudit(other.id, "factory.verifier.register", `verifier ${other.id}`);
 
     const producer = mint("producer");
     await registerItem(producer, floorId, "A1");
