@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, type McpDebugAccessAuditEntry, type McpDebugAccessStatus } from '../lib/api'
+import { AccessibleDialog } from './AccessibleDialog'
 
 const CHANGED = 'hb-mcp-debug-access-changed'
 const POLL_MS = 30_000
@@ -80,9 +81,12 @@ function describe(a: McpDebugAccessAuditEntry): string {
 
 export function McpDebugAccessSettings() {
   const [status, setStatus] = useState<McpDebugAccessStatus | null>(null)
-  const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [modalOpen, setModalOpen] = useState(false)
+  const [secret, setSecret] = useState('')
+  const [modalError, setModalError] = useState('')
+  const secretRef = useRef<HTMLInputElement | null>(null)
 
   const apply = (s: McpDebugAccessStatus) => {
     setStatus(s)
@@ -96,53 +100,85 @@ export function McpDebugAccessSettings() {
   }, [])
 
   const on = status?.enabled === true
-  const flip = () => {
+  const pinRequired = status?.pinRequired === true
+  const secretLabel = pinRequired ? 'Owner PIN' : 'Owner password'
+
+  const closeModal = () => {
+    setModalOpen(false)
+    setSecret('')
+    setModalError('')
+  }
+
+  const disable = () => {
     setBusy(true)
     setError('')
     api
-      .setMcpDebugAccess(on ? { enabled: false } : { enabled: true, ownerPassword: password })
+      .setMcpDebugAccess({ enabled: false })
       .then(apply)
       .catch(fail)
-      .finally(() => {
-        setPassword('')
-        setBusy(false)
-      })
+      .finally(() => setBusy(false))
   }
+
+  const confirmEnable = () => {
+    setBusy(true)
+    setModalError('')
+    const body = pinRequired
+      ? { enabled: true as const, ownerPin: secret }
+      : { enabled: true as const, ownerPassword: secret }
+    api
+      .setMcpDebugAccess(body)
+      .then((s) => {
+        apply(s)
+        closeModal()
+      })
+      .catch((e: unknown) => {
+        setModalError(e instanceof Error ? e.message : String(e))
+        setSecret('')
+        secretRef.current?.focus()
+      })
+      .finally(() => setBusy(false))
+  }
+
+  const onToggle = () => {
+    if (!status || busy) return
+    if (on) {
+      disable()
+      return
+    }
+    setError('')
+    setSecret('')
+    setModalError('')
+    setModalOpen(true)
+  }
+
   const audit = status?.audit || []
 
   return (
     <section className="hb-surface p-3.5 space-y-3 mb-4" aria-label="MCP debug access">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">MCP debug access</h2>
-        <span className={`text-xs font-mono ${on ? 'text-danger' : 'text-mute'}`}>
-          {status ? (on ? 'ON' : 'Off') : '…'}
-        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-label="MCP debug access"
+          disabled={busy || !status}
+          onClick={onToggle}
+          className="flex items-center gap-2"
+        >
+          <span className={`text-xs font-mono ${on ? 'text-danger' : 'text-mute'}`}>
+            {status ? (on ? 'ON' : 'Off') : '…'}
+          </span>
+          <span className={`hb-switch shrink-0 ${on ? 'hb-switch--on' : ''}`} aria-hidden>
+            <span className="hb-switch-knob" />
+          </span>
+        </button>
       </div>
       <p className="text-xs text-mute leading-relaxed">
         While on, any MCP token can register Factory Floor QA testers and Auditors, approve Floor specs, save
         Expo and App Store Connect credentials, and allow MCP submit to Apple per project. Every action is
         audited. A producer still cannot verify its own work. Turn it off when you are done.
       </p>
-      {status && !on && (
-        <label className="block space-y-1.5">
-          <span className="text-xs text-mute">Home Base password</span>
-          <input
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-lg bg-panel-2 border border-line px-3 py-2.5 text-sm !min-h-11 outline-none focus:border-accent"
-          />
-        </label>
-      )}
-      <button
-        type="button"
-        className={`hb-btn text-sm !min-h-11 w-full ${on ? 'hb-btn-primary' : 'hb-btn-ghost'}`}
-        disabled={busy || !status || (!on && !password)}
-        onClick={flip}
-      >
-        {on ? 'Turn MCP debug access off' : 'Turn MCP debug access on'}
-      </button>
       {error && (
         <p className="text-xs text-danger" role="alert">
           {error}
@@ -160,6 +196,49 @@ export function McpDebugAccessSettings() {
           </ul>
         </details>
       )}
+      <AccessibleDialog
+        open={modalOpen}
+        onClose={closeModal}
+        title="Turn on MCP debug access"
+        initialFocus="first"
+      >
+        <p className="text-xs text-mute leading-relaxed">
+          {pinRequired
+            ? 'Enter the Owner PIN to turn MCP debug access on.'
+            : 'Enter the owner password to turn MCP debug access on.'}
+        </p>
+        <label className="block space-y-1.5">
+          <span className="text-xs text-mute">{secretLabel}</span>
+          <input
+            ref={secretRef}
+            type="password"
+            inputMode={pinRequired ? 'numeric' : undefined}
+            autoComplete={pinRequired ? 'off' : 'current-password'}
+            aria-label={secretLabel}
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+            className="w-full rounded-lg bg-panel-2 border border-line px-3 py-2.5 text-sm !min-h-11 outline-none focus:border-accent"
+          />
+        </label>
+        {modalError && (
+          <p className="text-xs text-danger" role="alert">
+            {modalError}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2 justify-end">
+          <button type="button" className="hb-btn hb-btn-ghost text-sm !min-h-11" onClick={closeModal} disabled={busy}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="hb-btn hb-btn-primary text-sm !min-h-11"
+            onClick={confirmEnable}
+            disabled={busy || !secret}
+          >
+            Turn on
+          </button>
+        </div>
+      </AccessibleDialog>
     </section>
   )
 }

@@ -55,6 +55,7 @@ export type McpDebugAccessStatus = {
   enabled: boolean
   changedAt: number | null
   changedBy: string | null
+  pinRequired?: boolean
   audit?: McpDebugAccessAuditEntry[]
 }
 
@@ -2341,7 +2342,7 @@ export const api = {
     }),
   mcpDebugAccess: (withAudit = false) =>
     request<McpDebugAccessStatus>(`/api/settings/mcp-debug-access${withAudit ? '?audit=1' : ''}`),
-  setMcpDebugAccess: (body: { enabled: boolean; ownerPassword?: string }) =>
+  setMcpDebugAccess: (body: { enabled: boolean; ownerPassword?: string; ownerPin?: string }) =>
     request<McpDebugAccessStatus>('/api/settings/mcp-debug-access', {
       method: 'POST',
       body: JSON.stringify(body),

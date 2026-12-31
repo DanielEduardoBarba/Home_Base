@@ -172,6 +172,31 @@ export function mcpDebugAccessStatus() {
   };
 }
 
+/** Failed enable attempts from Settings. Does not change the stored switch. */
+export function auditMcpDebugAccessFailure(input: {
+  actorId: string;
+  error: string;
+  peerIp?: string;
+}): void {
+  const from = mcpDebugAccessEnabled();
+  try {
+    appendAudit({
+      kind: "toggle",
+      actorId: input.actorId,
+      actorLabel: "owner",
+      action: "mcp_debug_access.set",
+      target: "mcpDebugAccess",
+      result: "error",
+      error: input.error,
+      from,
+      to: true,
+      peerIp: input.peerIp,
+    });
+  } catch (err) {
+    logError(`MCP debug access audit failed: ${err instanceof Error ? err.message : String(err)}`, "mcp-debug");
+  }
+}
+
 /** Owner settings route only. */
 export function setMcpDebugAccess(input: {
   enabled: boolean;

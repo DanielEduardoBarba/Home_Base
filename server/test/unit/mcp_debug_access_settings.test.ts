@@ -4,14 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { listActivity } from "../../src/activity_audit";
+import { setAppPin } from "../../src/app_pin";
 import * as auth from "../../src/auth";
-import { LOCKOUT_PATH, deleteProject, upsertProjectFromInput } from "../../src/config";
+import { LOCKOUT_PATH, RUNTIME_DIR, deleteProject, upsertProjectFromInput } from "../../src/config";
 import { assertFsWriteSafe } from "../../src/files";
 import { listAccessWidgets, upsertAccessWidget } from "../../src/home_access";
 import { MCP_FEATURE_DEFAULTS, buildHomebaseTools, buildMcpTools, listHomebaseToolNames } from "../../src/homebase_tools";
 import { ensureAdminSecret } from "../../src/internal_secrets";
 import { mcpRequestContext } from "../../src/mcp_context";
 import { mintMcpToken, revokeMcpToken } from "../../src/mcp_server";
+import { listMcpDebugAudit, mcpDebugAccessEnabled } from "../../src/mcp_debug_access";
 import { decideSelfDeployHook } from "../../src/self_deploy";
 import {
   OWNER, ROUTE, STATE_DIR, STATE_FILE,
@@ -36,6 +38,7 @@ afterAll(() => {
 beforeEach(() => {
   clearToggle();
   rmSync(LOCKOUT_PATH, { force: true });
+  rmSync(join(RUNTIME_DIR, "app_pin.json"), { force: true });
 });
 
 describe("MCP debug access settings route", () => {
@@ -127,6 +130,63 @@ describe("MCP debug access settings route", () => {
     }
     expect((await call("/api/mcp-server", "POST", owner, { enabled: true })).status).toBe(200);
     expect((await readToggle()).enabled).toBe(false);
+  });
+
+  test("PIN set: correct Owner PIN enables and is audited", async () => {
+    setAppPin("2468");
+    expect((await readToggle()).pinRequired).toBe(true);
+    const headers = ownerHeaders(await ownerToken());
+    const on = await call(ROUTE, "POST", headers, { enabled: true, ownerPin: "2468" });
+    expect(on.status).toBe(200);
+    const state = await readToggle();
+    expect(state.enabled).toBe(true);
+    expect(state.audit!.some((a) => a.result === "ok" && a.from === false && a.to === true)).toBe(true);
+  });
+
+  test("PIN set: wrong PIN or a correct password is refused, stays off, and is audited", async () => {
+    setAppPin("2468");
+    const headers = ownerHeaders(await ownerToken());
+    for (const body of [
+      { enabled: true, ownerPin: "0000" },
+      { enabled: true, ownerPassword: OWNER },
+      { enabled: true, ownerPassword: OWNER, ownerPin: "0000" },
+    ]) {
+      const res = await call(ROUTE, "POST", headers, body);
+      expect(res.status).toBe(403);
+      expect(mcpDebugAccessEnabled()).toBe(false);
+    }
+    expect(listMcpDebugAudit(50).filter((a) => a.result === "error").length).toBeGreaterThanOrEqual(3);
+  });
+
+  test("no PIN: password enables; PIN or missing secret is refused", async () => {
+    expect((await readToggle()).pinRequired).toBe(false);
+    const headers = ownerHeaders(await ownerToken());
+    expect((await call(ROUTE, "POST", headers, { enabled: true })).status).toBe(403);
+    expect((await call(ROUTE, "POST", headers, { enabled: true, ownerPin: "2468" })).status).toBe(403);
+    expect((await readToggle()).enabled).toBe(false);
+    expect((await call(ROUTE, "POST", headers, { enabled: true, ownerPassword: OWNER })).status).toBe(200);
+    expect((await readToggle()).enabled).toBe(true);
+  });
+
+  test("disable needs owner session, CSRF, and Origin, and no secret", async () => {
+    expect((await setToggle(true)).status).toBe(200);
+    const owner = await ownerToken();
+    const mcpHeaders = { authorization: `Bearer ${mcp.token}`, origin: "http://127.0.0.1" };
+    expect([401, 403]).toContain((await call(ROUTE, "POST", mcpHeaders, { enabled: false })).status);
+    expect((await readToggle()).enabled).toBe(true);
+
+    const noCsrf = ownerHeaders(owner);
+    delete noCsrf["X-CSRF-Token"];
+    for (const k of Object.keys(noCsrf)) if (/csrf/i.test(k)) delete noCsrf[k];
+    expect((await call(ROUTE, "POST", noCsrf, { enabled: false })).status).toBe(403);
+    expect((await call(ROUTE, "POST", { ...ownerHeaders(owner), origin: "http://evil.example" }, { enabled: false })).status).toBe(403);
+    expect((await readToggle()).enabled).toBe(true);
+
+    const off = await call(ROUTE, "POST", ownerHeaders(owner), { enabled: false });
+    expect(off.status).toBe(200);
+    const after = await readToggle();
+    expect(after.enabled).toBe(false);
+    expect(after.audit!.some((a) => a.from === true && a.to === false && a.result === "ok")).toBe(true);
   });
 });
 
