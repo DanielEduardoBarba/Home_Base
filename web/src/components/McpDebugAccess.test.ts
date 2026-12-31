@@ -125,6 +125,8 @@ describe('MCP debug access UI', () => {
     expect(pin.value).toBe('')
     expect(view.queryByText(BANNER)).toBeNull()
     expect(view.getByRole('switch', { name: 'MCP debug access' }).getAttribute('aria-checked')).toBe('false')
+    expect(view.queryByLabelText('Owner password')).toBeNull()
+    expect(view.getByLabelText('Owner PIN')).toBeTruthy()
     cleanup()
 
     pinRequired = false

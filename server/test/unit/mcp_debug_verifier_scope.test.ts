@@ -54,7 +54,7 @@ function auditError(actorId: string, reason: RegExp) {
 describe("MCP debug access on — verifier registration scope", () => {
   test("registering another token's id is refused even when that token is QA-capable", async () => {
     await turnOn();
-    const { floorId } = humanFloor({ git: false });
+    const { floorId } = humanFloor({ git: false, qaAttested: false });
     const who = mint("caller");
     const other = mint("qa-capable");
     const qaSeat = await addFactoryBot(getFloor(floorId)!, "qa_tester", { name: "QA" });
@@ -68,7 +68,7 @@ describe("MCP debug access on — verifier registration scope", () => {
 
   test("self-registration with no tokenId succeeds for a clean token", async () => {
     await turnOn();
-    const { floorId } = humanFloor({ git: false });
+    const { floorId } = humanFloor({ git: false, qaAttested: false });
     const who = mint("clean");
     const out = await ok(who, REG, { floorId, role: "qa_tester" });
     expect(out.verifier).toMatchObject({ tokenId: who.id, role: "qa_tester" });
@@ -80,8 +80,8 @@ describe("MCP debug access on — verifier registration scope", () => {
 
   test("a token that produced or evidenced items is refused on that floor and accepted on another", async () => {
     await turnOn();
-    const floorA = humanFloor();
-    const floorB = humanFloor({ git: false });
+    const floorA = humanFloor({ qaAttested: false });
+    const floorB = humanFloor({ git: false, qaAttested: false });
     const producer = mint("producer");
     const submitter = mint("submitter");
     const stager = mint("stager");
@@ -105,7 +105,7 @@ describe("MCP debug access on — verifier registration scope", () => {
   test("the operator token is still refused", async () => {
     await turnOn();
     const operator = mint("driver");
-    const { floorId } = await operatorFloor(operator);
+    const { floorId } = await operatorFloor(operator, { qaAttested: false });
     const before = verifierIds();
     await refused(operator, REG, { floorId, role: "qa_tester" }, OPERATOR);
     auditError(operator.id, OPERATOR);
@@ -117,7 +117,7 @@ describe("MCP debug access on — verifier registration scope", () => {
 
   test("every refusal leaves an audit entry and the registry is unchanged", async () => {
     await turnOn();
-    const { floorId } = humanFloor({ git: false });
+    const { floorId } = humanFloor({ git: false, qaAttested: false });
     const caller = mint("scope");
     const other = mint("other-qa");
     const producer = mint("prod");
@@ -130,7 +130,7 @@ describe("MCP debug access on — verifier registration scope", () => {
     auditError(producer.id, WORKED);
 
     const operator = mint("op");
-    const driven = await operatorFloor(operator);
+    const driven = await operatorFloor(operator, { qaAttested: false });
     await refused(operator, REG, { floorId: driven.floorId, role: "auditor" }, OPERATOR);
     auditError(operator.id, OPERATOR);
 
@@ -140,7 +140,7 @@ describe("MCP debug access on — verifier registration scope", () => {
 
 describe("MCP debug access off — verifier registration", () => {
   test("everything is refused as before", async () => {
-    const { floorId } = humanFloor({ git: false });
+    const { floorId } = humanFloor({ git: false, qaAttested: false });
     const who = mint("off");
     const other = mint("off-other");
     await refused(who, REG, { floorId, role: "qa_tester" }, OFF);

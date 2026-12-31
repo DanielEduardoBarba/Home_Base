@@ -158,6 +158,22 @@ describe("MCP debug access settings route", () => {
     expect(listMcpDebugAudit(50).filter((a) => a.result === "error").length).toBeGreaterThanOrEqual(3);
   });
 
+  test("crafted enabled:true with no or wrong-type secret is refused and stays off", async () => {
+    const headers = ownerHeaders(await ownerToken());
+    for (const body of [
+      { enabled: true },
+      { enabled: true, ownerPassword: 12345 },
+      { enabled: true, ownerPassword: true },
+      { enabled: true, ownerPassword: { value: OWNER } },
+      { enabled: true, ownerPin: 2468 },
+      { enabled: true, ownerPin: ["2468"] },
+    ]) {
+      rmSync(LOCKOUT_PATH, { force: true });
+      expect((await call(ROUTE, "POST", headers, body)).status).toBe(403);
+      expect(mcpDebugAccessEnabled()).toBe(false);
+    }
+  });
+
   test("no PIN: password enables; PIN or missing secret is refused", async () => {
     expect((await readToggle()).pinRequired).toBe(false);
     const headers = ownerHeaders(await ownerToken());

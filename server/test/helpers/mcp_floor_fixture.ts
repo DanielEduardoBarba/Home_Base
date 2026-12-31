@@ -80,20 +80,25 @@ export function project(prefix = "dbg", opts?: { git?: boolean }) {
   return { projectId, sha, dir };
 }
 
-export function humanFloor(opts?: { git?: boolean }) {
+export function humanFloor(opts?: { git?: boolean; qaAttested?: boolean }) {
   const p = project("dbg", opts);
   const floor = createFactoryFloor({ projectId: p.projectId, title: `F ${p.projectId}`, brief: "b", actor: dan, executionMode: "external" });
-  applySettingsPatch(floor.id, { qaAttestedVerify: true }, { actor: dan });
+  // Evidence submit does not need QA-attested; skip the extra store write unless a test attests.
+  if (opts?.qaAttested !== false) {
+    applySettingsPatch(floor.id, { qaAttestedVerify: true }, { actor: dan });
+  }
   return { ...p, floorId: floor.id };
 }
 
-export async function operatorFloor(operator: Token) {
-  const p = project();
+export async function operatorFloor(operator: Token, opts?: { git?: boolean; qaAttested?: boolean }) {
+  const p = project("dbg", opts);
   const created = await ok(operator, "homebase_factory_floor_create", {
     projectId: p.projectId, title: `O ${p.projectId}`, brief: "b", executionMode: "external",
   });
   const floorId = String(created.floor.id);
-  applySettingsPatch(floorId, { qaAttestedVerify: true }, { actor: dan });
+  if (opts?.qaAttested !== false) {
+    applySettingsPatch(floorId, { qaAttestedVerify: true }, { actor: dan });
+  }
   return { ...p, floorId };
 }
 

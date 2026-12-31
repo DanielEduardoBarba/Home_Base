@@ -6,7 +6,10 @@ import { RUNTIME_DIR } from "../../src/config";
 import { mcpDebugAccessDir } from "../../src/mcp_debug_guard";
 import { hardReset } from "../../src/system_reset";
 
-const isolated = () => RUNTIME_DIR.includes("hb-test-");
+const isolated = () =>
+  RUNTIME_DIR.includes("hb-test-") ||
+  RUNTIME_DIR.includes("homebase-sdk-") ||
+  (RUNTIME_DIR.startsWith("/tmp/") && !RUNTIME_DIR.includes("MCP_WORKSPACES") && !RUNTIME_DIR.includes("APP_PROJECTS"));
 
 function restoreDir(dir: string) {
   try {
