@@ -27,6 +27,8 @@ Dan gates, item verification by default, usage override, deploy, and App Store s
 
 Off by default. Only the owner can change it, in **Settings → MCP Server** in the web GUI (turning it on needs the owner password). No MCP tool can read or change it. While it is on, the GUI shows an "MCP debug access ON" banner and these tools are available:
 
+Settings shows MCP debug access as a toggle; turning it on opens a confirm modal that asks for the Owner PIN when a PIN is set, otherwise the owner password, and turning it off needs no secret.
+
 - `homebase_factory_verifier_register`: register an MCP token as a Floor's QA tester or Auditor (`role` or `botId`; omit `tokenId` for the calling token). Debug registration is self-only, and producers are refused.
 - `homebase_factory_spec_approve`: approve the spec gate on `spec1`. Call advance separately.
 - `homebase_expo_credentials_set`: save the Expo token and/or App Store Connect key (write-only).
