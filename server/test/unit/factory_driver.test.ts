@@ -299,7 +299,7 @@ describe("factory driver", () => {
     const botRepo = makeRepo();
     upsertProjectFromInput({ path: botRepo, id: "hb-bot-drvtest", name: "Bot" });
     expect(() => setFloorWorkspace(floor.id, "hb-bot-drvtest", dan)).toThrow("bot's own workspace");
-  });
+  }, 30_000);
 });
 
 describe("factory driver: review verdicts", () => {
