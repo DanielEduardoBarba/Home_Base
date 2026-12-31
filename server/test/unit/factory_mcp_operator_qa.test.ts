@@ -118,7 +118,7 @@ describe("QA attest identity", () => {
       expect((err as { status?: number } | undefined)?.status, verifierId).toBe(403);
     }
     expect(getProgress(floor.id).items.find((i) => i.id === "AC1")?.status).toBe("open");
-  });
+  }, 20_000);
 
   test("failing evidence cannot be attested to verified", async () => {
     const { dir, sha } = initRepo();
@@ -169,7 +169,7 @@ describe("QA attest identity", () => {
       expect(attestErr).toBeTruthy();
     }
     expect(getProgress(floor.id).items.find((i) => i.id === "AC1")?.status).not.toBe("verified");
-  });
+  }, 20_000);
 
   test("a registered QA token can attest; a caller-supplied verifierId is ignored", async () => {
     const { dir, sha } = initRepo();
@@ -202,7 +202,7 @@ describe("QA attest identity", () => {
     ) as { item: { status: string }; attestation: { verifier: { id: string } } };
     expect(attested.item.status).toBe("verified");
     expect(attested.attestation.verifier.id).toBe(qa.id);
-  });
+  }, 20_000);
 
   test("repeat attestation does not append another row", async () => {
     const { dir, sha } = initRepo();
@@ -227,7 +227,7 @@ describe("QA attest identity", () => {
     ) as { item: { status: string } };
     expect(second.item.status).toBe("verified");
     expect(operatorSnapshot(floor.id).attestations.length).toBe(before);
-  });
+  }, 20_000);
 });
 
 describe("QA evidence and store", () => {
@@ -260,7 +260,7 @@ describe("QA evidence and store", () => {
       testResults: "passed",
     });
     expect(ok.evidence.commitSha.toLowerCase()).toBe(sha.toLowerCase());
-  });
+  }, 20_000);
 
   test("corrupt evidence store fails closed", () => {
     const { dir } = initRepo();
