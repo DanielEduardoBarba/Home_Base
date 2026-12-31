@@ -26,6 +26,7 @@ import {
   RUNTIME_DIR,
   ensureRuntimeDirs,
 } from "./config";
+import { logWarn } from "./console_log";
 import { dropAllChatState } from "./cursor";
 import { clearLegal } from "./legal_state";
 import { clearOnboarding } from "./onboarding_state";
@@ -185,13 +186,20 @@ function wipeBotWorkspacesRoot(): number {
   return n;
 }
 
-export function hardReset(): { ok: boolean; removed: number } {
+export function hardReset(): { ok: boolean; removed: number; warnings: string[] } {
   ensureRuntimeDirs();
+  const warnings: string[] = [];
+  let debugDir = "";
   try {
     const { mcpDebugAccessDir } = require("./mcp_debug_guard") as typeof import("./mcp_debug_guard");
-    rmSync(mcpDebugAccessDir(), { recursive: true, force: true });
-  } catch {
-    /* the signed state dies with jwt_secret anyway */
+    debugDir = mcpDebugAccessDir();
+    rmSync(debugDir, { recursive: true, force: true });
+  } catch (err) {
+    const path = debugDir || "(unknown MCP debug access directory)";
+    const message = err instanceof Error ? err.message : String(err);
+    const warning = `failed to remove MCP debug access directory ${path}: ${message}`;
+    logWarn(warning, "system-reset");
+    warnings.push(warning);
   }
   let removed = softReset().removed;
   // Wipe almost everything under runtime (includes bots.json + bot_routines.json).
@@ -227,5 +235,5 @@ export function hardReset(): { ok: boolean; removed: number } {
   // Cloudflare / leftover enc files already wiped via RUNTIME_DIR
   void KEEP_SOFT;
   void CONFIG_DIR;
-  return { ok: true, removed };
+  return { ok: true, removed, warnings };
 }
