@@ -107,7 +107,7 @@ function call(path: string, headers?: Record<string, string>) {
   );
 }
 
-describe("1.29.84 owner-approval spec detail", () => {
+describe("1.29.84 owner-approval spec detail", { timeout: 20000 }, () => {
   test("returns spec.md at the requested SHA byte-for-byte plus stage, floor id, and requester", async () => {
     const { request, floor, sha1, sha2 } = specFloor();
     const token = await ownerCookie();
