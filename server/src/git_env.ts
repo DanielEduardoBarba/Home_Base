@@ -9,10 +9,14 @@
  * GIT_CONFIG_COUNT. The same safe.directory=* is also written into a
  * GIT_CONFIG_GLOBAL wrapper so that helper still trusts the repo.
  */
-import { existsSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { logError } from "./console_log";
 import { pinHomebaseGitEnv } from "./operator_git_env";
+
+const writtenContent = new Map<string, string>();
 
 function gitConfigQuote(path: string): string {
   return `"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -37,15 +41,43 @@ function originalGlobalConfigs(env: NodeJS.ProcessEnv, dest: string): string[] {
   return found;
 }
 
-function pinSafeDirectoryGlobal(env: NodeJS.ProcessEnv): void {
-  const dest = join(tmpdir(), `homebase-git-safe-${process.pid}.config`);
+function safeDirectoryConfigContent(env: NodeJS.ProcessEnv, dest: string): string {
   const lines: string[] = [];
   for (const path of originalGlobalConfigs(env, dest)) {
     lines.push("[include]", `\tpath = ${gitConfigQuote(path)}`);
   }
   lines.push("[safe]", "\tdirectory = *", "");
-  writeFileSync(dest, lines.join("\n"), { mode: 0o600 });
-  env.GIT_CONFIG_GLOBAL = dest;
+  return lines.join("\n");
+}
+
+function writeAtomic(dest: string, content: string): void {
+  const tmp = `${dest}.${randomUUID()}`;
+  try {
+    writeFileSync(tmp, content, { mode: 0o600 });
+    renameSync(tmp, dest);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* temp may not exist */
+    }
+    throw err;
+  }
+}
+
+function pinSafeDirectoryGlobal(env: NodeJS.ProcessEnv): void {
+  const dest = join(tmpdir(), `homebase-git-safe-${process.pid}.config`);
+  const content = safeDirectoryConfigContent(env, dest);
+  try {
+    if (writtenContent.get(dest) !== content || !existsSync(dest)) {
+      writeAtomic(dest, content);
+      writtenContent.set(dest, content);
+    }
+    env.GIT_CONFIG_GLOBAL = dest;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    logError(`gitSpawnEnv: failed to write safe.directory config: ${detail}`);
+  }
 }
 
 export function gitSpawnEnv(
