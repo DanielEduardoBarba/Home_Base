@@ -45,7 +45,18 @@ afterEach(() => {
 });
 
 function git(cwd: string, args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const run = () =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
+      cwd,
+      encoding: "utf8",
+      timeout: 15000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    }).trim();
+  try {
+    return run();
+  } catch {
+    return run();
+  }
 }
 
 function projectWithSpec(): { projectId: string; dir: string; sha1: string; sha2: string } {
@@ -107,7 +118,7 @@ function call(path: string, headers?: Record<string, string>) {
   );
 }
 
-describe("1.29.84 owner-approval spec detail", { timeout: 20000 }, () => {
+describe("1.29.84 owner-approval spec detail", () => {
   test("returns spec.md at the requested SHA byte-for-byte plus stage, floor id, and requester", async () => {
     const { request, floor, sha1, sha2 } = specFloor();
     const token = await ownerCookie();
@@ -140,7 +151,7 @@ describe("1.29.84 owner-approval spec detail", { timeout: 20000 }, () => {
     expect(body2.spec).toBe(SPEC_V2);
     expect(body2.sha).toBe(sha2);
     expect(body2.spec).not.toBe(SPEC_V1);
-  });
+  }, 20_000);
 
   test("an unknown SHA or missing spec.md returns an error and never an empty spec", async () => {
     const { request, dir } = specFloor();
@@ -163,7 +174,7 @@ describe("1.29.84 owner-approval spec detail", { timeout: 20000 }, () => {
     expect(missing.status).toBeGreaterThanOrEqual(400);
     const missingBody = (await missing.json()) as { spec?: string };
     expect(missingBody.spec).toBeUndefined();
-  });
+  }, 20_000);
 
   test("refuses no session, MCP token, foreign Origin, bad SHA, and path traversal", async () => {
     const { request, sha2 } = specFloor();
@@ -207,7 +218,7 @@ describe("1.29.84 owner-approval spec detail", { timeout: 20000 }, () => {
     );
     expect(traversalPath.status).toBeGreaterThanOrEqual(400);
     expect(((await traversalPath.json()) as { spec?: string }).spec).toBeUndefined();
-  });
+  }, 20_000);
 
   test("a cookie session with matching Origin can read the spec", async () => {
     const { request, sha1 } = specFloor();
@@ -225,5 +236,5 @@ describe("1.29.84 owner-approval spec detail", { timeout: 20000 }, () => {
     );
     expect(res.status).toBe(200);
     expect(((await res.json()) as { spec: string }).spec).toBe(SPEC_V1);
-  });
+  }, 20_000);
 });
