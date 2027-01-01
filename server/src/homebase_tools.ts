@@ -2189,6 +2189,7 @@ export function buildHomebaseTools(
         "Check a homebase_cursor_job by id (use sparingly: ≥5 min between polls). " +
         "Prefer callbackUrl or waitMs=600000 instead. When done: summary + commit. " +
         "Reports lastActivityAt, idleSeconds, idleMs, and idleWarning when the job has gone quiet. " +
+        "Home Base also sweeps running jobs on a timer and sends one idle notification per quiet episode before the stall kill, even if nobody polls. " +
         "Pass waitMs to block until the job is terminal or its status changes (max 45m). " +
         "job.usage is the CLI run result: inputTokens, outputTokens, totalTokens, model, and source " +
         "(cursor|grok|other|unknown). Token fields are null when the CLI omitted them; " +
@@ -2290,8 +2291,10 @@ export function buildHomebaseTools(
       description:
         "Read-only: list or read job evidence files for a project. " +
         "Scope is the project's declared evidencePath, .homebase/jobs/<jobId>/, and docs/factory/. " +
-        "Refuses path traversal, absolute paths, symlink evidence roots, and any symlink path component or file. " +
+        "Pass root=docs/factory or root=.homebase/jobs/<jobId> to select that folder. Omit root to keep the previous lookup. Unknown root values are refused. " +
+        "Refuses path traversal, absolute paths, symlink evidence roots, any symlink path component or file, and regular files with more than one hard link. " +
         "The job must belong to projectId. Omit path to list files. " +
+        "This tool cannot create, modify, or delete files. " +
         "Text is redacted with the same secret redaction as other MCP reads. " +
         "Binary files are refused unless encoding=base64 (short prefix only).",
       parameters: {
@@ -2299,6 +2302,11 @@ export function buildHomebaseTools(
         properties: {
           projectId: { type: "string" },
           jobId: { type: "string" },
+          root: {
+            type: "string",
+            description:
+              "Evidence folder to read: docs/factory or .homebase/jobs/<jobId>. Omit to keep the previous first-existing-root lookup.",
+          },
           path: {
             type: "string",
             description: "Relative path inside the evidence root. Omit to list files.",
@@ -2320,6 +2328,7 @@ export function buildHomebaseTools(
             projectId: resolvePid(args),
             jobId: String(args.jobId || ""),
             path: args.path != null ? String(args.path) : undefined,
+            root: args.root != null ? String(args.root) : undefined,
             offset: args.offset != null ? Number(args.offset) : undefined,
             limit: args.limit != null ? Number(args.limit) : undefined,
             maxBytes: args.maxBytes != null ? Number(args.maxBytes) : undefined,

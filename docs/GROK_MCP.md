@@ -265,10 +265,10 @@ Placeholders:
 | `homebase_run_action` | Run action; optional `callbackUrl`/`callbackAuth` when session(s) exit; `actionId: selfqa` starts Self-QA |
 | `homebase_cursor_job` | One job per project at a time; `callbackUrl` (+ optional `callbackAuth`) or `waitMs: 600000` |
 | `homebase_system_status` | Read-only host summary: `version` plus `commit` (`git rev-parse HEAD` of the served checkout, or null). MCP callers also get `accessExpiresAt` and a `warning` when the token is near expiry |
-| `homebase_cursor_job_status` | Rare (≥5 min); optional `waitMs` until terminal or status change; includes lastActivityAt / idleSeconds / idleMs |
+| `homebase_cursor_job_status` | Rare (≥5 min); optional `waitMs` until terminal or status change; includes lastActivityAt / idleSeconds / idleMs / idleWarning. A server sweeper also sends one idle notification per quiet episode before the stall kill, without polling |
 | `homebase_cursor_job_followup` | Queue an extra instruction for a running job (same id/lineage) |
 | `homebase_cursor_job_resume` | Resume interrupted job after restart (same id/lineage) |
-| `homebase_job_evidence_read` | Read-only job evidence files for a project |
+| `homebase_job_evidence_read` | Read-only job evidence files for a project. Optional `root`: `docs/factory` or `.homebase/jobs/<jobId>`. Unknown roots refused. Refuses symlink roots/entries and hard-linked files |
 | `homebase_token_status` | Calling MCP token remaining life (`expiresAt`, `secondsRemaining`); never the token value |
 | `homebase_cursor_job_list` | See active/recent |
 | `homebase_cursor_job_cancel` | Cancel queued/running job or Self-QA (`projectId`, optional `jobId`); status `cancelled` + webhook |

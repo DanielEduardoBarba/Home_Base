@@ -331,6 +331,19 @@ try {
   );
 }
 
+let stopCursorJobIdleSweeperOnExit: (() => void) | null = null;
+try {
+  const { startCursorJobIdleSweeper, stopCursorJobIdleSweeper } = await import("./cursor_jobs");
+  startCursorJobIdleSweeper();
+  stopCursorJobIdleSweeperOnExit = stopCursorJobIdleSweeper;
+  logInfo("cursor job idle sweeper armed", "boot");
+} catch (e) {
+  logWarn(
+    `cursor job idle sweeper failed: ${e instanceof Error ? e.message : String(e)}`,
+    "boot",
+  );
+}
+
 try {
   const {
     startSdkWorkerCapWatchdog,
@@ -859,6 +872,11 @@ let shuttingDown = false;
 function gracefulExit(signal: string): void {
   if (shuttingDown) return;
   shuttingDown = true;
+  try {
+    stopCursorJobIdleSweeperOnExit?.();
+  } catch {
+    /* ignore */
+  }
   try {
     flushAllChatWorkspaces();
   } catch {

@@ -21,7 +21,7 @@ beforeEach(async () => {
       featureMeta: [],
       endpointPath: '/mcp',
       url: null,
-      version: '1.29.83',
+      version: '1.29.84',
       tokenCount: 1,
       tokens: [
         {

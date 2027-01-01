@@ -2,11 +2,15 @@
  * Read-only job evidence files for a registered project.
  * Scope is the project's declared evidence path, the per-job folder
  * `.homebase/jobs/<jobId>/`, and factory reports under `docs/factory/`.
+ * Callers may select `docs/factory` or this job's `.homebase/jobs/<jobId>`
+ * folder with `root`. Omitting `root` keeps the previous first-existing-root
+ * lookup. Unknown `root` values are refused.
  *
  * Job ids must match the real cursor-job format before any path join.
  * Evidence roots and every path component are checked with lstat: a symlink
  * evidence folder (for example one pointing at the project root) is refused,
- * and symlink files or directories are never listed or read.
+ * and symlink files or directories are never listed or read. Regular files
+ * with more than one hard link are omitted from listings and refused on read.
  */
 import {
   existsSync,
@@ -179,8 +183,7 @@ function inspectEvidenceRoot(projectAbs: string, rel: string): RootInspect {
     }
     if (!st.isDirectory()) return { kind: "missing" };
     const real = realpathSync(abs);
-    const expected = realpathSync(abs);
-    if (real !== expected || !insideRoot(projectReal, real)) {
+    if (!insideRoot(projectReal, real)) {
       return {
         kind: "error",
         error: fail("evidence root is a symlink", "evidence_root_symlink"),
@@ -210,9 +213,47 @@ function inspectEvidenceRoot(projectAbs: string, rel: string): RootInspect {
   }
 }
 
-function resolveEvidenceRoot(project: Project, jobId: string): { rel: string; abs: string } | JobEvidenceError {
+export function jobEvidenceFolderRel(jobId: string): string {
+  return join(".homebase", "jobs", jobId);
+}
+
+function normalizeEvidenceRootArg(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/+$/g, "");
+}
+
+function allowedSelectableRoots(jobId: string): string[] {
+  return ["docs/factory", jobEvidenceFolderRel(jobId).split(sep).join("/")];
+}
+
+function resolveEvidenceRoot(
+  project: Project,
+  jobId: string,
+  rootArg?: string,
+): { rel: string; abs: string } | JobEvidenceError {
   const root = projectRoot(project);
   if (!existsSync(root)) return fail("project path does not exist", "project_missing");
+
+  const requested = normalizeEvidenceRootArg(String(rootArg || ""));
+  if (requested) {
+    if (isAbsolute(requested) || requested.includes("\0") || requested.split("/").includes("..")) {
+      return fail("evidence root is not allowed", "unknown_root");
+    }
+    const allowed = allowedSelectableRoots(jobId);
+    if (!allowed.includes(requested)) {
+      return fail(
+        `unknown evidence root "${requested}"; allowed roots are docs/factory and ${allowed[1]}`,
+        "unknown_root",
+      );
+    }
+    const inspected = inspectEvidenceRoot(root, requested);
+    if (inspected.kind === "ok") return { rel: inspected.rel, abs: inspected.abs };
+    if (inspected.kind === "error") return inspected.error;
+    return fail("evidence directory not found", "not_found");
+  }
+
   for (const rel of jobEvidenceRoots(project, jobId)) {
     const inspected = inspectEvidenceRoot(root, rel);
     if (inspected.kind === "ok") return { rel: inspected.rel, abs: inspected.abs };
@@ -256,6 +297,8 @@ function walkFiles(dir: string, root: string, out: JobEvidenceFile[], depth: num
       continue;
     }
     if (!st.isFile()) continue;
+    // A hard link can point at another project file that lives outside evidence.
+    if (st.nlink > 1) continue;
     let real: string;
     try {
       real = realpathSync(abs);
@@ -295,10 +338,11 @@ function authorizeJob(projectId: string, jobId: string): { project: Project; job
 export function listJobEvidence(opts: {
   projectId: string;
   jobId: string;
+  root?: string;
 }): JobEvidenceListResult | JobEvidenceError {
   const auth = authorizeJob(opts.projectId, opts.jobId);
   if ("error" in auth) return auth;
-  const resolved = resolveEvidenceRoot(auth.project, auth.jobId);
+  const resolved = resolveEvidenceRoot(auth.project, auth.jobId, opts.root);
   if ("error" in resolved) return resolved;
   const files: JobEvidenceFile[] = [];
   if (existsSync(resolved.abs)) {
@@ -327,6 +371,7 @@ export function readJobEvidence(opts: {
   projectId: string;
   jobId: string;
   path?: string;
+  root?: string;
   offset?: number;
   limit?: number;
   maxBytes?: number;
@@ -342,7 +387,7 @@ export function readJobEvidence(opts: {
   if (isAbsolute(relPath)) return fail("absolute paths are refused", "path_escape");
   if (relPath.split(/[\\/]/).includes("..")) return fail("path traversal refused", "path_escape");
 
-  const resolved = resolveEvidenceRoot(auth.project, auth.jobId);
+  const resolved = resolveEvidenceRoot(auth.project, auth.jobId, opts.root);
   if ("error" in resolved) return resolved;
   if (!existsSync(resolved.abs)) return fail("evidence directory not found", "not_found");
 
@@ -366,6 +411,7 @@ export function readJobEvidence(opts: {
   }
   if (st.isSymbolicLink()) return fail("symlink refused", "symlink_refused");
   if (!st.isFile()) return fail("not a regular file", "not_a_file");
+  if (st.nlink > 1) return fail("hard link refused", "hardlink_refused");
 
   const offset = Math.max(0, Math.floor(Number(opts.offset) || 0));
   const cap = Math.min(

@@ -59,6 +59,7 @@ import {
   getCursorRunActivityAt,
   getLastCursorRunError,
   getWorkspace,
+  jobStallMs,
   saveWorkspace,
   listModels,
   listedModelIds,
@@ -276,10 +277,45 @@ export function isCursorJobId(jobId: string): boolean {
   return CURSOR_JOB_ID_RE.test(String(jobId || ""));
 }
 
+let jobClock: () => number = () => Date.now();
+
+function jobNow(): number {
+  return jobClock();
+}
+
+/** Test-only: inject a clock for idle-warning sweeps. Pass null to restore. */
+export function _setCursorJobNowForTests(fn: (() => number) | null): void {
+  jobClock = fn || (() => Date.now());
+}
+
+let idleWarnClampLogged = "";
+
 export function jobIdleWarnMs(): number {
   const raw = Number(process.env.HOMEBASE_JOB_IDLE_WARN_MS);
-  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
-  return 15 * 60_000;
+  let warn = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 15 * 60_000;
+  const stall = jobStallMs("idle-warn");
+  if (stall > 0 && warn >= stall) {
+    const clamped = Math.max(0, stall - 1);
+    const key = `${warn}:${stall}:${clamped}`;
+    if (idleWarnClampLogged !== key) {
+      idleWarnClampLogged = key;
+      appendTrace(
+        "warn",
+        `HOMEBASE_JOB_IDLE_WARN_MS=${warn} is not below HOMEBASE_JOB_STALL_MS=${stall}; clamping idle warning to ${clamped}ms`,
+        "cursor-job",
+      );
+    }
+    warn = clamped;
+  }
+  return warn;
+}
+
+function jobIdleSweepIntervalMs(): number {
+  const raw = Number(process.env.HOMEBASE_JOB_IDLE_SWEEP_MS);
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  const warn = jobIdleWarnMs();
+  if (warn <= 0) return 15_000;
+  return Math.min(15_000, Math.max(200, Math.floor(warn / 4)));
 }
 
 export type CursorJobRunOpts = {
@@ -365,6 +401,9 @@ export function _setCursorJobLastActivityForTests(jobId: string, at: number): vo
 }
 
 export function _resetCursorJobsForTests(): void {
+  stopCursorJobIdleSweeper();
+  _setCursorJobNowForTests(null);
+  idleWarnClampLogged = "";
   for (const t of retryTimers.values()) clearTimeout(t);
   retryTimers.clear();
   const runs = [...recursiveByJob.values()];
@@ -757,24 +796,24 @@ function parseFollowups(raw: unknown): CursorJobFollowup[] | undefined {
   return out.length ? out.slice(-40) : undefined;
 }
 
-function noteJobActivity(job: CursorJob, at = Date.now()): void {
+function noteJobActivity(job: CursorJob, at = jobNow()): void {
   job.lastActivityAt = at;
   if (job.idleWarnedAt && at >= job.idleWarnedAt) {
     job.idleWarnedAt = undefined;
   }
 }
 
-function withJobProgress(job: CursorJob): CursorJob {
+function withJobProgress(job: CursorJob, now = jobNow()): CursorJob {
   const live = getCursorRunActivityAt(job.projectId, job.chatId);
   const last = Math.max(job.lastActivityAt || job.startedAt || 0, live || 0);
   if (live && live > (job.lastActivityAt || 0)) job.lastActivityAt = live;
-  const idleMs = Math.max(0, Date.now() - last);
+  const idleMs = Math.max(0, now - last);
   const idleSeconds = Math.max(0, Math.floor(idleMs / 1000));
   const active = job.status === "queued" || job.status === "running";
   const warnMs = jobIdleWarnMs();
   const idleWarning = Boolean(active && warnMs > 0 && idleMs >= warnMs);
   if (idleWarning && !job.idleWarnedAt) {
-    job.idleWarnedAt = Date.now();
+    job.idleWarnedAt = now;
     try {
       pushNotification(
         "Cursor job idle",
@@ -800,8 +839,60 @@ function withJobProgress(job: CursorJob): CursorJob {
   };
 }
 
+/**
+ * Check queued/running jobs and emit the idle-warning notification once per
+ * idle episode. Safe to call from the server sweeper without any client poll.
+ */
+export function sweepCursorJobIdleWarnings(now = jobNow()): { checked: number; warned: number } {
+  hydrateJobsFromDisk();
+  let checked = 0;
+  let warned = 0;
+  for (const job of jobs.values()) {
+    if (job.status !== "queued" && job.status !== "running") continue;
+    checked += 1;
+    const before = job.idleWarnedAt;
+    withJobProgress(job, now);
+    if (!before && job.idleWarnedAt) warned += 1;
+  }
+  return { checked, warned };
+}
+
+let idleSweepTimer: ReturnType<typeof setInterval> | null = null;
+
+/** Start the unref'd idle-warning sweeper. Idempotent. */
+export function startCursorJobIdleSweeper(opts: { intervalMs?: number } = {}): void {
+  if (idleSweepTimer) return;
+  jobIdleWarnMs();
+  const intervalMs = Math.max(50, Math.floor(Number(opts.intervalMs) || jobIdleSweepIntervalMs()));
+  idleSweepTimer = setInterval(() => {
+    try {
+      sweepCursorJobIdleWarnings();
+    } catch (e) {
+      appendTrace(
+        "warn",
+        `cursor job idle sweep failed: ${e instanceof Error ? e.message : String(e)}`,
+        "cursor-job",
+      );
+    }
+  }, intervalMs);
+  if (idleSweepTimer && typeof idleSweepTimer === "object" && "unref" in idleSweepTimer) {
+    idleSweepTimer.unref();
+  }
+}
+
+/** Stop the idle-warning sweeper (server shutdown / tests). */
+export function stopCursorJobIdleSweeper(): void {
+  if (!idleSweepTimer) return;
+  clearInterval(idleSweepTimer);
+  idleSweepTimer = null;
+}
+
+export function cursorJobIdleSweeperRunning(): boolean {
+  return idleSweepTimer != null;
+}
+
 /** Record fresh job activity so idleMs / idleSeconds reset. */
-export function touchCursorJobActivity(jobId: string, at = Date.now()): void {
+export function touchCursorJobActivity(jobId: string, at = jobNow()): void {
   hydrateJobsFromDisk();
   const job = jobs.get(String(jobId || "").trim());
   if (!job) return;
