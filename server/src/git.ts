@@ -12,12 +12,14 @@ import {
 } from "./cursor_jobs";
 import { pushNotification } from "./notifications";
 import { appendTrace } from "./trace";
-import { pinHomebaseGitEnv, runOperatorCmd } from "./operator_git_env";
+import { runOperatorCmd } from "./operator_git_env";
 import { explicitPushPlan, protectedPushBranches } from "./operator_push";
 import {
   ensureProjectOwnership,
   ownershipQaAfterGitOp,
 } from "./project_owner";
+
+export { gitSpawnEnv } from "./git_env";
 
 export type GitSurface = "gui" | "mcp";
 
@@ -175,39 +177,6 @@ export function assertSafeGitArgv(args: string[]): string | null {
     return `git ${sub} is not allowed`;
   }
   return null;
-}
-
-/**
- * Env for every git spawn. homebased often runs as root while project trees are
- * seat-owned (e.g. /home/daniel/APP_PROJECTS/...); without safe.directory git
- * reports "dubious ownership" and callers see a false "Not a git repository".
- * Prefer runOperatorCmd (seat login env). This helper remains for unit tests /
- * callers that only need the safe.directory overlay on a base env.
- */
-export function gitSpawnEnv(
-  base: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    ...base,
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_OPTIONAL_LOCKS: "0",
-  };
-  const existing = Number(env.GIT_CONFIG_COUNT || "0");
-  let hasSafe = false;
-  for (let i = 0; i < existing; i++) {
-    if (env[`GIT_CONFIG_KEY_${i}`] === "safe.directory") {
-      hasSafe = true;
-      break;
-    }
-  }
-  if (!hasSafe) {
-    const n = Number.isFinite(existing) && existing > 0 ? existing : 0;
-    env.GIT_CONFIG_COUNT = String(n + 1);
-    env[`GIT_CONFIG_KEY_${n}`] = "safe.directory";
-    env[`GIT_CONFIG_VALUE_${n}`] = "*";
-  }
-  pinHomebaseGitEnv(env);
-  return env;
 }
 
 function runGitRaw(

@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RUNTIME_DIR } from "./config";
+import { gitSpawnEnv } from "./git_env";
 
 const BASE_PROTECTED = ["development", "development_grok", "main", "master"];
 
@@ -69,6 +70,7 @@ export function explicitPushPlan(
   const checked = spawnSync("git", ["check-ref-format", "--branch", branch], {
     encoding: "utf8",
     timeout: 5_000,
+    env: gitSpawnEnv(),
   });
   if (checked.status !== 0) return { error: "invalid push branch" };
   const dest = branch;

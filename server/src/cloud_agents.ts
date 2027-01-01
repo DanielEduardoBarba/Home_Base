@@ -32,6 +32,7 @@ import type { Hono } from "hono";
 import type { Context } from "hono";
 import { assertSameOrigin, readJson, requireAuth } from "./http";
 import { assertCsrf } from "./session_cookie";
+import { gitSpawnEnv } from "./git_env";
 
 const API = "https://api.cursor.com";
 const STORE_PATH = () => join(RUNTIME_DIR, "cloud_agents.json");
@@ -868,10 +869,14 @@ function parseLsRemote(text: string): RemoteRefs {
 }
 
 function lsRemoteEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  env.GIT_TERMINAL_PROMPT = "0";
+  const env = gitSpawnEnv();
   env.GCM_INTERACTIVE = "Never";
   return env;
+}
+
+/** Test seam: the real `git ls-remote` lookup, including a local file remote. */
+export function _cloudAgentGitLsRemoteForTests(repoUrl: string): RemoteRefs {
+  return gitLsRemote(repoUrl);
 }
 
 function gitLsRemoteFailureText(result: {

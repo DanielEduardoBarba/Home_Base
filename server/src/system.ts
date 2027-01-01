@@ -7,6 +7,7 @@ import { appendTrace } from "./trace";
 import { callbackAuthEnvSet } from "./secrets_vault";
 import { httpsPort, tlsMaterialPresent } from "./tls_certs";
 import { unityPresenceFlags } from "./unity_paths";
+import { gitSpawnEnv } from "./git_env";
 
 function validCommitSha(raw: string | null | undefined): string | null {
   // Exactly 40 hex chars; a single trailing newline is allowed.
@@ -47,6 +48,7 @@ export function readGitCommit(cwd?: string): string | null {
       const r = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], {
         encoding: "utf8",
         timeout: 3000,
+        env: gitSpawnEnv(),
       });
       if (r.status !== 0) continue;
       const sha = validCommitSha(r.stdout);
