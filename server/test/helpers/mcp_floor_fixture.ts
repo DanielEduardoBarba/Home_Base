@@ -18,7 +18,7 @@ import { _resetOwnerApprovalsForTests } from "../../src/factory/owner_approval";
 import { getProgress, _resetProgressForTests } from "../../src/factory/progress";
 import { applySettingsPatch } from "../../src/factory/settings";
 import { mintMcpToken, revokeMcpToken } from "../../src/mcp_server";
-import { mcpCall } from "./mcp_debug_fixture";
+import { clearLeakedMcpRequestContext, mcpCall } from "./mcp_debug_fixture";
 
 export const dan = { type: "human" as const, id: "dan" };
 export const STORE = join(RUNTIME_DIR, "factory_operator.json");
@@ -122,6 +122,7 @@ export const readStoreFile = () => {
 };
 
 export function resetFloors() {
+  clearLeakedMcpRequestContext();
   _resetFloorsForTests();
   _resetLedgerForTests();
   _resetClaimsForTests();

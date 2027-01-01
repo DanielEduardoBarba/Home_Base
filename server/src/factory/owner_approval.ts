@@ -9,6 +9,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { join } from "node:path";
 import { HttpError } from "../auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
+import { logError } from "../console_log";
+import { appendTrace } from "../trace";
 import { getFloor, listFloors, type Actor, type Floor, type FloorStage } from "./floors";
 import { appendEntry, readEntries } from "./ledger";
 
@@ -145,6 +147,7 @@ export function ensureOwnerApprovalRequest(floor: Floor): OwnerApprovalRequest |
 }
 
 function pinSpecCommit(floor: Floor, row: OwnerApprovalRequest): OwnerApprovalRequest {
+  if (row.status !== "pending" || row.commitSha) return row;
   try {
     const { captureSpecCommit } = require("./spec_review") as typeof import("./spec_review");
     const captured = captureSpecCommit(floor);
@@ -155,12 +158,16 @@ function pinSpecCommit(floor: Floor, row: OwnerApprovalRequest): OwnerApprovalRe
       specPath: captured.specPath,
       shaSource: captured.source,
     };
-  } catch {
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    const message = `factory ${floor.id}: pin spec commit failed for request ${row.id}: ${detail}`;
+    logError(message, "factory");
+    appendTrace("error", message, "factory");
     return row;
   }
 }
 
-/** Pin a pending spec request to the spec-gate commit just submitted. */
+/** Pin a pending spec request to the spec-gate commit just submitted. Rejected rows keep their SHA. */
 export function pinOwnerApprovalSpecCommit(floorId: string, commitSha: string): void {
   const sha = String(commitSha || "").trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(sha)) return;
@@ -168,7 +175,7 @@ export function pinOwnerApprovalSpecCommit(floorId: string, commitSha: string): 
   let changed = false;
   store.requests = store.requests.map((row) => {
     if (row.floorId !== floorId || row.stage !== "spec1") return row;
-    if (row.status === "approved") return row;
+    if (row.status !== "pending") return row;
     changed = true;
     return { ...row, commitSha: sha, specPath: "docs/factory/spec.md", shaSource: "spec_gate" as const };
   });
@@ -182,12 +189,18 @@ export function persistOwnerApprovalSha(
 ): OwnerApprovalRequest | null {
   const store = readStore();
   let found: OwnerApprovalRequest | null = null;
+  let pendingWrite = false;
   store.requests = store.requests.map((row) => {
     if (row.id !== id) return row;
+    if (row.status !== "pending") {
+      found = row;
+      return row;
+    }
+    pendingWrite = true;
     found = { ...row, commitSha: sha, specPath: "docs/factory/spec.md", shaSource: source };
     return found;
   });
-  if (found) writeStore(store);
+  if (pendingWrite) writeStore(store);
   return found;
 }
 

@@ -13,7 +13,17 @@ export function SpecApprovalReviewLink({
 }) {
   const floor = String(floorId || '').trim()
   const request = String(requestId || '').trim()
-  if (!floor || !request) return null
+  if (!floor || !request) {
+    return (
+      <span
+        className="hb-btn hb-btn-sm"
+        data-testid="spec-approval-review-missing"
+        aria-disabled="true"
+      >
+        Open from Floor view
+      </span>
+    )
+  }
   return (
     <a
       href={specReviewHref(floor, request)}

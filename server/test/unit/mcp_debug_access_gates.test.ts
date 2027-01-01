@@ -86,6 +86,20 @@ async function expectAudit(actorId: string, action: string, target: string, resu
   expect(logged?.detail?.result).toBe(result);
 }
 
+describe("MCP debug access Settings guard", () => {
+  test("setMcpDebugAccess refuses inside a real MCP request context", async () => {
+    const { setMcpDebugAccess } = await import("../../src/mcp_debug_access");
+    const { mcpRequestContext } = await import("../../src/mcp_context");
+    await mcpRequestContext.run({ actorId: "mcp-guard", actorLabel: "mcp" }, () => {
+      expect(() => setMcpDebugAccess({ enabled: true, changedBy: "homebase" })).toThrow(
+        /MCP debug access can be changed only in Settings/,
+      );
+    });
+    expect((await setToggle(true)).status).toBe(200);
+    expect((await readToggle()).enabled).toBe(true);
+  });
+});
+
 describe("MCP debug access off", () => {
   test("QA and Auditor registration is refused", async () => {
     const { floorId } = humanFloor();
@@ -136,6 +150,10 @@ describe("MCP debug access on", () => {
     await turnOn();
     const { floorId, projectId, sha } = specFloor();
     const who = mint("spec");
+    await refused(who, SPEC, { floorId }, /spec_sha_required|spec sha required|sha/i);
+    expect(hasDanSignoff(floorId, "spec")).toBe(false);
+    await refused(who, SPEC, { floorId, sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, /spec_changed|spec changed/);
+    expect(hasDanSignoff(floorId, "spec")).toBe(false);
     expect(await ok(who, SPEC, { floorId, sha })).toMatchObject({ ok: true, gate: "spec" });
     expect(hasDanSignoff(floorId, "spec")).toBe(true);
     const entry = readEntries(floorId).filter((e) => e.kind === "signoff").at(-1)!;
