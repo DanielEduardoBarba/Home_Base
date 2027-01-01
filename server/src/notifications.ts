@@ -14,6 +14,8 @@ const MAX_NOTIFICATIONS = 2000;
 export type NotificationItem = {
   id: string;
   ts: string;
+  /** Epoch ms, derived from ts for clients that read createdAt. */
+  createdAt?: number;
   title: string;
   body: string;
   level: string;
@@ -105,7 +107,10 @@ export function listNotifications(opts: {
     unread,
     offset,
     limit,
-    items: items.slice(offset, offset + limit),
+    items: items.slice(offset, offset + limit).map((item) => ({
+      ...item,
+      createdAt: item.createdAt ?? (Date.parse(item.ts) || 0),
+    })),
   };
 }
 

@@ -8,6 +8,7 @@ import type { Context, Hono } from "hono";
 import { isAppPinEnabled, verifyAppPin } from "./app_pin";
 import { HttpError, assertNotLocked, recordFailure, recordSuccess, verifyPassword } from "./auth";
 import { desktopNotify } from "./desktop_notify";
+import { pushNotification } from "./notifications";
 import { assertSameOrigin, clientIp, clientUserAgent, readJson, requireAuth } from "./http";
 import {
   auditMcpDebugAccessFailure,
@@ -120,6 +121,13 @@ export function registerMcpDebugAccessRoutes(app: Hono): void {
       recordSuccess();
     }
     const status = setMcpDebugAccess({ enabled: body.enabled, changedBy: owner, peerIp: ctx.ip });
+    pushNotification(
+      body.enabled ? "MCP debug access on" : "MCP debug access off",
+      body.enabled
+        ? "The owner turned MCP debug access on."
+        : "The owner turned MCP debug access off.",
+      { category: "security", level: "warn" },
+    );
     return c.json({ ...status, pinRequired: isAppPinEnabled(), audit: listMcpDebugAudit(50) });
   });
 }

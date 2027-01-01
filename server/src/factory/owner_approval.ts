@@ -335,6 +335,88 @@ export function recordOwnerApprovalFromExistingGate(input: {
   return next;
 }
 
+const specCards = new Map<string, string>();
+
+/**
+ * MCP/operator request: create a pending owner-approval card. Never approves.
+ * The owner decides the card in the Home Base app.
+ */
+export function requestSpecApprovalCard(input: {
+  floorId: string;
+  note?: string;
+}): { ok: true; approvalId: string; floorId: string; stage: string; kind: "factory_spec_approve" } {
+  const floor = getFloor(String(input.floorId || "").trim());
+  if (!floor) throw new HttpError(404, "floor not found");
+  if (floor.status !== "active") throw new HttpError(409, "floor is archived");
+  if (floor.stage !== "spec1") throw new HttpError(409, "floor is not on the spec gate stage");
+  if (specSigned(floor.id)) throw new HttpError(409, "spec already approved");
+  const request = ensureOwnerApprovalRequest(floor);
+  if (!request) throw new HttpError(409, "spec approval is not waiting");
+  const existingId = specCards.get(floor.id);
+  if (existingId) {
+    return {
+      ok: true,
+      approvalId: existingId,
+      floorId: floor.id,
+      stage: floor.stage,
+      kind: "factory_spec_approve",
+    };
+  }
+  const note = clipNote(input.note);
+  const { enqueueOwnerDecisionCard } = require("../approvals") as typeof import("../approvals");
+  const approvalId = enqueueOwnerDecisionCard({
+    kind: "factory_spec_approve",
+    tool: "homebase_factory_spec_approval_request",
+    detail: `Spec approval for floor ${floor.id}${note ? `: ${note}` : ""}`,
+    onResolve: (allow) => {
+      specCards.delete(floor.id);
+      applySpecApprovalCardDecision(floor.id, request.id, allow, note);
+    },
+  });
+  specCards.set(floor.id, approvalId);
+  return {
+    ok: true,
+    approvalId,
+    floorId: floor.id,
+    stage: floor.stage,
+    kind: "factory_spec_approve",
+  };
+}
+
+/** Card decisions are synchronous so the app approve handler can read the new gate state. */
+function applySpecApprovalCardDecision(floorId: string, requestId: string, allow: boolean, note: string): void {
+  const owner = { type: "human" as const, id: OWNER_SUBJECT };
+  const existing = getOwnerApprovalRequest(requestId);
+  if (!existing || existing.status === "approved") return;
+  if (allow) {
+    if (!specSigned(floorId)) {
+      const { approveDanGate } = require("./lifecycle") as typeof import("./lifecycle");
+      approveDanGate({ floorId, gate: "spec", actor: owner });
+    }
+    const request = replaceRequest({
+      ...existing,
+      status: "approved",
+      decidedAt: Date.now(),
+      decidedBy: owner.id,
+      decision: "approve",
+      ...(note ? { note } : {}),
+    });
+    writeDecisionLedger({ request, actor: owner, decision: "approve", note });
+    void import("./driver").then(({ driveFloor }) => driveFloor(floorId, "approve", owner));
+    return;
+  }
+  // Decline leaves the spec gate unsigned and does not add a ledger row.
+  replaceRequest({
+    ...existing,
+    status: "rejected",
+    decidedAt: Date.now(),
+    decidedBy: owner.id,
+    decision: "reject",
+    ...(note ? { note } : {}),
+  });
+}
+
 export function _resetOwnerApprovalsForTests(): void {
+  specCards.clear();
   writeStore(emptyStore());
 }

@@ -373,6 +373,7 @@ export function registerFloorVerifier(input: {
     stage: floor.stage,
     data: {
       who: input.actor.id,
+      tokenId,
       verifierId: tokenId,
       verifierName: bot.name || bot.id,
       botId: bot.id,

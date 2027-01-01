@@ -203,6 +203,42 @@ function refuseExpiredApproval(id: string, live: Pending | undefined, stored: Un
   });
 }
 
+/**
+ * Pending card that never auto-approves, even when the chat policy is auto.
+ * The owner decides it in the Home Base app.
+ */
+export function enqueueOwnerDecisionCard(input: {
+  kind: string;
+  tool: string;
+  detail: string;
+  onResolve: (allow: boolean) => void;
+}): string {
+  const id = randomBytes(8).toString("hex");
+  const createdAt = Date.now() / 1000;
+  const timer = setTimeout(() => {
+    const card = pending.get(id);
+    if (!card) return;
+    pending.delete(id);
+    card.resolve({
+      permission: "deny",
+      user_message: "Approval timed out",
+      agent_message: "Denied — approval timed out",
+    });
+  }, 24 * 60 * 60_000);
+  pending.set(id, {
+    id,
+    kind: input.kind,
+    tool: input.tool,
+    detail: input.detail,
+    createdAt,
+    resolve: (result) => {
+      input.onResolve(result.permission === "allow");
+    },
+    timer,
+  });
+  return id;
+}
+
 export function resolveApproval(id: string, allow: boolean): ApprovalResolveResult {
   ensureHydrated();
   const p = pending.get(id);

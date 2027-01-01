@@ -8,7 +8,7 @@ Copy this whole file (or the **Bot brief** section) into a Grok bot / Custom GPT
 
 ## Factory Floor operator tools
 
-When Settings → MCP → Factory is on, the operator token can list and drive Floors. MCP tool count with every feature on is **151**.
+When Settings → MCP → Factory is on, the operator token can list and drive Floors. MCP tool count with every feature on is **152**.
 
 | Tool | Role |
 |---|---|

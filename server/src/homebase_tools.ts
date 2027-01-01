@@ -423,6 +423,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_factory_item_evidence: "factory",
   homebase_factory_stage_evidence: "factory",
   homebase_factory_item_attest: "factory",
+  homebase_factory_spec_approval_request: "factory",
 };
 
 export function normalizeMcpFeatures(
@@ -5154,6 +5155,27 @@ export function buildHomebaseTools(
         return json(factoryFloorGetPayload(String(args.floorId || args.id || "")));
       },
     };
+    tools.homebase_factory_spec_approval_request = {
+      description:
+        "Ask the owner to approve the spec gate on a Floor that is on spec1. Creates a pending approval card in the Home Base app. Does not approve the spec. Available while MCP debug access is off.",
+      parameters: {
+        type: "object",
+        properties: {
+          floorId: { type: "string" },
+          note: { type: "string" },
+        },
+        required: ["floorId"],
+      },
+      execute: async (args) => {
+        const { requestSpecApprovalCard } = await import("./factory/owner_approval");
+        return json(
+          requestSpecApprovalCard({
+            floorId: String(args.floorId || ""),
+            ...(args.note != null ? { note: String(args.note) } : {}),
+          }),
+        );
+      },
+    };
     if (factoryWrite) {
       tools.homebase_factory_floor_create = {
         description:
@@ -5620,6 +5642,7 @@ const ADMIN_MCP_ONLY = new Set([
   "homebase_factory_item_evidence",
   "homebase_factory_stage_evidence",
   "homebase_factory_item_attest",
+  "homebase_factory_spec_approval_request",
 ]);
 
 export function buildMcpTools(

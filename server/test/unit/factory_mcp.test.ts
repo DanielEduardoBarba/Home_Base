@@ -69,6 +69,7 @@ describe("factory MCP reads", () => {
       "homebase_factory_item_evidence",
       "homebase_factory_items_register",
       "homebase_factory_ledger_read",
+      "homebase_factory_spec_approval_request",
       "homebase_factory_stage_evidence",
     ]);
     expect(tools.homebase_floor_update).toBeUndefined();

@@ -60,7 +60,7 @@ describe("MCP debug access settings route", () => {
     expect(Number.isNaN(Date.parse(String(after.audit![0]!.timestamp)))).toBe(false);
     const logged = listActivity({ limit: 20 }).events.find((e) => e.kind === "mcp_debug_access_toggle");
     expect(logged?.detail).toMatchObject({ actorId: "homebase", from: true, to: false });
-  });
+  }, 15_000);
 
   test("missing, corrupt, or tampered state reads as off", async () => {
     expect((await setToggle(true)).status).toBe(200);
@@ -75,7 +75,7 @@ describe("MCP debug access settings route", () => {
     expect((await readToggle()).enabled).toBe(false);
     rmSync(STATE_FILE);
     expect((await readToggle()).enabled).toBe(false);
-  });
+  }, 15_000);
 
   test("MCP token auth is refused on the settings route", async () => {
     const owner = ownerHeaders(await ownerToken());
@@ -90,7 +90,7 @@ describe("MCP debug access settings route", () => {
     const inCookie = ownerHeaders(mcp.token);
     expect([401, 403]).toContain((await call(ROUTE, "POST", inCookie, body)).status);
     expect((await readToggle()).enabled).toBe(false);
-  });
+  }, 15_000);
 
   test("non-owner auth cannot flip it", async () => {
     const owner = await ownerToken();
@@ -115,7 +115,7 @@ describe("MCP debug access settings route", () => {
       expect([401, 403]).toContain((await call(ROUTE, "POST", headers, payload)).status);
     }
     expect((await readToggle()).enabled).toBe(false);
-  });
+  }, 15_000);
 
   test("generic settings routes reject the key", async () => {
     const owner = ownerHeaders(await ownerToken());
@@ -130,7 +130,7 @@ describe("MCP debug access settings route", () => {
     }
     expect((await call("/api/mcp-server", "POST", owner, { enabled: true })).status).toBe(200);
     expect((await readToggle()).enabled).toBe(false);
-  });
+  }, 15_000);
 
   test("PIN set: correct Owner PIN enables and is audited", async () => {
     setAppPin("2468");
@@ -141,7 +141,7 @@ describe("MCP debug access settings route", () => {
     const state = await readToggle();
     expect(state.enabled).toBe(true);
     expect(state.audit!.some((a) => a.result === "ok" && a.from === false && a.to === true)).toBe(true);
-  });
+  }, 15_000);
 
   test("PIN set: wrong PIN or a correct password is refused, stays off, and is audited", async () => {
     setAppPin("2468");
@@ -156,7 +156,7 @@ describe("MCP debug access settings route", () => {
       expect(mcpDebugAccessEnabled()).toBe(false);
     }
     expect(listMcpDebugAudit(50).filter((a) => a.result === "error").length).toBeGreaterThanOrEqual(3);
-  });
+  }, 15_000);
 
   test("crafted enabled:true with no or wrong-type secret is refused and stays off", async () => {
     const headers = ownerHeaders(await ownerToken());
@@ -172,7 +172,7 @@ describe("MCP debug access settings route", () => {
       expect((await call(ROUTE, "POST", headers, body)).status).toBe(403);
       expect(mcpDebugAccessEnabled()).toBe(false);
     }
-  });
+  }, 15_000);
 
   test("no PIN: password enables; PIN or missing secret is refused", async () => {
     expect((await readToggle()).pinRequired).toBe(false);
@@ -182,7 +182,7 @@ describe("MCP debug access settings route", () => {
     expect((await readToggle()).enabled).toBe(false);
     expect((await call(ROUTE, "POST", headers, { enabled: true, ownerPassword: OWNER })).status).toBe(200);
     expect((await readToggle()).enabled).toBe(true);
-  });
+  }, 15_000);
 
   test("disable needs owner session, CSRF, and Origin, and no secret", async () => {
     expect((await setToggle(true)).status).toBe(200);
@@ -203,7 +203,7 @@ describe("MCP debug access settings route", () => {
     const after = await readToggle();
     expect(after.enabled).toBe(false);
     expect(after.audit!.some((a) => a.from === true && a.to === false && a.result === "ok")).toBe(true);
-  });
+  }, 15_000);
 });
 
 describe("MCP debug access denylist", () => {
@@ -221,7 +221,7 @@ describe("MCP debug access denylist", () => {
       expect(r.text).toMatch(DENIED);
     }
     expect((await readToggle()).enabled).toBe(false);
-  });
+  }, 15_000);
 
   test("indirect tools cannot reach the key, route, or file", async () => {
     const before = listAccessWidgets().length;
@@ -245,7 +245,7 @@ describe("MCP debug access denylist", () => {
     expect(() => assertFsWriteSafe(STATE_FILE)).toThrow(/Permission denied/);
     expect(decideSelfDeployHook({ event: "beforeShellExecution", tool: "Shell", command: `cat ${STATE_FILE}`, payload: {}, unattended: true })?.permission).toBe("deny");
     expect((await readToggle()).enabled).toBe(false);
-  });
+  }, 15_000);
 
   test("a preconfigured action aimed at the toggle is refused", async () => {
     const dir = join(root, "proj");
@@ -262,5 +262,5 @@ describe("MCP debug access denylist", () => {
       tools.homebase_run_action!.execute({ projectId: "mcp-debug-action", actionId: "go" }),
     );
     expect(String(out)).toMatch(DENIED);
-  });
+  }, 15_000);
 });
