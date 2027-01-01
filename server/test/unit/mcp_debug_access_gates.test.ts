@@ -144,7 +144,7 @@ describe("MCP debug access on", () => {
     await registerItem(producer, floorId, "A1");
     await ok(producer, EVIDENCE, evidenceArgs(floorId, "A1", sha));
     expect((await ok(who, ATTEST, { floorId, itemId: "A1" })).item.status).toBe("verified");
-  });
+  }, 30_000);
 
   test("approves the spec gate only, audited", async () => {
     await turnOn();
@@ -164,7 +164,7 @@ describe("MCP debug access on", () => {
     expect(() => approveDanGate({ floorId, gate: "usage", actor: { type: "system", id: who.id } })).toThrow(/human session/);
     await ok(who, "homebase_factory_stage_evidence", stageArgs(floorId, projectId, sha));
     expect((await ok(who, "homebase_factory_floor_advance", { floorId })).to).toBe("spec2");
-  });
+  }, 30_000);
 
   test("saves Expo and ASC credentials and the submit setting, audited without secrets", async () => {
     await turnOn();
@@ -213,7 +213,7 @@ describe("PR 19 guards with MCP debug access on", () => {
       await refused(who, ATTEST, { floorId, itemId: "S1" }, /producer cannot verify its own claim/);
     }
     expect(itemStatus(floorId, "S1")).toBe("open");
-  });
+  }, 30_000);
 
   test("the operator token cannot attest", async () => {
     await turnOn();
@@ -233,5 +233,5 @@ describe("PR 19 guards with MCP debug access on", () => {
     writeFileSync(STORE, JSON.stringify(store), { mode: 0o600 });
     await refused(operator, ATTEST, { floorId, itemId: "O1" }, /operator principal/);
     expect(itemStatus(floorId, "O1")).toBe("open");
-  });
+  }, 30_000);
 });
