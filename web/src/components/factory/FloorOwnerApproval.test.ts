@@ -3,6 +3,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { FloorView } from './FloorView'
+import { SpecReview } from './SpecReview'
 import type { FactoryFloorDetail } from '../../lib/factoryApi'
 
 function detail(): FactoryFloorDetail {
@@ -47,6 +48,8 @@ function detail(): FactoryFloorDetail {
   }
 }
 
+const SPEC = '# Lamp spec\n\nBuild a desk lamp.\n\n[bad](javascript:alert(1))\n\n<script>alert(1)</script>\n'
+
 const realFetch = globalThis.fetch
 
 beforeAll(() => {
@@ -63,27 +66,7 @@ afterAll(async () => {
 })
 
 describe('Floor owner spec approval', () => {
-  test('the Floor page shows the pending request and posts approve or reject with a note', async () => {
-    const calls: Array<{ url: string; method?: string; body?: unknown }> = []
-    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
-      const href = String(url)
-      calls.push({
-        url: href,
-        method: init?.method,
-        body: init?.body ? JSON.parse(String(init.body)) : undefined,
-      })
-      if (href.includes('/ledger')) {
-        return new Response(JSON.stringify({ entries: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      return new Response(JSON.stringify({ request: { id: 'oa_test_1', status: 'approved' }, advanced: false, idempotent: false }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    }) as typeof fetch
-
-    const { setSession } = await import('../../lib/auth')
-    setSession({ expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'csrf-test' })
-
+  test('the Floor page opens spec review instead of approving unseen', () => {
     const view = render(
       createElement(FloorView, {
         detail: detail(),
@@ -94,10 +77,136 @@ describe('Floor owner spec approval', () => {
         onRestore: () => undefined,
         onAdd: async () => undefined,
         onReload: () => undefined,
+        onReviewSpec: () => undefined,
       }),
     )
     expect(view.getByTestId('floor-owner-approval')).toBeTruthy()
+    expect(view.getByTestId('floor-owner-approval-review')).toBeTruthy()
+    expect(view.queryByTestId('floor-owner-approval-approve')).toBeNull()
     expect(view.queryByTestId('floor-gate-spec')).toBeNull()
+  })
+})
+
+describe('Spec review screen', () => {
+  test('renders the spec markdown and shows Approve and Reject only after it loads', async () => {
+    let resolveFetch: ((value: Response) => void) | undefined
+    globalThis.fetch = (async (url: string | URL) => {
+      const href = String(url)
+      if (href.includes('/api/factory/owner-approvals/oa_test_1') && !href.includes('/decide')) {
+        return await new Promise<Response>((resolve) => {
+          resolveFetch = resolve
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof fetch
+
+    const { setSession } = await import('../../lib/auth')
+    setSession({ expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'csrf-test' })
+
+    const view = render(
+      createElement(SpecReview, {
+        approvalId: 'oa_test_1',
+        onBack: () => undefined,
+      }),
+    )
+    expect(view.queryByTestId('floor-owner-approval-approve')).toBeNull()
+    expect(view.queryByTestId('floor-owner-approval-reject')).toBeNull()
+    expect(view.getByTestId('spec-review-loading')).toBeTruthy()
+
+    resolveFetch?.(
+      new Response(
+        JSON.stringify({
+          request: { id: 'oa_test_1', status: 'pending', floorId: 'fl_spec', stage: 'spec1' },
+          stage: 'spec1',
+          floorId: 'fl_spec',
+          requester: 'operator',
+          sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          specPath: 'docs/factory/spec.md',
+          spec: SPEC,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+
+    await waitFor(() => {
+      expect(view.getByTestId('spec-review-markdown').textContent).toContain('Lamp spec')
+    })
+    expect(view.getByTestId('spec-review-markdown').textContent).toContain('Build a desk lamp.')
+    expect(view.getByTestId('floor-owner-approval-approve')).toBeTruthy()
+    expect(view.getByTestId('floor-owner-approval-reject')).toBeTruthy()
+    expect(view.container.querySelector('script')).toBeNull()
+    const bad = [...view.container.querySelectorAll('a')].some((a) =>
+      String(a.getAttribute('href') || '')
+        .toLowerCase()
+        .startsWith('javascript:'),
+    )
+    expect(bad).toBe(false)
+  })
+
+  test('Approve and Reject stay hidden when the spec fails to load', async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ detail: 'spec.md was not found at that commit' }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch
+
+    const { setSession } = await import('../../lib/auth')
+    setSession({ expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'csrf-test' })
+
+    const view = render(
+      createElement(SpecReview, {
+        approvalId: 'oa_missing',
+        onBack: () => undefined,
+      }),
+    )
+    await waitFor(() => {
+      expect(view.getByTestId('spec-review-error')).toBeTruthy()
+    })
+    expect(view.queryByTestId('floor-owner-approval-approve')).toBeNull()
+    expect(view.queryByTestId('floor-owner-approval-reject')).toBeNull()
+  })
+
+  test('approving from the review screen posts the decision after the spec is visible', async () => {
+    const calls: Array<{ url: string; method?: string; body?: unknown }> = []
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      const href = String(url)
+      calls.push({
+        url: href,
+        method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      if (href.includes('/decide')) {
+        return new Response(
+          JSON.stringify({ request: { id: 'oa_test_1', status: 'approved' }, advanced: false, idempotent: false }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          request: { id: 'oa_test_1', status: 'pending', floorId: 'fl_spec', stage: 'spec1' },
+          stage: 'spec1',
+          floorId: 'fl_spec',
+          requester: 'floor',
+          sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          specPath: 'docs/factory/spec.md',
+          spec: '# Ready\n',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    const { setSession } = await import('../../lib/auth')
+    setSession({ expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'csrf-test' })
+
+    const view = render(
+      createElement(SpecReview, {
+        approvalId: 'oa_test_1',
+        onBack: () => undefined,
+      }),
+    )
+    await waitFor(() => {
+      expect(view.getByTestId('floor-owner-approval-approve')).toBeTruthy()
+    })
     const note = view.getByTestId('floor-owner-approval-note') as HTMLTextAreaElement
     note.value = 'Looks good'
     fireEvent.change(note, { target: { value: 'Looks good' } })

@@ -10,7 +10,6 @@ import {
   fetchFactoryLedger,
   patchFactorySettings,
   pauseFactoryFloor,
-  decideOwnerApproval,
   postFactoryDanGate,
   postFactoryFloorStart,
   postFactoryFloorWorkspace,
@@ -99,6 +98,8 @@ export function FloorView({
   onRestore,
   onAdd,
   onReload,
+  onOpenBots,
+  onReviewSpec,
   mode: forcedMode,
 }: {
   detail: FactoryFloorDetail
@@ -110,6 +111,8 @@ export function FloorView({
   onRestore: () => void
   onAdd: (role: string, name: string) => Promise<void>
   onReload: () => void
+  onOpenBots?: () => void
+  onReviewSpec?: (approvalId: string) => void
   /** Fixes the mode (tests). Otherwise the per-browser choice, simple by default. */
   mode?: FactoryMode
 }) {
@@ -136,7 +139,6 @@ export function FloorView({
   const [ledgerError, setLedgerError] = useState('')
   const [archiveAsk, setArchiveAsk] = useState(false)
   const [gateAsk, setGateAsk] = useState<NeedsYouItem | null>(null)
-  const ownerNoteRef = useRef<HTMLTextAreaElement | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const cap = spendCapDisplay(spendCap, spend.tokens)
@@ -348,6 +350,14 @@ export function FloorView({
           <button
             type="button"
             className="hb-btn"
+            data-testid="floor-open-bots"
+            onClick={() => onOpenBots?.()}
+          >
+            Floor bots
+          </button>
+          <button
+            type="button"
+            className="hb-btn"
             data-testid="floor-settings-open"
             aria-expanded={settingsOpen}
             aria-haspopup={presentation === 'sheet' ? 'dialog' : undefined}
@@ -431,6 +441,7 @@ export function FloorView({
           work={detail.work}
           workspaceProjectId={floor.workspaceProjectId}
           stage={floor.stage}
+          onOpenBots={onOpenBots}
         />
         {usageOverride && (
           <span className="hb-floor-warning" data-testid="floor-usage-override">
@@ -446,59 +457,24 @@ export function FloorView({
           >
             <h2 className="hb-label">Owner approval</h2>
             <p className="text-sm break-words">
-              The spec stage needs your approval before this Floor can move on.
+              The spec stage needs your approval before this Floor can move on. Open the spec and
+              read it before you approve or reject.
               {detail.ownerApproval.status === 'rejected'
-                ? ' You rejected this request. You can still approve it.'
+                ? ' You rejected this request. You can still approve it after you read the spec.'
                 : ''}
             </p>
             <p className="text-xs text-mute">
               Request {detail.ownerApproval.id} · {detail.ownerApproval.stage} · project{' '}
               {detail.ownerApproval.projectId}
             </p>
-            <label className="block text-xs text-mute mt-2">
-              Note (optional)
-              <textarea
-                ref={ownerNoteRef}
-                className="hb-input mt-1 w-full"
-                data-testid="floor-owner-approval-note"
-                rows={2}
-                defaultValue=""
-              />
-            </label>
             <div className="flex flex-wrap gap-2 mt-2">
               <button
                 type="button"
                 className="hb-btn hb-btn-primary"
-                data-testid="floor-owner-approval-approve"
-                disabled={actionBusy}
-                onClick={() =>
-                  void run(() =>
-                    decideOwnerApproval(
-                      detail.ownerApproval!.id,
-                      'approve',
-                      ownerNoteRef.current?.value.trim() || undefined,
-                    ),
-                  )
-                }
+                data-testid="floor-owner-approval-review"
+                onClick={() => onReviewSpec?.(detail.ownerApproval!.id)}
               >
-                Approve spec
-              </button>
-              <button
-                type="button"
-                className="hb-btn"
-                data-testid="floor-owner-approval-reject"
-                disabled={actionBusy || detail.ownerApproval.status === 'rejected'}
-                onClick={() =>
-                  void run(() =>
-                    decideOwnerApproval(
-                      detail.ownerApproval!.id,
-                      'reject',
-                      ownerNoteRef.current?.value.trim() || undefined,
-                    ),
-                  )
-                }
-              >
-                Reject spec
+                Review spec
               </button>
             </div>
           </section>

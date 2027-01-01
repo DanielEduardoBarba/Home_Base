@@ -29,6 +29,7 @@ export type AppSceneSnapshot = {
   workItem: WorkItem
   selectedId: string
   floorId?: string
+  factoryRest?: string
 }
 
 export type SceneScrollMap = Partial<Record<AppArea, number>>
@@ -46,12 +47,15 @@ export function parseAppSceneSnapshot(raw: unknown): AppSceneSnapshot | null {
   if (!(VALID_WORK as string[]).includes(o.workItem as string)) return null
   if (typeof o.selectedId !== 'string') return null
   const floorId = typeof o.floorId === 'string' && o.floorId ? o.floorId : undefined
+  const factoryRest =
+    typeof o.factoryRest === 'string' && o.factoryRest ? o.factoryRest : undefined
   return {
     area: o.area as AppArea,
     tab: o.tab as Tab,
     workItem: o.workItem as WorkItem,
     selectedId: o.selectedId,
     ...(floorId ? { floorId } : {}),
+    ...(factoryRest ? { factoryRest } : {}),
   }
 }
 
@@ -168,6 +172,7 @@ export function resolveBootstrapScene(
     workItem: loc.workItem,
     selectedId,
     ...(loc.floorId ? { floorId: loc.floorId } : {}),
+    ...(loc.factoryRest ? { factoryRest: loc.factoryRest } : {}),
   }
   return { kind: 'ok', loc: scene, canonical: serializeAppPath(loc) }
 }
@@ -185,6 +190,7 @@ export function shouldWriteHistory(opts: {
   workItem: WorkItem
   currentPath: string
   floorId?: string
+  factoryRest?: string
 }): { write: boolean; path: string } {
   if (!opts.routesReady || !opts.bootstrapped || opts.notFound) {
     return { write: false, path: normalizePath(opts.currentPath) }
@@ -194,6 +200,7 @@ export function shouldWriteHistory(opts: {
     tab: opts.tab,
     workItem: opts.workItem,
     ...(opts.floorId ? { floorId: opts.floorId } : {}),
+    ...(opts.factoryRest ? { factoryRest: opts.factoryRest } : {}),
   })
   const current = normalizePath(opts.currentPath)
   if (current === path) return { write: false, path }

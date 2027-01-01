@@ -33,6 +33,7 @@ type AppSceneContextValue = {
   workItem: WorkItem
   selectedId: string
   floorId: string
+  factoryRest: string
   routesReady: boolean
   bootstrapped: boolean
   setArea: (area: AppArea) => void
@@ -40,6 +41,7 @@ type AppSceneContextValue = {
   setWorkItem: (item: WorkItem) => void
   setSelectedId: (id: string) => void
   setFloorId: (id: string) => void
+  setFactoryRest: (rest: string) => void
   setRoutesReady: (ready: boolean) => void
   setBootstrapped: (done: boolean) => void
   applyScene: (patch: Partial<AppSceneSnapshot>) => void
@@ -71,6 +73,7 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
   const [workItem, setWorkItemState] = useState<WorkItem>(initial.workItem)
   const [selectedId, setSelectedIdState] = useState(initial.selectedId)
   const [floorId, setFloorIdState] = useState(initial.floorId || '')
+  const [factoryRest, setFactoryRestState] = useState(initial.factoryRest || '')
   const [routesReady, setRoutesReady] = useState(false)
   const [bootstrapped, setBootstrapped] = useState(false)
 
@@ -95,6 +98,11 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
 
   const setFloorId = useCallback((id: string) => {
     setFloorIdState(id)
+    setFactoryRestState('')
+  }, [])
+
+  const setFactoryRest = useCallback((rest: string) => {
+    setFactoryRestState(rest)
   }, [])
 
   const applyScene = useCallback((patch: Partial<AppSceneSnapshot>) => {
@@ -112,6 +120,7 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
       if (patch.selectedId) writeLastProjectId(patch.selectedId)
     }
     if (patch.floorId !== undefined) setFloorIdState(patch.floorId)
+    if (patch.factoryRest !== undefined) setFactoryRestState(patch.factoryRest)
   }, [])
 
   useEffect(() => {
@@ -121,9 +130,10 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
       workItem,
       selectedId,
       ...(floorId ? { floorId } : {}),
+      ...(factoryRest ? { factoryRest } : {}),
     }
     writeAppSceneSnapshot(snap)
-  }, [area, tab, workItem, selectedId, floorId])
+  }, [area, tab, workItem, selectedId, floorId, factoryRest])
 
   const value = useMemo<AppSceneContextValue>(
     () => ({
@@ -132,6 +142,7 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
       workItem,
       selectedId,
       floorId,
+      factoryRest,
       routesReady,
       bootstrapped,
       setArea,
@@ -139,6 +150,7 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
       setWorkItem,
       setSelectedId,
       setFloorId,
+      setFactoryRest,
       setRoutesReady,
       setBootstrapped,
       applyScene,
@@ -149,6 +161,7 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
       workItem,
       selectedId,
       floorId,
+      factoryRest,
       routesReady,
       bootstrapped,
       setArea,
@@ -156,6 +169,7 @@ export function AppSceneProvider({ children }: { children: ReactNode }) {
       setWorkItem,
       setSelectedId,
       setFloorId,
+      setFactoryRest,
       applyScene,
     ],
   )

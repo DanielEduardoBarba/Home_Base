@@ -252,6 +252,7 @@ function AuthedApp() {
     workItem,
     selectedId,
     floorId,
+    factoryRest,
     routesReady,
     bootstrapped,
     setArea,
@@ -259,6 +260,7 @@ function AuthedApp() {
     setWorkItem,
     setSelectedId,
     setFloorId,
+    setFactoryRest,
     setRoutesReady,
     setBootstrapped,
     applyScene,
@@ -332,6 +334,7 @@ function AuthedApp() {
       workItem: boot.loc.workItem,
       selectedId: boot.loc.selectedId,
       floorId: boot.loc.floorId || '',
+      factoryRest: boot.loc.factoryRest || '',
     })
     if (boot.loc.selectedId) writeWorkPlace(boot.loc.selectedId, { item: boot.loc.workItem })
     const canonical = serializeAppPath({
@@ -339,6 +342,7 @@ function AuthedApp() {
       tab: boot.loc.tab,
       workItem: boot.loc.workItem,
       ...(boot.loc.floorId ? { floorId: boot.loc.floorId } : {}),
+      ...(boot.loc.factoryRest ? { factoryRest: boot.loc.factoryRest } : {}),
     })
     if (window.location.pathname !== canonical) {
       window.history.replaceState({ hb: true }, '', canonical)
@@ -378,12 +382,13 @@ function AuthedApp() {
     setNotFoundPath(null)
     writeLastArea(target)
     setFloorId('')
+    setFactoryRest('')
     setArea(target)
     setMoreOpen(false)
     closeInbox()
     logActivity('nav', `Area → ${target}`, { area: target })
     presenceHeartbeat({ area: target, tab })
-  }, [area, closeInbox, notFoundPath, setFloorId, tab])
+  }, [area, closeInbox, notFoundPath, setFloorId, setFactoryRest, tab])
 
   useEffect(() => {
     if (tab === 'view') setViewVisited(true)
@@ -557,11 +562,12 @@ function AuthedApp() {
       tab,
       workItem,
       floorId,
+      factoryRest,
       currentPath: window.location.pathname,
     })
     if (!decision.write) return
     window.history.pushState({ hb: true }, '', decision.path)
-  }, [area, tab, workItem, floorId, routesReady, bootstrapped, notFoundPath])
+  }, [area, tab, workItem, floorId, factoryRest, routesReady, bootstrapped, notFoundPath])
 
   useEffect(() => {
     const onPop = () => {
@@ -569,7 +575,13 @@ function AuthedApp() {
         if (!(await confirmNavigation())) {
           const path =
             notFoundPath ||
-            serializeAppPath({ area, tab, workItem, ...(floorId ? { floorId } : {}) })
+            serializeAppPath({
+              area,
+              tab,
+              workItem,
+              ...(floorId ? { floorId } : {}),
+              ...(factoryRest ? { factoryRest } : {}),
+            })
           window.history.pushState({ hb: true }, '', path)
           return
         }
@@ -583,6 +595,7 @@ function AuthedApp() {
         const nextArea = coerceArea(parsed.loc.area)
         setArea(nextArea)
         setFloorId(parsed.loc.floorId || '')
+        setFactoryRest(parsed.loc.factoryRest || '')
         setTab(parsed.loc.tab)
         setWorkItem(parsed.loc.workItem)
         writeLastArea(nextArea)
@@ -591,7 +604,7 @@ function AuthedApp() {
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
-  }, [area, floorId, setFloorId, tab, workItem, notFoundPath])
+  }, [area, floorId, factoryRest, setFloorId, setFactoryRest, tab, workItem, notFoundPath])
 
   const selectProject = useCallback(async (id: string) => {
     if (id === selectedId) return
@@ -889,10 +902,18 @@ function AuthedApp() {
         scene = (
           <FactoryScene
             floorId={floorId}
+            factoryRest={factoryRest}
             projects={projects}
             onHome={goHome}
-            onOpenFloor={setFloorId}
-            onCloseFloor={() => setFloorId('')}
+            onOpenFloor={(id) => {
+              setFloorId(id)
+              setFactoryRest('')
+            }}
+            onFactoryRest={setFactoryRest}
+            onCloseFloor={() => {
+              setFloorId('')
+              setFactoryRest('')
+            }}
           />
         )
         break
