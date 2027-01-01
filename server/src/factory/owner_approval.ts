@@ -31,6 +31,10 @@ export type OwnerApprovalRequest = {
   note?: string;
   /** Who asked for the spec decision. */
   requester?: string;
+  /** Full 40-hex commit the spec gate is approving. */
+  commitSha?: string;
+  specPath?: string;
+  shaSource?: "request" | "spec_gate" | "workspace_head";
 };
 
 type Store = { version: 1; requests: OwnerApprovalRequest[] };
@@ -113,7 +117,12 @@ export function ensureOwnerApprovalRequest(floor: Floor): OwnerApprovalRequest |
   const open = store.requests.find(
     (row) => row.floorId === floor.id && row.stage === "spec1" && row.status === "pending",
   );
-  if (open) return open;
+  if (open) {
+    if (open.commitSha) return open;
+    const pinned = pinSpecCommit(floor, open);
+    if (pinned.commitSha) return replaceRequest(pinned);
+    return open;
+  }
   const rejected = [...store.requests]
     .reverse()
     .find((row) => row.floorId === floor.id && row.stage === "spec1" && row.status === "rejected");
@@ -129,9 +138,68 @@ export function ensureOwnerApprovalRequest(floor: Floor): OwnerApprovalRequest |
     createdAt: Date.now(),
     requester: "floor",
   };
-  store.requests.push(row);
+  const pinned = pinSpecCommit(floor, row);
+  store.requests.push(pinned);
   writeStore(store);
-  return row;
+  return pinned;
+}
+
+function pinSpecCommit(floor: Floor, row: OwnerApprovalRequest): OwnerApprovalRequest {
+  try {
+    const { captureSpecCommit } = require("./spec_review") as typeof import("./spec_review");
+    const captured = captureSpecCommit(floor);
+    if (!captured) return row;
+    return {
+      ...row,
+      commitSha: captured.sha,
+      specPath: captured.specPath,
+      shaSource: captured.source,
+    };
+  } catch {
+    return row;
+  }
+}
+
+/** Pin a pending spec request to the spec-gate commit just submitted. */
+export function pinOwnerApprovalSpecCommit(floorId: string, commitSha: string): void {
+  const sha = String(commitSha || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(sha)) return;
+  const store = readStore();
+  let changed = false;
+  store.requests = store.requests.map((row) => {
+    if (row.floorId !== floorId || row.stage !== "spec1") return row;
+    if (row.status === "approved") return row;
+    changed = true;
+    return { ...row, commitSha: sha, specPath: "docs/factory/spec.md", shaSource: "spec_gate" as const };
+  });
+  if (changed) writeStore(store);
+}
+
+export function persistOwnerApprovalSha(
+  id: string,
+  sha: string,
+  source: "request" | "spec_gate" | "workspace_head",
+): OwnerApprovalRequest | null {
+  const store = readStore();
+  let found: OwnerApprovalRequest | null = null;
+  store.requests = store.requests.map((row) => {
+    if (row.id !== id) return row;
+    found = { ...row, commitSha: sha, specPath: "docs/factory/spec.md", shaSource: source };
+    return found;
+  });
+  if (found) writeStore(store);
+  return found;
+}
+
+/** Test helper: drop a stored SHA so a record looks like a 1.29.82 legacy row. */
+export function _forgetOwnerApprovalShaForTests(id: string): void {
+  const store = readStore();
+  store.requests = store.requests.map((row) => {
+    if (row.id !== id) return row;
+    const { commitSha: _sha, specPath: _path, shaSource: _src, ...rest } = row;
+    return rest;
+  });
+  writeStore(store);
 }
 
 export function currentOwnerApproval(floorId: string): OwnerApprovalRequest | null {
@@ -168,13 +236,15 @@ function writeDecisionLedger(input: {
   actor: Actor;
   decision: OwnerApprovalDecision;
   note: string;
+  sha?: string;
 }): void {
   const floor = getFloor(input.request.floorId);
+  const sha = String(input.sha || input.request.commitSha || "").trim().toLowerCase();
   const entry = appendEntry({
     floorId: input.request.floorId,
     kind: "owner_approval",
     actor: input.actor,
-    evidence: [],
+    evidence: sha ? [{ type: "commit", ref: sha }] : [],
     evidenceNote: input.note
       ? `Owner ${input.decision}d spec request ${input.request.id}: ${input.note}`
       : `Owner ${input.decision}d spec request ${input.request.id}`,
@@ -187,6 +257,7 @@ function writeDecisionLedger(input: {
       requestId: input.request.id,
       decision: input.decision,
       note: input.note,
+      ...(sha ? { sha, commitSha: sha } : {}),
     },
     source: "human",
   });
@@ -245,6 +316,7 @@ export async function decideOwnerApproval(input: {
   requestId: string;
   decision: OwnerApprovalDecision;
   note?: string;
+  sha?: string;
   actor: Actor;
 }): Promise<{ request: OwnerApprovalRequest; advanced: boolean; idempotent: boolean }> {
   assertOwnerApprover(input.actor);
@@ -257,6 +329,16 @@ export async function decideOwnerApproval(input: {
   const floor = getFloor(existing.floorId);
   if (!floor) throw new HttpError(404, "floor not found");
   if (floor.status !== "active") throw new HttpError(409, "floor is archived");
+
+  const { resolveApprovalSha } = require("./spec_review") as typeof import("./spec_review");
+  const resolved = resolveApprovalSha(existing, floor);
+  const shown = String(input.sha || "").trim().toLowerCase();
+  if (!shown || shown !== resolved.sha) {
+    throw new HttpError(409, { message: "spec changed", code: "spec_changed" });
+  }
+  if (existing.commitSha !== resolved.sha || existing.shaSource !== resolved.source) {
+    persistOwnerApprovalSha(existing.id, resolved.sha, resolved.source);
+  }
 
   if (existing.status === "approved" && decision === "approve") {
     return { request: existing, advanced: false, idempotent: true };
@@ -284,7 +366,7 @@ export async function decideOwnerApproval(input: {
       decision: "approve",
       ...(note ? { note } : {}),
     });
-    writeDecisionLedger({ request, actor: input.actor, decision, note });
+    writeDecisionLedger({ request: { ...request, commitSha: resolved.sha }, actor: input.actor, decision, note, sha: resolved.sha });
     const { driveFloor } = await import("./driver");
     await driveFloor(floor.id, "approve", input.actor);
     const after = getFloor(floor.id);
@@ -303,7 +385,7 @@ export async function decideOwnerApproval(input: {
     decision: "reject",
     ...(note ? { note } : {}),
   });
-  writeDecisionLedger({ request, actor: input.actor, decision, note });
+  writeDecisionLedger({ request: { ...request, commitSha: resolved.sha }, actor: input.actor, decision, note, sha: resolved.sha });
   return { request, advanced: false, idempotent: false };
 }
 
@@ -334,7 +416,17 @@ export function recordOwnerApprovalFromExistingGate(input: {
     const data = e.data as { requestId?: string; decision?: string } | undefined;
     return e.kind === "owner_approval" && data?.requestId === next.id && data.decision === "approve";
   });
-  if (!already) writeDecisionLedger({ request: next, actor: input.actor, decision: "approve", note });
+  if (!already) {
+    const { resolveApprovalSha } = require("./spec_review") as typeof import("./spec_review");
+    const resolved = resolveApprovalSha(next, floor);
+    writeDecisionLedger({
+      request: { ...next, commitSha: resolved.sha },
+      actor: input.actor,
+      decision: "approve",
+      note,
+      sha: resolved.sha,
+    });
+  }
   return next;
 }
 
@@ -407,7 +499,23 @@ function applySpecApprovalCardDecision(floorId: string, requestId: string, allow
       decision: "approve",
       ...(note ? { note } : {}),
     });
-    writeDecisionLedger({ request, actor: owner, decision: "approve", note });
+    const { resolveApprovalSha } = require("./spec_review") as typeof import("./spec_review");
+    const floor = getFloor(floorId);
+    let sha = String(request.commitSha || "");
+    if (floor) {
+      try {
+        sha = resolveApprovalSha(request, floor).sha;
+      } catch {
+        /* Card approve still signs the gate when the workspace has no git SHA. */
+      }
+    }
+    writeDecisionLedger({
+      request: { ...request, commitSha: sha },
+      actor: owner,
+      decision: "approve",
+      note,
+      sha,
+    });
     void import("./driver").then(({ driveFloor }) => driveFloor(floorId, "approve", owner));
     return;
   }

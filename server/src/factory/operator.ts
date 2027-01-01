@@ -484,6 +484,10 @@ export function submitStageEvidence(input: {
     source: input.actor.type === "bot" ? "bot" : "human",
   });
   const updated = touchFloor(floor, entry.seq, entry.hash);
+  if (floor.stage === "spec1") {
+    const { pinOwnerApprovalSpecCommit } = require("./owner_approval") as typeof import("./owner_approval");
+    pinOwnerApprovalSpecCommit(floor.id, commitSha);
+  }
   return { evidence, floor: updated, warnings: floorRefWarnings(updated, { branch, repo }) };
 }
 

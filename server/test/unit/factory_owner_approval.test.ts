@@ -1,5 +1,6 @@
 /** 1.29.82 — owner spec approval requests in the Home Base app. */
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -51,9 +52,21 @@ function project() {
   const parent = ROOT.startsWith("/tmp/") ? "/tmp" : tmpdir();
   const dir = mkdtempSync(join(parent, "hb-oa-"));
   dirs.push(dir);
+  execFileSync("git", ["init"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "owner@example.test"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Owner"], { cwd: dir });
+  writeFileSync(join(dir, "README.md"), "owner approval\n");
+  execFileSync("git", ["add", "README.md"], { cwd: dir });
+  execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "init"], { cwd: dir });
   const id = `oa${Date.now().toString(36)}${Math.random().toString(16).slice(2, 8)}`;
   upsertProjectFromInput({ path: dir, id, name: "Owner approval" });
   return id;
+}
+
+function headSha(floorId: string): string {
+  const floor = getFloor(floorId)!;
+  const { floorRepoPath, resolveSpecSha } = require("../../src/factory/spec_review") as typeof import("../../src/factory/spec_review");
+  return resolveSpecSha(floorRepoPath(floor), "");
 }
 
 function specFloor() {
@@ -130,6 +143,7 @@ describe("owner spec approval requests", () => {
     const res = await call(`/api/factory/owner-approvals/${request.id}/decide`, "POST", ownerHeaders(token), {
       decision: "approve",
       note: "Spec looks complete",
+      sha: headSha(floor.id),
     });
     expect(res.status).toBe(200);
     const decided = (await res.json()) as { request: { status: string; note?: string }; idempotent: boolean };
@@ -156,8 +170,10 @@ describe("owner spec approval requests", () => {
     const { floor } = specFloor();
     const request = ensureOwnerApprovalRequest(floor)!;
     const token = await ownerCookie();
+    const sha = headSha(floor.id);
     const first = await call(`/api/factory/owner-approvals/${request.id}/decide`, "POST", ownerHeaders(token), {
       decision: "approve",
+      sha,
     });
     expect(first.status).toBe(200);
     const stageAfterFirst = getFloor(floor.id)!.stage;
@@ -167,6 +183,7 @@ describe("owner spec approval requests", () => {
     const second = await call(`/api/factory/owner-approvals/${request.id}/decide`, "POST", ownerHeaders(token), {
       decision: "approve",
       note: "again",
+      sha,
     });
     expect(second.status).toBe(200);
     const body = (await second.json()) as { idempotent: boolean; advanced: boolean };
@@ -184,6 +201,7 @@ describe("owner spec approval requests", () => {
     const res = await call(`/api/factory/owner-approvals/${request.id}/decide`, "POST", ownerHeaders(token), {
       decision: "reject",
       note: "Acceptance criteria are vague",
+      sha: headSha(floor.id),
     });
     expect(res.status).toBe(200);
     expect(((await res.json()) as { request: { status: string } }).request.status).toBe("rejected");
@@ -219,7 +237,7 @@ describe("owner spec approval requests", () => {
       `/api/factory/owner-approvals/${request.id}/decide`,
       "POST",
       ownerHeaders(other),
-      { decision: "approve" },
+      { decision: "approve", sha: headSha(floor.id) },
     );
     expect(otherDecide.status).toBe(403);
 
@@ -234,7 +252,7 @@ describe("owner spec approval requests", () => {
     const { floor } = specFloor();
     const request = ensureOwnerApprovalRequest(floor)!;
     const token = await ownerCookie();
-    expect((await call(`/api/factory/owner-approvals/${request.id}/decide`, "POST", ownerHeaders(token), { decision: "approve" })).status).toBe(200);
+    expect((await call(`/api/factory/owner-approvals/${request.id}/decide`, "POST", ownerHeaders(token), { decision: "approve", sha: headSha(floor.id) })).status).toBe(200);
     const signoff = readEntries(floor.id).find((e) => e.kind === "signoff" && (e.data as { role?: string }).role === "spec");
     expect(signoff?.data).toMatchObject({ role: "spec", danGate: true });
     expect(signoff?.actor).toMatchObject({ type: "human", id: "homebase" });

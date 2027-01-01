@@ -14,7 +14,11 @@ import { _setFactoryInstanceForTests } from "../../src/factory/instance";
 import { _resetLedgerForTests } from "../../src/factory/ledger";
 import { advanceFactoryFloor, approveDanGate, createFactoryFloor } from "../../src/factory/lifecycle";
 import { _resetOperatorForTests } from "../../src/factory/operator";
-import { ensureOwnerApprovalRequest, _resetOwnerApprovalsForTests } from "../../src/factory/owner_approval";
+import {
+  ensureOwnerApprovalRequest,
+  _forgetOwnerApprovalShaForTests,
+  _resetOwnerApprovalsForTests,
+} from "../../src/factory/owner_approval";
 import { _resetProgressForTests } from "../../src/factory/progress";
 import { MCP_FEATURE_DEFAULTS } from "../../src/homebase_tools";
 import { mintMcpToken, revokeMcpToken, saveMcpServer } from "../../src/mcp_server";
@@ -122,12 +126,9 @@ describe("1.29.84 owner-approval spec detail", () => {
   test("returns spec.md at the requested SHA byte-for-byte plus stage, floor id, and requester", async () => {
     const { request, floor, sha1, sha2 } = specFloor();
     const token = await ownerCookie();
-    const first = await call(
-      `/api/factory/owner-approvals/${request.id}?sha=${sha1}`,
-      sessionHeaders(token),
-    );
-    expect(first.status).toBe(200);
-    const body1 = (await first.json()) as {
+    const pinned = await call(`/api/factory/owner-approvals/${request.id}`, sessionHeaders(token));
+    expect(pinned.status).toBe(200);
+    const body = (await pinned.json()) as {
       spec: string;
       sha: string;
       stage: string;
@@ -135,22 +136,19 @@ describe("1.29.84 owner-approval spec detail", () => {
       requester: string;
       specPath: string;
     };
-    expect(body1.spec).toBe(SPEC_V1);
-    expect(body1.sha).toBe(sha1);
-    expect(body1.stage).toBe("spec1");
-    expect(body1.floorId).toBe(floor.id);
-    expect(body1.requester.length).toBeGreaterThan(0);
-    expect(body1.specPath).toBe("docs/factory/spec.md");
+    expect(body.spec).toBe(SPEC_V2);
+    expect(body.sha).toBe(sha2);
+    expect(body.stage).toBe("spec1");
+    expect(body.floorId).toBe(floor.id);
+    expect(body.requester.length).toBeGreaterThan(0);
+    expect(body.specPath).toBe("docs/factory/spec.md");
 
-    const second = await call(
-      `/api/factory/owner-approvals/${request.id}?sha=${sha2}`,
+    const switched = await call(
+      `/api/factory/owner-approvals/${request.id}?sha=${sha1}`,
       sessionHeaders(token),
     );
-    expect(second.status).toBe(200);
-    const body2 = (await second.json()) as { spec: string; sha: string };
-    expect(body2.spec).toBe(SPEC_V2);
-    expect(body2.sha).toBe(sha2);
-    expect(body2.spec).not.toBe(SPEC_V1);
+    expect(switched.status).toBe(409);
+    expect(((await switched.json()) as { spec?: string }).spec).toBeUndefined();
   }, 20_000);
 
   test("an unknown SHA or missing spec.md returns an error and never an empty spec", async () => {
@@ -166,9 +164,9 @@ describe("1.29.84 owner-approval spec detail", () => {
 
     git(dir, ["rm", "docs/factory/spec.md"]);
     git(dir, ["commit", "-m", "drop spec"]);
-    const missingSha = git(dir, ["rev-parse", "HEAD"]).toLowerCase();
+    _forgetOwnerApprovalShaForTests(request.id);
     const missing = await call(
-      `/api/factory/owner-approvals/${request.id}?sha=${missingSha}`,
+      `/api/factory/owner-approvals/${request.id}`,
       sessionHeaders(token),
     );
     expect(missing.status).toBeGreaterThanOrEqual(400);
@@ -221,11 +219,11 @@ describe("1.29.84 owner-approval spec detail", () => {
   }, 20_000);
 
   test("a cookie session with matching Origin can read the spec", async () => {
-    const { request, sha1 } = specFloor();
+    const { request, sha2 } = specFloor();
     const token = await ownerCookie();
     const csrf = "csrf-spec-review";
     const res = await app.request(
-      new Request(`http://127.0.0.1/api/factory/owner-approvals/${request.id}?sha=${sha1}`, {
+      new Request(`http://127.0.0.1/api/factory/owner-approvals/${request.id}?sha=${sha2}`, {
         method: "GET",
         headers: {
           cookie: `${SESSION_COOKIE}=${token}; ${CSRF_COOKIE}=${csrf}`,
@@ -235,6 +233,6 @@ describe("1.29.84 owner-approval spec detail", () => {
       }),
     );
     expect(res.status).toBe(200);
-    expect(((await res.json()) as { spec: string }).spec).toBe(SPEC_V1);
+    expect(((await res.json()) as { spec: string }).spec).toBe(SPEC_V2);
   }, 20_000);
 });

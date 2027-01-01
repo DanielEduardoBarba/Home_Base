@@ -61,7 +61,12 @@ export function SpecReview({
     setBusy(true)
     setError('')
     try {
-      await decideOwnerApproval(approvalId, decision, noteRef.current?.value.trim() || undefined)
+      await decideOwnerApproval(
+        approvalId,
+        decision,
+        noteRef.current?.value.trim() || undefined,
+        detail?.sha,
+      )
       onDecided?.()
       onBack()
     } catch (err) {
@@ -105,6 +110,12 @@ export function SpecReview({
             <p className="break-all">
               <span className="hb-label">Commit</span> <code>{detail.sha}</code>
             </p>
+            {detail.shaSource === 'workspace_head' && (
+              <p className="hb-floor-warning" role="status" data-testid="spec-review-unpinned">
+                This is the current workspace spec, not a pinned spec-gate commit. The Floor did not
+                record which commit the spec gate is approving.
+              </p>
+            )}
             <p className="text-sm" data-testid="spec-review-effect">
               Approving records your spec sign-off for this Floor and lets work continue past the
               spec stage. Rejecting keeps the Floor on the spec stage.

@@ -551,6 +551,7 @@ export function registerFactoryRoutes(app: Hono): void {
       requestId: c.req.param("id"),
       decision,
       note: body.note != null ? String(body.note) : "",
+      sha: body.sha != null ? String(body.sha) : "",
       actor: plainHuman(human),
     });
     return c.json(result);

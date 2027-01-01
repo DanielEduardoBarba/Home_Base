@@ -143,6 +143,37 @@ describe('Spec review screen', () => {
     expect(bad).toBe(false)
   })
 
+  test('shows a warning when the spec SHA is only the current workspace HEAD', async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          request: { id: 'oa_head', status: 'pending', floorId: 'fl_spec', stage: 'spec1' },
+          stage: 'spec1',
+          floorId: 'fl_spec',
+          requester: 'floor',
+          sha: 'cccccccccccccccccccccccccccccccccccccccc',
+          shaSource: 'workspace_head',
+          specPath: 'docs/factory/spec.md',
+          spec: '# Current spec\n',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as typeof fetch
+
+    const { setSession } = await import('../../lib/auth')
+    setSession({ expiresAt: Math.floor(Date.now() / 1000) + 3600, csrfToken: 'csrf-test' })
+
+    const view = render(
+      createElement(SpecReview, {
+        approvalId: 'oa_head',
+        onBack: () => undefined,
+      }),
+    )
+    await waitFor(() => {
+      expect(view.getByTestId('spec-review-unpinned').textContent).toContain('not a pinned spec-gate commit')
+    })
+    expect(view.getByTestId('spec-review-markdown').textContent).toContain('Current spec')
+  })
+
   test('Approve and Reject stay hidden when the spec fails to load', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ detail: 'spec.md was not found at that commit' }), {
@@ -216,6 +247,10 @@ describe('Spec review screen', () => {
     )
     const approve = calls.find((c) => c.url.includes('/owner-approvals/oa_test_1/decide'))
     expect(approve?.method).toBe('POST')
-    expect(approve?.body).toEqual({ decision: 'approve', note: 'Looks good' })
+    expect(approve?.body).toEqual({
+      decision: 'approve',
+      note: 'Looks good',
+      sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    })
   })
 })

@@ -6,11 +6,20 @@ import { spawnSync } from "node:child_process";
 import { HttpError } from "../auth";
 import { loadProjects } from "../config";
 import { getFloor, type Floor } from "./floors";
-import { getOwnerApprovalRequest, type OwnerApprovalRequest } from "./owner_approval";
+import { readEntries } from "./ledger";
+import { stageEvidenceFor } from "./operator";
+import {
+  getOwnerApprovalRequest,
+  persistOwnerApprovalSha,
+  type OwnerApprovalRequest,
+} from "./owner_approval";
 
 export const SPEC_MD_PATH = "docs/factory/spec.md";
 
 const SHA_RE = /^[0-9a-f]{7,40}$/;
+const FULL_SHA_RE = /^[0-9a-f]{40}$/;
+
+export type ShaSource = "request" | "spec_gate" | "workspace_head";
 
 export type OwnerApprovalDetail = {
   request: OwnerApprovalRequest;
@@ -18,6 +27,7 @@ export type OwnerApprovalDetail = {
   floorId: string;
   requester: string;
   sha: string;
+  shaSource: ShaSource;
   specPath: typeof SPEC_MD_PATH;
   spec: string;
 };
@@ -68,7 +78,7 @@ export function resolveSpecSha(repo: string, raw: unknown): string {
   }
   const parsed = git(repo, ["rev-parse", "--verify", `${token}^{commit}`]);
   const full = parsed.stdout.toString("utf8").trim().toLowerCase();
-  if (!parsed.ok || !/^[0-9a-f]{40}$/.test(full)) {
+  if (!parsed.ok || !FULL_SHA_RE.test(full)) {
     throw new HttpError(404, requested ? `commit ${requested} was not found` : "workspace HEAD was not found");
   }
   return full;
@@ -86,6 +96,80 @@ export function readSpecMdAtSha(repo: string, sha: string): string {
   return content;
 }
 
+function fullSha(repo: string, raw: string): string | null {
+  const token = String(raw || "").trim().toLowerCase();
+  if (!SHA_RE.test(token)) return null;
+  try {
+    return resolveSpecSha(repo, token);
+  } catch {
+    return FULL_SHA_RE.test(token) ? token : null;
+  }
+}
+
+/**
+ * The spec gate commit is the latest spec1 stage-evidence SHA.
+ * Ledger rows for spec1 that carry a commit ref are the fallback record.
+ */
+export function floorSpecGateCommit(floor: Floor): string | null {
+  let repo = "";
+  try {
+    repo = floorRepoPath(floor);
+  } catch {
+    repo = "";
+  }
+  const evidence = stageEvidenceFor(floor.id)
+    .filter((row) => row.stage === "spec1")
+    .at(-1);
+  if (evidence?.commitSha) {
+    const sha = repo ? fullSha(repo, evidence.commitSha) : String(evidence.commitSha).toLowerCase();
+    if (sha && FULL_SHA_RE.test(sha)) return sha;
+  }
+  for (const entry of [...readEntries(floor.id)].reverse()) {
+    if (entry.stage !== "spec1") continue;
+    const data = entry.data as { commitSha?: string; action?: string } | undefined;
+    const fromData = String(data?.commitSha || "").trim();
+    const fromEvidence = (entry.evidence || []).find((row) => row.type === "commit")?.ref || "";
+    const raw = fromData || fromEvidence;
+    if (!raw) continue;
+    const sha = repo ? fullSha(repo, raw) : raw.toLowerCase();
+    if (sha && FULL_SHA_RE.test(sha)) return sha;
+  }
+  return null;
+}
+
+export function captureSpecCommit(floor: Floor): { sha: string; specPath: typeof SPEC_MD_PATH; source: ShaSource } | null {
+  const gate = floorSpecGateCommit(floor);
+  if (gate) return { sha: gate, specPath: SPEC_MD_PATH, source: "spec_gate" };
+  try {
+    const repo = floorRepoPath(floor);
+    return { sha: resolveSpecSha(repo, ""), specPath: SPEC_MD_PATH, source: "workspace_head" };
+  } catch {
+    return null;
+  }
+}
+
+export function resolveApprovalSha(
+  request: OwnerApprovalRequest,
+  floor: Floor,
+): { sha: string; source: ShaSource } {
+  const repo = floorRepoPath(floor);
+  const stored = String(request.commitSha || "").trim().toLowerCase();
+  if (stored && request.shaSource !== "workspace_head") {
+    const sha = fullSha(repo, stored);
+    if (sha) return { sha, source: request.shaSource === "spec_gate" ? "spec_gate" : "request" };
+  }
+  const gate = floorSpecGateCommit(floor);
+  if (gate) {
+    persistOwnerApprovalSha(request.id, gate, "spec_gate");
+    return { sha: gate, source: "spec_gate" };
+  }
+  if (stored) {
+    const sha = fullSha(repo, stored);
+    if (sha) return { sha, source: request.shaSource || "request" };
+  }
+  return { sha: resolveSpecSha(repo, ""), source: "workspace_head" };
+}
+
 export function ownerApprovalDetail(
   requestId: string,
   opts?: { sha?: unknown; path?: unknown },
@@ -96,15 +180,27 @@ export function ownerApprovalDetail(
   if (!floor) throw new HttpError(404, "floor not found");
   assertSafeSpecPath(opts?.path);
   const repo = floorRepoPath(floor);
-  const sha = resolveSpecSha(repo, opts?.sha);
-  const spec = readSpecMdAtSha(repo, sha);
+  const resolved = resolveApprovalSha(request, floor);
+  const queried = String(opts?.sha ?? "").trim().toLowerCase();
+  if (queried) {
+    if (!SHA_RE.test(queried) || queried.includes("..") || queried.includes("/") || queried.includes(":")) {
+      throw new HttpError(400, "commit SHA is not valid");
+    }
+    const full = resolveSpecSha(repo, queried);
+    if (full !== resolved.sha) {
+      throw new HttpError(409, { message: "spec SHA does not match the approval record", code: "spec_changed" });
+    }
+  }
+  const spec = readSpecMdAtSha(repo, resolved.sha);
   const requester = String(request.requester || "floor").trim() || "floor";
+  const fresh = getOwnerApprovalRequest(requestId) || request;
   return {
-    request: { ...request, requester },
+    request: { ...fresh, requester, commitSha: resolved.sha, specPath: SPEC_MD_PATH, shaSource: resolved.source },
     stage: request.stage,
     floorId: request.floorId,
     requester,
-    sha,
+    sha: resolved.sha,
+    shaSource: resolved.source,
     specPath: SPEC_MD_PATH,
     spec,
   };

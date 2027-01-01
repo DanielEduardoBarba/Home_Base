@@ -69,6 +69,7 @@ export type FactoryOwnerApprovalDetail = {
   floorId: string
   requester: string
   sha: string
+  shaSource?: 'request' | 'spec_gate' | 'workspace_head'
   specPath: string
   spec: string
 }
@@ -301,11 +302,12 @@ export const decideOwnerApproval = (
   id: string,
   decision: 'approve' | 'reject',
   note?: string,
+  sha?: string,
 ) =>
   call<{ request: FactoryOwnerApproval; advanced: boolean; idempotent: boolean }>(
     'POST',
     `/api/factory/owner-approvals/${encodeURIComponent(id)}/decide`,
-    { decision, ...(note ? { note } : {}) },
+    { decision, ...(note ? { note } : {}), ...(sha ? { sha } : {}) },
   )
 
 export const archiveFactoryFloor = (id: string) =>
