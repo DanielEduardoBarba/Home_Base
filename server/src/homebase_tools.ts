@@ -876,9 +876,27 @@ export function buildHomebaseTools(
   };
   tools.homebase_system_status = {
     description:
-      "Homebased unit + network URLs + WireGuard summary (read-only; no restart/VPN control)",
+      "Homebased unit + network URLs + WireGuard summary (read-only; no restart/VPN control). " +
+      "Includes version and commit (git rev-parse HEAD of the served checkout, or null). " +
+      "On MCP, also returns the calling token's accessExpiresAt and a warning when it is near expiry. Never returns token values.",
     parameters: { type: "object", properties: {} },
-    execute: async () => json(systemStatus()),
+    execute: async () => {
+      const payload: Record<string, unknown> = { ...systemStatus() };
+      if (surface === "mcp") {
+        const { getMcpRequestContext } = await import("./mcp_context");
+        const { mcpTokenStatusForActor } = await import("./mcp_server");
+        const ctx = getMcpRequestContext();
+        const life = mcpTokenStatusForActor(ctx?.actorId || "");
+        if (life.ok) {
+          payload.accessExpiresAt = life.expiresAt;
+          payload.secondsRemaining = life.secondsRemaining;
+          payload.warning = life.nearExpiry
+            ? life.expiryHint || "MCP access token is near expiry"
+            : null;
+        }
+      }
+      return json(payload);
+    },
   };
   tools.homebase_cursor_usage_get = {
     description:
@@ -2170,7 +2188,7 @@ export function buildHomebaseTools(
       description:
         "Check a homebase_cursor_job by id (use sparingly: ≥5 min between polls). " +
         "Prefer callbackUrl or waitMs=600000 instead. When done: summary + commit. " +
-        "Reports lastActivityAt, idleSeconds, and idleWarning when the job has gone quiet. " +
+        "Reports lastActivityAt, idleSeconds, idleMs, and idleWarning when the job has gone quiet. " +
         "Pass waitMs to block until the job is terminal or its status changes (max 45m). " +
         "job.usage is the CLI run result: inputTokens, outputTokens, totalTokens, model, and source " +
         "(cursor|grok|other|unknown). Token fields are null when the CLI omitted them; " +

@@ -246,12 +246,14 @@ export function mcpTokenLifetime(id: string): McpTokenLifetime | null {
   return lifetimeFromRecord(rec);
 }
 
-export function mcpTokenStatusForActor(actorId: string): McpTokenLifetime & { ok: true } | { ok: false; error: string } {
+export function mcpTokenStatusForActor(
+  actorId: string,
+): (McpTokenLifetime & { ok: true; accessExpiresAt: number | null }) | { ok: false; error: string } {
   const id = String(actorId || "").trim();
   if (!id) return { ok: false, error: "authenticated MCP token required" };
   const life = mcpTokenLifetime(id);
   if (!life) return { ok: false, error: "token not found" };
-  return { ok: true, ...life };
+  return { ok: true, ...life, accessExpiresAt: life.expiresAt };
 }
 
 export function listMcpTokens(): {

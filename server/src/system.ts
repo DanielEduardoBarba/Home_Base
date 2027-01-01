@@ -8,12 +8,16 @@ import { callbackAuthEnvSet } from "./secrets_vault";
 import { httpsPort, tlsMaterialPresent } from "./tls_certs";
 import { unityPresenceFlags } from "./unity_paths";
 
-/** Short git SHA for the running checkout / bundle (null if unavailable). */
-export function readGitCommit(): string | null {
-  for (const cwd of [BUNDLE_ROOT, ROOT]) {
+/**
+ * Full `git rev-parse HEAD` for a checkout. Defaults to the served Home Base
+ * repo root. Null when the path is missing or is not a git checkout.
+ */
+export function readGitCommit(cwd?: string): string | null {
+  const roots = cwd ? [cwd] : [BUNDLE_ROOT, ROOT];
+  for (const root of roots) {
     try {
-      if (!cwd || !existsSync(cwd)) continue;
-      const r = spawnSync("git", ["-C", cwd, "rev-parse", "--short", "HEAD"], {
+      if (!root || !existsSync(root)) continue;
+      const r = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], {
         encoding: "utf8",
         timeout: 3000,
       });
@@ -22,7 +26,7 @@ export function readGitCommit(): string | null {
         .trim()
         .split("\n")[0]
         ?.trim();
-      if (sha && /^[0-9a-f]{4,40}$/i.test(sha)) return sha;
+      if (sha && /^[0-9a-f]{40}$/i.test(sha)) return sha.toLowerCase();
     } catch {
       /* try next root */
     }

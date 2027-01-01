@@ -264,7 +264,8 @@ Placeholders:
 | `homebase_selfqa` | Start Self-QA sprint (`./build.sh --selfqa`); current branch except main; `testers` 1–6 or `"any"`; one per project; `callbackUrl` (+ optional `callbackAuth`) POSTs `SUMMARY.json` |
 | `homebase_run_action` | Run action; optional `callbackUrl`/`callbackAuth` when session(s) exit; `actionId: selfqa` starts Self-QA |
 | `homebase_cursor_job` | One job per project at a time; `callbackUrl` (+ optional `callbackAuth`) or `waitMs: 600000` |
-| `homebase_cursor_job_status` | Rare (≥5 min); optional `waitMs` until terminal or status change; includes lastActivityAt / idleSeconds |
+| `homebase_system_status` | Read-only host summary: `version` plus `commit` (`git rev-parse HEAD` of the served checkout, or null). MCP callers also get `accessExpiresAt` and a `warning` when the token is near expiry |
+| `homebase_cursor_job_status` | Rare (≥5 min); optional `waitMs` until terminal or status change; includes lastActivityAt / idleSeconds / idleMs |
 | `homebase_cursor_job_followup` | Queue an extra instruction for a running job (same id/lineage) |
 | `homebase_cursor_job_resume` | Resume interrupted job after restart (same id/lineage) |
 | `homebase_job_evidence_read` | Read-only job evidence files for a project |

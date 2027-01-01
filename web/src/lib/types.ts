@@ -480,6 +480,7 @@ export interface CursorJobRow {
   supersededBy?: string
   lastActivityAt?: number
   idleSeconds?: number
+  idleMs?: number
   idleWarning?: boolean
   progressState?: 'ok' | 'idle_warning'
   followups?: Array<{ at: number; instruction: string; actor?: string }>

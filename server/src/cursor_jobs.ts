@@ -251,6 +251,8 @@ export type CursorJob = {
   lastActivityAt?: number;
   /** Seconds since lastActivityAt. Derived on read. */
   idleSeconds?: number;
+  /** Milliseconds since lastActivityAt. Derived on read. */
+  idleMs?: number;
   /** True when a running job has been idle past the warning threshold. */
   idleWarning?: boolean;
   /** `ok` | `idle_warning`. Derived on read. */
@@ -766,10 +768,11 @@ function withJobProgress(job: CursorJob): CursorJob {
   const live = getCursorRunActivityAt(job.projectId, job.chatId);
   const last = Math.max(job.lastActivityAt || job.startedAt || 0, live || 0);
   if (live && live > (job.lastActivityAt || 0)) job.lastActivityAt = live;
-  const idleSeconds = Math.max(0, Math.floor((Date.now() - last) / 1000));
+  const idleMs = Math.max(0, Date.now() - last);
+  const idleSeconds = Math.max(0, Math.floor(idleMs / 1000));
   const active = job.status === "queued" || job.status === "running";
   const warnMs = jobIdleWarnMs();
-  const idleWarning = Boolean(active && warnMs > 0 && Date.now() - last >= warnMs);
+  const idleWarning = Boolean(active && warnMs > 0 && idleMs >= warnMs);
   if (idleWarning && !job.idleWarnedAt) {
     job.idleWarnedAt = Date.now();
     try {
@@ -791,9 +794,20 @@ function withJobProgress(job: CursorJob): CursorJob {
     ...job,
     lastActivityAt: last,
     idleSeconds,
+    idleMs,
     idleWarning,
     progressState: idleWarning ? "idle_warning" : "ok",
   };
+}
+
+/** Record fresh job activity so idleMs / idleSeconds reset. */
+export function touchCursorJobActivity(jobId: string, at = Date.now()): void {
+  hydrateJobsFromDisk();
+  const job = jobs.get(String(jobId || "").trim());
+  if (!job) return;
+  noteJobActivity(job, at);
+  jobs.set(job.id, job);
+  persistJobsNow();
 }
 
 function publicJob(job: CursorJob): CursorJob {
@@ -1875,6 +1889,7 @@ export async function startCursorJob(opts: {
     ...(branchExplicit ? { namedBranch: branchExplicit } : {}),
   };
   job.rootId = job.id;
+  job.parentId = job.id;
   jobs.set(job.id, job);
   if (callbackUrl) {
     job.callbackAuthExpected = Boolean(callbackAuth);
