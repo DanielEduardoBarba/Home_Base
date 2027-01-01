@@ -14,6 +14,7 @@ import {
   persistOwnerApprovalSha,
   type OwnerApprovalRequest,
 } from "./owner_approval";
+import { gitSpawnEnv } from "../git";
 
 export const SPEC_MD_PATH = "docs/factory/spec.md";
 
@@ -37,7 +38,7 @@ function git(repo: string, args: string[]): { ok: boolean; stdout: Buffer; stder
   const result = spawnSync("git", ["-C", repo, "-c", "core.fsmonitor=", ...args], {
     encoding: "buffer",
     timeout: 8000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: gitSpawnEnv(),
   });
   return {
     ok: result.status === 0,

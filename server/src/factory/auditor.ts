@@ -24,6 +24,7 @@ import { appendClaim, exactCommitSha, readClaims, type ClaimRecord, type ClaimVe
 import { markItemEscalated, writeRegisteredItems, type ProgressItem } from "./progress";
 import type { FloorSettings } from "./settings";
 import { capText, scrubText } from "./scrub";
+import { gitSpawnEnv } from "../git";
 
 /** Fix-and-retry notices after a gap. The next gap escalates. */
 export const GAP_RETRY_LIMIT = 2;
@@ -228,7 +229,7 @@ function gitRead(repo: string, args: string[]): string | null {
     ["-C", repo, "-c", "core.fsmonitor=", "-c", "commit.gpgsign=false", ...args],
     {
       encoding: "utf8",
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: gitSpawnEnv(),
     },
   );
   if (result.status !== 0) return null;

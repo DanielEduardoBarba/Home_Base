@@ -33,6 +33,7 @@ import { latestStageRun } from "./review_verdict";
 import { scrubText } from "./scrub";
 import type { FloorSettings } from "./settings";
 import { getFloorAuditor, listFloorBots } from "./bots";
+import { gitSpawnEnv } from "../git";
 
 export type FloorVerifier = {
   floorId: string;
@@ -243,6 +244,7 @@ function resolveRepoSha(floor: Floor, sha: string): string {
       cwd: repo,
       encoding: "utf8",
       timeout: 4000,
+      env: gitSpawnEnv(),
     })
       .trim()
       .toLowerCase();
@@ -758,6 +760,7 @@ function gitBranches(repoPath: string): Set<string> {
       cwd: repoPath,
       encoding: "utf8",
       timeout: 4000,
+      env: gitSpawnEnv(),
     });
     for (const line of text.split("\n")) {
       const name = line.trim().replace(/^origin\//, "");
@@ -771,6 +774,7 @@ function gitBranches(repoPath: string): Set<string> {
       cwd: repoPath,
       encoding: "utf8",
       timeout: 4000,
+      env: gitSpawnEnv(),
     }).trim();
     if (head) out.add(head);
   } catch {
