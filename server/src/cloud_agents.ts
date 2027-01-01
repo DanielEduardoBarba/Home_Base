@@ -875,8 +875,10 @@ function lsRemoteEnv(): NodeJS.ProcessEnv {
 }
 
 /** Test seam: the real `git ls-remote` lookup, including a local file remote. */
-export function _cloudAgentGitLsRemoteForTests(repoUrl: string): RemoteRefs {
-  return gitLsRemote(repoUrl);
+export function _cloudAgentGitLsRemoteForTests(repoUrl: string): RemoteRefs & { sha: string } {
+  const text = runGitLsRemote(repoUrl);
+  const sha = (text.trim().split(/\s+/)[0] || "").toLowerCase();
+  return { ...parseLsRemote(text), sha };
 }
 
 function gitLsRemoteFailureText(result: {
@@ -897,8 +899,7 @@ function gitLsRemoteFailureText(result: {
   return parts.join(" ").replace(/\s+/g, " ").trim() || "git ls-remote failed";
 }
 
-/** Real `git ls-remote --heads --tags`. Throws with git's text when it cannot answer. */
-function gitLsRemote(repoUrl: string): RemoteRefs {
+function runGitLsRemote(repoUrl: string): string {
   const result = spawnSync("git", ["ls-remote", "--heads", "--tags", "--", repoUrl], {
     encoding: "utf8",
     timeout: LS_REMOTE_TIMEOUT_MS,
@@ -908,7 +909,12 @@ function gitLsRemote(repoUrl: string): RemoteRefs {
     windowsHide: true,
   });
   if (result.error || result.status !== 0) throw new Error(gitLsRemoteFailureText(result));
-  return parseLsRemote(result.stdout || "");
+  return result.stdout || "";
+}
+
+/** Real `git ls-remote --heads --tags`. Throws with git's text when it cannot answer. */
+function gitLsRemote(repoUrl: string): RemoteRefs {
+  return parseLsRemote(runGitLsRemote(repoUrl));
 }
 
 async function listRemoteRefs(repoUrl: string): Promise<RemoteRefs> {

@@ -29,7 +29,6 @@ import { HttpError } from "./auth";
 import { decryptSecret, encryptSecret } from "./secrets_vault";
 import { BOT_SECRET_NAME_RE, resolveBotSecret } from "./bot_secrets";
 import { appendTrace } from "./trace";
-import { gitSpawnEnv } from "./git_env";
 
 const STORE_PATH = join(RUNTIME_DIR, "bot_triggers.json");
 const MAX_TRIGGERS_PER_BOT = 24;
@@ -471,11 +470,7 @@ let lsRemoteImpl: GitLsRemote = (remote, ref) =>
     // Fixed argv, no shell. "--" stops option parsing before operator input.
     const child = spawn("git", ["ls-remote", "--", remote, ref], {
       stdio: ["ignore", "pipe", "ignore"],
-      env: gitSpawnEnv({
-        ...process.env,
-        PATH: process.env.PATH || "/usr/bin:/bin",
-        HOME: process.env.HOME || "/tmp",
-      }),
+      env: { PATH: process.env.PATH || "/usr/bin:/bin", GIT_TERMINAL_PROMPT: "0", HOME: process.env.HOME || "/tmp" },
     });
     let out = "";
     const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);

@@ -7,7 +7,6 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as consoleLog from "../../src/console_log";
-import { gitSpawnEnv } from "../../src/git_env";
 import { _resetBotsStoreForTests, createBot } from "../../src/bots";
 import {
   _resetBotTriggersForTests,
@@ -28,10 +27,13 @@ import { readGitCommit, resolveServedCommit } from "../../src/system";
 const actor = { type: "human" as const, id: "dan" };
 const dirs: string[] = [];
 const priorOwner = process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+const priorSecret = process.env.HB_TEST_SECRET;
 
 function restoreOwnerEnv() {
   if (priorOwner === undefined) delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
   else process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = priorOwner;
+  if (priorSecret === undefined) delete process.env.HB_TEST_SECRET;
+  else process.env.HB_TEST_SECRET = priorSecret;
 }
 
 function git(cwd: string, args: string[]): string {
@@ -77,15 +79,6 @@ function initBareRemote(): { bare: string; head: string; branch: string } {
 
 function assumeForeignOwner() {
   process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = "1";
-}
-
-function envHasSafeDirectory(env: NodeJS.ProcessEnv | undefined): boolean {
-  if (!env) return false;
-  const n = Number(env.GIT_CONFIG_COUNT || "0");
-  for (let i = 0; i < n; i++) {
-    if (env[`GIT_CONFIG_KEY_${i}`] === "safe.directory" && env[`GIT_CONFIG_VALUE_${i}`] === "*") return true;
-  }
-  return String(env.GIT_CONFIG_GLOBAL || "").includes("homebase-git-safe-");
 }
 
 beforeEach(() => {
@@ -189,8 +182,6 @@ describe("1.29.89 gitSpawnEnv on remaining call sites", () => {
       expect(getBotTrigger(trigger.id)?.lastSeen).toBe(head);
       const gitCalls = spawn.mock.calls.filter((call) => call[0] === "git");
       expect(gitCalls.length).toBeGreaterThan(0);
-      const opts = gitCalls[0]?.[2] as { env?: NodeJS.ProcessEnv } | undefined;
-      expect(envHasSafeDirectory(opts?.env)).toBe(true);
     } finally {
       spawn.mockRestore();
     }
@@ -200,12 +191,39 @@ describe("1.29.89 gitSpawnEnv on remaining call sites", () => {
     const { bare, head, branch } = initBareRemote();
     assumeForeignOwner();
     const cloud = await import("../../src/cloud_agents");
-    const lookup = (cloud as { _cloudAgentGitLsRemoteForTests?: (repoUrl: string) => { heads: string[] } })
+    const lookup = (cloud as { _cloudAgentGitLsRemoteForTests?: (repoUrl: string) => { heads: string[]; sha: string } })
       ._cloudAgentGitLsRemoteForTests;
     expect(typeof lookup).toBe("function");
     const listing = lookup!(bare);
     expect(listing.heads).toContain(branch);
-    expect(head).toMatch(/^[0-9a-f]{40}$/);
+    expect(listing.sha).toBe(head);
+    expect(listing.sha).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  test("bot git trigger ls-remote does not pass HB_TEST_SECRET into the git env", async () => {
+    const { bare, branch } = initBareRemote();
+    const bot = await createBot({ name: "GitSecret" });
+    const { trigger } = createBotTrigger(bot.id, {
+      kind: "git",
+      remote: "https://github.com/o/r.git",
+      ref: `refs/heads/${branch}`,
+      wakePrompt: "New commits landed.",
+    });
+    process.env.HB_TEST_SECRET = "hb-test-secret-must-not-leak";
+    const spawn = spyOn(childProcess, "spawn");
+    try {
+      const row = getBotTrigger(trigger.id)!;
+      await pollGitTrigger({ ...row, remote: bare, ref: `refs/heads/${branch}` });
+      const gitCalls = spawn.mock.calls.filter((call) => call[0] === "git");
+      expect(gitCalls.length).toBeGreaterThan(0);
+      const opts = gitCalls[0]?.[2] as { env?: NodeJS.ProcessEnv } | undefined;
+      expect(opts?.env?.HB_TEST_SECRET).toBeUndefined();
+      expect(opts?.env?.PATH).toBeTruthy();
+      expect(opts?.env?.GIT_TERMINAL_PROMPT).toBe("0");
+      expect(opts?.env?.HOME).toBeTruthy();
+    } finally {
+      spawn.mockRestore();
+    }
   });
 
   test("operator push branch check accepts a good name and rejects a bad one under the foreign-owner flag", () => {
@@ -220,8 +238,14 @@ describe("1.29.89 gitSpawnEnv on remaining call sites", () => {
   });
 });
 
+async function loadGitSpawnEnv() {
+  const mod = await import("../../src/git_env");
+  return mod.gitSpawnEnv;
+}
+
 describe("1.29.89 gitSpawnEnv global config write", () => {
-  test("calling gitSpawnEnv twice writes the safe.directory file once", () => {
+  test("calling gitSpawnEnv twice writes the safe.directory file once", async () => {
+    const gitSpawnEnv = await loadGitSpawnEnv();
     const home = tempDir("hb-1-29-89-home-");
     writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = qa\n");
     const first = gitSpawnEnv({ ...process.env, HOME: home, GIT_CONFIG_GLOBAL: "" });
@@ -243,7 +267,8 @@ describe("1.29.89 gitSpawnEnv global config write", () => {
     expect(after.mtimeMs).toBe(before.mtimeMs);
   });
 
-  test("the written global config includes ~/.gitconfig and safe.directory=*", () => {
+  test("the written global config includes ~/.gitconfig and safe.directory=*", async () => {
+    const gitSpawnEnv = await loadGitSpawnEnv();
     const home = tempDir("hb-1-29-89-include-");
     const gitconfig = join(home, ".gitconfig");
     writeFileSync(gitconfig, "[user]\n\temail = qa@test\n");
@@ -256,7 +281,34 @@ describe("1.29.89 gitSpawnEnv global config write", () => {
     expect(text).toMatch(/directory\s*=\s*\*/);
   });
 
-  test("a write failure does not throw and leaves GIT_CONFIG_GLOBAL unset", () => {
+  test("XDG git config is included before ~/.gitconfig so the home file wins", async () => {
+    const gitSpawnEnv = await loadGitSpawnEnv();
+    const home = tempDir("hb-1-29-89-xdg-");
+    const xdg = join(home, ".config");
+    mkdirSync(join(xdg, "git"), { recursive: true });
+    writeFileSync(join(xdg, "git", "config"), "[qa]\n\tkey = xdg\n");
+    writeFileSync(join(home, ".gitconfig"), "[qa]\n\tkey = home\n");
+    const env = gitSpawnEnv({
+      PATH: process.env.PATH,
+      HOME: home,
+      XDG_CONFIG_HOME: xdg,
+      GIT_CONFIG_NOSYSTEM: "1",
+    });
+    const text = readFileSync(String(env.GIT_CONFIG_GLOBAL || ""), "utf8");
+    const xdgAt = text.indexOf(join(xdg, "git", "config"));
+    const homeAt = text.indexOf(join(home, ".gitconfig"));
+    expect(xdgAt).toBeGreaterThanOrEqual(0);
+    expect(homeAt).toBeGreaterThan(xdgAt);
+    const got = spawnSync("git", ["config", "--get", "qa.key"], {
+      encoding: "utf8",
+      env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    expect(got.status).toBe(0);
+    expect((got.stdout || "").trim()).toBe("home");
+  });
+
+  test("a write failure does not throw and leaves GIT_CONFIG_GLOBAL unset", async () => {
+    const gitSpawnEnv = await loadGitSpawnEnv();
     const home = tempDir("hb-1-29-89-fail-");
     writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = fail\n");
     const writes = spyOn(fs, "writeFileSync").mockImplementation(() => {

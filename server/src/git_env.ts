@@ -17,6 +17,21 @@ import { logError } from "./console_log";
 import { pinHomebaseGitEnv } from "./operator_git_env";
 
 const writtenContent = new Map<string, string>();
+let exitUnlinkHooked = false;
+
+function unlinkSafeDirectoryConfig(dest: string): void {
+  try {
+    unlinkSync(dest);
+  } catch {
+    /* best effort */
+  }
+}
+
+function hookSafeDirectoryCleanup(dest: string): void {
+  if (exitUnlinkHooked) return;
+  exitUnlinkHooked = true;
+  process.on("exit", () => unlinkSafeDirectoryConfig(dest));
+}
 
 function gitConfigQuote(path: string): string {
   return `"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -34,9 +49,10 @@ function originalGlobalConfigs(env: NodeJS.ProcessEnv, dest: string): string[] {
   if (prior) add(prior);
   else {
     const home = String(env.HOME || "").trim();
-    if (home) add(join(home, ".gitconfig"));
+    // Git reads XDG first; ~/.gitconfig is included later so it wins.
     const xdg = String(env.XDG_CONFIG_HOME || "").trim() || (home ? join(home, ".config") : "");
     if (xdg) add(join(xdg, "git", "config"));
+    if (home) add(join(home, ".gitconfig"));
   }
   return found;
 }
@@ -73,6 +89,7 @@ function pinSafeDirectoryGlobal(env: NodeJS.ProcessEnv): void {
       writeAtomic(dest, content);
       writtenContent.set(dest, content);
     }
+    hookSafeDirectoryCleanup(dest);
     env.GIT_CONFIG_GLOBAL = dest;
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
