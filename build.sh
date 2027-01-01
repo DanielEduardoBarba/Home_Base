@@ -505,6 +505,7 @@ secure_install_ownership() {
       $(printf %q "$INSTALL_BIN_BAK") \
       $(printf %q "$INSTALL_WRAPPER") \
       $(printf %q "$INSTALL_SHARE/VERSION") \
+      $(printf %q "$INSTALL_SHARE/COMMIT") \
       $(printf %q "$INSTALL_SHARE/.running-backup"); do
       [[ -e \"\$f\" ]] || continue
       chown root:root \"\$f\"
@@ -513,6 +514,7 @@ secure_install_ownership() {
     [[ -e $(printf %q "$INSTALL_BIN_BAK") ]] && chmod 755 $(printf %q "$INSTALL_BIN_BAK")
     [[ -e $(printf %q "$INSTALL_WRAPPER") ]] && chmod 755 $(printf %q "$INSTALL_WRAPPER")
     [[ -e $(printf %q "$INSTALL_SHARE/VERSION") ]] && chmod 644 $(printf %q "$INSTALL_SHARE/VERSION")
+    [[ -e $(printf %q "$INSTALL_SHARE/COMMIT") ]] && chmod 644 $(printf %q "$INSTALL_SHARE/COMMIT")
     [[ -e $(printf %q "$INSTALL_SHARE/BUILD_INFO") ]] && chmod 644 $(printf %q "$INSTALL_SHARE/BUILD_INFO")
     true
   "
@@ -1659,6 +1661,7 @@ cmd_bin_bun() {
   rm -rf "$BIN_OUT_DIR/web/dist"
   cp -a "$ROOT/web/dist" "$BIN_OUT_DIR/web/dist"
   cp -f "$ROOT/VERSION" "$BIN_OUT_DIR/VERSION"
+  write_commit_file "$BIN_OUT_DIR"
   write_build_info "$BIN_OUT_DIR/BUILD_INFO"
   claim_dist_to_workspace
   echo "==> Binary ready: $BIN_PATH ($(du -h "$BIN_PATH" | cut -f1)) [Bun]"
@@ -2263,6 +2266,9 @@ install_binary() {
     if [[ -f "$INSTALL_SHARE/VERSION" ]]; then
       run_priv cp -f "$INSTALL_SHARE/VERSION" "$INSTALL_SHARE/VERSION.bak"
     fi
+    if [[ -f "$INSTALL_SHARE/COMMIT" ]]; then
+      run_priv cp -f "$INSTALL_SHARE/COMMIT" "$INSTALL_SHARE/COMMIT.bak"
+    fi
     if [[ -f "$INSTALL_SHARE/BUILD_INFO" ]]; then
       run_priv cp -f "$INSTALL_SHARE/BUILD_INFO" "$INSTALL_SHARE/BUILD_INFO.bak"
     fi
@@ -2283,6 +2289,7 @@ install_binary() {
   run_priv mv -f "${INSTALL_BIN_REAL}.new" "$INSTALL_BIN_REAL"
   run_priv cp "$VERSION_FILE" "$INSTALL_SHARE/VERSION" 2>/dev/null || \
     run_priv bash -c "printf '%s\n' $(printf %q "$ver") > $(printf %q "$INSTALL_SHARE/VERSION")"
+  install_commit_file || true
   install_build_info || true
   run_priv rm -f "$INSTALL_SHARE/.running-backup"
 
@@ -2399,6 +2406,38 @@ git_in_root() {
   return "$rc"
 }
 
+# 1.29.84 — stamp the source checkout SHA next to VERSION for installs that are not git checkouts.
+write_commit_file() {
+  local dest_dir="$1" commit=""
+  git_in_root rev-parse HEAD || true
+  commit="$(printf '%s' "$HB_GIT_OUT" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+  mkdir -p "$dest_dir"
+  if [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+    printf '%s\n' "$commit" > "$dest_dir/COMMIT"
+  else
+    rm -f "$dest_dir/COMMIT"
+    HB_STAMP_WHY="${HB_GIT_ERR:-git rev-parse HEAD gave nothing}"
+    return 1
+  fi
+}
+
+install_commit_file() {
+  local src="$BIN_OUT_DIR/COMMIT" commit=""
+  if [[ -f "$src" ]]; then
+    commit="$(tr -d '[:space:]' < "$src" | tr 'A-F' 'a-f')"
+  fi
+  if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+    git_in_root rev-parse HEAD || true
+    commit="$(printf '%s' "$HB_GIT_OUT" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+  fi
+  if [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+    run_priv bash -c "printf '%s\n' $(printf %q "$commit") > $(printf %q "$INSTALL_SHARE/COMMIT")"
+    run_priv chmod 644 "$INSTALL_SHARE/COMMIT" || true
+    return 0
+  fi
+  return 1
+}
+
 # 1.27 — build stamp for /api/version: commit + build time (deploy time added at install).
 write_build_info() {
   local out="$1" commit built
@@ -2439,6 +2478,9 @@ restore_backup_build() {
   run_priv cp -f "$INSTALL_BIN_BAK" "$INSTALL_BIN_REAL"
   if [[ -f "$INSTALL_SHARE/VERSION.bak" ]]; then
     run_priv cp -f "$INSTALL_SHARE/VERSION.bak" "$INSTALL_SHARE/VERSION"
+  fi
+  if [[ -f "$INSTALL_SHARE/COMMIT.bak" ]]; then
+    run_priv cp -f "$INSTALL_SHARE/COMMIT.bak" "$INSTALL_SHARE/COMMIT"
   fi
   if [[ -f "$INSTALL_SHARE/BUILD_INFO.bak" ]]; then
     run_priv cp -f "$INSTALL_SHARE/BUILD_INFO.bak" "$INSTALL_SHARE/BUILD_INFO"

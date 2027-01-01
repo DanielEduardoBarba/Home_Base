@@ -855,3 +855,93 @@ describe("1.29.84 item 4: job evidence root selection (gap 18)", () => {
   }, HEAVY_MS);
 });
 
+async function loadCommitResolver() {
+  const sys = await import("../../src/system");
+  expect(typeof sys.resolveServedCommit).toBe("function");
+  return sys.resolveServedCommit;
+}
+
+describe("1.29.84 item 5: served commit stamp (gap 17)", () => {
+  test("no .git and a COMMIT file: commit equals the COMMIT SHA", async () => {
+    const resolveServedCommit = await loadCommitResolver();
+    const dir = makeTempDir("hb-12984-commit-file-");
+    writeFileSync(join(dir, "VERSION"), "1.29.84\n");
+    const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    writeFileSync(join(dir, "COMMIT"), `${sha}\n`);
+    expect(existsSync(join(dir, ".git"))).toBe(false);
+    expect(resolveServedCommit({ bundleRoot: dir, repoRoot: dir })).toBe(sha);
+  });
+
+  test("neither .git nor COMMIT: commit is null and does not throw", async () => {
+    const resolveServedCommit = await loadCommitResolver();
+    const dir = makeTempDir("hb-12984-commit-none-");
+    writeFileSync(join(dir, "VERSION"), "1.29.84\n");
+    expect(existsSync(join(dir, ".git"))).toBe(false);
+    expect(existsSync(join(dir, "COMMIT"))).toBe(false);
+    expect(resolveServedCommit({ bundleRoot: dir, repoRoot: dir })).toBeNull();
+  });
+
+  test("dev checkout with .git and no COMMIT: commit equals git rev-parse HEAD", async () => {
+    const resolveServedCommit = await loadCommitResolver();
+    const repo = initGitRepo("feature/commit-dev");
+    const head = git(repo, ["rev-parse", "HEAD"]).trim();
+    expect(head).toMatch(/^[0-9a-f]{40}$/);
+    expect(existsSync(join(repo, ".git"))).toBe(true);
+    expect(existsSync(join(repo, "COMMIT"))).toBe(false);
+    expect(resolveServedCommit({ bundleRoot: repo, repoRoot: repo })).toBe(head);
+  });
+
+  test("COMMIT is accepted only as an exact 40-hex SHA; a trailing newline is ok and anything else is ignored", async () => {
+    const resolveServedCommit = await loadCommitResolver();
+    const sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    const okDir = makeTempDir("hb-12984-commit-ok-");
+    writeFileSync(join(okDir, "COMMIT"), sha);
+    expect(resolveServedCommit({ bundleRoot: okDir, repoRoot: okDir })).toBe(sha);
+
+    const nlDir = makeTempDir("hb-12984-commit-nl-");
+    writeFileSync(join(nlDir, "COMMIT"), `${sha}\n`);
+    expect(resolveServedCommit({ bundleRoot: nlDir, repoRoot: nlDir })).toBe(sha);
+
+    for (const bad of [
+      "bbbbbbb",
+      `${sha} `,
+      ` ${sha}`,
+      `${sha}\nextra\n`,
+      "not-a-sha",
+      `${sha}0`,
+      "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB!",
+    ]) {
+      const dir = makeTempDir("hb-12984-commit-bad-");
+      writeFileSync(join(dir, "COMMIT"), bad);
+      expect(resolveServedCommit({ bundleRoot: dir, repoRoot: dir })).toBeNull();
+    }
+  });
+
+  test("deploy/build stamping writes COMMIT equal to the source checkout HEAD", async () => {
+    const resolveServedCommit = await loadCommitResolver();
+    const repo = initGitRepo("feature/commit-stamp");
+    const head = git(repo, ["rev-parse", "HEAD"]).trim();
+    const dest = makeTempDir("hb-12984-commit-stamp-");
+    const build = readFileSync(join(import.meta.dir, "../../..", "build.sh"), "utf8");
+    const startGit = build.indexOf("git_in_root() {");
+    const endGit = build.indexOf("\n}\n", startGit);
+    const startWrite = build.indexOf("write_commit_file() {");
+    expect(startGit).toBeGreaterThanOrEqual(0);
+    expect(startWrite).toBeGreaterThanOrEqual(0);
+    const endWrite = build.indexOf("\n}\n", startWrite);
+    const script = [
+      `ROOT=${JSON.stringify(repo)}`,
+      build.slice(startGit, endGit + 3),
+      build.slice(startWrite, endWrite + 3),
+      `write_commit_file ${JSON.stringify(dest)}`,
+    ].join("\n");
+    const r = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+    expect(r.status).toBe(0);
+    expect(readFileSync(join(dest, "COMMIT"), "utf8")).toBe(`${head}\n`);
+    expect(resolveServedCommit({ bundleRoot: dest, repoRoot: dest })).toBe(head);
+  });
+});
+
+
+

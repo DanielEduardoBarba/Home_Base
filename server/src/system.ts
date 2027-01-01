@@ -8,6 +8,33 @@ import { callbackAuthEnvSet } from "./secrets_vault";
 import { httpsPort, tlsMaterialPresent } from "./tls_certs";
 import { unityPresenceFlags } from "./unity_paths";
 
+function validCommitSha(raw: string | null | undefined): string | null {
+  // Exactly 40 hex chars; a single trailing newline is allowed.
+  const m = String(raw ?? "").match(/^([0-9a-f]{40})\n?$/i);
+  const sha = m?.[1];
+  return sha ? sha.toLowerCase() : null;
+}
+
+/** Read a stamped COMMIT file. Invalid or missing contents are ignored. */
+export function readCommitFile(dir: string): string | null {
+  try {
+    if (!dir || !existsSync(dir)) return null;
+    const path = join(dir, "COMMIT");
+    if (!existsSync(path)) return null;
+    return validCommitSha(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function isDevCheckout(root: string): boolean {
+  try {
+    return Boolean(root) && existsSync(root) && existsSync(join(root, ".git"));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Full `git rev-parse HEAD` for a checkout. Defaults to the served Home Base
  * repo root. Null when the path is missing or is not a git checkout.
@@ -22,15 +49,28 @@ export function readGitCommit(cwd?: string): string | null {
         timeout: 3000,
       });
       if (r.status !== 0) continue;
-      const sha = String(r.stdout || "")
-        .trim()
-        .split("\n")[0]
-        ?.trim();
-      if (sha && /^[0-9a-f]{40}$/i.test(sha)) return sha.toLowerCase();
+      const sha = validCommitSha(r.stdout);
+      if (sha) return sha;
     } catch {
       /* try next root */
     }
   }
+  return null;
+}
+
+/**
+ * Commit reported by homebase_system_status.
+ * 1. COMMIT file next to VERSION in the served install
+ * 2. Dev only: git rev-parse HEAD of the server repo root
+ * 3. null
+ */
+export function resolveServedCommit(opts: { bundleRoot?: string; repoRoot?: string } = {}): string | null {
+  const bundle = opts.bundleRoot ?? BUNDLE_ROOT;
+  const repo = opts.repoRoot ?? ROOT;
+  const stamped = readCommitFile(bundle) || (repo !== bundle ? readCommitFile(repo) : null);
+  if (stamped) return stamped;
+  if (isDevCheckout(repo)) return readGitCommit(repo);
+  if (repo !== bundle && isDevCheckout(bundle)) return readGitCommit(bundle);
   return null;
 }
 
@@ -80,7 +120,7 @@ export function systemStatus(): Record<string, unknown> {
     wireguard,
     homebasedUnit: "homebased.service",
     version: readVersion(),
-    commit: readGitCommit(),
+    commit: resolveServedCommit(),
     backup: isBackupBinary(),
     callbackAuthEnvSet: callbackAuthEnvSet(),
     unity: {

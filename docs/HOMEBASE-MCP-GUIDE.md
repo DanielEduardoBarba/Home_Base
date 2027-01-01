@@ -297,7 +297,7 @@ Placeholders:
 | `homebase_selfqa` | Start Self-QA sprint (`./build.sh --selfqa`); one per project; `callbackUrl` (+ optional `callbackAuth`) POSTs `SUMMARY.json` |
 | `homebase_run_action` | Run action; optional `callbackUrl`/`callbackAuth` when session(s) exit; `actionId: selfqa` starts Self-QA |
 | `homebase_cursor_job` | One job per project at a time; `callbackUrl` (+ optional `callbackAuth`) or `waitMs: 600000`; falls back to Settings default callback URL |
-| `homebase_system_status` | Read-only host summary. `version` and `commit` (`git rev-parse HEAD` of the served checkout; null if not a git checkout). MCP responses also include the calling token `accessExpiresAt` and a `warning` when near expiry |
+| `homebase_system_status` | Read-only host summary. `version` and `commit` (the `COMMIT` file next to `VERSION` on a served install; otherwise `git rev-parse HEAD` in a source checkout; null if neither is available). MCP responses also include the calling token `accessExpiresAt` and a `warning` when near expiry |
 | `homebase_cursor_job_status` | Rare (≥5 min). Optional `waitMs` blocks until terminal or a status change (max 45m). Reports `lastActivityAt`, `idleSeconds`, `idleMs`, and `idleWarning`. A server sweeper also sends one idle notification per quiet episode before the stall kill, even if nobody polls |
 | `homebase_cursor_job_followup` | Queue an extra instruction for a queued/running job; same job id and lineage; refused when finished |
 | `homebase_cursor_job_resume` | Resume an `interrupted` job after restart; same job id and lineage; refuses a second copy |

@@ -877,7 +877,7 @@ export function buildHomebaseTools(
   tools.homebase_system_status = {
     description:
       "Homebased unit + network URLs + WireGuard summary (read-only; no restart/VPN control). " +
-      "Includes version and commit (git rev-parse HEAD of the served checkout, or null). " +
+      "Includes version and commit (COMMIT file next to VERSION, or git rev-parse HEAD in a source checkout, or null). " +
       "On MCP, also returns the calling token's accessExpiresAt and a warning when it is near expiry. Never returns token values.",
     parameters: { type: "object", properties: {} },
     execute: async () => {
