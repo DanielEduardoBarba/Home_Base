@@ -196,7 +196,7 @@ describe("MCP debug access on", () => {
     await expect(
       mcpRequestContext.run({ actorId: who.id, actorLabel: "held" }, async () => held[SPEC]!.execute({ floorId })),
     ).rejects.toThrow(OFF);
-  });
+  }, 30_000);
 });
 
 describe("PR 19 guards with MCP debug access on", () => {

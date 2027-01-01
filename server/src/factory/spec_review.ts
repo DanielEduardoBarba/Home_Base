@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { HttpError } from "../auth";
 import { loadProjects } from "../config";
+import { logError } from "../console_log";
 import { getFloor, type Floor } from "./floors";
 import { readEntries } from "./ledger";
 import { stageEvidenceFor } from "./operator";
@@ -137,13 +138,22 @@ export function floorSpecGateCommit(floor: Floor): string | null {
   return null;
 }
 
-export function captureSpecCommit(floor: Floor): { sha: string; specPath: typeof SPEC_MD_PATH; source: ShaSource } | null {
+export function captureSpecCommit(
+  floor: Floor,
+  requestId?: string,
+): { sha: string; specPath: typeof SPEC_MD_PATH; source: ShaSource } | null {
   const gate = floorSpecGateCommit(floor);
   if (gate) return { sha: gate, specPath: SPEC_MD_PATH, source: "spec_gate" };
   try {
     const repo = floorRepoPath(floor);
     return { sha: resolveSpecSha(repo, ""), specPath: SPEC_MD_PATH, source: "workspace_head" };
-  } catch {
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    const request = String(requestId || "").trim();
+    const message = request
+      ? `factory ${floor.id}: capture spec commit failed for request ${request}: ${detail}`
+      : `factory ${floor.id}: capture spec commit failed: ${detail}`;
+    logError(message, "factory");
     return null;
   }
 }

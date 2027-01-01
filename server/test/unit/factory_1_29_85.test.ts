@@ -25,8 +25,8 @@ import {
 } from "../../src/factory/owner_approval";
 import { _resetProgressForTests } from "../../src/factory/progress";
 import * as specReview from "../../src/factory/spec_review";
+import { listNotifications } from "../../src/notifications";
 import { listTrace } from "../../src/trace";
-import { CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE } from "../../src/session_cookie";
 
 const dan = { type: "human" as const, id: "dan" };
 const owner = { type: "human" as const, id: "homebase" };
@@ -96,16 +96,6 @@ async function ownerCookie() {
   return (await auth.issueJwt({ kind: "session", subject: "homebase" })).token;
 }
 
-function ownerHeaders(token: string) {
-  const csrf = "csrf-spec-85";
-  return {
-    "content-type": "application/json",
-    cookie: `${SESSION_COOKIE}=${token}; ${CSRF_COOKIE}=${csrf}`,
-    origin: "http://127.0.0.1",
-    [CSRF_HEADER]: csrf,
-  };
-}
-
 function call(path: string, method: string, headers: Record<string, string>, body?: unknown) {
   return app.request(
     new Request(`http://127.0.0.1${path}`, {
@@ -142,6 +132,35 @@ describe("1.29.85 spec pin and SHA history", () => {
     expect(listTrace(50).items.some((line) => line.message.includes(floor.id) && line.message.includes(request.id))).toBe(
       true,
     );
+    expect(
+      listNotifications({ limit: 50 }).items.some(
+        (note) =>
+          String(note.body || "").includes(floor.id) &&
+          String(note.body || "").includes(request.id) &&
+          String(note.title || "").toLowerCase().includes("spec pin"),
+      ),
+    ).toBe(true);
+  });
+
+  test("captureSpecCommit logs floorId and requestId when the workspace repo is missing", () => {
+    const { floor, request } = specFloor();
+    const logged: string[] = [];
+    const log = spyOn(consoleLog, "logError").mockImplementation((msg: string) => {
+      logged.push(msg);
+    });
+    const repo = spyOn(specReview, "floorRepoPath").mockImplementation(() => {
+      throw new Error("floor has no workspace repo");
+    });
+    try {
+      expect(specReview.captureSpecCommit(floor, request.id)).toBeNull();
+    } finally {
+      repo.mockRestore();
+      log.mockRestore();
+    }
+    const joined = logged.join("\n");
+    expect(joined).toContain(floor.id);
+    expect(joined).toContain(request.id);
+    expect(joined).toMatch(/capture spec commit failed/);
   });
 
   test("a legacy request with no stored SHA and no stage evidence resolves from the spec1 ledger commit", async () => {
@@ -224,5 +243,27 @@ describe("1.29.85 spec pin and SHA history", () => {
     const pinned = ensureOwnerApprovalRequest(getFloor(floor.id)!)!;
     expect(pinned.status).toBe("pending");
     expect(pinned.commitSha).toBe(gateSha);
+  });
+
+  test("a pending request with a stored SHA keeps it when new spec-gate evidence arrives", () => {
+    const { dir, floor, request, gateSha } = specFloor();
+    expect(request.status).toBe("pending");
+    expect(request.commitSha).toBe(gateSha);
+    const head = moveHead(dir);
+    expect(head).not.toBe(gateSha);
+    submitStageEvidence({
+      floorId: floor.id,
+      actor: dan,
+      repo: dir,
+      branch: "main",
+      commitSha: head,
+      testResults: "pass 2",
+    });
+    pinOwnerApprovalSpecCommit(floor.id, head);
+    const kept = currentOwnerApproval(floor.id)!;
+    expect(kept.id).toBe(request.id);
+    expect(kept.status).toBe("pending");
+    expect(kept.commitSha).toBe(gateSha);
+    expect(kept.commitSha).not.toBe(head);
   });
 });

@@ -4,6 +4,14 @@ export function specReviewHref(floorId: string, requestId: string): string {
   return `/factory/${encodeURIComponent(floorId)}/review/${encodeURIComponent(requestId)}`
 }
 
+export function specFloorHref(floorId: string): string {
+  return `/factory/${encodeURIComponent(floorId)}`
+}
+
+export function specFloorsHref(): string {
+  return '/factory'
+}
+
 export function SpecApprovalReviewLink({
   floorId,
   requestId,
@@ -14,14 +22,15 @@ export function SpecApprovalReviewLink({
   const floor = String(floorId || '').trim()
   const request = String(requestId || '').trim()
   if (!floor || !request) {
+    const href = floor ? specFloorHref(floor) : specFloorsHref()
     return (
-      <span
+      <a
+        href={href}
         className="hb-btn hb-btn-sm"
         data-testid="spec-approval-review-missing"
-        aria-disabled="true"
       >
         Open from Floor view
-      </span>
+      </a>
     )
   }
   return (

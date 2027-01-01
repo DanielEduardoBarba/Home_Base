@@ -155,12 +155,21 @@ describe('spec approval card', () => {
     expect(view.queryByText('Deny')).toBeNull()
   })
 
-  test('a spec card missing floor or request renders Open from Floor view', () => {
+  test('a spec card missing requestId links Open from Floor view to the Floor page', () => {
     const view = render(createElement(SpecApprovalReviewLink, { floorId: 'fl_spec' }))
     const missing = view.getByTestId('spec-approval-review-missing')
+    expect(missing.tagName).toBe('A')
     expect(missing.textContent).toBe('Open from Floor view')
-    expect(missing.getAttribute('aria-disabled')).toBe('true')
+    expect(missing.getAttribute('href')).toBe('/factory/fl_spec')
     expect(view.queryByTestId('spec-approval-review')).toBeNull()
+  })
+
+  test('a spec card missing floorId links Open from Floor view to the floors list', () => {
+    const view = render(createElement(SpecApprovalReviewLink, { requestId: 'oa_test_1' }))
+    const missing = view.getByTestId('spec-approval-review-missing')
+    expect(missing.tagName).toBe('A')
+    expect(missing.textContent).toBe('Open from Floor view')
+    expect(missing.getAttribute('href')).toBe('/factory')
   })
 
   test('ChatPanel non-spec card shows Allow and Deny and Allow decides once', async () => {
@@ -221,8 +230,33 @@ describe('spec approval card', () => {
       'agent',
     )
     await waitFor(() => expect(view.getByText('Open from Floor view')).toBeTruthy())
+    const missing = view.getByTestId('spec-approval-review-missing')
+    expect(missing.tagName).toBe('A')
+    expect(missing.getAttribute('href')).toBe('/factory')
     expect(view.queryByTestId('spec-approval-review')).toBeNull()
     expect(view.queryByText('Allow')).toBeNull()
+    session.mockRestore()
+  })
+
+  test('ChatPanel spec card with floor but no requestId links to the Floor page', async () => {
+    const { view, socket, session } = await openChat()
+    await pushApprovals(
+      socket,
+      [
+        {
+          id: 'ap-spec-floor-only',
+          kind: 'factory_spec_approve',
+          tool: 'homebase_factory_spec_approval_request',
+          detail: 'Spec approval',
+          specFloor: 'fl_spec',
+        },
+      ],
+      'agent',
+    )
+    await waitFor(() => expect(view.getByTestId('spec-approval-review-missing')).toBeTruthy())
+    const missing = view.getByTestId('spec-approval-review-missing')
+    expect(missing.tagName).toBe('A')
+    expect(missing.getAttribute('href')).toBe('/factory/fl_spec')
     session.mockRestore()
   })
 
@@ -285,6 +319,9 @@ describe('spec approval card', () => {
       'bot',
     )
     await waitFor(() => expect(view.getByText('Open from Floor view')).toBeTruthy())
+    const missing = view.getByTestId('spec-approval-review-missing')
+    expect(missing.tagName).toBe('A')
+    expect(missing.getAttribute('href')).toBe('/factory')
     expect(view.queryByText('Approve')).toBeNull()
     session.mockRestore()
   })

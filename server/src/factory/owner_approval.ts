@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { HttpError } from "../auth";
 import { RUNTIME_DIR, ensureRuntimeDirs } from "../config";
 import { logError } from "../console_log";
+import { pushNotification } from "../notifications";
 import { appendTrace } from "../trace";
 import { getFloor, listFloors, type Actor, type Floor, type FloorStage } from "./floors";
 import { appendEntry, readEntries } from "./ledger";
@@ -146,12 +147,30 @@ export function ensureOwnerApprovalRequest(floor: Floor): OwnerApprovalRequest |
   return pinned;
 }
 
+function reportPinFailure(floorId: string, requestId: string, detail: string): void {
+  const message = `factory ${floorId}: pin spec commit failed for request ${requestId}: ${detail}`;
+  logError(message, "factory");
+  appendTrace("error", message, "factory");
+  try {
+    pushNotification("Factory spec pin failed", message, {
+      level: "warn",
+      category: "factory",
+      meta: { floorId, requestId },
+    });
+  } catch {
+    /* owner notify must not block the request */
+  }
+}
+
 function pinSpecCommit(floor: Floor, row: OwnerApprovalRequest): OwnerApprovalRequest {
   if (row.status !== "pending" || row.commitSha) return row;
   try {
     const { captureSpecCommit } = require("./spec_review") as typeof import("./spec_review");
-    const captured = captureSpecCommit(floor);
-    if (!captured) return row;
+    const captured = captureSpecCommit(floor, row.id);
+    if (!captured) {
+      reportPinFailure(floor.id, row.id, "spec commit was not found");
+      return row;
+    }
     return {
       ...row,
       commitSha: captured.sha,
@@ -160,14 +179,12 @@ function pinSpecCommit(floor: Floor, row: OwnerApprovalRequest): OwnerApprovalRe
     };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    const message = `factory ${floor.id}: pin spec commit failed for request ${row.id}: ${detail}`;
-    logError(message, "factory");
-    appendTrace("error", message, "factory");
+    reportPinFailure(floor.id, row.id, detail);
     return row;
   }
 }
 
-/** Pin a pending spec request to the spec-gate commit just submitted. Rejected rows keep their SHA. */
+/** Pin a pending spec request that has no stored SHA. Rows that already have a SHA keep it. */
 export function pinOwnerApprovalSpecCommit(floorId: string, commitSha: string): void {
   const sha = String(commitSha || "").trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(sha)) return;
@@ -176,6 +193,7 @@ export function pinOwnerApprovalSpecCommit(floorId: string, commitSha: string): 
   store.requests = store.requests.map((row) => {
     if (row.floorId !== floorId || row.stage !== "spec1") return row;
     if (row.status !== "pending") return row;
+    if (row.commitSha) return row;
     changed = true;
     return { ...row, commitSha: sha, specPath: "docs/factory/spec.md", shaSource: "spec_gate" as const };
   });
