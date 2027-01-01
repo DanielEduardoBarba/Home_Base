@@ -465,7 +465,7 @@ export async function handleBotWebhook(
 
 export type GitLsRemote = (remote: string, ref: string) => Promise<string | null>;
 
-let lsRemoteImpl: GitLsRemote = (remote, ref) =>
+const defaultLsRemote: GitLsRemote = (remote, ref) =>
   new Promise((resolve) => {
     // Fixed argv, no shell. "--" stops option parsing before operator input.
     const child = spawn("git", ["ls-remote", "--", remote, ref], {
@@ -487,8 +487,10 @@ let lsRemoteImpl: GitLsRemote = (remote, ref) =>
     });
   });
 
+let lsRemoteImpl: GitLsRemote = defaultLsRemote;
+
 export function _setGitLsRemoteForTests(fn: GitLsRemote | null): void {
-  if (fn) lsRemoteImpl = fn;
+  lsRemoteImpl = fn || defaultLsRemote;
 }
 
 export async function pollGitTrigger(t: BotTrigger, now = Date.now()): Promise<{ woke: boolean; reason: string }> {

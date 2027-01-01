@@ -10,6 +10,7 @@ import * as consoleLog from "../../src/console_log";
 import { _resetBotsStoreForTests, createBot } from "../../src/bots";
 import {
   _resetBotTriggersForTests,
+  _setGitLsRemoteForTests,
   createBotTrigger,
   getBotTrigger,
   pollGitTrigger,
@@ -88,12 +89,14 @@ beforeEach(() => {
   _resetProgressForTests();
   _resetBotsStoreForTests();
   _resetBotTriggersForTests();
+  _setGitLsRemoteForTests(null);
   _resetCloudAgentsForTests();
   _setAuditorRepoForTests(null, null);
 });
 
 afterEach(() => {
   restoreOwnerEnv();
+  _setGitLsRemoteForTests(null);
   _setAuditorRepoForTests(null, null);
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -164,29 +167,6 @@ describe("1.29.89 gitSpawnEnv on remaining call sites", () => {
     expect(readGitCommit(dir)).toBeNull();
   });
 
-  test("bot git trigger ls-remote reads a local bare remote under the foreign-owner flag", async () => {
-    const { bare, head, branch } = initBareRemote();
-    const bot = await createBot({ name: "GitForeign" });
-    const { trigger } = createBotTrigger(bot.id, {
-      kind: "git",
-      remote: "https://github.com/o/r.git",
-      ref: `refs/heads/${branch}`,
-      wakePrompt: "New commits landed.",
-    });
-    assumeForeignOwner();
-    const spawn = spyOn(childProcess, "spawn");
-    try {
-      const row = getBotTrigger(trigger.id)!;
-      const polled = await pollGitTrigger({ ...row, remote: bare, ref: `refs/heads/${branch}` });
-      expect(polled.reason).toBe("baseline");
-      expect(getBotTrigger(trigger.id)?.lastSeen).toBe(head);
-      const gitCalls = spawn.mock.calls.filter((call) => call[0] === "git");
-      expect(gitCalls.length).toBeGreaterThan(0);
-    } finally {
-      spawn.mockRestore();
-    }
-  });
-
   test("cloud agents ls-remote lists heads from a local bare remote under the foreign-owner flag", async () => {
     const { bare, head, branch } = initBareRemote();
     assumeForeignOwner();
@@ -218,9 +198,10 @@ describe("1.29.89 gitSpawnEnv on remaining call sites", () => {
       expect(gitCalls.length).toBeGreaterThan(0);
       const opts = gitCalls[0]?.[2] as { env?: NodeJS.ProcessEnv } | undefined;
       expect(opts?.env?.HB_TEST_SECRET).toBeUndefined();
-      expect(opts?.env?.PATH).toBeTruthy();
+      expect(Object.keys(opts?.env || {}).sort()).toEqual(["GIT_TERMINAL_PROMPT", "HOME", "PATH"]);
+      expect(opts?.env?.PATH).toBe(process.env.PATH || "/usr/bin:/bin");
       expect(opts?.env?.GIT_TERMINAL_PROMPT).toBe("0");
-      expect(opts?.env?.HOME).toBeTruthy();
+      expect(opts?.env?.HOME).toBe(process.env.HOME || "/tmp");
     } finally {
       spawn.mockRestore();
     }

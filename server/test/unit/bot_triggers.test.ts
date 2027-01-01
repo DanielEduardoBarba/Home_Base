@@ -41,6 +41,7 @@ describe("bot event triggers (1.26)", () => {
   afterEach(() => {
     _setTriggerWakeForTests(null);
     _setImapForTests(null);
+    _setGitLsRemoteForTests(null);
   });
 
   test("webhook: signed request wakes; bad/missing signature and unknown id refused", async () => {
