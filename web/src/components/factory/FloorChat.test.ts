@@ -47,10 +47,11 @@ describe('FloorChat', () => {
     expect(out).toContain('data-testid="floor-chat-job-empty"')
   })
 
-  test('lists Floor bots so Dan can open their chats', () => {
+  test('sends Floor bot chat to the dedicated Floor bots view', () => {
     const out = html({ team })
-    expect(out).toContain('data-testid="floor-chat-bot-b_fm"')
-    expect(out).toContain('Floor Manager')
+    expect(out).toContain('data-testid="floor-chat-open-bots"')
+    expect(out).toContain('Open Floor bots')
+    expect(out).not.toContain('data-testid="floor-chat-bot-b_fm"')
   })
 
   test('a running step job is the default tab, not only the Floor Manager chat', () => {
@@ -68,7 +69,7 @@ describe('FloorChat', () => {
     expect(out).toContain('aria-selected="true"')
     expect(out).toContain('Job job_live')
     expect(out).toContain('Opening chat…')
-    expect(out).not.toContain('data-testid="floor-chat-bot-panel"')
+    expect(out).not.toContain('data-testid="floor-bots-chat"')
   })
 
   test('paused notice says Floor bot messages wait', () => {
@@ -232,7 +233,7 @@ describe('FloorChat quiet job warning', () => {
     })
   })
 
-  test('switches to Current step when a job appears after the Floor Manager tab', async () => {
+  test('keeps the current-step chat when a job appears', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ projects: [] }), { status: 200 })) as typeof fetch
 
@@ -246,7 +247,7 @@ describe('FloorChat quiet job warning', () => {
         stage: 'feasibility',
       }),
     )
-    expect(view.getByTestId('floor-chat-bot-b_fm').getAttribute('aria-selected')).toBe('true')
+    expect(view.getByTestId('floor-chat-job').getAttribute('aria-selected')).toBe('true')
 
     view.rerender(
       createElement(FloorChat, {

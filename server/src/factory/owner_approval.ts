@@ -29,6 +29,8 @@ export type OwnerApprovalRequest = {
   decidedBy?: string;
   decision?: OwnerApprovalDecision;
   note?: string;
+  /** Who asked for the spec decision. */
+  requester?: string;
 };
 
 type Store = { version: 1; requests: OwnerApprovalRequest[] };
@@ -125,6 +127,7 @@ export function ensureOwnerApprovalRequest(floor: Floor): OwnerApprovalRequest |
     gate: "spec",
     status: "pending",
     createdAt: Date.now(),
+    requester: "floor",
   };
   store.requests.push(row);
   writeStore(store);
@@ -352,6 +355,9 @@ export function requestSpecApprovalCard(input: {
   if (specSigned(floor.id)) throw new HttpError(409, "spec already approved");
   const request = ensureOwnerApprovalRequest(floor);
   if (!request) throw new HttpError(409, "spec approval is not waiting");
+  if (!request.requester || request.requester === "floor") {
+    replaceRequest({ ...request, requester: "operator" });
+  }
   const existingId = specCards.get(floor.id);
   if (existingId) {
     return {

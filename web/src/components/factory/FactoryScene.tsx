@@ -8,7 +8,9 @@ import {
   fetchFactoryFloor,
   fetchFactoryInstance,
   fetchFloors,
+  fetchCursorApprovals,
   fetchOwnerApprovals,
+  type CursorApprovalCard,
   type FactoryOwnerApproval,
   restoreFactoryFloor,
   type FactoryFloor,
@@ -17,21 +19,36 @@ import {
 import { useSceneRefresh } from '../../lib/sceneRefresh'
 import { ConsoleIcon } from '../ConsoleIcon'
 import { HomeIconButton } from '../HomeGlyph'
+import { FloorBotsView } from './FloorBotsView'
 import { FloorCreateDialog } from './FloorCreateDialog'
 import { FloorList } from './FloorList'
 import { FloorView } from './FloorView'
+import { SpecReview } from './SpecReview'
+
+function reviewIdFromRest(rest: string): string {
+  return rest.startsWith('review/') ? rest.slice('review/'.length) : ''
+}
+
+function botIdFromRest(rest: string): string {
+  if (rest === 'bots') return ''
+  return rest.startsWith('bots/') ? rest.slice('bots/'.length) : ''
+}
 
 export function FactoryScene({
   floorId,
+  factoryRest = '',
   projects,
   onHome,
   onOpenFloor,
+  onFactoryRest,
   onCloseFloor,
 }: {
   floorId: string
+  factoryRest?: string
   projects: Array<{ id: string; name: string }>
   onHome: () => void
   onOpenFloor: (id: string) => void
+  onFactoryRest?: (rest: string) => void
   onCloseFloor: () => void
 }) {
   const [floors, setFloors] = useState<FactoryFloor[]>([])
@@ -42,6 +59,7 @@ export function FactoryScene({
   const [error, setError] = useState('')
   const [listReady, setListReady] = useState(false)
   const [ownerApprovals, setOwnerApprovals] = useState<FactoryOwnerApproval[]>([])
+  const [cursorCards, setCursorCards] = useState<CursorApprovalCard[]>([])
   const [detailReady, setDetailReady] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
   const reload = () => setReloadToken((n) => n + 1)
@@ -99,6 +117,12 @@ export function FactoryScene({
           setListReady(true)
         }
       })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setListReady(true)
+          setError(err instanceof Error ? err.message : 'Could not load Floors')
+        }
+      })
     void fetchOwnerApprovals()
       .then((res) => {
         if (!cancelled) {
@@ -110,11 +134,14 @@ export function FactoryScene({
       .catch(() => {
         if (!cancelled) setOwnerApprovals([])
       })
-      .catch((err: unknown) => {
+    void fetchCursorApprovals()
+      .then((res) => {
         if (!cancelled) {
-          setListReady(true)
-          setError(err instanceof Error ? err.message : 'Could not load Floors')
+          setCursorCards((res.pending || []).filter((card) => card.kind === 'factory_spec_approve'))
         }
+      })
+      .catch(() => {
+        if (!cancelled) setCursorCards([])
       })
     return () => {
       cancelled = true
@@ -123,6 +150,13 @@ export function FactoryScene({
 
   const visibleFloors = showArchived ? floors : floors.filter((f) => f.status !== 'archived')
   const current = floorId && detail?.floor.id === floorId ? detail : null
+  const reviewId = reviewIdFromRest(factoryRest)
+  const botsOpen = factoryRest === 'bots' || factoryRest.startsWith('bots/')
+  const selectedBotId = botIdFromRest(factoryRest)
+  const openReview = (id: string, floor?: string) => {
+    if (floor) onOpenFloor(floor)
+    onFactoryRest?.(`review/${id}`)
+  }
 
   async function changeArchive(id: string, restore: boolean) {
     try {
@@ -136,7 +170,30 @@ export function FactoryScene({
   return (
     <div className="hb-factory-page" key={floorId}>
       <div className="hb-console-page hb-enter">
-        {!current && (
+        {reviewId ? (
+          <SpecReview
+            approvalId={reviewId}
+            onHome={onHome}
+            onBack={() => {
+              if (floorId) onFactoryRest?.('')
+              else onCloseFloor()
+            }}
+            onDecided={reload}
+          />
+        ) : botsOpen && current ? (
+          <FloorBotsView
+            floorId={floorId}
+            floorName={current.floor.name}
+            team={current.team}
+            selectedBotId={selectedBotId}
+            paused={current.paused === true}
+            onHome={onHome}
+            onBack={() => onFactoryRest?.('')}
+            onSelectBot={(botId) => onFactoryRest?.(botId ? `bots/${botId}` : 'bots')}
+          />
+        ) : (
+          <>
+        {!current && !reviewId && (
           <header className="hb-area-head">
             <HomeIconButton onClick={onHome} />
             <h1>Factory</h1>
@@ -186,9 +243,11 @@ export function FactoryScene({
               reload()
             }}
             onReload={reload}
+            onOpenBots={() => onFactoryRest?.('bots')}
+            onReviewSpec={(id) => openReview(id, floorId)}
           />
         )}
-        {!floorId && ownerApprovals.length > 0 && (
+        {!floorId && (ownerApprovals.length > 0 || cursorCards.length > 0) && (
           <section className="hb-surface p-3.5 space-y-2" data-testid="factory-owner-approvals">
             <h2 className="hb-label">Owner approvals</h2>
             <ul className="space-y-2">
@@ -197,8 +256,29 @@ export function FactoryScene({
                   <span className="text-sm">
                     Spec approval for floor {row.floorId} · {row.status}
                   </span>
-                  <button type="button" className="hb-btn hb-btn-sm" onClick={() => onOpenFloor(row.floorId)}>
-                    Review
+                  <button
+                    type="button"
+                    className="hb-btn hb-btn-sm"
+                    data-testid={`factory-owner-approval-review-${row.id}`}
+                    onClick={() => openReview(row.id, row.floorId)}
+                  >
+                    Review spec
+                  </button>
+                </li>
+              ))}
+              {cursorCards.map((card) => (
+                <li key={card.id} className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm">{card.detail || 'Pending spec approval'}</span>
+                  <button
+                    type="button"
+                    className="hb-btn hb-btn-sm"
+                    data-testid={`factory-spec-card-review-${card.id}`}
+                    onClick={() => {
+                      const match = ownerApprovals.find((row) => card.detail.includes(row.floorId))
+                      if (match) openReview(match.id, match.floorId)
+                    }}
+                  >
+                    Review spec
                   </button>
                 </li>
               ))}
@@ -229,6 +309,8 @@ export function FactoryScene({
                 onRestore={(id) => void changeArchive(id, true)}
               />
             )}
+          </>
+        )}
           </>
         )}
       </div>

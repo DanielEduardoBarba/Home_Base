@@ -7,7 +7,14 @@ export type AppLocation = {
   workItem: WorkItem
   /** Set for /factory/:floorId. Absent on the Floor list. */
   floorId?: string
+  /**
+   * Nested Factory path after the floor id, or `review/:approvalId` on the list.
+   * Examples: `bots`, `bots/b1`, `review/oa_1`.
+   */
+  factoryRest?: string
 }
+
+const FACTORY_ID = /^[A-Za-z0-9_-]+$/
 
 export type ParseResult =
   | { kind: 'ok'; loc: AppLocation }
@@ -60,10 +67,54 @@ export function parseAppPath(pathname: string): ParseResult {
     if (parts.length === 1) {
       return { kind: 'ok', loc: { area: 'factory', tab: 'work', workItem: 'apps' } }
     }
-    if (parts.length === 2 && /^[A-Za-z0-9_-]+$/.test(parts[1] || '')) {
+    if (parts[1] === 'review' && parts.length === 3 && FACTORY_ID.test(parts[2] || '')) {
       return {
         kind: 'ok',
-        loc: { area: 'factory', tab: 'work', workItem: 'apps', floorId: parts[1] },
+        loc: {
+          area: 'factory',
+          tab: 'work',
+          workItem: 'apps',
+          factoryRest: `review/${parts[2]}`,
+        },
+      }
+    }
+    if (FACTORY_ID.test(parts[1] || '')) {
+      const floorId = parts[1]
+      if (parts.length === 2) {
+        return {
+          kind: 'ok',
+          loc: { area: 'factory', tab: 'work', workItem: 'apps', floorId },
+        }
+      }
+      if (parts[2] === 'bots' && parts.length === 3) {
+        return {
+          kind: 'ok',
+          loc: { area: 'factory', tab: 'work', workItem: 'apps', floorId, factoryRest: 'bots' },
+        }
+      }
+      if (parts[2] === 'bots' && parts.length === 4 && FACTORY_ID.test(parts[3] || '')) {
+        return {
+          kind: 'ok',
+          loc: {
+            area: 'factory',
+            tab: 'work',
+            workItem: 'apps',
+            floorId,
+            factoryRest: `bots/${parts[3]}`,
+          },
+        }
+      }
+      if (parts[2] === 'review' && parts.length === 4 && FACTORY_ID.test(parts[3] || '')) {
+        return {
+          kind: 'ok',
+          loc: {
+            area: 'factory',
+            tab: 'work',
+            workItem: 'apps',
+            floorId,
+            factoryRest: `review/${parts[3]}`,
+          },
+        }
       }
     }
     return unknown()
@@ -89,7 +140,11 @@ export function parseAppPath(pathname: string): ParseResult {
 
 export function serializeAppPath(loc: AppLocation): string {
   if (loc.area === 'home') return '/'
-  if (loc.area === 'factory') return loc.floorId ? `/factory/${loc.floorId}` : '/factory'
+  if (loc.area === 'factory') {
+    if (!loc.floorId && loc.factoryRest) return `/factory/${loc.factoryRest}`
+    if (loc.floorId && loc.factoryRest) return `/factory/${loc.floorId}/${loc.factoryRest}`
+    return loc.floorId ? `/factory/${loc.floorId}` : '/factory'
+  }
   if (loc.area === 'access') return '/access'
   if (loc.area === 'agent') return '/agent'
   if (loc.area === 'bots') return '/bots'

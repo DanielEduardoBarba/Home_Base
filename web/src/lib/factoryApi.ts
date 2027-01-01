@@ -60,6 +60,24 @@ export type FactoryOwnerApproval = {
   decidedBy?: string
   decision?: 'approve' | 'reject'
   note?: string
+  requester?: string
+}
+
+export type FactoryOwnerApprovalDetail = {
+  request: FactoryOwnerApproval
+  stage: string
+  floorId: string
+  requester: string
+  sha: string
+  specPath: string
+  spec: string
+}
+
+export type CursorApprovalCard = {
+  id: string
+  kind: string
+  tool: string
+  detail: string
 }
 
 export type FactorySettingChange = { key: string; old: unknown; new: unknown }
@@ -269,6 +287,15 @@ export const fetchOwnerApprovals = (status?: FactoryOwnerApproval['status']) =>
     'GET',
     `/api/factory/owner-approvals${status ? `?status=${encodeURIComponent(status)}` : ''}`,
   )
+
+export const fetchOwnerApprovalDetail = (id: string, sha?: string) =>
+  call<FactoryOwnerApprovalDetail>(
+    'GET',
+    `/api/factory/owner-approvals/${encodeURIComponent(id)}${sha ? `?sha=${encodeURIComponent(sha)}` : ''}`,
+  )
+
+export const fetchCursorApprovals = () =>
+  call<{ pending: CursorApprovalCard[] }>('GET', '/api/cursor/approvals')
 
 export const decideOwnerApproval = (
   id: string,

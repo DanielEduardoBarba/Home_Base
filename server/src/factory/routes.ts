@@ -96,6 +96,20 @@ async function humanActor(c: Ctx): Promise<VerifiedHumanActor> {
 }
 
 /**
+ * Spec review is a human web read: session required, MCP tokens refused,
+ * foreign Origin refused. CSRF is not required on GET (same as other Factory reads).
+ */
+async function specReadActor(c: Ctx): Promise<VerifiedHumanActor> {
+  const token = bearerFromHeader(c.req.header("authorization"));
+  if (token && /^hb_mcp_/i.test(token)) {
+    throw new HttpError(403, { message: "MCP tokens cannot read the web spec review", code: "forbidden" });
+  }
+  const origin = (c.req.header("origin") || "").trim();
+  if (origin) assertSameOrigin(c);
+  return humanActor(c);
+}
+
+/**
  * Factory writes use Dan's web/Tunnel path only: cookie session, CSRF, and a
  * same-origin Origin. Any Authorization header is refused, including a session
  * JWT, an MCP token, a bot runtime token, a job env token, or a callback Bearer.
@@ -398,11 +412,14 @@ export function registerFactoryRoutes(app: Hono): void {
   });
 
   app.get("/api/factory/owner-approvals/:id", async (c) => {
-    await humanActor(c);
-    const { getOwnerApprovalRequest } = await import("./owner_approval");
-    const request = getOwnerApprovalRequest(c.req.param("id"));
-    if (!request) throw new HttpError(404, "owner approval request not found");
-    return c.json({ request });
+    await specReadActor(c);
+    const { ownerApprovalDetail } = await import("./spec_review");
+    return c.json(
+      ownerApprovalDetail(c.req.param("id"), {
+        sha: c.req.query("sha"),
+        path: c.req.query("path"),
+      }),
+    );
   });
 
   app.get("/api/factory/usage-pause", async (c) => {

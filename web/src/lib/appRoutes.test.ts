@@ -13,6 +13,34 @@ describe('parseAppPath / serializeAppPath', () => {
     ['/usage', { area: 'usage', tab: 'work', workItem: 'apps' }],
     ['/factory', { area: 'factory', tab: 'work', workItem: 'apps' }],
     ['/factory/fl_abc', { area: 'factory', tab: 'work', workItem: 'apps', floorId: 'fl_abc' }],
+    [
+      '/factory/fl_abc/bots',
+      { area: 'factory', tab: 'work', workItem: 'apps', floorId: 'fl_abc', factoryRest: 'bots' },
+    ],
+    [
+      '/factory/fl_abc/bots/b_fm',
+      {
+        area: 'factory',
+        tab: 'work',
+        workItem: 'apps',
+        floorId: 'fl_abc',
+        factoryRest: 'bots/b_fm',
+      },
+    ],
+    [
+      '/factory/fl_abc/review/oa_1',
+      {
+        area: 'factory',
+        tab: 'work',
+        workItem: 'apps',
+        floorId: 'fl_abc',
+        factoryRest: 'review/oa_1',
+      },
+    ],
+    [
+      '/factory/review/oa_1',
+      { area: 'factory', tab: 'work', workItem: 'apps', factoryRest: 'review/oa_1' },
+    ],
     ['/settings', { area: 'settings', tab: 'work', workItem: 'apps' }],
     ['/cloud-agents', { area: 'cloud-agents', tab: 'work', workItem: 'apps' }],
     ['/work', { area: 'homework', tab: 'work', workItem: 'apps' }],
@@ -73,6 +101,15 @@ describe('parseAppPath / serializeAppPath', () => {
     expect(serializeAppPath({ area: 'factory', tab: 'work', workItem: 'apps', floorId: 'fl_abc' })).toBe(
       '/factory/fl_abc',
     )
+    expect(
+      serializeAppPath({
+        area: 'factory',
+        tab: 'work',
+        workItem: 'apps',
+        floorId: 'fl_abc',
+        factoryRest: 'bots/b_fm',
+      }),
+    ).toBe('/factory/fl_abc/bots/b_fm')
     expect(serializeAppPath({ area: 'bots', tab: 'work', workItem: 'apps' })).toBe('/bots')
   })
 })
