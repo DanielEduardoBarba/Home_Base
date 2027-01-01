@@ -209,6 +209,51 @@ function hashesEqual(a: string, b: string): boolean {
   }
 }
 
+export const MCP_NEAR_EXPIRY_SEC = 24 * 60 * 60;
+
+export type McpTokenLifetime = {
+  id: string;
+  label: string;
+  kind: "static" | "connector";
+  expiresAt: number | null;
+  secondsRemaining: number | null;
+  nearExpiry: boolean;
+  expiryHint: string | null;
+};
+
+function lifetimeFromRecord(t: McpTokenRecord, now = Math.floor(Date.now() / 1000)): McpTokenLifetime {
+  const kind: "static" | "connector" = t.kind === "connector" || t.accessHash ? "connector" : "static";
+  const expiresAt = kind === "connector" && t.accessExpiresAt ? t.accessExpiresAt : null;
+  const secondsRemaining =
+    expiresAt == null ? null : Math.max(0, expiresAt - now);
+  const nearExpiry = secondsRemaining != null && secondsRemaining < MCP_NEAR_EXPIRY_SEC;
+  return {
+    id: t.id,
+    label: t.label,
+    kind,
+    expiresAt,
+    secondsRemaining,
+    nearExpiry,
+    expiryHint: nearExpiry
+      ? "Access token expires in under 24 hours; refresh it with POST /mcp/token before it lapses."
+      : null,
+  };
+}
+
+export function mcpTokenLifetime(id: string): McpTokenLifetime | null {
+  const rec = loadTokensFile().tokens.find((t) => t.id === id);
+  if (!rec) return null;
+  return lifetimeFromRecord(rec);
+}
+
+export function mcpTokenStatusForActor(actorId: string): McpTokenLifetime & { ok: true } | { ok: false; error: string } {
+  const id = String(actorId || "").trim();
+  if (!id) return { ok: false, error: "authenticated MCP token required" };
+  const life = mcpTokenLifetime(id);
+  if (!life) return { ok: false, error: "token not found" };
+  return { ok: true, ...life };
+}
+
 export function listMcpTokens(): {
   id: string;
   prefix: string;
@@ -218,16 +263,27 @@ export function listMcpTokens(): {
   lastUsedAt?: number;
   lastUsedIp?: string;
   accessExpiresAt?: number;
+  refreshExpiresAt?: number;
+  secondsRemaining?: number | null;
+  nearExpiry?: boolean;
 }[] {
-  return loadTokensFile().tokens.map((t) => ({
-    id: t.id,
-    prefix: t.prefix,
-    label: t.label,
-    createdAt: t.createdAt,
-    kind: t.kind === "connector" || t.accessHash ? "connector" : "static",
-    lastUsedAt: t.lastUsedAt,
-    lastUsedIp: t.lastUsedIp,
-  }));
+  const now = Math.floor(Date.now() / 1000);
+  return loadTokensFile().tokens.map((t) => {
+    const life = lifetimeFromRecord(t, now);
+    return {
+      id: t.id,
+      prefix: t.prefix,
+      label: t.label,
+      createdAt: t.createdAt,
+      kind: life.kind,
+      lastUsedAt: t.lastUsedAt,
+      lastUsedIp: t.lastUsedIp,
+      ...(t.accessExpiresAt ? { accessExpiresAt: t.accessExpiresAt } : {}),
+      ...(t.refreshExpiresAt ? { refreshExpiresAt: t.refreshExpiresAt } : {}),
+      secondsRemaining: life.secondsRemaining,
+      nearExpiry: life.nearExpiry,
+    };
+  });
 }
 
 function publicPrefix(token: string): string {

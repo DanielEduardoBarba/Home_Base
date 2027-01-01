@@ -19,6 +19,7 @@ import { MCP_DEBUG_TOOLS } from "./mcp_debug_tools";
 import {
   mcpServerEnabled,
   mcpServerFeatures,
+  mcpTokenLifetime,
   verifyMcpBearerToken,
 } from "./mcp_server";
 import { isLocalPeerIp, upsertPresence } from "./presence";
@@ -158,6 +159,18 @@ function forbiddenToolCallInBody(body: string): string | null {
   return null;
 }
 
+function withMcpExpiryHint(res: Response, tokenId: string): Response {
+  const life = mcpTokenLifetime(tokenId);
+  if (!life || life.secondsRemaining == null) return res;
+  const headers = new Headers(res.headers);
+  headers.set("x-homebase-mcp-expires-at", String(life.expiresAt ?? ""));
+  headers.set("x-homebase-mcp-seconds-remaining", String(life.secondsRemaining));
+  if (life.nearExpiry && life.expiryHint) {
+    headers.set("x-homebase-mcp-expiry-hint", life.expiryHint);
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 export async function handleMcpHttp(c: Context): Promise<Response> {
   if (!mcpServerEnabled()) {
     return c.json({ detail: "Not found" }, 404);
@@ -177,7 +190,7 @@ export async function handleMcpHttp(c: Context): Promise<Response> {
       },
     });
   }
-  let actor: { id: string; label: string };
+  let actor: { id: string; label: string; kind?: "static" | "connector" };
   try {
     actor = verifyMcpBearerToken(token, ip, { ip, userAgent, path: "/mcp" });
     const peerIp = ip === "unknown" ? undefined : ip;
@@ -241,7 +254,7 @@ export async function handleMcpHttp(c: Context): Promise<Response> {
   });
   await server.connect(transport);
   try {
-    return await mcpRequestContext.run(
+    const handled = await mcpRequestContext.run(
       {
         actorId: actor.id,
         actorLabel: actor.label || "MCP",
@@ -249,6 +262,7 @@ export async function handleMcpHttp(c: Context): Promise<Response> {
       },
       () => transport.handleRequest(incoming),
     );
+    return withMcpExpiryHint(handled, actor.id);
   } finally {
     try {
       await transport.close();

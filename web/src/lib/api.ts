@@ -513,6 +513,10 @@ export const api = {
         kind?: string
         lastUsedAt?: number
         lastUsedIp?: string
+        accessExpiresAt?: number
+        refreshExpiresAt?: number
+        secondsRemaining?: number | null
+        nearExpiry?: boolean
       }[]
       catalog: {
         allowed: {

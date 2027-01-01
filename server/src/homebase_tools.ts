@@ -279,6 +279,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_cursor_job_cancel: "projects",
   homebase_cursor_job_checklist: "projects",
   homebase_cursor_job_resume: "projects",
+  homebase_cursor_job_followup: "projects",
   homebase_job_evidence_read: "projects",
   homebase_webhook_health: "projects",
   homebase_webhook_test_ping: "projects",
@@ -315,6 +316,7 @@ export const MCP_TOOL_FEATURE: Record<string, McpFeatureId> = {
   homebase_notify: "notifications",
   homebase_system_status: "status",
   homebase_ping: "status",
+  homebase_token_status: "status",
   homebase_wireguard_status: "status",
   homebase_cursor_usage_get: "status",
   homebase_access_list: "homeAccess",
@@ -2168,6 +2170,7 @@ export function buildHomebaseTools(
       description:
         "Check a homebase_cursor_job by id (use sparingly: ≥5 min between polls). " +
         "Prefer callbackUrl or waitMs=600000 instead. When done: summary + commit. " +
+        "Reports lastActivityAt, idleSeconds, and idleWarning when the job has gone quiet. " +
         "Pass waitMs to block until the job is terminal or its status changes (max 45m). " +
         "job.usage is the CLI run result: inputTokens, outputTokens, totalTokens, model, and source " +
         "(cursor|grok|other|unknown). Token fields are null when the CLI omitted them; " +
@@ -2195,6 +2198,41 @@ export function buildHomebaseTools(
         });
         if (!job) return json({ ok: false, error: "job not found" });
         return json({ ok: true, job });
+      },
+    };
+    tools.homebase_cursor_job_followup = {
+      description:
+        "Steer a queued/running homebase_cursor_job without stopping it. " +
+        "Queues an additional instruction on the same job id and lineage; the agent receives it on its next turn. " +
+        "Recorded on the job history. Refused for finished/cancelled jobs and when projectId does not own the job.",
+      parameters: {
+        type: "object",
+        properties: {
+          jobId: { type: "string" },
+          projectId: { type: "string", description: "Must match the job's project when set" },
+          instruction: { type: "string", description: "Additional instruction to queue for the running agent" },
+          prompt: { type: "string", description: "Alias for instruction" },
+        },
+        required: ["jobId"],
+      },
+      execute: async (args) => {
+        try {
+          const { followupCursorJob } = await import("./cursor_jobs");
+          const { getMcpRequestContext } = await import("./mcp_context");
+          const ctx = getMcpRequestContext();
+          const result = await followupCursorJob({
+            jobId: String(args.jobId || ""),
+            projectId: args.projectId != null ? String(args.projectId) : undefined,
+            instruction: String(args.instruction || args.prompt || ""),
+            actor: ctx?.actorLabel || ctx?.actorId,
+          });
+          return json(result);
+        } catch (e) {
+          return json({
+            ok: false,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
       },
     };
     tools.homebase_cursor_job_resume = {
@@ -2234,7 +2272,7 @@ export function buildHomebaseTools(
       description:
         "Read-only: list or read job evidence files for a project. " +
         "Scope is the project's declared evidencePath, .homebase/jobs/<jobId>/, and docs/factory/. " +
-        "Refuses path traversal, absolute paths, and symlinks that escape the evidence root. " +
+        "Refuses path traversal, absolute paths, symlink evidence roots, and any symlink path component or file. " +
         "The job must belong to projectId. Omit path to list files. " +
         "Text is redacted with the same secret redaction as other MCP reads. " +
         "Binary files are refused unless encoding=base64 (short prefix only).",
@@ -3059,6 +3097,18 @@ export function buildHomebaseTools(
   }
 
   if (surface === "mcp") {
+    tools.homebase_token_status = {
+      description:
+        "Read-only status of the calling MCP token: id, label, kind, expiresAt, secondsRemaining, " +
+        "and a near-expiry hint when less than 24 hours remain. Never returns the token value.",
+      parameters: { type: "object", properties: {} },
+      execute: async () => {
+        const { getMcpRequestContext } = await import("./mcp_context");
+        const { mcpTokenStatusForActor } = await import("./mcp_server");
+        const ctx = getMcpRequestContext();
+        return json(mcpTokenStatusForActor(ctx?.actorId || ""));
+      },
+    };
     tools.homebase_presence_status = {
       description:
         "Desktop presence for the human at the laptop: who is remoted in (web humans vs MCP AIs), " +

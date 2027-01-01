@@ -8,7 +8,7 @@ Copy this whole file (or the **Bot brief** section) into a Grok bot / Custom GPT
 
 ## Factory Floor operator tools
 
-When Settings → MCP → Factory is on, the operator token can list and drive Floors. MCP tool count with every feature on is **152**.
+When Settings → MCP → Factory is on, the operator token can list and drive Floors. MCP tool count with every feature on is **154**.
 
 | Tool | Role |
 |---|---|
@@ -297,9 +297,11 @@ Placeholders:
 | `homebase_selfqa` | Start Self-QA sprint (`./build.sh --selfqa`); one per project; `callbackUrl` (+ optional `callbackAuth`) POSTs `SUMMARY.json` |
 | `homebase_run_action` | Run action; optional `callbackUrl`/`callbackAuth` when session(s) exit; `actionId: selfqa` starts Self-QA |
 | `homebase_cursor_job` | One job per project at a time; `callbackUrl` (+ optional `callbackAuth`) or `waitMs: 600000`; falls back to Settings default callback URL |
-| `homebase_cursor_job_status` | Rare (≥5 min). Optional `waitMs` blocks until terminal or a status change (max 45m) |
+| `homebase_cursor_job_status` | Rare (≥5 min). Optional `waitMs` blocks until terminal or a status change (max 45m). Reports `lastActivityAt`, `idleSeconds`, and `idleWarning` |
+| `homebase_cursor_job_followup` | Queue an extra instruction for a queued/running job; same job id and lineage; refused when finished |
 | `homebase_cursor_job_resume` | Resume an `interrupted` job after restart; same job id and lineage; refuses a second copy |
-| `homebase_job_evidence_read` | Read-only list/read of job evidence files (declared path, `.homebase/jobs/<jobId>/`, `docs/factory/`) |
+| `homebase_job_evidence_read` | Read-only list/read of job evidence files (declared path, `.homebase/jobs/<jobId>/`, `docs/factory/`). Refuses symlink roots and symlink entries |
+| `homebase_token_status` | Remaining life of the calling MCP token (`expiresAt`, `secondsRemaining`); never returns the token |
 | `homebase_cursor_job_list` | See active/recent |
 | `homebase_cursor_job_cancel` | Cancel queued/running job or Self-QA (`projectId`, optional `jobId`); status `cancelled` + webhook |
 | `homebase_webhook_health` | Redacted delivery health per job (sent-at, status, retries, failed); never returns auth |

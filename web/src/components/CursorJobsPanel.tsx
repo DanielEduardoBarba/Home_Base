@@ -78,6 +78,14 @@ function JobCard({
               {j.overTokenCap && <span className="text-warn"> · over cap</span>}
             </p>
           ) : null}
+          {isActiveJob(j) && (j.lastActivityAt || j.idleSeconds != null) ? (
+            <p className={`hb-work-telemetry ${j.idleWarning ? 'text-warn' : ''}`}>
+              {j.idleWarning ? 'Idle warning · ' : ''}
+              Last activity{' '}
+              {j.lastActivityAt ? new Date(j.lastActivityAt).toLocaleString() : 'unknown'}
+              {j.idleSeconds != null ? ` · idle ${j.idleSeconds}s` : ''}
+            </p>
+          ) : null}
           {j.codeQuality ? (
             <p className="hb-work-telemetry">
               Code quality {j.codeQuality.ok ? 'pass' : j.codeQuality.reason}

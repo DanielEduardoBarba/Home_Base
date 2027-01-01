@@ -56,6 +56,7 @@ import {
   createChat,
   cursorConfigured,
   defaultModel,
+  getCursorRunActivityAt,
   getLastCursorRunError,
   getWorkspace,
   saveWorkspace,
@@ -64,6 +65,7 @@ import {
   startCursorRun,
   trimAgentError,
 } from "./cursor";
+import { pushNotification } from "./notifications";
 import { appendTrace } from "./trace";
 import {
   ensureRuntimeDirs,
@@ -245,7 +247,38 @@ export type CursorJob = {
   openItemCount?: number;
   superseded?: boolean;
   supersededBy?: string;
+  /** Epoch ms of the last observed job progress (stream, follow-up, or start). */
+  lastActivityAt?: number;
+  /** Seconds since lastActivityAt. Derived on read. */
+  idleSeconds?: number;
+  /** True when a running job has been idle past the warning threshold. */
+  idleWarning?: boolean;
+  /** `ok` | `idle_warning`. Derived on read. */
+  progressState?: "ok" | "idle_warning";
+  /** Set after the idle-warning notification has been sent once. */
+  idleWarnedAt?: number;
+  /** Queued steer/follow-up instructions for this job lineage. */
+  followups?: CursorJobFollowup[];
 };
+
+export type CursorJobFollowup = {
+  at: number;
+  instruction: string;
+  actor?: string;
+};
+
+/** Real cursor job ids are 12 lowercase hex chars (`randomBytes(6)`). */
+export const CURSOR_JOB_ID_RE = /^[a-f0-9]{12}$/;
+
+export function isCursorJobId(jobId: string): boolean {
+  return CURSOR_JOB_ID_RE.test(String(jobId || ""));
+}
+
+export function jobIdleWarnMs(): number {
+  const raw = Number(process.env.HOMEBASE_JOB_IDLE_WARN_MS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  return 15 * 60_000;
+}
 
 export type CursorJobRunOpts = {
   chatId: string;
@@ -267,6 +300,11 @@ export type CursorJobRunOpts = {
   /** When the sandbox probe succeeded: run this worker inside bwrap. */
   runtimeSandbox?: boolean;
   onStarted?: () => void;
+  /**
+   * When the chat is busy: false queues the prompt for the next turn without
+   * aborting the live run. Follow-ups use this so steering does not cancel work.
+   */
+  interject?: boolean;
 };
 
 type JobDeps = {
@@ -312,6 +350,16 @@ const holdActiveForTests = new Set<string>();
 export function _holdActiveCursorJobForTests(jobId: string | null): void {
   if (jobId) holdActiveForTests.add(jobId);
   else holdActiveForTests.clear();
+}
+
+/** Test-only: set lastActivityAt so idle-warning cases do not wait 15 minutes. */
+export function _setCursorJobLastActivityForTests(jobId: string, at: number): void {
+  hydrateJobsFromDisk();
+  const job = jobs.get(String(jobId || "").trim());
+  if (!job) return;
+  job.lastActivityAt = at;
+  job.idleWarnedAt = undefined;
+  jobs.set(job.id, job);
 }
 
 export function _resetCursorJobsForTests(): void {
@@ -626,6 +674,15 @@ function hydrateJobsFromDisk(): void {
             : undefined,
         overTokenCap: raw.overTokenCap === true ? true : undefined,
         codeQuality: parseStoredCodeQuality(raw.codeQuality),
+        lastActivityAt:
+          raw.lastActivityAt != null && Number(raw.lastActivityAt) > 0
+            ? Number(raw.lastActivityAt)
+            : undefined,
+        idleWarnedAt:
+          raw.idleWarnedAt != null && Number(raw.idleWarnedAt) > 0
+            ? Number(raw.idleWarnedAt)
+            : undefined,
+        followups: parseFollowups(raw.followups),
       };
       // Prefer the dedicated recursive report file when the job JSON lacks it
       // (older persists / restart) so needs_you recursive jobs keep their detail.
@@ -679,11 +736,72 @@ export function redactCallbackSecrets(
   return s;
 }
 
+function parseFollowups(raw: unknown): CursorJobFollowup[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: CursorJobFollowup[] = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const o = row as Record<string, unknown>;
+    const instruction = String(o.instruction || "").trim();
+    if (!instruction) continue;
+    out.push({
+      at: Number(o.at) || 0,
+      instruction: instruction.slice(0, 8_000),
+      ...(typeof o.actor === "string" && o.actor.trim()
+        ? { actor: o.actor.trim().slice(0, 128) }
+        : {}),
+    });
+  }
+  return out.length ? out.slice(-40) : undefined;
+}
+
+function noteJobActivity(job: CursorJob, at = Date.now()): void {
+  job.lastActivityAt = at;
+  if (job.idleWarnedAt && at >= job.idleWarnedAt) {
+    job.idleWarnedAt = undefined;
+  }
+}
+
+function withJobProgress(job: CursorJob): CursorJob {
+  const live = getCursorRunActivityAt(job.projectId, job.chatId);
+  const last = Math.max(job.lastActivityAt || job.startedAt || 0, live || 0);
+  if (live && live > (job.lastActivityAt || 0)) job.lastActivityAt = live;
+  const idleSeconds = Math.max(0, Math.floor((Date.now() - last) / 1000));
+  const active = job.status === "queued" || job.status === "running";
+  const warnMs = jobIdleWarnMs();
+  const idleWarning = Boolean(active && warnMs > 0 && Date.now() - last >= warnMs);
+  if (idleWarning && !job.idleWarnedAt) {
+    job.idleWarnedAt = Date.now();
+    try {
+      pushNotification(
+        "Cursor job idle",
+        `Job ${job.id} on ${job.projectId} has been idle for ${idleSeconds}s. Steer with a follow-up or cancel.`,
+        {
+          level: "warn",
+          category: "cursor-job",
+          meta: { jobId: job.id, projectId: job.projectId, idleSeconds },
+        },
+      );
+    } catch {
+      /* notification must not break status */
+    }
+    persistJobsNow();
+  }
+  return {
+    ...job,
+    lastActivityAt: last,
+    idleSeconds,
+    idleWarning,
+    progressState: idleWarning ? "idle_warning" : "ok",
+  };
+}
+
 function publicJob(job: CursorJob): CursorJob {
   // callbackAuth lives only in callbackAuthByJobId / pending authEnc — never copy it onto the job.
   const rs = recursiveByJob.get(job.id);
+  const progressed = withJobProgress(job);
   return {
-    ...job,
+    ...progressed,
     callbackAuthExpected: Boolean(job.callbackAuthExpected),
     ...(rs ? { recursive: toPublic(rs.report, { actions: recursiveActionsFor(job, rs), offers: offersFor(job) }) } : {}),
   };
@@ -1747,6 +1865,7 @@ export async function startCursorJob(opts: {
     cwd,
     branch,
     startedAt: Date.now(),
+    lastActivityAt: Date.now(),
     source: opts.source || "mcp",
     callbackUrl,
     ...(wakeBotId ? { wakeBotId } : {}),
@@ -1839,6 +1958,7 @@ export async function startCursorJob(opts: {
   if (failed) return failed;
 
   job.status = "running";
+  noteJobActivity(job);
   jobs.set(job.id, job);
   persistJobsNow();
   if (job.callbackUrl) {
@@ -1861,6 +1981,89 @@ export async function startCursorJob(opts: {
   }
 
   return watchUntilSettled(job, waitMs);
+}
+
+export type CursorJobFollowupResult =
+  | { ok: true; job: CursorJob; queued: true }
+  | { ok: false; error: string; code: string };
+
+/**
+ * Queue an extra instruction for a queued/running job. Same job id and lineage.
+ * Delivered on the next agent turn (`queueIfBusy` + `interject: false`).
+ * Refuses finished/cancelled jobs and a projectId that does not own the job.
+ */
+export async function followupCursorJob(opts: {
+  jobId: string;
+  instruction: string;
+  projectId?: string;
+  actor?: string;
+}): Promise<CursorJobFollowupResult> {
+  hydrateJobsFromDisk();
+  const jobId = String(opts.jobId || "").trim();
+  const instruction = String(opts.instruction || "").trim();
+  const projectId = String(opts.projectId || "").trim();
+  if (!isCursorJobId(jobId)) {
+    return { ok: false, error: "invalid jobId", code: "invalid_job_id" };
+  }
+  if (!instruction) {
+    return { ok: false, error: "instruction required", code: "instruction_required" };
+  }
+  const job = jobs.get(jobId);
+  if (!job) return { ok: false, error: "job not found", code: "job_not_found" };
+  if (projectId && job.projectId !== projectId) {
+    return { ok: false, error: "caller is not authorized for that project", code: "project_unauthorized" };
+  }
+  if (!loadProjects().get(job.projectId)) {
+    return { ok: false, error: "project not found", code: "project_not_found" };
+  }
+  if (job.status !== "queued" && job.status !== "running") {
+    return {
+      ok: false,
+      error: `job ${jobId} is ${job.status} — follow-up refused`,
+      code: "job_not_running",
+    };
+  }
+
+  const entry: CursorJobFollowup = {
+    at: Date.now(),
+    instruction: instruction.slice(0, 8_000),
+    ...(opts.actor ? { actor: String(opts.actor).slice(0, 128) } : {}),
+  };
+  job.followups = [...(job.followups || []), entry].slice(-40);
+  noteJobActivity(job);
+  jobs.set(job.id, job);
+  persistJobsNow();
+  appendTrace(
+    "info",
+    `cursor job ${job.id} follow-up queued (${entry.instruction.slice(0, 80)})`,
+    "cursor-job",
+  );
+
+  detach(() => {
+    void deps
+      .runner(job.projectId, {
+        chatId: job.chatId,
+        prompt: `Follow-up instruction for this running job (same job id ${job.id}):\n${entry.instruction}`,
+        model: job.model,
+        ...(job.modelParams?.length ? { modelParams: job.modelParams } : {}),
+        mode: job.mode === "recursive" ? "agent" : job.mode || "agent",
+        cwd: job.cwd,
+        queueIfBusy: true,
+        interject: false,
+        source: "mcp",
+        sourceLabel: entry.actor,
+        jobId: job.id,
+      })
+      .catch((e) => {
+        appendTrace(
+          "warn",
+          `cursor job ${job.id} follow-up delivery failed: ${e instanceof Error ? e.message : String(e)}`,
+          "cursor-job",
+        );
+      });
+  });
+
+  return { ok: true, job: publicJob(job), queued: true };
 }
 
 /**
@@ -2041,6 +2244,7 @@ export async function resumeCursorJob(opts: {
   if (failed) return failed;
 
   job.status = "running";
+  noteJobActivity(job);
   jobs.set(job.id, job);
   persistJobsNow();
   if (job.callbackUrl) {
@@ -3099,6 +3303,7 @@ function launchRecursiveJob(a: {
   }
 
   job.status = "running";
+  noteJobActivity(job);
   jobs.set(job.id, job);
   appendTrace(
     "info",
@@ -3448,6 +3653,7 @@ export function recheckRecursiveJob(jobId: string, projectId?: string): { ok: bo
   rs.ac = new AbortController();
   const ac = rs.ac;
   job.status = "running";
+  noteJobActivity(job);
   job.finishedAt = undefined;
   job.error = undefined;
   logRecursiveAction(rs, "recheck", "Re-run check started by you: reviewer only, same locked checklist, same scope baseline; no new worker run.");

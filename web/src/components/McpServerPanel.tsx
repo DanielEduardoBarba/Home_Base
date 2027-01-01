@@ -18,6 +18,23 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+function tokenLifeText(t: {
+  kind?: string
+  secondsRemaining?: number | null
+  accessExpiresAt?: number
+  nearExpiry?: boolean
+}): string {
+  if (t.kind === 'static' || t.secondsRemaining == null) return 'Does not expire'
+  const sec = Math.max(0, Math.floor(t.secondsRemaining))
+  const hours = Math.floor(sec / 3600)
+  const mins = Math.floor((sec % 3600) / 60)
+  const life = hours > 0 ? `${hours}h ${mins}m remaining` : `${mins}m remaining`
+  const when = t.accessExpiresAt
+    ? ` · expires ${new Date(t.accessExpiresAt * 1000).toLocaleString()}`
+    : ''
+  return t.nearExpiry ? `Near expiry: ${life}${when}` : `${life}${when}`
+}
+
 function FeatureSwitch({
   label,
   hint,
@@ -350,6 +367,9 @@ export function McpServerPanel() {
                     {t.lastUsedAt
                       ? `Last used ${new Date(t.lastUsedAt).toLocaleString()}${t.lastUsedIp ? ` · ${t.lastUsedIp}` : ''}`
                       : 'Never used'}
+                  </span>
+                  <span className={`block text-[11px] truncate ${t.nearExpiry ? 'text-warn' : 'text-mute'}`}>
+                    {tokenLifeText(t)}
                   </span>
                 </span>
                 <span className="flex shrink-0 gap-1">

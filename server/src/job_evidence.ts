@@ -2,6 +2,11 @@
  * Read-only job evidence files for a registered project.
  * Scope is the project's declared evidence path, the per-job folder
  * `.homebase/jobs/<jobId>/`, and factory reports under `docs/factory/`.
+ *
+ * Job ids must match the real cursor-job format before any path join.
+ * Evidence roots and every path component are checked with lstat: a symlink
+ * evidence folder (for example one pointing at the project root) is refused,
+ * and symlink files or directories are never listed or read.
  */
 import {
   existsSync,
@@ -9,18 +14,15 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  statSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadProjects, type Project } from "./config";
-import { getCursorJob } from "./cursor_jobs";
+import { getCursorJob, isCursorJobId } from "./cursor_jobs";
 import { redactSecrets } from "./redact";
 
 export const JOB_EVIDENCE_DEFAULT_BYTES = 64_000;
 export const JOB_EVIDENCE_MAX_BYTES = 256_000;
 export const JOB_EVIDENCE_BASE64_MAX_BYTES = 8_192;
-
-const JOB_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
 
 export type JobEvidenceFile = {
   path: string;
@@ -51,14 +53,10 @@ export type JobEvidenceReadResult = {
   redacted: true;
 };
 
-export type JobEvidenceError = { ok: false; error: string };
+export type JobEvidenceError = { ok: false; error: string; code: string };
 
-function fail(error: string): JobEvidenceError {
-  return { ok: false, error };
-}
-
-function jobIdOk(jobId: string): boolean {
-  return JOB_ID_RE.test(jobId);
+function fail(error: string, code: string): JobEvidenceError {
+  return { ok: false, error, code };
 }
 
 function projectRoot(project: Project): string {
@@ -76,6 +74,7 @@ function declaredEvidencePath(project: Project): string | null {
 
 /** Evidence roots that this job may read, relative to the project. */
 export function jobEvidenceRoots(project: Project, jobId: string): string[] {
+  if (!isCursorJobId(jobId)) return [];
   const roots: string[] = [];
   const declared = declaredEvidencePath(project);
   if (declared) roots.push(declared);
@@ -84,44 +83,141 @@ export function jobEvidenceRoots(project: Project, jobId: string): string[] {
   return [...new Set(roots)];
 }
 
-function confineUnder(rootAbs: string, candidateAbs: string): string {
-  const realRoot = realpathSync(rootAbs);
-  let probe = candidateAbs;
-  if (!existsSync(probe)) {
-    throw new Error("path not found");
+class EvidencePathError extends Error {
+  code: string;
+  constructor(message: string, code: string) {
+    super(message);
+    this.code = code;
   }
-  const st = lstatSync(probe);
-  if (st.isSymbolicLink()) {
-    const linked = realpathSync(probe);
-    if (linked !== realRoot && !linked.startsWith(realRoot + sep)) {
-      throw new Error("symlink escapes evidence root");
+}
+
+function insideRoot(realRoot: string, candidate: string): boolean {
+  return candidate === realRoot || candidate.startsWith(realRoot + sep);
+}
+
+/**
+ * Walk every component from `baseAbs` to `targetAbs` with lstat.
+ * Any symlink is refused — including a symlink that would stay inside the root.
+ */
+function assertNoSymlinkComponents(baseAbs: string, targetAbs: string): void {
+  const rel = relative(baseAbs, targetAbs);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    throw new EvidencePathError("path escapes evidence root", "path_escape");
+  }
+  if (!rel) {
+    const st = lstatSync(baseAbs);
+    if (st.isSymbolicLink()) {
+      throw new EvidencePathError("symlink refused", "symlink_refused");
     }
-    probe = linked;
+    return;
   }
-  const real = realpathSync(probe);
-  if (real !== realRoot && !real.startsWith(realRoot + sep)) {
-    throw new Error("path escapes evidence root");
+  let cur = baseAbs;
+  for (const part of rel.split(sep)) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      throw new EvidencePathError("path traversal refused", "path_escape");
+    }
+    cur = join(cur, part);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch {
+      throw new EvidencePathError("path not found", "not_found");
+    }
+    if (st.isSymbolicLink()) {
+      throw new EvidencePathError("symlink refused", "symlink_refused");
+    }
+  }
+}
+
+function confineUnder(rootAbs: string, candidateAbs: string): string {
+  if (!existsSync(rootAbs)) {
+    throw new EvidencePathError("evidence directory not found", "not_found");
+  }
+  const rootStat = lstatSync(rootAbs);
+  if (rootStat.isSymbolicLink()) {
+    throw new EvidencePathError(
+      "evidence root is a symlink",
+      "evidence_root_symlink",
+    );
+  }
+  const realRoot = realpathSync(rootAbs);
+  if (!existsSync(candidateAbs)) {
+    throw new EvidencePathError("path not found", "not_found");
+  }
+  assertNoSymlinkComponents(rootAbs, candidateAbs);
+  const real = realpathSync(candidateAbs);
+  if (!insideRoot(realRoot, real)) {
+    throw new EvidencePathError("path escapes evidence root", "path_escape");
   }
   return real;
 }
 
+type RootInspect =
+  | { kind: "missing" }
+  | { kind: "ok"; rel: string; abs: string }
+  | { kind: "error"; error: JobEvidenceError };
+
+function inspectEvidenceRoot(projectAbs: string, rel: string): RootInspect {
+  const abs = resolve(projectAbs, rel);
+  const relCheck = relative(projectAbs, abs);
+  if (relCheck.startsWith("..") || isAbsolute(relCheck)) {
+    return { kind: "error", error: fail("evidence root escapes project", "path_escape") };
+  }
+  if (!existsSync(abs)) return { kind: "missing" };
+
+  try {
+    const projectReal = realpathSync(projectAbs);
+    // Refuse a symlink anywhere from the project root down to the evidence folder.
+    assertNoSymlinkComponents(projectAbs, abs);
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) {
+      return {
+        kind: "error",
+        error: fail("evidence root is a symlink", "evidence_root_symlink"),
+      };
+    }
+    if (!st.isDirectory()) return { kind: "missing" };
+    const real = realpathSync(abs);
+    const expected = realpathSync(abs);
+    if (real !== expected || !insideRoot(projectReal, real)) {
+      return {
+        kind: "error",
+        error: fail("evidence root is a symlink", "evidence_root_symlink"),
+      };
+    }
+    // realpath must be the expected directory, not a resolved symlink elsewhere.
+    const lexical = resolve(projectReal, rel);
+    let expectedReal = lexical;
+    try {
+      expectedReal = realpathSync(lexical);
+    } catch {
+      expectedReal = lexical;
+    }
+    if (real !== expectedReal) {
+      return {
+        kind: "error",
+        error: fail("evidence root is a symlink", "evidence_root_symlink"),
+      };
+    }
+    return { kind: "ok", rel, abs: real };
+  } catch (e) {
+    if (e instanceof EvidencePathError) {
+      const code = e.code === "symlink_refused" ? "evidence_root_symlink" : e.code;
+      return { kind: "error", error: fail(e.message === "symlink refused" ? "evidence root is a symlink" : e.message, code) };
+    }
+    return { kind: "missing" };
+  }
+}
+
 function resolveEvidenceRoot(project: Project, jobId: string): { rel: string; abs: string } | JobEvidenceError {
   const root = projectRoot(project);
-  if (!existsSync(root)) return fail("project path does not exist");
+  if (!existsSync(root)) return fail("project path does not exist", "project_missing");
   for (const rel of jobEvidenceRoots(project, jobId)) {
-    const abs = resolve(root, rel);
-    const relCheck = relative(root, abs);
-    if (relCheck.startsWith("..") || isAbsolute(relCheck)) continue;
-    if (!existsSync(abs)) continue;
-    try {
-      const real = confineUnder(root, abs);
-      if (!statSync(real).isDirectory()) continue;
-      return { rel, abs: real };
-    } catch {
-      continue;
-    }
+    const inspected = inspectEvidenceRoot(root, rel);
+    if (inspected.kind === "ok") return { rel: inspected.rel, abs: inspected.abs };
+    if (inspected.kind === "error") return inspected.error;
   }
-  // Canonical per-job folder even when it has not been created yet.
   const fallbackRel = declaredEvidencePath(project) || join(".homebase", "jobs", jobId);
   const fallbackAbs = resolve(root, fallbackRel);
   return { rel: fallbackRel, abs: fallbackAbs };
@@ -153,32 +249,20 @@ function walkFiles(dir: string, root: string, out: JobEvidenceFile[], depth: num
     } catch {
       continue;
     }
-    if (st.isSymbolicLink()) {
-      try {
-        const real = realpathSync(abs);
-        if (real !== root && !real.startsWith(root + sep)) continue;
-        st = statSync(real);
-        if (st.isDirectory()) {
-          walkFiles(real, root, out, depth + 1);
-          continue;
-        }
-        if (!st.isFile()) continue;
-        const buf = readFileSync(real);
-        out.push({
-          path: relative(root, abs).split(sep).join("/"),
-          bytes: st.size,
-          text: !looksBinary(buf),
-        });
-      } catch {
-        continue;
-      }
-      continue;
-    }
+    // Refuse symlink entries: do not follow them into listings.
+    if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) {
       walkFiles(abs, root, out, depth + 1);
       continue;
     }
     if (!st.isFile()) continue;
+    let real: string;
+    try {
+      real = realpathSync(abs);
+    } catch {
+      continue;
+    }
+    if (!insideRoot(root, real)) continue;
     let text = true;
     try {
       text = !looksBinary(readFileSync(abs).subarray(0, 8000));
@@ -193,18 +277,19 @@ function walkFiles(dir: string, root: string, out: JobEvidenceFile[], depth: num
   }
 }
 
-function authorizeJob(projectId: string, jobId: string): { project: Project } | JobEvidenceError {
+function authorizeJob(projectId: string, jobId: string): { project: Project; jobId: string } | JobEvidenceError {
   const pid = String(projectId || "").trim();
   const jid = String(jobId || "").trim();
-  if (!pid) return fail("projectId required");
-  if (!jid) return fail("jobId required");
-  if (!jobIdOk(jid)) return fail("invalid jobId");
+  if (!pid) return fail("projectId required", "project_required");
+  if (!jid) return fail("jobId required", "invalid_job_id");
+  // Validate the real job-id format BEFORE any path join.
+  if (!isCursorJobId(jid)) return fail("invalid jobId", "invalid_job_id");
   const project = loadProjects().get(pid);
-  if (!project) return fail("project not found");
+  if (!project) return fail("project not found", "project_not_found");
   const job = getCursorJob(jid);
-  if (!job) return fail("job not found");
-  if (job.projectId !== pid) return fail("job does not belong to this project");
-  return { project };
+  if (!job) return fail("job not found", "job_not_found");
+  if (job.projectId !== pid) return fail("job does not belong to this project", "job_project_mismatch");
+  return { project, jobId: jid };
 }
 
 export function listJobEvidence(opts: {
@@ -213,21 +298,26 @@ export function listJobEvidence(opts: {
 }): JobEvidenceListResult | JobEvidenceError {
   const auth = authorizeJob(opts.projectId, opts.jobId);
   if ("error" in auth) return auth;
-  const resolved = resolveEvidenceRoot(auth.project, String(opts.jobId).trim());
+  const resolved = resolveEvidenceRoot(auth.project, auth.jobId);
   if ("error" in resolved) return resolved;
   const files: JobEvidenceFile[] = [];
   if (existsSync(resolved.abs)) {
     try {
+      const st = lstatSync(resolved.abs);
+      if (st.isSymbolicLink()) {
+        return fail("evidence root is a symlink", "evidence_root_symlink");
+      }
       const realRoot = realpathSync(resolved.abs);
       walkFiles(realRoot, realRoot, files, 0);
     } catch (e) {
-      return fail(e instanceof Error ? e.message : String(e));
+      if (e instanceof EvidencePathError) return fail(e.message, e.code);
+      return fail(e instanceof Error ? e.message : String(e), "read_failed");
     }
   }
   return {
     ok: true,
     projectId: auth.project.id,
-    jobId: String(opts.jobId).trim(),
+    jobId: auth.jobId,
     root: resolved.rel.split(sep).join("/"),
     files,
   };
@@ -248,32 +338,34 @@ export function readJobEvidence(opts: {
   const auth = authorizeJob(opts.projectId, opts.jobId);
   if ("error" in auth) return auth;
 
-  if (relPath.includes("\0")) return fail("invalid path");
-  if (isAbsolute(relPath)) return fail("absolute paths are refused");
-  if (relPath.split(/[\\/]/).includes("..")) return fail("path traversal refused");
+  if (relPath.includes("\0")) return fail("invalid path", "invalid_path");
+  if (isAbsolute(relPath)) return fail("absolute paths are refused", "path_escape");
+  if (relPath.split(/[\\/]/).includes("..")) return fail("path traversal refused", "path_escape");
 
-  const resolved = resolveEvidenceRoot(auth.project, String(opts.jobId).trim());
+  const resolved = resolveEvidenceRoot(auth.project, auth.jobId);
   if ("error" in resolved) return resolved;
-  if (!existsSync(resolved.abs)) return fail("evidence directory not found");
+  if (!existsSync(resolved.abs)) return fail("evidence directory not found", "not_found");
 
   const candidate = resolve(resolved.abs, relPath);
   const rel = relative(resolved.abs, candidate);
-  if (rel.startsWith("..") || isAbsolute(rel)) return fail("path escapes evidence root");
+  if (rel.startsWith("..") || isAbsolute(rel)) return fail("path escapes evidence root", "path_escape");
 
   let realFile: string;
   try {
     realFile = confineUnder(resolved.abs, candidate);
   } catch (e) {
-    return fail(e instanceof Error ? e.message : String(e));
+    if (e instanceof EvidencePathError) return fail(e.message, e.code);
+    return fail(e instanceof Error ? e.message : String(e), "read_failed");
   }
 
   let st;
   try {
-    st = statSync(realFile);
+    st = lstatSync(realFile);
   } catch {
-    return fail("file not found");
+    return fail("file not found", "not_found");
   }
-  if (!st.isFile()) return fail("not a regular file");
+  if (st.isSymbolicLink()) return fail("symlink refused", "symlink_refused");
+  if (!st.isFile()) return fail("not a regular file", "not_a_file");
 
   const offset = Math.max(0, Math.floor(Number(opts.offset) || 0));
   const cap = Math.min(
@@ -291,14 +383,14 @@ export function readJobEvidence(opts: {
   const wantBase64 = String(opts.encoding || "").toLowerCase() === "base64";
 
   if (binary && !wantBase64) {
-    return fail("binary files are refused; pass encoding=base64 for a short prefix");
+    return fail("binary files are refused; pass encoding=base64 for a short prefix", "binary_refused");
   }
   if (binary && wantBase64) {
     const limited = slice.subarray(0, JOB_EVIDENCE_BASE64_MAX_BYTES);
     return {
       ok: true,
       projectId: auth.project.id,
-      jobId: String(opts.jobId).trim(),
+      jobId: auth.jobId,
       path: relPath.split(sep).join("/"),
       offset,
       limit: limited.length,
@@ -314,7 +406,7 @@ export function readJobEvidence(opts: {
   return {
     ok: true,
     projectId: auth.project.id,
-    jobId: String(opts.jobId).trim(),
+    jobId: auth.jobId,
     path: relPath.split(sep).join("/"),
     offset,
     limit,

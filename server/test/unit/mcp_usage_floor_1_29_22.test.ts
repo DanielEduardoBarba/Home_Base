@@ -866,7 +866,7 @@ describe("QA3 / CQ2 advance Dan gates", () => {
 });
 
 describe("CQ3 scope + tool count", () => {
-  test("token without factory/status scope refused and nothing written; count is 152", async () => {
+  test("token without factory/status scope refused and nothing written; count is 154", async () => {
     const repo = initRepo();
     registerMonofone(repo);
     const before = listFloors().length;
@@ -903,7 +903,7 @@ describe("CQ3 scope + tool count", () => {
     expect(listFloors().length).toBe(before);
 
     const count = Object.keys(buildMcpTools(featuresAll)).length;
-    expect(count).toBe(152);
+    expect(count).toBe(154);
     expect(MCP_TOOL_FEATURE.homebase_cursor_usage_get).toBe("status");
     expect(MCP_TOOL_FEATURE.homebase_factory_floor_create).toBe("factory");
     expect(MCP_TOOL_FEATURE.homebase_factory_floor_start).toBe("factory");

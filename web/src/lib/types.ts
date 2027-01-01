@@ -478,6 +478,11 @@ export interface CursorJobRow {
   openItemCount?: number
   superseded?: boolean
   supersededBy?: string
+  lastActivityAt?: number
+  idleSeconds?: number
+  idleWarning?: boolean
+  progressState?: 'ok' | 'idle_warning'
+  followups?: Array<{ at: number; instruction: string; actor?: string }>
 }
 
 export interface RecursiveSettingsDto {

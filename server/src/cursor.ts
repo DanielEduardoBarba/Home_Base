@@ -407,6 +407,12 @@ export function touchCursorRunActivity(projectId: string, chatId: string): void 
   if (running.has(key)) runActivityAt.set(key, Date.now());
 }
 
+/** Last stream/tool activity for a chat run, if the run is still live. */
+export function getCursorRunActivityAt(projectId: string, chatId: string): number | undefined {
+  const at = runActivityAt.get(sessionKey(projectId, chatId));
+  return typeof at === "number" && at > 0 ? at : undefined;
+}
+
 export type CursorRunSettled = {
   projectId: string;
   chatId: string;
