@@ -620,14 +620,14 @@
 }
 .hb-spec-review-meta p { margin: 0.25rem 0; overflow-wrap: anywhere; }
 .hb-spec-review-body { overflow-x: auto; }
-.hb-spec-review-actions { position: sticky; bottom: 0; }
+.hb-spec-review-actions { margin-top: 0.25rem; }
 .hb-floor-bots {
   display: flex;
   flex-direction: column;
-  height: 100%;
-  min-height: 0;
+  height: calc(var(--hb-app-height, 100dvh) - 4.5rem);
+  min-height: 28rem;
 }
-.hb-floor-bots .hb-bots-body { flex: 1; min-height: 22rem; }
+.hb-floor-bots .hb-bots-body { flex: 1; min-height: 0; }
 .hb-floor-bots-picker {
   display: flex;
   flex-direction: column;
