@@ -136,12 +136,12 @@ describe("MCP debug access on", () => {
     await turnOn();
     const { floorId, projectId, sha } = specFloor();
     const who = mint("spec");
-    expect(await ok(who, SPEC, { floorId })).toMatchObject({ ok: true, gate: "spec" });
+    expect(await ok(who, SPEC, { floorId, sha })).toMatchObject({ ok: true, gate: "spec" });
     expect(hasDanSignoff(floorId, "spec")).toBe(true);
     const entry = readEntries(floorId).filter((e) => e.kind === "signoff").at(-1)!;
     expect(entry.actor).toMatchObject({ type: "system", id: who.id });
     await expectAudit(who.id, "factory.spec.approve", floorId);
-    await refused(who, SPEC, { floorId }, /already approved/);
+    await refused(who, SPEC, { floorId, sha }, /already approved/);
     await expectAudit(who.id, "factory.spec.approve", floorId, "error");
     expect(() => approveDanGate({ floorId, gate: "usage", actor: { type: "system", id: who.id } })).toThrow(/human session/);
     await ok(who, "homebase_factory_stage_evidence", stageArgs(floorId, projectId, sha));

@@ -274,6 +274,10 @@ export function FactoryScene({
                     className="hb-btn hb-btn-sm"
                     data-testid={`factory-spec-card-review-${card.id}`}
                     onClick={() => {
+                      if (card.specFloor && card.requestId) {
+                        openReview(card.requestId, card.specFloor)
+                        return
+                      }
                       const match = ownerApprovals.find((row) => card.detail.includes(row.floorId))
                       if (match) openReview(match.id, match.floorId)
                     }}

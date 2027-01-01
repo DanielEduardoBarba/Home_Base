@@ -148,6 +148,25 @@ export function captureSpecCommit(floor: Floor): { sha: string; specPath: typeof
   }
 }
 
+/**
+ * Every path that signs the spec gate must present the SHA the owner was shown.
+ * Missing SHA is spec_sha_required. A different SHA is spec_changed.
+ */
+export function assertShownSpecSha(floor: Floor, rawSha: unknown): string {
+  const shown = String(rawSha ?? "").trim().toLowerCase();
+  if (!shown) {
+    throw new HttpError(409, { message: "spec sha required", code: "spec_sha_required" });
+  }
+  const { currentOwnerApproval, ensureOwnerApprovalRequest } = require("./owner_approval") as typeof import("./owner_approval");
+  const request = currentOwnerApproval(floor.id) ?? ensureOwnerApprovalRequest(floor);
+  if (!request) throw new HttpError(409, "spec approval is not waiting");
+  const resolved = resolveApprovalSha(request, floor);
+  if (shown !== resolved.sha) {
+    throw new HttpError(409, { message: "spec changed", code: "spec_changed" });
+  }
+  return resolved.sha;
+}
+
 export function resolveApprovalSha(
   request: OwnerApprovalRequest,
   floor: Floor,

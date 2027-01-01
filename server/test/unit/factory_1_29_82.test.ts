@@ -196,7 +196,7 @@ function registerProjectInConfig(id: string, dir: string): void {
 }
 
 function specFloor() {
-  const f = humanFloor({ git: false, qaAttested: false });
+  const f = humanFloor({ qaAttested: false });
   approveDanGate({ floorId: f.floorId, gate: "brief", actor: dan });
   advanceFactoryFloor({ floorId: f.floorId, actor: dan });
   expect(getFloor(f.floorId)!.stage).toBe("spec1");
@@ -343,7 +343,7 @@ describe("1.29.82 item 1: owner spec approval via in-app approval request", () =
     expect(String(card!.detail || "")).toContain(f.floorId);
 
     // Owner approves the card in the Home Base app.
-    const resolved = resolveApproval(approvalId, true);
+    const resolved = resolveApproval(approvalId, true, f.sha);
     expect(resolved.ok).toBe(true);
     expect(listPending().some((p) => p.id === approvalId)).toBe(false);
     expect(hasDanSignoff(f.floorId, "spec")).toBe(true);
@@ -374,7 +374,7 @@ describe("1.29.82 item 1: owner spec approval via in-app approval request", () =
     const approvalId = String(parseToolJson(reqRes).approvalId || "");
     expect(approvalId.length).toBeGreaterThan(0);
 
-    const resolved = resolveApproval(approvalId, false);
+    const resolved = resolveApproval(approvalId, false, f.sha);
     expect(resolved.ok).toBe(true);
     expect(hasDanSignoff(f.floorId, "spec")).toBe(false);
     const signoffs = readEntries(f.floorId).filter(

@@ -43,6 +43,7 @@ import { AccessibleDialog } from './AccessibleDialog'
 import { BrowserDock } from './BrowserDock'
 import { ChatMarkdown, copyText } from './ChatMarkdown'
 import { ChatComposerField, type ChatComposerHandle } from './ChatComposerField'
+import { SpecApprovalReviewLink } from './factory/SpecApprovalReviewLink'
 import { ConsoleIcon } from './ConsoleIcon'
 import { clearLocalChats, loadLocalChatsForImport } from '../lib/chatTabs'
 import type {
@@ -4506,6 +4507,9 @@ export function ChatPanel({
                 the browser — do not paste them into chat.
               </p>
             )}
+            {ap.kind === 'factory_spec_approve' ? (
+              <SpecApprovalReviewLink floorId={ap.specFloor} requestId={ap.requestId} />
+            ) : (
             <div className="flex gap-2">
               <button
                 type="button"
@@ -4524,6 +4528,7 @@ export function ChatPanel({
                 {modeSwitch ? 'Stay' : browserAssist ? 'Cancel' : 'Deny'}
               </button>
             </div>
+            )}
           </div>
         )
       })}

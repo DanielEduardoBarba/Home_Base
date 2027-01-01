@@ -34,6 +34,7 @@ import {
 import {
   getPolicy,
   listPending,
+  resolveApproval,
   requestApproval,
   setPolicy,
   verifySecret,
@@ -2497,6 +2498,26 @@ async function requireHumanApprovalsAuth(
 app.get("/api/cursor/approvals", async (c) => {
   await requireHumanApprovalsAuth(c);
   return c.json({ policy: getPolicy(), pending: listPending() });
+});
+
+app.post("/api/cursor/approvals/:id/decide", async (c) => {
+  await requireHumanApprovalsAuth(c);
+  const body = (await readJson(c)) as { allow?: unknown; sha?: unknown };
+  const id = String(c.req.param("id") || "");
+  const allow = body.allow !== false;
+  const card = listPending().find((row) => row.id === id);
+  if (card?.kind === "factory_spec_approve") {
+    const { assertSpecCardSha } = await import("./factory/owner_approval");
+    assertSpecCardSha(String(card.specFloor || ""), body.sha);
+  }
+  const result = resolveApproval(id, allow, body.sha != null ? String(body.sha) : undefined);
+  if (!result.ok) {
+    throw new HttpError(409, {
+      message: result.error || "approval was not decided",
+      code: result.error || "approval_refused",
+    });
+  }
+  return c.json({ ok: true, allow, pending: listPending() });
 });
 
 app.post("/api/cursor/approvals/policy", async (c) => {

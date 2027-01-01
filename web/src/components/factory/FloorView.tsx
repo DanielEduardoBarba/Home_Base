@@ -500,9 +500,15 @@ export function FloorView({
                       className="hb-btn hb-btn-primary"
                       data-testid={`floor-gate-${item.gate}`}
                       disabled={actionBusy}
-                      onClick={() => setGateAsk(item)}
+                      onClick={() => {
+                        if (item.gate === 'spec') {
+                          if (detail.ownerApproval?.id) onReviewSpec?.(detail.ownerApproval.id)
+                          return
+                        }
+                        setGateAsk(item)
+                      }}
                     >
-                      Review &amp; approve
+                      {item.gate === 'spec' ? 'Review spec' : 'Review & approve'}
                     </button>
                   ) : item.action === 'signoff' ? (
                     <button type="button" className="hb-btn" onClick={() => setSignoffOpen(true)}>
@@ -718,7 +724,7 @@ export function FloorView({
             onClick={() => {
               const gate = gateAsk?.gate as 'brief' | 'spec' | 'plan' | undefined
               setGateAsk(null)
-              if (gate) void run(() => postFactoryDanGate(floor.id, gate))
+              if (gate && gate !== 'spec') void run(() => postFactoryDanGate(floor.id, gate))
             }}
           >
             Approve

@@ -676,10 +676,11 @@ describe("QA3 / CQ2 advance Dan gates", () => {
     expect(afterSpec.length).toBe(beforeSpec + 1);
     expect(afterSpec.at(-1)?.actor.id).toBe("mcp");
 
+    const specSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
     const approveSpec = await uiWrite(
       `/api/factory/floors/${floorId}/dan-gates/spec`,
       token,
-      {},
+      { sha: specSha },
     );
     expect(approveSpec.status).toBe(200);
     // Advance through intermediate stages until plan gate.

@@ -3820,7 +3820,7 @@ export async function handleCursorMessage(
     const id = String(msg.id || "");
     // Dismiss is the same message with allow:false or denied:true.
     const allow = msg.allow !== false && msg.denied !== true;
-    const result = resolveApproval(id, allow);
+    const result = resolveApproval(id, allow, msg.sha != null ? String(msg.sha) : undefined);
     const payload = {
       type: "approval-resolved",
       id,

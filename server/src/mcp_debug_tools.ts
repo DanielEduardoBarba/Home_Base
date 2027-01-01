@@ -64,6 +64,8 @@ async function approveSpec(args: Record<string, unknown>) {
     if (floor.status !== "active") throw new HttpError(409, "floor is archived");
     assertFloorNotPaused(floor, "approve");
     if (!verifyChain(floor.id).ok) throw new HttpError(409, "ledger integrity failed");
+    const { assertShownSpecSha } = await import("./factory/spec_review");
+    assertShownSpecSha(floor, args.sha);
     const approved = approveDanGate({
       floorId: floor.id,
       gate: "spec",
@@ -151,9 +153,9 @@ export const MCP_DEBUG_TOOLS: Record<string, { feature: McpFeatureId; def: Homeb
   homebase_factory_spec_approve: {
     feature: "factory",
     def: tool(
-      "Approve the spec gate of a Floor on the spec1 stage. Does not advance the Floor.",
-      { floorId: S() },
-      ["floorId"],
+      "Approve the spec gate of a Floor on the spec1 stage. Requires the shown spec commit SHA. Does not advance the Floor.",
+      { floorId: S(), sha: S("Full spec commit SHA that was shown for this gate") },
+      ["floorId", "sha"],
       approveSpec,
     ),
   },

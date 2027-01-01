@@ -520,6 +520,12 @@ export function registerFactoryRoutes(app: Hono): void {
   app.post("/api/factory/floors/:id/dan-gates/:gate", async (c) => {
     const human = await mutationActor(c);
     const gate = String(c.req.param("gate") || "").trim() as DanGate;
+    const body = await readBody(c);
+    if (gate === "spec") {
+      const floor = requireFloor(c.req.param("id"));
+      const { assertShownSpecSha } = await import("./spec_review");
+      assertShownSpecSha(floor, body.sha);
+    }
     const approved = approveDanGate({
       floorId: c.req.param("id"),
       gate,
@@ -878,6 +884,11 @@ export function registerFactoryRoutes(app: Hono): void {
     const human = await mutationActor(c);
     const floor = requireFloor(c.req.param("id"));
     const body = await readBody(c);
+    const roleEarly = String(body.role || "").trim();
+    if (roleEarly === "spec") {
+      const { assertShownSpecSha } = await import("./spec_review");
+      assertShownSpecSha(floor, body.sha);
+    }
     const verdict = String(body.verdict || "").trim().toLowerCase();
     const itemId = String(body.itemId || "").trim();
     if (verdict) {

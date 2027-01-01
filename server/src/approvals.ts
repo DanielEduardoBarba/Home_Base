@@ -87,6 +87,9 @@ type Pending = {
   draft?: ApprovalDraftMeta;
   unattended?: boolean;
   expiresAt?: number;
+  specFloor?: string;
+  requestId?: string;
+  decisionSha?: string;
   resolve: (r: {
     permission: string;
     user_message: string;
@@ -152,12 +155,14 @@ export function listPending(): Array<{
   draft?: ApprovalDraftMeta;
   unattended?: boolean;
   expiresAt?: number;
+  specFloor?: string;
+  requestId?: string;
 }> {
   ensureHydrated();
   takeTerminalUnattendedFromMemory();
   const now = Date.now();
   return [...pending.values()].filter((p) => pendingCardVisible(p, now)).map(
-    ({ id, kind, tool, detail, command, cwd, agentId, chatId, createdAt, connector, draft, unattended, expiresAt }) => ({
+    ({ id, kind, tool, detail, command, cwd, agentId, chatId, createdAt, connector, draft, unattended, expiresAt, specFloor, requestId }) => ({
       id,
       kind,
       tool,
@@ -170,6 +175,8 @@ export function listPending(): Array<{
       ...(connector ? { connector } : {}),
       ...(draft ? { draft } : {}),
       ...(unattended ? { unattended: true, expiresAt } : {}),
+      ...(specFloor ? { specFloor } : {}),
+      ...(requestId ? { requestId } : {}),
     }),
   );
 }
@@ -211,7 +218,9 @@ export function enqueueOwnerDecisionCard(input: {
   kind: string;
   tool: string;
   detail: string;
-  onResolve: (allow: boolean) => void;
+  specFloor?: string;
+  requestId?: string;
+  onResolve: (allow: boolean, sha?: string) => void;
 }): string {
   const id = randomBytes(8).toString("hex");
   const createdAt = Date.now() / 1000;
@@ -225,21 +234,36 @@ export function enqueueOwnerDecisionCard(input: {
       agent_message: "Denied — approval timed out",
     });
   }, 24 * 60 * 60_000);
-  pending.set(id, {
+  const card: Pending = {
     id,
     kind: input.kind,
     tool: input.tool,
     detail: input.detail,
     createdAt,
+    ...(input.specFloor ? { specFloor: input.specFloor } : {}),
+    ...(input.requestId ? { requestId: input.requestId } : {}),
     resolve: (result) => {
-      input.onResolve(result.permission === "allow");
+      input.onResolve(result.permission === "allow", card.decisionSha);
     },
     timer,
-  });
+  };
+  pending.set(id, card);
   return id;
 }
 
-export function resolveApproval(id: string, allow: boolean): ApprovalResolveResult {
+type ApprovalShaGuard = (
+  card: { kind: string; specFloor?: string; decisionSha?: string },
+  sha?: string,
+) => string | null;
+
+let approvalShaGuard: ApprovalShaGuard | null = null;
+
+/** Owner spec cards register a SHA check here so this module stays free of Floor logic. */
+export function setApprovalShaGuard(guard: ApprovalShaGuard | null): void {
+  approvalShaGuard = guard;
+}
+
+export function resolveApproval(id: string, allow: boolean, sha?: string): ApprovalResolveResult {
   ensureHydrated();
   const p = pending.get(id);
   const stored = getUnattendedCard(id);
@@ -250,6 +274,10 @@ export function resolveApproval(id: string, allow: boolean): ApprovalResolveResu
   if (expiresAtElapsed(deadline, Date.now())) {
     refuseExpiredApproval(id, p, stored);
     return { ok: false, error: APPROVAL_EXPIRED_ERROR };
+  }
+  if (p && approvalShaGuard) {
+    const refused = approvalShaGuard(p, sha);
+    if (refused) return { ok: false, error: refused };
   }
   if (p) {
     clearTimeout(p.timer);

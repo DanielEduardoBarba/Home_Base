@@ -37,6 +37,7 @@ import { BotMcpAuthCard } from './BotMcpAuthCard'
 import { BotDraftCard } from './BotDraftCard'
 import { BotPresenceBlob } from './BotPresenceBlob'
 import { BotSudoCard } from './BotSudoCard'
+import { SpecApprovalReviewLink } from '../factory/SpecApprovalReviewLink'
 
 const MAX_DRAFT_IMAGES = 4
 const MAX_DRAFT_IMAGE_BYTES = 4 * 1024 * 1024
@@ -1089,6 +1090,9 @@ export function BotChatPanel({
                   {ap.resolveError}
                 </p>
               ) : null}
+              {ap.kind === 'factory_spec_approve' ? (
+                <SpecApprovalReviewLink floorId={ap.specFloor} requestId={ap.requestId} />
+              ) : (
               <div className="hb-botchat-card-actions">
                 <button
                   type="button"
@@ -1107,6 +1111,7 @@ export function BotChatPanel({
                   {isMode ? 'Stay' : 'Deny'}
                 </button>
               </div>
+              )}
             </div>
           )
         })}

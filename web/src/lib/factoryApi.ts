@@ -79,6 +79,8 @@ export type CursorApprovalCard = {
   kind: string
   tool: string
   detail: string
+  specFloor?: string
+  requestId?: string
 }
 
 export type FactorySettingChange = { key: string; old: unknown; new: unknown }

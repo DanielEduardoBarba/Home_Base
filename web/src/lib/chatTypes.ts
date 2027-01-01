@@ -192,6 +192,8 @@ export type PendingApproval = {
   draft?: ApprovalDraft
   /** Set when the server refused approve/dismiss. The card stays up with this text. */
   resolveError?: string
+  specFloor?: string
+  requestId?: string
 }
 
 export type ChatTab = {

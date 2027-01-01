@@ -330,12 +330,9 @@ export async function decideOwnerApproval(input: {
   if (!floor) throw new HttpError(404, "floor not found");
   if (floor.status !== "active") throw new HttpError(409, "floor is archived");
 
-  const { resolveApprovalSha } = require("./spec_review") as typeof import("./spec_review");
+  const { resolveApprovalSha, assertShownSpecSha } = require("./spec_review") as typeof import("./spec_review");
+  assertShownSpecSha(floor, input.sha);
   const resolved = resolveApprovalSha(existing, floor);
-  const shown = String(input.sha || "").trim().toLowerCase();
-  if (!shown || shown !== resolved.sha) {
-    throw new HttpError(409, { message: "spec changed", code: "spec_changed" });
-  }
   if (existing.commitSha !== resolved.sha || existing.shaSource !== resolved.source) {
     persistOwnerApprovalSha(existing.id, resolved.sha, resolved.source);
   }
@@ -466,9 +463,11 @@ export function requestSpecApprovalCard(input: {
     kind: "factory_spec_approve",
     tool: "homebase_factory_spec_approval_request",
     detail: `Spec approval for floor ${floor.id}${note ? `: ${note}` : ""}`,
-    onResolve: (allow) => {
+    specFloor: floor.id,
+    requestId: request.id,
+    onResolve: (allow, sha) => {
       specCards.delete(floor.id);
-      applySpecApprovalCardDecision(floor.id, request.id, allow, note);
+      applySpecApprovalCardDecision(floor.id, request.id, allow, note, sha);
     },
   });
   specCards.set(floor.id, approvalId);
@@ -482,10 +481,26 @@ export function requestSpecApprovalCard(input: {
 }
 
 /** Card decisions are synchronous so the app approve handler can read the new gate state. */
-function applySpecApprovalCardDecision(floorId: string, requestId: string, allow: boolean, note: string): void {
+/** Refuse a card decision that does not carry the SHA the owner was shown. */
+export function assertSpecCardSha(floorId: string, rawSha: unknown): string {
+  const floor = getFloor(floorId);
+  if (!floor) throw new HttpError(404, "floor not found");
+  const { assertShownSpecSha } = require("./spec_review") as typeof import("./spec_review");
+  return assertShownSpecSha(floor, rawSha);
+}
+
+/** Card decisions are synchronous so the app approve handler can read the new gate state. */
+export function applySpecApprovalCardDecision(
+  floorId: string,
+  requestId: string,
+  allow: boolean,
+  note: string,
+  sha?: string,
+): void {
   const owner = { type: "human" as const, id: OWNER_SUBJECT };
   const existing = getOwnerApprovalRequest(requestId);
   if (!existing || existing.status === "approved") return;
+  const shown = assertSpecCardSha(floorId, sha);
   if (allow) {
     if (!specSigned(floorId)) {
       const { approveDanGate } = require("./lifecycle") as typeof import("./lifecycle");
@@ -499,22 +514,12 @@ function applySpecApprovalCardDecision(floorId: string, requestId: string, allow
       decision: "approve",
       ...(note ? { note } : {}),
     });
-    const { resolveApprovalSha } = require("./spec_review") as typeof import("./spec_review");
-    const floor = getFloor(floorId);
-    let sha = String(request.commitSha || "");
-    if (floor) {
-      try {
-        sha = resolveApprovalSha(request, floor).sha;
-      } catch {
-        /* Card approve still signs the gate when the workspace has no git SHA. */
-      }
-    }
     writeDecisionLedger({
-      request: { ...request, commitSha: sha },
+      request: { ...request, commitSha: shown },
       actor: owner,
       decision: "approve",
       note,
-      sha,
+      sha: shown,
     });
     void import("./driver").then(({ driveFloor }) => driveFloor(floorId, "approve", owner));
     return;
@@ -533,4 +538,21 @@ function applySpecApprovalCardDecision(floorId: string, requestId: string, allow
 export function _resetOwnerApprovalsForTests(): void {
   specCards.clear();
   writeStore(emptyStore());
+}
+
+{
+  const { setApprovalShaGuard } = require("../approvals") as typeof import("../approvals");
+  setApprovalShaGuard((card, sha) => {
+    if (card.kind !== "factory_spec_approve") return null;
+    try {
+      card.decisionSha = assertSpecCardSha(String(card.specFloor || ""), sha);
+      return null;
+    } catch (err) {
+      const detail = err && typeof err === "object" && "detail" in err ? (err as { detail: unknown }).detail : null;
+      if (detail && typeof detail === "object" && detail && "code" in detail) {
+        return String((detail as { code: unknown }).code);
+      }
+      return "spec_sha_required";
+    }
+  });
 }
