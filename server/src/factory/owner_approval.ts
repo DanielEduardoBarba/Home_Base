@@ -147,9 +147,14 @@ export function ensureOwnerApprovalRequest(floor: Floor): OwnerApprovalRequest |
   return pinned;
 }
 
-function reportPinFailure(floorId: string, requestId: string, detail: string): void {
+function reportPinFailure(
+  floorId: string,
+  requestId: string,
+  detail: string,
+  opts?: { log?: boolean },
+): void {
   const message = `factory ${floorId}: pin spec commit failed for request ${requestId}: ${detail}`;
-  logError(message, "factory");
+  if (opts?.log !== false) logError(message, "factory");
   appendTrace("error", message, "factory");
   try {
     pushNotification("Factory spec pin failed", message, {
@@ -157,8 +162,9 @@ function reportPinFailure(floorId: string, requestId: string, detail: string): v
       category: "factory",
       meta: { floorId, requestId },
     });
-  } catch {
-    /* owner notify must not block the request */
+  } catch (err) {
+    const notifyDetail = err instanceof Error ? err.message : String(err);
+    logError(`factory ${floorId}: pin spec notify failed for request ${requestId}: ${notifyDetail}`, "factory");
   }
 }
 
@@ -168,7 +174,8 @@ function pinSpecCommit(floor: Floor, row: OwnerApprovalRequest): OwnerApprovalRe
     const { captureSpecCommit } = require("./spec_review") as typeof import("./spec_review");
     const captured = captureSpecCommit(floor, row.id);
     if (!captured) {
-      reportPinFailure(floor.id, row.id, "spec commit was not found");
+      // captureSpecCommit already logged the detailed failure.
+      reportPinFailure(floor.id, row.id, "spec commit was not found", { log: false });
       return row;
     }
     return {
@@ -210,7 +217,7 @@ export function persistOwnerApprovalSha(
   let pendingWrite = false;
   store.requests = store.requests.map((row) => {
     if (row.id !== id) return row;
-    if (row.status !== "pending") {
+    if (row.status !== "pending" || row.commitSha) {
       found = row;
       return row;
     }

@@ -132,14 +132,16 @@ describe("1.29.85 spec pin and SHA history", () => {
     expect(listTrace(50).items.some((line) => line.message.includes(floor.id) && line.message.includes(request.id))).toBe(
       true,
     );
-    expect(
-      listNotifications({ limit: 50 }).items.some(
-        (note) =>
-          String(note.body || "").includes(floor.id) &&
-          String(note.body || "").includes(request.id) &&
-          String(note.title || "").toLowerCase().includes("spec pin"),
-      ),
-    ).toBe(true);
+    const note = listNotifications({ limit: 50 }).items.find(
+      (row) =>
+        String(row.body || "").includes(floor.id) &&
+        String(row.body || "").includes(request.id) &&
+        String(row.title || "").toLowerCase().includes("spec pin"),
+    );
+    expect(note).toBeDefined();
+    expect(note!.level).toBe("warn");
+    expect(note!.category).toBe("factory");
+    expect(note!.meta).toMatchObject({ floorId: floor.id, requestId: request.id });
   });
 
   test("captureSpecCommit logs floorId and requestId when the workspace repo is missing", () => {

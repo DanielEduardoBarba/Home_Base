@@ -183,11 +183,9 @@ export function resolveApprovalSha(
 ): { sha: string; source: ShaSource } {
   const repo = floorRepoPath(floor);
   const stored = String(request.commitSha || "").trim().toLowerCase();
-  // Rejected and approved rows keep the SHA they were decided against.
-  // Pending rows pinned only to workspace HEAD still fall through so a later
-  // spec-gate commit can replace that placeholder.
-  const decided = request.status === "rejected" || request.status === "approved";
-  if (stored && (decided || request.shaSource !== "workspace_head")) {
+  // Any row that already has a stored SHA keeps it, including a pending
+  // request pinned from workspace HEAD. Review reads do not re-pin those rows.
+  if (stored) {
     const sha = fullSha(repo, stored);
     if (sha) {
       const source =
@@ -199,7 +197,7 @@ export function resolveApprovalSha(
   }
   const gate = floorSpecGateCommit(floor);
   if (gate) {
-    if (request.status === "pending") persistOwnerApprovalSha(request.id, gate, "spec_gate");
+    if (request.status === "pending" && !stored) persistOwnerApprovalSha(request.id, gate, "spec_gate");
     return { sha: gate, source: "spec_gate" };
   }
   if (stored) {
